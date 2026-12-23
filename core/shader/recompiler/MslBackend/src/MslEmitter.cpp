@@ -7592,6 +7592,7 @@ void NoteShaderRoute(IrShaderStage stage, std::uint64_t program, std::string_vie
     } else {
         ++routes.refusals;
         ++routes.refused[std::string(RouteStage(stage)) + " " + std::string(refusal)];
+        std::fprintf(stderr, "[shader-route] %s program %016llx on SPIR-V: %.*s\n", RouteStage(stage), static_cast<unsigned long long>(program), static_cast<int>(refusal.size()), refusal.data());
     }
     routes.changed.store(true, std::memory_order_relaxed);
 }

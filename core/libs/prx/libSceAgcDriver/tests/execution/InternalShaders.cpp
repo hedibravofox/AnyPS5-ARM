@@ -26,6 +26,14 @@
 #include "prx/libSceAgcDriver/Graphics/shaders/SampleCounter_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/SampleDumps_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/SampleDumps_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/SplitSelect_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/SplitSelect_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/StagingCopyBackBound_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/StagingCopyBackBound_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/StagingCopyBack_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/StagingCopyBack_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/StorePageGather_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/StorePageGather_spv.h"
 #include "VulkanTestDevice.hpp"
 #include <algorithm>
 #include <array>
@@ -36,6 +44,7 @@
 #include <cstring>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -363,10 +372,10 @@ public:
         context.Function<PFN_vkCmdDispatch>("vkCmdDispatch")(commands, groups[0], groups[1], groups[2]);
     }
 
-    Words Run(Buffer& memory, const Words& before, const Words& push) const {
+    Words Run(Buffer& memory, const Words& before, const Words& push, std::array<std::uint32_t, 3> groups = {1, 1, 1}) const {
         std::memcpy(memory.Bytes().data(), before.data(), before.size() * 4u);
         CommandBatch batch(context);
-        Record(batch.Handle(), push, {1, 1, 1});
+        Record(batch.Handle(), push, groups);
         submit(context, batch);
         Words result(before.size());
         std::memcpy(result.data(), memory.Bytes().data(), result.size() * 4u);
@@ -1273,6 +1282,420 @@ void htileClear(const Context& context) {
     }
 }
 
+void cmaskClear(const Context& context) {
+    struct Case {
+        VkFormat format;
+        std::uint32_t elementBytes;
+        VkExtent2D extent;
+        std::uint32_t offsetWords;
+        bool write;
+        bool cleared;
+    };
+    constexpr std::array<Case, 8> cases{{
+        {VK_FORMAT_R32_UINT, 4, {200, 120}, 0, true, true},
+        {VK_FORMAT_R32G32_UINT, 8, {200, 120}, 5, true, true},
+        {VK_FORMAT_R16_UINT, 2, {201, 77}, 3, true, true},
+        {VK_FORMAT_R8_UINT, 1, {204, 77}, 1, true, true},
+        {VK_FORMAT_R32_UINT, 4, {1100, 530}, 67, true, true},
+        {VK_FORMAT_R32_UINT, 4, {200, 120}, 5, false, true},
+        {VK_FORMAT_R32_UINT, 4, {200, 120}, 5, false, false},
+        {VK_FORMAT_R32_UINT, 4, {1100, 530}, 0, false, true},
+    }};
+    constexpr std::array<std::uint32_t, 13> xMasks{0x008u, 0x000u, 0x040u, 0x000u, 0x080u, 0x000u, 0x100u, 0x000u, 0x200u, 0x008u, 0x010u, 0x040u, 0x020u};
+    constexpr std::array<std::uint32_t, 13> yMasks{0x000u, 0x010u, 0x000u, 0x040u, 0x000u, 0x080u, 0x000u, 0x100u, 0x000u, 0x008u, 0x010u, 0x020u, 0x040u};
+    constexpr std::array<std::uint32_t, 2> clearWords{0x81c2a3e4u, 0x15263748u};
+    Random random(0xcbbb9d5du);
+    for (std::size_t index = 0; index < cases.size(); ++index) {
+        const auto& test = cases[index];
+        const auto blocksPerRow = (test.extent.width + 1023u) / 1024u;
+        const auto cmaskWords = static_cast<std::size_t>(blocksPerRow) * ((test.extent.height + 511u) / 512u) * 1024u;
+        auto cmask = randomWords(random, test.offsetWords + cmaskWords);
+        for (auto& word : cmask) {
+            for (std::uint32_t nibble = 0; nibble < 8u; ++nibble) {
+                if (test.cleared && random.Next() % 3u == 0u) word &= ~(0xfu << (nibble * 4u));
+                else word |= 1u << (nibble * 4u + random.Next() % 4u);
+            }
+        }
+        const auto bytes = static_cast<std::size_t>(test.extent.width) * test.extent.height * test.elementBytes;
+        const auto words = (bytes + 3u) / 4u;
+        const auto before = randomWords(random, words);
+        std::uint32_t codes = 0;
+        const auto run = [&](const char* language) {
+            select(language);
+            Buffer metadata(context, cmask.size() * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            std::memcpy(metadata.Bytes().data(), cmask.data(), cmask.size() * 4u);
+            Target target(context, test.format, test.extent, CopyUsage | VK_IMAGE_USAGE_STORAGE_BIT);
+            const View view(context, target.Handle(), test.format, VK_IMAGE_ASPECT_COLOR_BIT);
+            Buffer texels(context, words * 4u, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            std::memcpy(texels.Bytes().data(), before.data(), words * 4u);
+            TextureDetiler detiler(context);
+            CommandBatch batch(context);
+            const auto commands = batch.Handle();
+            detiler.BeginBatch();
+            transition(context, commands, target.Handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+            copyImage(context, commands, texels, target, test.extent, true, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
+            detiler.DispatchCmaskClear(commands, metadata.Handle(), test.offsetWords * 4u, cmaskWords * 4u, view.Handle(), test.extent.width, test.extent.height, test.elementBytes, clearWords, test.write);
+            copyImage(context, commands, texels, target, test.extent, false, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
+            submit(context, batch);
+            codes = detiler.CmaskErrors();
+            Words result(words + metadata.Bytes().size() / 4u);
+            std::memcpy(result.data(), texels.Bytes().data(), words * 4u);
+            std::memcpy(result.data() + words, metadata.Bytes().data(), metadata.Bytes().size());
+            return result;
+        };
+        const auto what = "CMASK clear case " + std::to_string(index);
+        const auto msl = run("msl");
+        const auto mslCodes = codes;
+        same(msl, run("spirv"), what + ", MSL against SPIR-V");
+        Require(mslCodes == codes, (what + ": the error codes differ").c_str());
+        auto want = before;
+        std::uint32_t wantCodes = 0;
+        std::uint32_t skipped = 0;
+        for (std::uint32_t y = 0; y < test.extent.height; ++y) {
+            for (std::uint32_t x = 0; x < test.extent.width; ++x) {
+                std::uint32_t nibble = 0;
+                for (std::uint32_t bit = 0; bit < 13u; ++bit) nibble |= static_cast<std::uint32_t>(std::popcount((x & ~7u & xMasks[bit]) ^ (y & ~7u & yMasks[bit])) & 1) << bit;
+                nibble += (y / 512u * blocksPerRow + x / 1024u) * 8192u;
+                if ((cmask[test.offsetWords + nibble / 8u] >> (nibble % 8u * 4u) & 0xfu) != 0u) {
+                    ++skipped;
+                    continue;
+                }
+                if (test.write) std::memcpy(reinterpret_cast<std::byte*>(want.data()) + (static_cast<std::size_t>(y) * test.extent.width + x) * test.elementBytes, clearWords.data(), test.elementBytes);
+                else wantCodes = 1u;
+            }
+        }
+        want.insert(want.end(), cmask.begin(), cmask.begin() + test.offsetWords);
+        want.insert(want.end(), cmaskWords, 0xffffffffu);
+        same(msl, want, what + ", MSL against the reference");
+        Require(mslCodes == wantCodes, (what + ": the error codes are wrong").c_str());
+        Require(skipped != 0u && wantCodes == (test.write || !test.cleared ? 0u : 1u), (what + " does not cover its branch").c_str());
+    }
+}
+std::uint32_t differingBytes(std::uint32_t a, std::uint32_t b) {
+    std::uint32_t mask = 0;
+    for (std::uint32_t shift = 0; shift < 32u; shift += 8u) {
+        if (((a ^ b) >> shift & 0xffu) != 0u) mask |= 0xffu << shift;
+    }
+    return mask;
+}
+
+void htileCheck(const Context& context) {
+    struct Case {
+        std::uint32_t offsetWords;
+        std::uint32_t words;
+        bool stencil;
+        std::uint32_t kept;
+        std::uint32_t common;
+    };
+    constexpr std::array<Case, 10> cases{{
+        {0, 64, false, 0xffffffffu, 0u},
+        {5, 1000, false, 0xfffffff0u, 0u},
+        {5, 1000, false, 0xfffffff0u, 1u},
+        {0, 1, false, 0xfffffff0u, 0u},
+        {7, 1000, true, 0xfffffcf0u, 0u},
+        {7, 1000, true, 0xfffffff0u, 0u},
+        {7, 1000, true, 0xfffffcffu, 0u},
+        {7, 1000, true, 0xffffffffu, 0u},
+        {7, 129, true, 0xfffffcf0u, 1u},
+        {64, 65, true, 0xfffffcf0u, 2u},
+    }};
+    Random random(0x3c6ef372u);
+    for (std::size_t index = 0; index < cases.size(); ++index) {
+        const auto& test = cases[index];
+        auto htile = randomWords(random, test.offsetWords + test.words + 3u);
+        for (std::uint32_t i = 0; i < test.words; ++i) htile[test.offsetWords + i] &= test.kept;
+        auto& last = htile[test.offsetWords + test.words - 1u];
+        if (test.common == 1u) last |= 4u;
+        if (test.common == 2u) last |= 0x200u;
+        auto words = htile;
+        words.insert(words.end(), 9, 0xffffffffu);
+        const auto run = [&](const char* language) {
+            select(language);
+            Buffer metadata(context, htile.size() * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            Buffer check(context, 36, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            std::memcpy(metadata.Bytes().data(), htile.data(), htile.size() * 4u);
+            std::memset(check.Bytes().data(), 0xff, 36);
+            TextureDetiler detiler(context);
+            CommandBatch batch(context);
+            detiler.BeginBatch();
+            detiler.DispatchHtileCheck(batch.Handle(), metadata.Handle(), test.offsetWords * 4u, test.words * 4u, test.stencil, check.Handle());
+            submit(context, batch);
+            Words result(words.size());
+            std::memcpy(result.data(), metadata.Bytes().data(), htile.size() * 4u);
+            std::memcpy(result.data() + htile.size(), check.Bytes().data(), 36);
+            return result;
+        };
+        const auto what = "HTILE check case " + std::to_string(index);
+        const auto msl = run("msl");
+        same(msl, run("spirv"), what + ", MSL against SPIR-V");
+        auto want = words;
+        bool depth = true;
+        bool stencil = test.stencil;
+        for (std::uint32_t i = 0; i < test.words; ++i) {
+            depth = depth && (htile[test.offsetWords + i] & 0xfu) == 0u;
+            stencil = stencil && (htile[test.offsetWords + i] & 0x300u) == 0u;
+        }
+        for (std::uint32_t i = 0; i < test.words; ++i) {
+            auto& word = want[test.offsetWords + i];
+            if (!test.stencil && depth) word = 0xfffc000fu;
+            if (test.stencil && depth) word = (word & 0x3f0u) | 0xfffff00fu;
+            if (stencil) word |= 0x3f0u;
+        }
+        const std::array<std::uint32_t, 9> check{(depth ? 2u : 0u) | (stencil ? 4u : 0u), 3, depth ? 1u : 0u, 0, 0, 3, stencil ? 1u : 0u, 0, 0};
+        std::copy(check.begin(), check.end(), want.end() - 9);
+        same(msl, want, what + ", MSL against the reference");
+    }
+}
+
+void stagingCopyBack(const Context& context) {
+    constexpr std::uint32_t Counter = 0;
+    constexpr std::uint32_t Result = 19;
+    constexpr std::uint32_t Snapshot = 1040;
+    constexpr std::uint32_t Target = 2055;
+    constexpr std::uint32_t Total = 3072;
+    const std::vector<std::vector<VkDescriptorType>> bindings{std::vector<VkDescriptorType>(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)};
+    Random random(0x9e3779b9u);
+    for (const bool bound : {false, true}) {
+        const auto program = [&](const char* language) {
+            if (bound) return std::make_unique<PushProgram>(context, language, STAGING_COPY_BACK_BOUND_MSL, STAGING_COPY_BACK_BOUND_SPV, 24, std::array<std::uint32_t, 3>{64, 1, 1}, bindings);
+            return std::make_unique<PushProgram>(context, language, STAGING_COPY_BACK_MSL, STAGING_COPY_BACK_SPV, 40, std::array<std::uint32_t, 3>{64, 1, 1});
+        };
+        const auto metal = program("msl");
+        const auto translated = program("spirv");
+        Buffer memory(context, Total * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
+        if (bound) {
+            for (const auto* each : {metal.get(), translated.get()}) {
+                for (std::uint32_t binding = 0; binding < 4u; ++binding) each->Bind(0, binding, memory);
+            }
+        }
+        std::uint32_t index = 0;
+        for (const std::uint32_t count : {1u, 8u, 63u, 300u, 1000u}) {
+            for (const bool always : {false, true}) {
+                for (const bool counting : {false, true}) {
+                    auto before = randomWords(random, Total);
+                    before[Counter] = 7u;
+                    for (std::uint32_t i = 0; i < count; ++i) {
+                        const auto disturbed = [&](std::uint32_t odds) { return random.Next() % odds == 0u ? before[Snapshot + i] ^ (random.Next() & 0xffu) << 8u * (random.Next() % 4u) : before[Snapshot + i]; };
+                        before[Result + i] = i / 8u % 3u == 1u ? before[Snapshot + i] : disturbed(3u);
+                        before[Target + i] = disturbed(3u);
+                    }
+                    Words push;
+                    if (bound) push = {Result, Snapshot, Target, count, always ? 1u : 0u, counting ? 1u : 0u};
+                    else {
+                        for (const auto at : {Result, Snapshot, Target, Counter}) {
+                            const auto address = at == Counter && !counting ? 0u : memory.DeviceAddress() + at * 4u;
+                            push.push_back(static_cast<std::uint32_t>(address));
+                            push.push_back(static_cast<std::uint32_t>(address >> 32u));
+                        }
+                        push.push_back(count);
+                        push.push_back(always ? 1u : 0u);
+                    }
+                    const std::array<std::uint32_t, 3> groups{(count + 63u) / 64u, 1, 1};
+                    const auto what = std::string(bound ? "bound " : "") + "staging copy case " + std::to_string(index++);
+                    const auto msl = metal->Run(memory, before, push, groups);
+                    same(msl, translated->Run(memory, before, push, groups), what + ", MSL against SPIR-V");
+                    auto want = before;
+                    for (std::uint32_t line = 0; line < count; line += 8u) {
+                        const auto end = std::min(line + 8u, count);
+                        const bool written = always || !std::equal(before.begin() + Result + line, before.begin() + Result + end, before.begin() + Snapshot + line);
+                        for (std::uint32_t i = line; written && i < end; ++i) {
+                            const auto changed = differingBytes(before[Result + i], before[Snapshot + i]);
+                            const auto kept = differingBytes(before[Target + i], before[Snapshot + i]);
+                            const auto stored = always ? 0xffffffffu : changed & ~kept;
+                            want[Target + i] = (before[Target + i] & ~stored) | (before[Result + i] & stored);
+                            if (counting && (changed & kept) != 0u) ++want[Counter];
+                        }
+                    }
+                    same(msl, want, what + ", MSL against the reference");
+                }
+            }
+        }
+    }
+}
+
+void storePageGather(const Context& context) {
+    constexpr std::uint32_t WrittenCount = 3;
+    constexpr std::uint32_t Overflow = 5;
+    constexpr std::uint32_t Records = 16;
+    constexpr std::uint32_t List = 1024;
+    constexpr std::uint32_t Pages = 4096;
+    constexpr std::uint64_t Base = 0x210040000ull;
+    struct Case {
+        std::uint32_t slots;
+        std::uint32_t claims;
+        std::uint32_t density;
+    };
+    constexpr std::array<Case, 5> cases{{{128, 1, 1}, {128, 7, 3}, {256, 70, 4}, {128, 0, 1}, {2, 7, 1}}};
+    const PushProgram metal(context, "msl", STORE_PAGE_GATHER_MSL, STORE_PAGE_GATHER_SPV, 56, {256, 1, 1});
+    const PushProgram translated(context, "spirv", STORE_PAGE_GATHER_MSL, STORE_PAGE_GATHER_SPV, 56, {256, 1, 1});
+    Random random(0x6a09e667u);
+    for (std::size_t index = 0; index < cases.size(); ++index) {
+        const auto& test = cases[index];
+        const auto what = "store page gather case " + std::to_string(index);
+        const std::uint32_t targets = Pages + test.slots * 1153u + 4u;
+        const std::uint32_t source = targets + 32u;
+        constexpr std::array<std::array<std::uint64_t, 2>, 3> spans{{{Base + 0x1010, Base + 0x9004}, {Base + 0x8800, Base + 0x15000}, {Base + 0x1fff8, Base + 0x2a00c}}};
+        Buffer memory(context, (source + 0x10000u) * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
+        auto before = randomWords(random, source + 0x10000u);
+        std::fill(before.begin() + Pages, before.begin() + Pages + test.slots, 0u);
+        before[WrittenCount] = test.claims;
+        before[Overflow] = 0;
+        std::array<std::uint32_t, 3> starts{};
+        for (std::uint32_t span = 0, at = source; span < spans.size(); ++span) {
+            starts[span] = at;
+            const auto address = memory.DeviceAddress() + at * 4u;
+            const std::array<std::uint64_t, 4> target{spans[span][0], spans[span][1], address, 0};
+            std::memcpy(before.data() + targets + span * 8u, target.data(), 32);
+            at += static_cast<std::uint32_t>(spans[span][1] - spans[span][0]) / 4u;
+        }
+        std::map<std::uint32_t, Words> want;
+        for (std::uint32_t claim = 0; claim < test.claims; ++claim) {
+            const auto record = test.claims - 1u - claim;
+            const auto chunk = (Base >> 17u) + claim % 3u;
+            std::uint32_t mask = 0;
+            for (std::uint32_t page = 0; page < 32u; ++page) mask |= random.Next() % test.density == 0u ? 1u << page : 0u;
+            before[List + claim] = record;
+            before[Records + 2u * record] = static_cast<std::uint32_t>(chunk) + 1u;
+            before[Records + 2u * record + 1u] = mask;
+            for (std::uint32_t page = 0; page < 32u; ++page) {
+                const auto address = (chunk << 17u) + page * 4096u;
+                const bool covered = std::any_of(spans.begin(), spans.end(), [&](const auto& span) { return address + 4096u > span[0] && address < span[1]; });
+                if ((mask >> page & 1u) == 0u || !covered) continue;
+                Words data(1024, 0xffffffffu);
+                std::vector<bool> written(1024);
+                for (std::uint32_t span = 0; span < spans.size(); ++span) {
+                    for (std::uint32_t word = 0; word < 1024u; ++word) {
+                        const auto at = address + word * 4u;
+                        if (written[word] || at < spans[span][0] || at + 4u > spans[span][1]) continue;
+                        data[word] = before[starts[span] + (at - spans[span][0]) / 4u];
+                        written[word] = true;
+                    }
+                }
+                want[static_cast<std::uint32_t>((address - Base) >> 12u) + 1u] = data;
+            }
+        }
+        const auto data = Pages + test.slots * 129u;
+        std::fill(before.begin() + data, before.begin() + data + test.slots * 1024u, 0xffffffffu);
+        Words push;
+        for (const std::uint64_t value : {memory.DeviceAddress(), memory.DeviceAddress() + Pages * 4u, memory.DeviceAddress() + targets * 4u, Base}) {
+            push.push_back(static_cast<std::uint32_t>(value));
+            push.push_back(static_cast<std::uint32_t>(value >> 32u));
+        }
+        for (const std::uint32_t value : {3u, test.slots, WrittenCount, Records, List, Overflow}) push.push_back(value);
+        for (const auto* program : {&metal, &translated}) {
+            const auto name = what + (program == &metal ? ", MSL" : ", SPIR-V");
+            auto got = program->Run(memory, before, push, {64, 1, 1});
+            std::map<std::uint32_t, Words> found;
+            for (std::uint32_t slot = 0; slot < test.slots; ++slot) {
+                const auto page = got.begin() + data + slot * 1024u;
+                if (got[Pages + slot] != 0u) Require(found.emplace(got[Pages + slot], Words(page, page + 1024)).second, (name + " claimed a page twice").c_str());
+                else Require(std::all_of(page, page + 1024, [](std::uint32_t word) { return word == 0xffffffffu; }), (name + " wrote an unclaimed page").c_str());
+                std::copy(before.begin() + data + slot * 1024u, before.begin() + data + (slot + 1u) * 1024u, page);
+                got[Pages + slot] = 0u;
+            }
+            const bool full = want.size() > test.slots;
+            Require((got[Overflow] == 1u) == full, (name + ": the overflow word is wrong").c_str());
+            got[Overflow] = 0u;
+            same(got, before, name + ", other memory against the reference");
+            Require(found.size() == (full ? test.slots : want.size()), (name + " claimed a wrong number of pages").c_str());
+            for (const auto& [key, words] : found) {
+                Require(want.contains(key), (name + " claimed a page that was not written").c_str());
+                same(words, want[key], name + ", page " + std::to_string(key) + " against the reference");
+            }
+        }
+    }
+}
+
+void splitSelect(const Context& context) {
+    constexpr std::uint32_t TargetAt = 32;
+    constexpr std::uint32_t ArgumentsAt = 200;
+    struct Case {
+        std::uint32_t lanes;
+        std::uint32_t targets;
+        std::uint32_t groups;
+        std::uint32_t groupBase;
+        std::uint32_t capacity;
+        bool unknown;
+    };
+    constexpr std::array<Case, 6> cases{{{64, 5, 200, 0, 12800, false}, {32, 40, 150, 10, 4800, false}, {64, 64, 130, 100, 8000, false}, {64, 5, 200, 0, 12800, true}, {8, 1, 64, 0, 512, false}, {1, 33, 300, 7, 300, false}}};
+    const std::vector<std::vector<VkDescriptorType>> bindings{{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}};
+    const PushProgram metal(context, "msl", SPLIT_SELECT_MSL, SPLIT_SELECT_SPV, 32, {64, 1, 1}, bindings);
+    const PushProgram translated(context, "spirv", SPLIT_SELECT_MSL, SPLIT_SELECT_SPV, 32, {64, 1, 1}, bindings);
+    Random random(0x5be0cd19u);
+    for (std::size_t index = 0; index < cases.size(); ++index) {
+        const auto& test = cases[index];
+        const auto listBase = TargetAt + 2u * test.capacity + 3u;
+        const auto stateWords = listBase + (test.targets + 1u) * test.groups + 5u;
+        constexpr std::uint32_t SelectWords = ArgumentsAt + 4u * 65u;
+        auto before = randomWords(random, stateWords + SelectWords);
+        auto* const words = before.data() + stateWords;
+        before[2] = 5;
+        before[3] = 7;
+        before[4] = 5;
+        words[0] = 0;
+        std::fill(words + 132, words + ArgumentsAt, 0u);
+        for (std::uint32_t lane = 0; lane < test.capacity; ++lane) {
+            const auto target = random.Next() % (test.targets + 2u);
+            const bool idle = target >= test.targets || lane / test.lanes % 5u == 4u;
+            before[TargetAt + lane] = idle ? 0u : words[4u + 2u * target];
+            before[TargetAt + test.capacity + lane] = idle ? 0u : words[5u + 2u * target];
+        }
+        if (test.unknown) before[TargetAt + 70] ^= 0x10000u;
+        auto want = before;
+        auto* const wantWords = want.data() + stateWords;
+        for (std::uint32_t group = 0; group < test.groups && test.groupBase + group < 175u; ++group) {
+            std::vector<bool> marked(test.targets + 1u);
+            for (std::uint32_t lane = group * test.lanes; lane < std::min((group + 1u) * test.lanes, test.capacity); ++lane) {
+                const auto low = before[TargetAt + lane];
+                const auto high = before[TargetAt + test.capacity + lane];
+                if (low == 0u && high == 0u) continue;
+                std::uint32_t target = 0;
+                while (target < test.targets && (words[4u + 2u * target] != low || words[5u + 2u * target] != high)) ++target;
+                if (target == test.targets) wantWords[0] = 1u;
+                marked[target] = true;
+                marked[test.targets] = true;
+            }
+            for (std::uint32_t target = 0; target <= test.targets; ++target) {
+                if (marked[target]) want[listBase + target * test.groups + wantWords[132u + target]++] = group;
+            }
+        }
+        auto finished = want;
+        auto* const finishedWords = finished.data() + stateWords;
+        for (std::uint32_t target = 0; target <= test.targets; ++target) {
+            finishedWords[ArgumentsAt + 4u * target] = wantWords[0] != 0u ? 0u : wantWords[132u + target];
+            finishedWords[ArgumentsAt + 4u * target + 1u] = 1u;
+            finishedWords[ArgumentsAt + 4u * target + 2u] = 1u;
+            finishedWords[132u + target] = 0u;
+        }
+        finishedWords[1] += wantWords[0] != 0u ? 0u : 1u;
+        finished[7] = finishedWords[1];
+        for (const auto* program : {&metal, &translated}) {
+            Buffer state(context, stateWords * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            Buffer selected(context, SelectWords * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            program->Bind(0, 0, state);
+            program->Bind(1, 0, selected);
+            const auto run = [&](const Words& from, std::uint32_t mode, std::uint32_t groups) {
+                std::memcpy(state.Bytes().data(), from.data(), stateWords * 4u);
+                std::memcpy(selected.Bytes().data(), from.data() + stateWords, SelectWords * 4u);
+                CommandBatch batch(context);
+                program->Record(batch.Handle(), {test.lanes, TargetAt, test.capacity, test.targets, listBase, test.groups, test.groupBase, mode}, {groups, 1, 1});
+                submit(context, batch);
+                Words result(from.size());
+                std::memcpy(result.data(), state.Bytes().data(), stateWords * 4u);
+                std::memcpy(result.data() + stateWords, selected.Bytes().data(), SelectWords * 4u);
+                return result;
+            };
+            const auto what = "split selection case " + std::to_string(index) + (program == &metal ? ", MSL" : ", SPIR-V");
+            auto got = run(before, 0, (test.groups + 63u) / 64u);
+            for (std::uint32_t target = 0; target <= test.targets; ++target) {
+                const auto list = got.begin() + listBase + target * test.groups;
+                std::sort(list, list + std::min(got[stateWords + 132u + target], test.groups));
+            }
+            same(got, want, what + ", the lists against the reference");
+            same(run(want, 1, 2), finished, what + ", the arguments against the reference");
+        }
+    }
+}
 }
 
 int main(int argc, char** argv) {
@@ -1296,6 +1719,11 @@ int main(int argc, char** argv) {
             colorTransfer(context);
             depthToStorage(context);
             htileClear(context);
+            cmaskClear(context);
+            htileCheck(context);
+            stagingCopyBack(context);
+            storePageGather(context);
+            splitSelect(context);
             device->WaitIdle();
         }
         device.reset();

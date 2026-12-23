@@ -11,6 +11,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/BufferHandles.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "execution/FixtureVulkanLoader.hpp"
 #include <SDL_loadso.h>
 #include <algorithm>
@@ -338,6 +339,10 @@ void RunMetalDeferredFreeTests(const AgcDriver::Graphics::Context& context) {
     VkDeviceMemory releasedMemory = VK_NULL_HANDLE;
     fixture.Allocate(released, releasedMemory);
     FillBuffer(context, fixture.commands, released, 0, 4096, 0x3c3c3c3cu);
+    VkBuffer native = VK_NULL_HANDLE;
+    VkDeviceMemory nativeMemory = VK_NULL_HANDLE;
+    fixture.Allocate(native, nativeMemory);
+    FillBuffer(context, fixture.commands, native, 0, 4096, 0x96969696u);
     const auto page = static_cast<std::size_t>(getpagesize());
     std::vector<std::byte> host(page * 2);
     auto* hostPage = reinterpret_cast<std::byte*>((reinterpret_cast<std::uintptr_t>(host.data()) + page - 1) & ~(static_cast<std::uintptr_t>(page) - 1));
@@ -360,7 +365,9 @@ void RunMetalDeferredFreeTests(const AgcDriver::Graphics::Context& context) {
     ReleaseMemory(context, releasedMemory);
     ReleaseBuffer(context.device, nullptr, import.buffer);
     ReleaseMemory(context.device, nullptr, import.memory);
-    fixture.ExpectHeldInFlight(6, "a Metal buffer, its memory or a host import released while a command buffer using it was in flight was not deferred");
+    ReleaseBuffer(context.device, nullptr, native);
+    NativeFunction<PFN_vkFreeMemory>(context, "vkFreeMemory")(context.device, nativeMemory, nullptr);
+    fixture.ExpectHeldInFlight(8, "a Metal buffer, its memory or a host import released while a command buffer using it was in flight was not deferred");
     for (std::size_t index = 0; index < page; ++index) Require(hostPage[index] == std::byte{0xc3}, "the in-flight fill into a released host import did not land");
     std::cout << "Metal deferred frees passed\n";
 }

@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
+#include "../MetalBufferDouble.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ColorTargetLayout.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MultisampleTarget.hpp"
@@ -262,6 +263,9 @@ GuestTextureResource Resource(const GuestBlock& block) {
 
 class Run {
 public:
+#ifdef __APPLE__
+    const MockProcScope routed{CountingDeviceProc};
+#endif
     explicit Run(AgcDriver::VulkanDevice& device) : device(device), context(AgcDriver::VulkanDeviceTestAccess::ContextOf(device)) {
         realProc = context.deviceProc;
         realAllocate = context.Function<PFN_vkAllocateMemory>("vkAllocateMemory");
@@ -665,6 +669,12 @@ private:
 };
 
 }
+
+#ifdef __APPLE__
+extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
+    return MockBufferHooks<nullptr>();
+}
+#endif
 
 int main() {
     try {

@@ -14,6 +14,9 @@ void DestroyDeferredObjects(VkDevice device) noexcept;
 bool IsDeferredMemoryFree(PFN_vkFreeMemory freeMemory);
 bool DeferBufferDestruction(VkDevice device, VkBuffer buffer);
 bool DeferMemoryFree(VkDevice device, VkDeviceMemory memory);
+#ifdef __APPLE__
+PFN_vkFreeMemory DeferringNativeFreeMemory();
+#endif
 std::size_t DeferredObjects(VkDevice device);
 
 }

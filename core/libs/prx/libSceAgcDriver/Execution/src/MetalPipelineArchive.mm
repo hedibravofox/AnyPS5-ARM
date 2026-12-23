@@ -1,6 +1,9 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalPipelineArchive.hpp"
 
 #include "ShaderCacheDirectory.hpp"
+#include "prx/libkernel/Time/include/Time.hpp"
+
+#include <pthread.h>
 
 #include <sys/sysctl.h>
 #include <unistd.h>
@@ -423,6 +426,13 @@ void OpenPipelineArchive(PipelineArchive& owner, id<MTLDevice> device, const std
 
 namespace {
 
+void NoteSave(PipelineArchive& owner, PipelineArchiveSave& record, std::chrono::steady_clock::time_point begun) {
+    record.durationUs = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - begun).count());
+    ++owner.saves;
+    std::fprintf(stderr, "[metal-archive] save start_us=%llu ms=%.1f pipelines=%llu bytes=%llu thread=%llu result=%s\n", static_cast<unsigned long long>(record.startUs), static_cast<double>(record.durationUs) / 1000.0, static_cast<unsigned long long>(record.pipelines), static_cast<unsigned long long>(record.bytes), static_cast<unsigned long long>(record.thread), record.written ? "ok" : record.error.c_str());
+    owner.lastSave = record;
+}
+
 void StartNewArchive(PipelineArchive& owner, bool keepOld) {
     NSMutableArray<id<MTLBinaryArchive>>* lookup = [NSMutableArray array];
     for (id<MTLBinaryArchive> archive in owner.lookup)
@@ -449,6 +459,11 @@ bool SavePipelineArchive(PipelineArchive& owner) {
     std::lock_guard lock(owner.mutex);
     owner.saved = std::chrono::steady_clock::now();
     if (owner.own == nil || owner.unsaved == 0) return true;
+    PipelineArchiveSave record;
+    record.startUs = sceKernelGetProcessTime();
+    record.pipelines = owner.unsaved;
+    pthread_threadid_np(nullptr, &record.thread);
+    const auto begun = std::chrono::steady_clock::now();
     std::error_code failed;
     std::filesystem::create_directories(owner.ownPath.parent_path(), failed);
     auto temporary = owner.ownPath;
@@ -457,12 +472,21 @@ bool SavePipelineArchive(PipelineArchive& owner) {
     if (!WatchingArchiver(owner, [&] { return static_cast<bool>([owner.own serializeToURL:UrlOf(temporary) error:&error]); })) {
         Report("cannot write", temporary, error);
         std::filesystem::remove(temporary, failed);
+        record.error = error != nil ? error.localizedDescription.UTF8String : "unknown error";
+        NoteSave(owner, record, begun);
         StartNewArchive(owner, false);
         return false;
     }
     std::filesystem::rename(temporary, owner.ownPath, failed);
     const bool renamed = !failed;
-    if (!renamed) std::filesystem::remove(temporary, failed);
+    if (renamed) {
+        record.written = true;
+        record.bytes = std::filesystem::file_size(owner.ownPath, failed);
+    } else {
+        record.error = "cannot rename: " + failed.message();
+        std::filesystem::remove(temporary, failed);
+    }
+    NoteSave(owner, record, begun);
     owner.interval = std::min<std::chrono::steady_clock::duration>(owner.interval * 2, LongestSaveInterval);
     StartNewArchive(owner, true);
     return renamed;

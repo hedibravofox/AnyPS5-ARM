@@ -166,6 +166,7 @@ void FailedSaveStartsANewArchive(id<MTLDevice> device, const std::filesystem::pa
         id<MTLBinaryArchive> failed = archive.own;
         const auto failedPath = archive.ownPath;
         Expect(!SavePipelineArchive(archive), "a save whose Apple archiver folder is gone succeeds");
+        Expect(!archive.lastSave.written && !archive.lastSave.error.empty() && archive.lastSave.bytes == 0, "a failed save is not recorded with its error");
         Expect(archive.own != nil && archive.own != failed && ![archive.lookup containsObject:failed] && archive.lookup.count == 1 && [archive.lookup containsObject:archive.own], "a failed save keeps its archive instead of starting a new one");
         Expect(archive.ownPath != failedPath, "the archive after a failed save keeps the failed one's file name");
         Expect(AddCompute(archive, device, 43) == 1, "a pipeline is not added after a failed save");
@@ -270,6 +271,7 @@ void ManySegmentsKeepTheNewest(id<MTLDevice> device, const std::filesystem::path
 
 void EachSaveWritesANewSegment(id<MTLDevice> device, const std::filesystem::path& directory) {
     std::vector<std::filesystem::path> written;
+    std::uint64_t started = 0;
     {
         PipelineArchive archive;
         OpenPipelineArchive(archive, device, directory);
@@ -278,6 +280,12 @@ void EachSaveWritesANewSegment(id<MTLDevice> device, const std::filesystem::path
             const auto path = archive.ownPath;
             Expect(AddCompute(archive, device, 61 + save) == 1 && AddRender(archive, device, 61 + save) == 1, "save " + std::to_string(save) + " does not add its pipelines");
             Expect(SavePipelineArchive(archive), "save " + std::to_string(save) + " fails");
+            const auto& record = archive.lastSave;
+            Expect(archive.saves == save + 1 && record.written && record.error.empty(), "save " + std::to_string(save) + " is not recorded as written");
+            Expect(record.pipelines == 2 && record.thread != 0 && record.startUs != 0, "save " + std::to_string(save) + " records " + std::to_string(record.pipelines) + " pipelines, thread " + std::to_string(record.thread) + ", start " + std::to_string(record.startUs));
+            Expect(record.bytes != 0 && record.bytes == std::filesystem::file_size(path), "save " + std::to_string(save) + " records " + std::to_string(record.bytes) + " bytes for its segment");
+            Expect(save == 0 || record.startUs >= started, "save " + std::to_string(save) + " starts before the save before it");
+            started = record.startUs;
             Expect(archive.own != nil && archive.own != before && archive.ownPath != path, "save " + std::to_string(save) + " keeps adding to the archive it saved");
             Expect([archive.lookup containsObject:before], "save " + std::to_string(save) + " drops the archive it saved from the lookup");
             for (const auto& earlier : written) Expect(std::filesystem::exists(earlier), "save " + std::to_string(save) + " removes the segment " + earlier.string());

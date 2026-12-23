@@ -1,3 +1,4 @@
+#include "MetalBufferDouble.hpp"
 #include <limits>
 #include <stdexcept>
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
@@ -428,6 +429,12 @@ void FailedSubmission(VkResult endResult, VkResult submitResult, VkResult idleRe
 }
 
 }
+
+#ifdef __APPLE__
+extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
+    return MockBufferHooks<mockProc>();
+}
+#endif
 
 int main() {
     try {

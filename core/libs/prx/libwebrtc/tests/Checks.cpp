@@ -2,6 +2,7 @@
 #include "prx/libwebrtc/include/GuestString.hpp"
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/GuestErrno.hpp"
+#include "prx/libc/include/X87LongDouble.hpp"
 
 #include <csignal>
 #include <cstdint>
@@ -36,7 +37,7 @@ void CheckOp() {
 void Numbers() {
     const Type format[] = {Type::Long, Type::UInt, Type::ULong, Type::ULongLong, Type::CharP, Type::Double, Type::CharP, Type::LongDouble, Type::CharP, Type::VoidP, Type::End};
     *__error_nid_postfix() = 0;
-    FatalLog("ready", format, std::int64_t {-5000000000}, 7u, std::uint64_t {1} << 63, std::uint64_t {9}, " ", 1.5, " ", 2.25L, " ",
+    FatalLog("ready", format, std::int64_t {-5000000000}, 7u, std::uint64_t {1} << 63, std::uint64_t {9}, " ", 1.5, " ", 2.25_x87, " ",
              reinterpret_cast<const void*>(std::uintptr_t {0xbeef}));
 }
 

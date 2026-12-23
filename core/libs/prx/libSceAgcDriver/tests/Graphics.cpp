@@ -1,3 +1,4 @@
+#include "MetalBufferDouble.hpp"
 #include "prx/libc/include/Api.hpp"
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
 #include "BdaTests.hpp"
@@ -7317,6 +7318,9 @@ void copyInputFailureLifetimeTests() {
         auto context = mockContext();
         context.device = makeHandle<VkDevice>();
         context.deviceProc = mockCopyFailureProc;
+#ifdef __APPLE__
+        const MockCommandProcScope copyFailureCommands(mockCopyFailureProc);
+#endif
         context.bufferDeviceAddress = true;
         context.hostImportAlignment = piece;
         context.limits.minStorageBufferOffsetAlignment = 256;
@@ -16601,6 +16605,12 @@ void commandStateTests() {
     stateLog.clear();
     statePipelines.clear();
 }
+
+#ifdef __APPLE__
+extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
+    return MockBufferHooks<mockProc>();
+}
+#endif
 
 int main(int argc, char** argv) {
     setenv("APS5_PIN_WAIT_MS", "200", 1);

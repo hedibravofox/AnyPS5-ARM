@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 #include <dlfcn.h>
+#include "prx/libc/include/X87Math.hpp"
 
 extern "C" {
 extern GuestLocale::Implementation* _ZSt21_sceLibcClassicLocale_nid_postfix;
@@ -538,13 +539,13 @@ void CheckCharFloats() {
         fval = 1.0f;
         RunCharGet(_ZNKSt7num_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE6do_getES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateERf_nid_postfix,
             "-0.0", 0, classic, state, fval);
-        Require(fval == 0.0f && std::signbit(fval) && state == EofBit, "float -0.0 preserves signbit");
+        Require(fval == 0.0f && X87Math::signbit(fval) && state == EofBit, "float -0.0 preserves signbit");
 
         state = 0;
         fval = 0.0f;
         RunCharGet(_ZNKSt7num_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE6do_getES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateERf_nid_postfix,
             "1e50", 0, classic, state, fval);
-        Require(std::isinf(fval) && fval > 0.0f && state == (FailBit | EofBit), "float overflow");
+        Require(X87Math::isinf(fval) && fval > 0.0f && state == (FailBit | EofBit), "float overflow");
 
         state = 0;
         fval = 1.0f;
@@ -576,7 +577,7 @@ void CheckCharFloats() {
         dval = 0.0;
         RunCharGet(_ZNKSt7num_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE6do_getES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateERd_nid_postfix,
             "1e400", 0, classic, state, dval);
-        Require(std::isinf(dval) && state == (FailBit | EofBit), "double overflow");
+        Require(X87Math::isinf(dval) && state == (FailBit | EofBit), "double overflow");
 
         state = 0;
         dval = 1.0;
@@ -587,40 +588,40 @@ void CheckCharFloats() {
 
     {
         std::int32_t state = 0;
-        long double ldval = 0.0L;
+        X87LongDouble ldval = 0.0_x87;
         RunCharGet(_ZNKSt7num_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE6do_getES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateERe_nid_postfix,
             "1.234567890123456789L", 0, classic, state, ldval);
-        Require(std::fabs(ldval - 1.234567890123456789L) <= 1e-18L && state == 0, "long double 80-bit precision");
+        Require(X87Math::fabs(ldval - 1.234567890123456789_x87) <= 1e-18_x87 && state == 0, "long double 80-bit precision");
 
         state = 0;
-        ldval = 0.0L;
+        ldval = 0.0_x87;
         RunCharGet(_ZNKSt7num_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE6do_getES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateERe_nid_postfix,
             "1e2000", 0, classic, state, ldval);
-        Require(std::isfinite(ldval) && std::fabs(ldval - 1e2000L) / 1e2000L < 1e-17L && state == EofBit, "long double 1e2000 exceeds double range without overflow");
+        Require(X87Math::isfinite(ldval) && X87Math::fabs(ldval - 1e2000_x87) / 1e2000_x87 < 1e-17_x87 && state == EofBit, "long double 1e2000 exceeds double range without overflow");
 
         state = 0;
-        ldval = 0.0L;
+        ldval = 0.0_x87;
         RunCharGet(_ZNKSt7num_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE6do_getES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateERe_nid_postfix,
             "1e5000", 0, classic, state, ldval);
-        Require(std::isinf(ldval) && state == (FailBit | EofBit), "long double overflow at 1e5000");
+        Require(X87Math::isinf(ldval) && state == (FailBit | EofBit), "long double overflow at 1e5000");
 
         state = 0;
-        ldval = 1.0L;
+        ldval = 1.0_x87;
         RunCharGet(_ZNKSt7num_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE6do_getES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateERe_nid_postfix,
             "-1e-5000", 0, classic, state, ldval);
-        Require(ldval == 0.0L && std::signbit(ldval) && state == (FailBit | EofBit), "long double underflow at -1e-5000");
+        Require(ldval == 0.0_x87 && X87Math::signbit(ldval) && state == (FailBit | EofBit), "long double underflow at -1e-5000");
 
         state = 0;
-        ldval = 1.0L;
+        ldval = 1.0_x87;
         RunCharGet(_ZNKSt7num_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE6do_getES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateERe_nid_postfix,
             "0x1p-20000", 0, classic, state, ldval);
-        Require(ldval == 0.0L && state == (FailBit | EofBit), "long double hex underflow");
+        Require(ldval == 0.0_x87 && state == (FailBit | EofBit), "long double hex underflow");
 
         state = 0;
-        ldval = 0.0L;
+        ldval = 0.0_x87;
         RunCharGet(_ZNKSt7num_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE6do_getES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateERe_nid_postfix,
             "0x1p20000", 0, classic, state, ldval);
-        Require(std::isinf(ldval) && state == (FailBit | EofBit), "long double hex overflow");
+        Require(X87Math::isinf(ldval) && state == (FailBit | EofBit), "long double hex overflow");
     }
 
     {
@@ -761,19 +762,19 @@ void CheckWideNumbers() {
         double dval = 0.0;
         RunWideGet(_ZNKSt7num_getIwSt19istreambuf_iteratorIwSt11char_traitsIwEEE6do_getES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateERd_nid_postfix,
             u"-0.0", 0, classic, state, dval);
-        Require(dval == 0.0 && std::signbit(dval) && state == EofBit, "wide double -0.0");
+        Require(dval == 0.0 && X87Math::signbit(dval) && state == EofBit, "wide double -0.0");
 
         state = 0;
-        long double ldval = 0.0L;
+        X87LongDouble ldval = 0.0_x87;
         RunWideGet(_ZNKSt7num_getIwSt19istreambuf_iteratorIwSt11char_traitsIwEEE6do_getES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateERe_nid_postfix,
             u"1e2000", 0, classic, state, ldval);
-        Require(std::isfinite(ldval) && std::fabs(ldval - 1e2000L) / 1e2000L < 1e-17L && state == EofBit, "wide long double 1e2000");
+        Require(X87Math::isfinite(ldval) && X87Math::fabs(ldval - 1e2000_x87) / 1e2000_x87 < 1e-17_x87 && state == EofBit, "wide long double 1e2000");
 
         state = 0;
-        ldval = 0.0L;
+        ldval = 0.0_x87;
         RunWideGet(_ZNKSt7num_getIwSt19istreambuf_iteratorIwSt11char_traitsIwEEE6do_getES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateERe_nid_postfix,
             u"1e5000", 0, classic, state, ldval);
-        Require(std::isinf(ldval) && state == (FailBit | EofBit), "wide long double overflow");
+        Require(X87Math::isinf(ldval) && state == (FailBit | EofBit), "wide long double overflow");
     }
 
     {
@@ -1092,9 +1093,9 @@ void CheckGetcat() {
         auto sb = MakeCharStreambuf("1e2000", true);
         AttachCharStreambuf(sb);
         std::int32_t state = 0;
-        long double ldval = 0.0L;
-        Export<NumGetExport<long double>>("wUCRGap1j0U")(facet, BeginIterator(&sb.base), EndIterator(), &ios, &state, &ldval);
-        Require(std::isfinite(ldval) && std::fabs(ldval - 1e2000L) / 1e2000L < 1e-17L && state == EofBit, "num_get::get(long double) dispatches through _Getcat facet");
+        X87LongDouble ldval = 0.0_x87;
+        Export<NumGetExport<X87LongDouble>>("wUCRGap1j0U")(facet, BeginIterator(&sb.base), EndIterator(), &ios, &state, &ldval);
+        Require(X87Math::isfinite(ldval) && X87Math::fabs(ldval - 1e2000_x87) / 1e2000_x87 < 1e-17_x87 && state == EofBit, "num_get::get(long double) dispatches through _Getcat facet");
     }
 
     facet->vtable->deleteObject(facet);
@@ -1347,7 +1348,7 @@ void CheckAdditionalEdgeCases() {
         dval = 0.0;
         RunCharGet(_ZNKSt7num_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE6do_getES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateERd_nid_postfix,
             ".0001", 0, classic, state, dval);
-        Require(std::fabs(dval - 1e-4) < 1e-12 && state == EofBit, "double leading fraction zeros");
+        Require(X87Math::fabs(dval - 1e-4) < 1e-12 && state == EofBit, "double leading fraction zeros");
 
         const std::string v2Sticky = "1." + std::string(770, '0') + "1";
         state = 0;
@@ -1360,7 +1361,7 @@ void CheckAdditionalEdgeCases() {
         state = 0;
         RunCharGet(_ZNKSt7num_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE6do_getES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateERf_nid_postfix,
             "0x1p200", 0, classic, state, fval);
-        Require(std::isinf(fval) && state == (FailBit | EofBit), "float hex overflow");
+        Require(X87Math::isinf(fval) && state == (FailBit | EofBit), "float hex overflow");
 
         state = 0;
         RunCharGet(_ZNKSt7num_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE6do_getES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateERf_nid_postfix,
@@ -1375,7 +1376,7 @@ void CheckAdditionalEdgeCases() {
         state = 0;
         RunCharGet(_ZNKSt7num_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE6do_getES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateERd_nid_postfix,
             "0x1p2000", 0, classic, state, dval);
-        Require(std::isinf(dval) && state == (FailBit | EofBit), "double hex overflow");
+        Require(X87Math::isinf(dval) && state == (FailBit | EofBit), "double hex overflow");
 
         state = 0;
         RunCharGet(_ZNKSt7num_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE6do_getES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateERd_nid_postfix,

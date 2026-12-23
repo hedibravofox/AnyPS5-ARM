@@ -189,7 +189,7 @@ VkResult VKAPI_CALL CreateComputePipelines(VkDevice device, VkPipelineCache, std
         NSError* error = nil;
         auto pipeline = std::make_unique<Pipeline>();
         pipeline->bindPoint = VK_PIPELINE_BIND_POINT_COMPUTE;
-        pipeline->compute = BuildWithRetry(owner.compileBudget, sourceBytes, error, [&] { return [owner.metal newComputePipelineStateWithDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil error:&error]; });
+        pipeline->compute = BuildWithRetry(owner.compileBudget, sourceBytes, error, [&] { return ArchivedComputePipeline(owner.pipelines, owner.metal, descriptor, MTLPipelineOptionNone, nil, &error); });
         if (pipeline->compute == nil) throw std::runtime_error("Metal backend: compute pipeline creation from " + std::to_string(sourceBytes) + " source bytes failed: " + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
         const auto threads = workgroup.width * workgroup.height * workgroup.depth;
         if (threads == 0 || pipeline->compute.maxTotalThreadsPerThreadgroup < threads) throw std::runtime_error("Metal backend: a compute pipeline runs " + std::to_string(pipeline->compute.maxTotalThreadsPerThreadgroup) + " threads per threadgroup, not its workgroup of " + std::to_string(threads));
@@ -212,7 +212,7 @@ VkResult VKAPI_CALL CreateDescriptorPool(VkDevice device, const VkDescriptorPool
     pool->capacity = std::max<NSUInteger>(slots * (sizeof(std::uint64_t) + sizeof(std::uint32_t)) + info->maxSets * (ResourceAlignment + sizeof(std::uint64_t) + sizeof(std::uint32_t)), ResourceAlignment);
     pool->freeable = (info->flags & VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT) != 0;
     auto& owner = *As<Device>(device);
-    pool->storage = [owner.metal newBufferWithLength:pool->capacity options:MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined | MTLResourceHazardTrackingModeUntracked];
+    pool->storage = [owner.metal newBufferWithLength:pool->capacity options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
     if (pool->storage == nil) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     pool->contents = static_cast<std::byte*>(pool->storage.contents);
     owner.MakeResident(pool->storage);
@@ -274,6 +274,7 @@ VkResult VKAPI_CALL AllocateDescriptorSets(VkDevice, const VkDescriptorSetAlloca
             set->bytes = rounded;
             pool.used += rounded;
         }
+        set->count = static_cast<std::uint32_t>(slots);
         set->slots = reinterpret_cast<std::uint64_t*>(pool.contents + set->offset);
         std::memset(set->slots, 0, set->bytes);
         layout->WriteImmutable(set->slots);

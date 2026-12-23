@@ -6,6 +6,12 @@
 #include <cstring>
 #include <stdexcept>
 #include <sys/mman.h>
+#include <cstddef>
+#include <unistd.h>
+
+static std::size_t PageSize() {
+    return static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+}
 
 using NKWebKit::JscAbi::PropertyDescriptor;
 
@@ -28,17 +34,17 @@ static bool Throws(Call call) {
 }
 
 static unsigned char* MapPages() {
-    void* pages = mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    void* pages = mmap(nullptr, 2 * PageSize(), PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(pages != MAP_FAILED);
     return static_cast<unsigned char*>(pages);
 }
 
 static void Protect(unsigned char* page, bool readable) {
-    Require(mprotect(page, 4096, readable ? PROT_READ : PROT_NONE) == 0);
+    Require(mprotect(page, PageSize(), readable ? PROT_READ : PROT_NONE) == 0);
 }
 
 static void UnmapPages(unsigned char* pages) {
-    Require(munmap(pages, 8192) == 0);
+    Require(munmap(pages, 2 * PageSize()) == 0);
 }
 
 template <typename Descriptor>
@@ -60,8 +66,8 @@ int main() {
     Require(AllFail(reinterpret_cast<PropertyDescriptor*>(std::uintptr_t{0x10})));
 
     unsigned char* pages = MapPages();
-    Protect(pages + 4096, false);
-    Require(AllFail(reinterpret_cast<PropertyDescriptor*>(pages + 4096 - 16)));
+    Protect(pages + PageSize(), false);
+    Require(AllFail(reinterpret_cast<PropertyDescriptor*>(pages + PageSize() - 16)));
 
     auto* descriptor = reinterpret_cast<PropertyDescriptor*>(pages);
     *descriptor = {0x1234, 0, 0x9abc, 0x2, 0x8};
@@ -76,7 +82,7 @@ int main() {
     Require(std::memcmp(descriptor, &before, sizeof(before)) == 0);
 
     unsigned char* writablePages = MapPages();
-    auto* writable = reinterpret_cast<PropertyDescriptor*>(writablePages + 4096 - sizeof(PropertyDescriptor));
+    auto* writable = reinterpret_cast<PropertyDescriptor*>(writablePages + PageSize() - sizeof(PropertyDescriptor));
     *writable = {0, 0, 0, 0x2, 0};
     _ZN3JSC18PropertyDescriptor11setWritableEb(writable, true);
     Require(writable->attributes == 0 && writable->seenAttributes == 0x1);

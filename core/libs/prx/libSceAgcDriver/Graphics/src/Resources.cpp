@@ -1,4 +1,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/BufferHandles.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/BufferCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
@@ -39,6 +41,13 @@ VkDeviceSize ClassAllocationBytes(const VkMemoryRequirements& requirements, std:
 }
 
 VkBuffer BindExactBuffer(const Context& context, std::size_t size, VkBufferUsageFlags usage, VkDeviceMemory memory, VkDeviceSize offset, VkDeviceSize availableBytes) {
+#ifdef __APPLE__
+    Require((size + Metal::BufferAlignment - 1) / Metal::BufferAlignment * Metal::BufferAlignment <= availableBytes, "pooled buffer memory is smaller than the requested buffer");
+    Require(offset % Metal::BufferAlignment == 0, "pooled buffer offset breaks the requested buffer's alignment");
+    VkBuffer buffer = VK_NULL_HANDLE;
+    Check(Metal::BindBuffer(context.device, memory, offset, size, usage, buffer), "vkBindBufferMemory pooled");
+    return buffer;
+#else
     VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     info.size = size;
     info.usage = usage;
@@ -52,10 +61,11 @@ VkBuffer BindExactBuffer(const Context& context, std::size_t size, VkBufferUsage
         Require(requirements.alignment == 0 || offset % requirements.alignment == 0, "pooled buffer offset breaks the requested buffer's alignment");
         Check(context.Resolved(&DeviceFunctions::bindBufferMemory, "vkBindBufferMemory")(context.device, buffer, memory, offset), "vkBindBufferMemory pooled");
     } catch (...) {
-        context.Resolved(&DeviceFunctions::destroyBuffer, "vkDestroyBuffer")(context.device, buffer, nullptr);
+        DestroyBuffer(context, buffer);
         throw;
     }
     return buffer;
+#endif
 }
 
 }
@@ -88,7 +98,7 @@ Buffer::Buffer(const Context& context, std::size_t size, VkBufferUsageFlags usag
         const std::size_t wanted = classSized && capacity >= ClassSizedMinimum && capacity <= allocationBytes ? capacity : size;
         bufferBytes = allocation->bufferBytes;
         if (allocation->bufferBytes != wanted && (!classSized || allocation->bufferBytes < size || wanted == size)) {
-            context.Resolved(&DeviceFunctions::destroyBuffer, "vkDestroyBuffer")(context.device, buffer, nullptr);
+            DestroyBuffer(context, buffer);
             buffer = VK_NULL_HANDLE;
             deviceAddress = 0;
             bufferBytes = wanted;
@@ -103,6 +113,41 @@ Buffer::Buffer(const Context& context, std::size_t size, VkBufferUsageFlags usag
         ready = true;
         return;
     }
+#ifdef __APPLE__
+    try {
+        bufferBytes = classSized && capacity >= ClassSizedMinimum ? capacity : size;
+        const VkMemoryRequirements requirements{(bufferBytes + Metal::BufferAlignment - 1) / Metal::BufferAlignment * Metal::BufferAlignment, Metal::BufferAlignment, (1u << context.memory.memoryTypeCount) - 1u};
+        allocationBytes = ClassAllocationBytes(requirements, capacity);
+        const bool useSlab = (properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0 && BufferPool::SlabEligible(capacity, requirements.alignment, requirements.size, context.limits.nonCoherentAtomSize);
+        const auto memoryType = context.BufferMemoryType(requirements.memoryTypeBits, properties, useSlab ? BufferPool::SlabBlockBytes(capacity) : allocationBytes);
+        if (headroom && !context.DeviceLocalHeadroom(memoryType, useSlab ? BufferPool::SlabBlockBytes(capacity) : allocationBytes)) return;
+        if (useSlab) {
+            const auto slot = cache->TakeSlot(context, memoryType, capacity, addressable);
+            memory = slot.memory;
+            offset = slot.offset;
+            slab = true;
+            allocationBytes = capacity;
+            mapping = slot.mapping;
+            buffer = BindExactBuffer(context, bufferBytes, this->usage, memory, offset, allocationBytes);
+            initializeAddress(usage);
+            ClearPooledTail(mapping, size, capacity, properties);
+            ready = true;
+            return;
+        }
+        const auto made = cache->MakeBuffer(allocationBytes, bufferBytes, this->usage, memoryType, "vkAllocateMemory buffer");
+        buffer = made.buffer;
+        memory = made.memory;
+        mapping = (properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0 ? made.contents : nullptr;
+        allocationBytes = made.bytes;
+        if (addressable) deviceAddress = made.address;
+        PerformanceTrace::Allocated(AllocationPool::BufferPool, allocationBytes);
+        Require((properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) == 0 || mapping != nullptr, "a host-visible Metal buffer has no contents");
+        ready = true;
+    } catch (...) {
+        release();
+        throw;
+    }
+#else
     try {
         VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bufferBytes = classSized && capacity >= ClassSizedMinimum ? capacity : size;
@@ -122,7 +167,7 @@ Buffer::Buffer(const Context& context, std::size_t size, VkBufferUsageFlags usag
         const bool useSlab = (properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0 && BufferPool::SlabEligible(capacity, requirements.alignment, requirements.size, context.limits.nonCoherentAtomSize);
         allocation.memoryTypeIndex = context.BufferMemoryType(requirements.memoryTypeBits, properties, useSlab ? BufferPool::SlabBlockBytes(capacity) : allocation.allocationSize);
         if (headroom && !context.DeviceLocalHeadroom(allocation.memoryTypeIndex, useSlab ? BufferPool::SlabBlockBytes(capacity) : allocation.allocationSize)) {
-            context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer")(context.device, buffer, nullptr);
+            DestroyBuffer(context, buffer);
             buffer = VK_NULL_HANDLE;
             return;
         }
@@ -151,6 +196,7 @@ Buffer::Buffer(const Context& context, std::size_t size, VkBufferUsageFlags usag
         release();
         throw;
     }
+#endif
 }
 
 Buffer::~Buffer() {
@@ -163,12 +209,12 @@ void Buffer::release() noexcept {
         return;
     }
     if (slab) {
-        if (buffer) context.Resolved(&DeviceFunctions::destroyBuffer, "vkDestroyBuffer")(context.device, buffer, nullptr);
+        if (buffer) DestroyBuffer(context, buffer);
         cache->PutSlot(memory, offset);
         return;
     }
     if (mapping) context.Resolved(&DeviceFunctions::unmapMemory, "vkUnmapMemory")(context.device, memory);
-    if (buffer) context.Resolved(&DeviceFunctions::destroyBuffer, "vkDestroyBuffer")(context.device, buffer, nullptr);
+    if (buffer) DestroyBuffer(context, buffer);
     if (memory) {
         MemoryAccounting::Free(context, memory);
         PerformanceTrace::Freed(AllocationPool::BufferPool, allocationBytes);
@@ -214,7 +260,7 @@ DeviceBuffer::DeviceBuffer(const Context& context, std::size_t size, VkBufferUsa
             ready = true;
             return;
         }
-        context.Resolved(&DeviceFunctions::destroyBuffer, "vkDestroyBuffer")(context.device, buffer, nullptr);
+        DestroyBuffer(context, buffer);
         buffer = VK_NULL_HANDLE;
         try {
             buffer = BindExactBuffer(context, size, this->usage, memory, 0, allocationBytes);
@@ -225,6 +271,24 @@ DeviceBuffer::DeviceBuffer(const Context& context, std::size_t size, VkBufferUsa
         ready = true;
         return;
     }
+#ifdef __APPLE__
+    try {
+        const VkMemoryRequirements requirements{(size + Metal::BufferAlignment - 1) / Metal::BufferAlignment * Metal::BufferAlignment, Metal::BufferAlignment, (1u << context.memory.memoryTypeCount) - 1u};
+        allocationBytes = ClassAllocationBytes(requirements, capacity);
+        const auto memoryType = context.DeviceMemoryType(requirements.memoryTypeBits, allocationBytes, "device buffer");
+        const auto deviceType = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        std::uint32_t allocatedType = memoryType;
+        const auto made = cache->MakeBuffer(allocationBytes, size, this->usage, memoryType, "vkAllocateMemory device buffer", context.RefusedDeviceMemoryFallback(requirements.memoryTypeBits, memoryType), &allocatedType);
+        buffer = made.buffer;
+        memory = made.memory;
+        PerformanceTrace::Allocated(AllocationPool::BufferPool, allocationBytes);
+        hostPlaced = allocatedType != deviceType;
+        ready = true;
+    } catch (...) {
+        release();
+        throw;
+    }
+#else
     try {
         VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         info.size = size;
@@ -248,6 +312,7 @@ DeviceBuffer::DeviceBuffer(const Context& context, std::size_t size, VkBufferUsa
         release();
         throw;
     }
+#endif
 }
 
 DeviceBuffer::~DeviceBuffer() {
@@ -261,7 +326,7 @@ void DeviceBuffer::release() noexcept {
         cache->Put(allocation);
         return;
     }
-    if (buffer) context.Resolved(&DeviceFunctions::destroyBuffer, "vkDestroyBuffer")(context.device, buffer, nullptr);
+    if (buffer) DestroyBuffer(context, buffer);
     if (memory) {
         MemoryAccounting::Free(context, memory);
         PerformanceTrace::Freed(AllocationPool::BufferPool, allocationBytes);
@@ -280,12 +345,17 @@ void CopyBuffer(const Context& context, VkCommandBuffer commands, VkBuffer sourc
     PerformanceTrace::Amount("Graphics.Copy", 1);
     PerformanceTrace::Amount("Graphics.Copy.bytes", bytes);
     const VkBufferCopy region{sourceOffset, destinationOffset, bytes};
-    context.Resolved(&DeviceFunctions::cmdCopyBuffer, "vkCmdCopyBuffer")(commands, source, destination, 1, &region);
+    CopyBuffer(context, commands, source, destination, 1, &region);
 }
 
 void RecordMemoryBarrier(const Context& context, VkCommandBuffer commands, VkPipelineStageFlags sourceStage, VkPipelineStageFlags destinationStage, VkAccessFlags sourceAccess, VkAccessFlags destinationAccess) {
+#ifdef __APPLE__
+    static_cast<void>(context);
+    Metal::MemoryBarrier(commands, sourceStage, destinationStage, sourceAccess, destinationAccess);
+#else
     const VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, sourceAccess, destinationAccess};
     context.Resolved(&DeviceFunctions::cmdPipelineBarrier, "vkCmdPipelineBarrier")(commands, sourceStage, destinationStage, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+#endif
 }
 
 void FillDeviceFunctions(const Context& context, DeviceFunctions& functions) {

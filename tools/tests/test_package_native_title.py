@@ -28,7 +28,7 @@ class FindModules(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             dump = Path(scratch)
             for name in ("eboot.bin", "libfmod.prx", "sce_module/libc.prx", "Media/Modules/Game.prx", "Media/Plugins/Share.SPRX", "fakelib/libSceAgc.prx",
-                         "Media/FakeLib/libSceAmpr.prx", "sce_sys/about/right.sprx", "data/readme.txt"):
+                         "Media/FakeLib/libSceAmpr.prx", "sce_sys/about/right.sprx", "data/readme.txt", ".AnyPS5/libs/libc.prx", "sce_module/._libc.prx"):
                 (dump / name).parent.mkdir(parents=True, exist_ok=True)
                 (dump / name).write_bytes(b"")
             found = [(str(path.relative_to(dump)), eboot) for path, eboot in tool.find_modules(dump)]

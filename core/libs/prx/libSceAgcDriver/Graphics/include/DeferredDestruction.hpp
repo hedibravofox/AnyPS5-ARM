@@ -16,6 +16,8 @@ bool DeferBufferDestruction(VkDevice device, VkBuffer buffer);
 bool DeferMemoryFree(VkDevice device, VkDeviceMemory memory);
 #ifdef __APPLE__
 PFN_vkFreeMemory DeferringNativeFreeMemory();
+PFN_vkQueueSubmit TrackedNativeQueueSubmit();
+PFN_vkDestroyFence TrackedNativeDestroyFence();
 #endif
 std::size_t DeferredObjects(VkDevice device);
 

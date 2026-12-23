@@ -1,4 +1,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
+#ifdef __APPLE__
+#include "MetalBufferDouble.hpp"
+#endif
 #define main frameReplayToolMain
 #include "../tools/FrameReplay.cpp"
 #undef main
@@ -915,6 +918,9 @@ void testGpuWriteBeforeDelta(const std::filesystem::path& directory) {
     options.release = false;
     Replay replay{options, reader};
     collectGroups(replay);
+#ifdef __APPLE__
+    const MockNativeProcScope natives(mockProc);
+#endif
     struct ActiveRecorder {
         std::unique_ptr<AgcDriver::Graphics::Recorder> recorder;
         ~ActiveRecorder() {
@@ -1508,6 +1514,12 @@ void testStoreWindowStopped(const std::filesystem::path& directory) {
 }
 
 }
+
+#ifdef __APPLE__
+extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
+    return MockBufferHooks<nullptr>();
+}
+#endif
 
 int main(int argc, char** argv) {
     try {

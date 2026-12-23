@@ -48,5 +48,16 @@ void _start(void* block) {
     struct PreciseComplex precise;
     for (int index = 0; index < 4; ++index) precise.words[index] = preciseWords[index];
     if (((long (*)(int, struct PreciseComplex))ExtendedComplexBits)(9, precise) != 3 + 0x50000 + 9) failed |= 32768;
+    const long wideValues[] = {1, 2, 3, 4, 5, 6, -7, 8, -9, -10, -11, 12, -13, 200};
+    long wide = 0;
+    for (int index = 0; index < 14; ++index) wide = wide * 7 + wideValues[index];
+    if (Wide(1, 2, 3, 4, 5, 6, -7, 8, -9, -10, -11, 12, -13, 200) != wide) failed |= 65536;
+    const double mixedValues[] = {1, 2, 3, 4, 5, 6, 7, 8, 9.5, 10, 11, 12, 13, 14, 15, 16, 17, 18, -19, 20};
+    double wideMixed = 0;
+    for (int index = 0; index < 20; ++index) wideMixed = wideMixed * 3 + mixedValues[index];
+    if (WideMixed(1, 2, 3, 4, 5, 6, 7, 8, 9.5f, 10, 11, 12, 13, 14, 15, 16, 17, 18, -19, 20) != wideMixed) failed |= 131072;
+    const struct Rect wideRect = WideRect(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+    if (wideRect.x != 6 || wideRect.y != 15 || wideRect.w != 708 || wideRect.h != 910) failed |= 262144;
+    if (failed >> 16) exit(64 | (failed >> 16));
     exit(failed & 255 ? failed & 255 : failed >> 8 ? 128 | (failed >> 8) : 0);
 }

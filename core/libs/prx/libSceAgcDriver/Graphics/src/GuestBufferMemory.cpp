@@ -3272,6 +3272,7 @@ public:
         {
             std::lock_guard lock(mutex);
             job = blocks;
+            jobGpuHolder = GuestMemory::GpuMutex().HeldByThisThread();
             next.store(0, std::memory_order_relaxed);
             copiedBlocks.store(0, std::memory_order_relaxed);
             finished = 0;
@@ -3311,13 +3312,18 @@ private:
         std::uint64_t seen = 0;
         for (;;) {
             std::span<const RefreshBlock> blocks;
+            bool gpuHolder = false;
             {
                 std::unique_lock lock(mutex);
                 if (!wake.wait(lock, token, [&] { return serial != seen; })) return;
                 seen = serial;
                 blocks = job;
+                gpuHolder = jobGpuHolder;
             }
-            work(blocks);
+            {
+                const GuestMemory::GpuHolderService service(gpuHolder);
+                work(blocks);
+            }
             {
                 std::lock_guard lock(mutex);
                 ++finished;
@@ -3333,6 +3339,7 @@ private:
     std::condition_variable_any wake;
     std::condition_variable done;
     std::span<const RefreshBlock> job;
+    bool jobGpuHolder = false;
     std::uint64_t serial = 0;
     unsigned finished = 0;
     std::atomic<std::size_t> next{0};
@@ -7942,6 +7949,29 @@ ShaderRecompiler::BdaAbi::Range GuestBufferMemory::addressRange(const Region& re
     Require(region.end - region.begin <= std::numeric_limits<std::uint64_t>::max() - address, "GPU address range overflow");
     const auto permissions = ShaderRecompiler::BdaAbi::Read | (addressWritable(region) ? ShaderRecompiler::BdaAbi::Write : 0u);
     return {region.begin, region.direct != nullptr ? inPlaceEnd(region) : servedEnd(region), address, permissions, 0};
+}
+
+bool GuestBufferMemory::WriteTargets(std::vector<GuestWriteTarget>& out) const {
+    Require(uploaded && !committed, "guest GPU write targets are not available");
+    out.clear();
+    bool complete = true;
+    const auto add = [&](const Region& region) {
+        if (!region.writable) return;
+        if (region.direct != nullptr) {
+            const auto end = inPlaceEnd(region);
+            if (end > region.begin) out.push_back({region.direct->buffer, region.begin - region.direct->base, end - region.begin, region.begin});
+        } else if (region.buffer != nullptr) {
+            const auto end = servedEnd(region);
+            if (end > region.begin) out.push_back({region.buffer->Handle(), 0, end - region.begin, region.begin});
+        } else {
+            complete = false;
+        }
+    };
+    for (const auto& region : regions) add(region);
+    if (space != nullptr) {
+        for (const auto& region : space->base) add(region);
+    }
+    return complete;
 }
 
 std::uint64_t GuestBufferMemory::servedEnd(const Region& region) {

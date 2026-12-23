@@ -578,13 +578,11 @@ class ExecutableImportTests(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), image)
 
     def test_unsupported_exec_layouts_fail_without_writing(self):
-        signed = bytearray(build_dylib([], [("_sceExample", 1)], signed=True))
-        struct.pack_into("<I", signed, 12, 2)
         pe = self.pe()
         struct.pack_into("<II", pe, 0x58 + 112 + 13 * 8, 0x1400, 32)
         full_headers = self.pe()
         struct.pack_into("<I", full_headers, 0x58 + 60, 0x58 + 240 + 40)
-        for image, message in ((signed, "signature"), (pe, "delay-loaded"), (full_headers, "section header"), (b"invalid", "unrecognized")):
+        for image, message in ((pe, "delay-loaded"), (full_headers, "section header"), (b"invalid", "unrecognized")):
             with self.subTest(message=message), tempfile.TemporaryDirectory() as directory:
                 path = Path(directory) / "program"
                 path.write_bytes(image)

@@ -415,6 +415,7 @@ struct SpirvTarget {
     bool spannedShuffleThroughMemory = false;
     bool spannedUnreachableStays = false;
     bool spannedUnreachableVerify = false;
+    bool mslModules = false;
 };
 
 struct BindingLayout {
@@ -949,6 +950,7 @@ struct MeshEmulationSlots {
 struct CompiledShaderArtifact {
     std::vector<VertexInputPatch> vertexInputPatches;
     SharedSpirv spirv;
+    SharedSpirv msl;
     std::uint32_t memoryOffsetDword = 0;
     std::uint32_t shaderDataDwords = 0;
     std::uint32_t imageMetadataDword = 0;

@@ -2,6 +2,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalCompute.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalRender.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalArguments.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalTestHooks.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
 
@@ -2473,6 +2474,21 @@ FanDraws VulkanOnMetalFanDraws() {
     return {FanDrawsByCount.load(std::memory_order_relaxed), FanDrawsIndexed.load(std::memory_order_relaxed), FanDrawsIndirect.load(std::memory_order_relaxed)};
 }
 
+bool VulkanOnMetalImageShape(VkImage image, ImageShape& shape) {
+    if (image == VK_NULL_HANDLE) return false;
+    const auto* object = As<Image>(image);
+    if (object->texture == nil) return false;
+    Block block;
+    try {
+        block = BlockOf(object->format, VK_IMAGE_ASPECT_COLOR_BIT);
+    } catch (const std::exception&) {
+        return false;
+    }
+    if (block.width != 1 || block.height != 1 || block.bytes == 0) return false;
+    shape = {object->format, object->type, object->extent, object->levels, object->layers, block.bytes};
+    return true;
+}
+
 
 void RegisterCommandFunctions(const Register& use) {
     use("vkDestroyCommandPool", reinterpret_cast<PFN_vkVoidFunction>(&DestroyCommandPool));
@@ -3168,6 +3184,14 @@ void UpdateBuffer(VkCommandBuffer commands, VkBuffer destination, std::uint64_t 
         }
         [encoding.Blit() copyFromBuffer:upload sourceOffset:0 toBuffer:located.first destinationOffset:located.second size:size];
     });
+}
+
+void BindArguments(VkCommandBuffer commands, VkPipelineBindPoint point, std::uint32_t index, const ArgumentSlice& slice) {
+    CheckBindPoint(point);
+    if (index >= MaxDescriptorSets) throw std::runtime_error("Metal backend: an argument slice is bound past the last set");
+    SetsRecord record{point, index, 1};
+    record.bound[0] = slice ? std::pair<id<MTLBuffer>, NSUInteger>{slice.chunk->buffer, slice.offset} : std::pair<id<MTLBuffer>, NSUInteger>{nil, 0};
+    Record(commands, std::move(record));
 }
 
 }

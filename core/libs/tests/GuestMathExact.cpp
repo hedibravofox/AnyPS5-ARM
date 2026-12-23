@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <sys/mman.h>
 #include <unistd.h>
+#include "prx/libc/include/X87Math.hpp"
 
 static void Require(bool value, std::source_location location = std::source_location::current()) {
     if (value) return;
@@ -21,103 +22,103 @@ static void Require(bool value, std::source_location location = std::source_loca
     std::abort();
 }
 
-[[gnu::noinline]] static long double Extended(std::uint16_t signExponent, std::uint64_t mantissa) {
-    long double value = 0;
-    unsigned char bytes[sizeof(long double)] = {};
+[[gnu::noinline]] static X87LongDouble Extended(std::uint16_t signExponent, std::uint64_t mantissa) {
+    X87LongDouble value = 0;
+    unsigned char bytes[sizeof(X87LongDouble)] = {};
     std::memcpy(bytes, &mantissa, sizeof(mantissa));
     std::memcpy(bytes + 8, &signExponent, sizeof(signExponent));
     std::memcpy(&value, bytes, sizeof(bytes));
     return value;
 }
 
-static bool SameBits(long double left, long double right) { return std::memcmp(&left, &right, 10) == 0; }
+static bool SameBits(X87LongDouble left, X87LongDouble right) { return std::memcmp(&left, &right, 10) == 0; }
 
 static void CheckRoundingAndScaling() {
-    Require(copysignl_nid_postfix(3.0L, -1.0L) == -3.0L && copysignl_nid_postfix(-3.0L, 0.0L) == 3.0L);
-    Require(std::signbit(copysignl_nid_postfix(0.0L, -0.0L)) && !std::signbit(copysignl_nid_postfix(-0.0L, 2.0L)));
-    Require(sqrtl_nid_postfix(6.25L) == 2.5L && std::isnan(sqrtl_nid_postfix(-1.0L)));
-    Require(sqrtl_nid_postfix(-0.0L) == 0.0L && std::signbit(sqrtl_nid_postfix(-0.0L)));
+    Require(copysignl_nid_postfix(3.0_x87, -1.0_x87) == -3.0_x87 && copysignl_nid_postfix(-3.0_x87, 0.0_x87) == 3.0_x87);
+    Require(X87Math::signbit(copysignl_nid_postfix(0.0_x87, -0.0_x87)) && !X87Math::signbit(copysignl_nid_postfix(-0.0_x87, 2.0_x87)));
+    Require(sqrtl_nid_postfix(6.25_x87) == 2.5_x87 && X87Math::isnan(sqrtl_nid_postfix(-1.0_x87)));
+    Require(sqrtl_nid_postfix(-0.0_x87) == 0.0_x87 && X87Math::signbit(sqrtl_nid_postfix(-0.0_x87)));
 
-    const int saved = std::fegetround();
+    const int saved = X87Math::fegetround();
     const struct {
         int mode;
         long long half;
         long long negativeHalf;
     } modes[] = {{FE_TONEAREST, 2, -2}, {FE_UPWARD, 3, -2}, {FE_DOWNWARD, 2, -3}, {FE_TOWARDZERO, 2, -2}};
     for (const auto& mode : modes) {
-        Require(std::fesetround(mode.mode) == 0);
+        Require(X87Math::fesetround(mode.mode) == 0);
         errno = 0;
-        Require(lrintl_nid_postfix(2.5L) == mode.half && lrintl_nid_postfix(-2.5L) == mode.negativeHalf);
-        Require(llrintl_nid_postfix(2.5L) == mode.half && llrintl_nid_postfix(-2.5L) == mode.negativeHalf);
+        Require(lrintl_nid_postfix(2.5_x87) == mode.half && lrintl_nid_postfix(-2.5_x87) == mode.negativeHalf);
+        Require(llrintl_nid_postfix(2.5_x87) == mode.half && llrintl_nid_postfix(-2.5_x87) == mode.negativeHalf);
         Require(lrintf_nid_postfix(2.5f) == mode.half && lrintf_nid_postfix(-2.5f) == mode.negativeHalf);
         Require(llrintf_nid_postfix(2.5f) == mode.half && llrintf_nid_postfix(-2.5f) == mode.negativeHalf);
         Require(errno == 0);
     }
-    std::fesetround(saved);
-    Require(llrintl_nid_postfix(3.5L) == 4 && lrintf_nid_postfix(16777216.0f) == 16777216);
+    X87Math::fesetround(saved);
+    Require(llrintl_nid_postfix(3.5_x87) == 4 && lrintf_nid_postfix(16777216.0f) == 16777216);
 
     Require(scalbf_nid_postfix(1.5f, 3.0f) == 12.0f && scalbf_nid_postfix(12.0f, -2.0f) == 3.0f);
-    Require(std::isnan(scalbf_nid_postfix(1.0f, 0.5f)) && std::isnan(scalbf_nid_postfix(NAN, 1.0f)));
-    Require(std::isinf(scalbf_nid_postfix(1.0f, INFINITY)) && scalbf_nid_postfix(8.0f, -INFINITY) == 0.0f);
+    Require(X87Math::isnan(scalbf_nid_postfix(1.0f, 0.5f)) && X87Math::isnan(scalbf_nid_postfix(NAN, 1.0f)));
+    Require(X87Math::isinf(scalbf_nid_postfix(1.0f, INFINITY)) && scalbf_nid_postfix(8.0f, -INFINITY) == 0.0f);
     Require(scalblnf_nid_postfix(1.0f, 10) == 1024.0f && scalblnf_nid_postfix(1024.0f, -10) == 1.0f);
-    Require(std::isinf(scalblnf_nid_postfix(1.0f, INT64_MAX)) && scalblnf_nid_postfix(1.0f, INT64_MIN) == 0.0f);
+    Require(X87Math::isinf(scalblnf_nid_postfix(1.0f, INT64_MAX)) && scalblnf_nid_postfix(1.0f, INT64_MIN) == 0.0f);
 
-    Require(__isinfl_nid_postfix(static_cast<long double>(INFINITY)) == 1 && __isinfl_nid_postfix(-static_cast<long double>(INFINITY)) == 1);
-    Require(__isinfl_nid_postfix(1.0L) == 0 && __isinfl_nid_postfix(static_cast<long double>(NAN)) == 0 && __isinfl_nid_postfix(0.0L) == 0);
+    Require(__isinfl_nid_postfix(static_cast<X87LongDouble>(INFINITY)) == 1 && __isinfl_nid_postfix(-static_cast<X87LongDouble>(INFINITY)) == 1);
+    Require(__isinfl_nid_postfix(1.0_x87) == 0 && __isinfl_nid_postfix(static_cast<X87LongDouble>(NAN)) == 0 && __isinfl_nid_postfix(0.0_x87) == 0);
 }
 
 static void CheckSqrtlNegativeFlags() {
-    for (const long double input : {-1.0L, -0x1p-16445L, -0x1p16383L, -std::numeric_limits<long double>::infinity()}) {
-        Require(std::feclearexcept(FE_ALL_EXCEPT) == 0);
-        Require(std::feraiseexcept(FE_INEXACT) == 0);
+    for (const X87LongDouble input : {-1.0_x87, -0x1p-16445_x87, -0x1p16383_x87, -std::numeric_limits<X87LongDouble>::infinity()}) {
+        Require(X87Math::feclearexcept(FE_ALL_EXCEPT) == 0);
+        Require(X87Math::feraiseexcept(FE_INEXACT) == 0);
         errno = 0;
-        const long double result = sqrtl_nid_postfix(input);
-        Require(std::isnan(result) && errno == EDOM);
-        const int flags = std::fetestexcept(FE_ALL_EXCEPT);
+        const X87LongDouble result = sqrtl_nid_postfix(input);
+        Require(X87Math::isnan(result) && errno == EDOM);
+        const int flags = X87Math::fetestexcept(FE_ALL_EXCEPT);
         if (flags != (FE_INEXACT | FE_INVALID)) std::fprintf(stderr, "sqrtl flags: input=%Lg flags=0x%x expected=0x%x\n", input, flags, FE_INEXACT | FE_INVALID);
         Require(flags == (FE_INEXACT | FE_INVALID));
-        Require(std::feclearexcept(FE_ALL_EXCEPT) == 0);
+        Require(X87Math::feclearexcept(FE_ALL_EXCEPT) == 0);
         errno = 0;
-        Require(std::isnan(sqrtl_nid_postfix(input)) && errno == EDOM);
-        Require(std::fetestexcept(FE_ALL_EXCEPT) == FE_INVALID);
+        Require(X87Math::isnan(sqrtl_nid_postfix(input)) && errno == EDOM);
+        Require(X87Math::fetestexcept(FE_ALL_EXCEPT) == FE_INVALID);
     }
-    Require(std::feclearexcept(FE_ALL_EXCEPT) == 0);
+    Require(X87Math::feclearexcept(FE_ALL_EXCEPT) == 0);
 }
 
 static void CheckLogblLroundl() {
-    Require(logbl_nid_postfix(8.0L) == 3.0L && logbl_nid_postfix(0.75L) == -1.0L && logbl_nid_postfix(-0.75L) == -1.0L);
-    Require(logbl_nid_postfix(0x1p-16445L) == -16445.0L);
-    Require(logbl_nid_postfix(0.0L) == -INFINITY && logbl_nid_postfix(-0.0L) == -INFINITY);
+    Require(logbl_nid_postfix(8.0_x87) == 3.0_x87 && logbl_nid_postfix(0.75_x87) == -1.0_x87 && logbl_nid_postfix(-0.75_x87) == -1.0_x87);
+    Require(logbl_nid_postfix(0x1p-16445_x87) == -16445.0_x87);
+    Require(logbl_nid_postfix(0.0_x87) == -INFINITY && logbl_nid_postfix(-0.0_x87) == -INFINITY);
     Require(logbl_nid_postfix(INFINITY) == INFINITY && logbl_nid_postfix(-INFINITY) == INFINITY);
-    Require(std::isnan(logbl_nid_postfix(NAN)));
-    Require(lroundl_nid_postfix(2.5L) == 3 && lroundl_nid_postfix(-2.5L) == -3);
-    Require(lroundl_nid_postfix(0.5L) == 1 && lroundl_nid_postfix(-0.5L) == -1);
-    Require(lroundl_nid_postfix(0.49999999999999999L) == 0);
-    Require(lroundl_nid_postfix(9007199254740993.0L) == INT64_C(9007199254740993));
-    Require(lroundl_nid_postfix(0x1p62L) == (INT64_C(1) << 62));
+    Require(X87Math::isnan(logbl_nid_postfix(NAN)));
+    Require(lroundl_nid_postfix(2.5_x87) == 3 && lroundl_nid_postfix(-2.5_x87) == -3);
+    Require(lroundl_nid_postfix(0.5_x87) == 1 && lroundl_nid_postfix(-0.5_x87) == -1);
+    Require(lroundl_nid_postfix(0.49999999999999999_x87) == 0);
+    Require(lroundl_nid_postfix(9007199254740993.0_x87) == INT64_C(9007199254740993));
+    Require(lroundl_nid_postfix(0x1p62_x87) == (INT64_C(1) << 62));
 }
 
 static void CheckLroundlOverflowFlags() {
     for (const bool overflowing : {false, true}) {
         for (const bool useLlround : {false, true}) {
-            const long double value = overflowing ? -0x1.8p80L : 0x1.8p61L;
-            Require(std::feclearexcept(FE_ALL_EXCEPT) == 0);
+            const X87LongDouble value = overflowing ? -0x1.8p80_x87 : 0x1.8p61_x87;
+            Require(X87Math::feclearexcept(FE_ALL_EXCEPT) == 0);
             const std::int64_t result = useLlround ? llroundl_nid_postfix(value) : lroundl_nid_postfix(value);
-            const int exceptions = std::fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW | FE_INEXACT);
+            const int exceptions = X87Math::fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW | FE_INEXACT);
             Require(result == (overflowing ? INT64_MIN : INT64_C(3) << 60) && exceptions == (overflowing ? FE_INVALID | FE_INEXACT : 0));
         }
     }
-    std::feclearexcept(FE_ALL_EXCEPT);
+    X87Math::feclearexcept(FE_ALL_EXCEPT);
 }
 
 static void CheckSignalingNanPassThrough() {
-    const long double signaling = Extended(0x7fff, 0x8000000000001234ull);
-    Require(SameBits(fdiml_nid_postfix(signaling, 1.0L), signaling));
-    Require(SameBits(fdiml_nid_postfix(1.0L, signaling), signaling));
+    const X87LongDouble signaling = Extended(0x7fff, 0x8000000000001234ull);
+    Require(SameBits(fdiml_nid_postfix(signaling, 1.0_x87), signaling));
+    Require(SameBits(fdiml_nid_postfix(1.0_x87, signaling), signaling));
     Require(SameBits(roundl_nid_postfix(signaling), signaling));
-    long double integral = 0;
+    X87LongDouble integral = 0;
     Require(SameBits(modfl_nid_postfix(signaling, &integral), signaling) && SameBits(integral, signaling));
-    Require(SameBits(fmal_nid_postfix(1.0L, 1.0L, signaling), signaling));
+    Require(SameBits(fmal_nid_postfix(1.0_x87, 1.0_x87, signaling), signaling));
     Require(SameBits(nanl_nid_postfix("123"), Extended(0x7fff, 0xc000000000000000ull)));
 }
 
@@ -140,10 +141,10 @@ static void CheckModflPartsAndFlags() {
         {0xffff, 0x8000000000000000ull, 0xffff, 0x8000000000000000ull, 0x8000, 0},
     };
     for (const auto& item : cases) {
-        long double whole = 0;
-        Require(std::feclearexcept(FE_ALL_EXCEPT) == 0);
-        const long double fraction = modfl_nid_postfix(Extended(item.exponent, item.mantissa), &whole);
-        Require(std::fetestexcept(FE_ALL_EXCEPT) == 0);
+        X87LongDouble whole = 0;
+        Require(X87Math::feclearexcept(FE_ALL_EXCEPT) == 0);
+        const X87LongDouble fraction = modfl_nid_postfix(Extended(item.exponent, item.mantissa), &whole);
+        Require(X87Math::fetestexcept(FE_ALL_EXCEPT) == 0);
         Require(SameBits(whole, Extended(item.wholeExponent, item.wholeMantissa)));
         Require(SameBits(fraction, Extended(item.fractionExponent, item.fractionMantissa)));
     }
@@ -157,52 +158,52 @@ static void CheckFiniteClassification() {
 }
 
 static void CheckIlogblReadsTheBits() {
-    Require(std::feclearexcept(FE_ALL_EXCEPT) == 0);
-    const int zero = ilogbl_nid_postfix(-0.0L);
+    Require(X87Math::feclearexcept(FE_ALL_EXCEPT) == 0);
+    const int zero = ilogbl_nid_postfix(-0.0_x87);
     const int smallest = ilogbl_nid_postfix(Extended(0x0000, 0x0000000000000001ull));
     const int largestSubnormal = ilogbl_nid_postfix(Extended(0x8000, 0x7fffffffffffffffull));
     const int signaling = ilogbl_nid_postfix(Extended(0x7fff, 0x8000000000000001ull));
-    const int exceptions = std::fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW | FE_INEXACT);
+    const int exceptions = X87Math::fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW | FE_INEXACT);
     Require(zero == INT_MIN && smallest == -16445 && largestSubnormal == -16383 && signaling == INT_MAX && exceptions == 0);
 }
 
 static void CheckErrno() {
     errno = 0;
-    Require(std::isnan(fmodl_nid_postfix(NAN, 1.0L)) && errno == EDOM);
+    Require(X87Math::isnan(fmodl_nid_postfix(NAN, 1.0_x87)) && errno == EDOM);
     errno = 0;
-    Require(fmodl_nid_postfix(7.0L, 2.0L) == 1.0L && errno == 0);
+    Require(fmodl_nid_postfix(7.0_x87, 2.0_x87) == 1.0_x87 && errno == 0);
     int quotient = 0;
     errno = 0;
-    Require(std::isnan(remquol_nid_postfix(1.0L, 0.0L, &quotient)) && errno == EDOM);
+    Require(X87Math::isnan(remquol_nid_postfix(1.0_x87, 0.0_x87, &quotient)) && errno == EDOM);
     errno = 0;
-    remquol_nid_postfix(NAN, 0.0L, &quotient);
+    remquol_nid_postfix(NAN, 0.0_x87, &quotient);
 
     Require(errno == 0);
-    Require(remquol_nid_postfix(-7.0L, 2.0L, &quotient) == 1.0L && quotient == -4);
-    long double whole = 0.0L;
-    Require(modfl_nid_postfix(2.5L, &whole) == 0.5L && whole == 2.0L);
+    Require(remquol_nid_postfix(-7.0_x87, 2.0_x87, &quotient) == 1.0_x87 && quotient == -4);
+    X87LongDouble whole = 0.0_x87;
+    Require(modfl_nid_postfix(2.5_x87, &whole) == 0.5_x87 && whole == 2.0_x87);
     errno = 0;
-    Require(std::isnan(scalb_nid_postfix(1.0, 2.5)) && errno == 0);
+    Require(X87Math::isnan(scalb_nid_postfix(1.0, 2.5)) && errno == 0);
     Require(scalb_nid_postfix(1.0, 3.0) == 8.0 && scalb_nid_postfix(4.0, -INFINITY) == 0.0);
     errno = 0;
-    Require(std::isnan(drem_nid_postfix(1.0, 0.0)) && errno == EDOM);
+    Require(X87Math::isnan(drem_nid_postfix(1.0, 0.0)) && errno == EDOM);
     errno = 0;
-    Require(std::isnan(drem_nid_postfix(INFINITY, 1.0)) && errno == EDOM);
+    Require(X87Math::isnan(drem_nid_postfix(INFINITY, 1.0)) && errno == EDOM);
     errno = 0;
-    Require(std::isnan(dremf_nid_postfix(1.0f, 0.0f)) && errno == EDOM);
+    Require(X87Math::isnan(dremf_nid_postfix(1.0f, 0.0f)) && errno == EDOM);
     errno = 0;
-    Require(std::isnan(remainderl_nid_postfix(1.0L, 0.0L)) && errno == EDOM);
+    Require(X87Math::isnan(remainderl_nid_postfix(1.0_x87, 0.0_x87)) && errno == EDOM);
     errno = 0;
-    Require(std::isnan(remainderl_nid_postfix(INFINITY, 1.0L)) && errno == EDOM);
+    Require(X87Math::isnan(remainderl_nid_postfix(INFINITY, 1.0_x87)) && errno == EDOM);
     errno = 0;
-    Require(std::isnan(remainderl_nid_postfix(NAN, 0.0L)) && errno == 0);
-    Require(remainderl_nid_postfix(7.0L, 2.0L) == -1.0L && errno == 0);
+    Require(X87Math::isnan(remainderl_nid_postfix(NAN, 0.0_x87)) && errno == 0);
+    Require(remainderl_nid_postfix(7.0_x87, 2.0_x87) == -1.0_x87 && errno == 0);
     Require(drem_nid_postfix(7.0, 2.0) == -1.0 && lrint_nid_postfix(2.5) == 2);
 }
 
 static void CheckConsoleQuirks() {
-    Require(ilogbl_nid_postfix(NAN) == INT_MAX && ilogbl_nid_postfix(0.0L) == INT_MIN && ilogbl_nid_postfix(8.0L) == 3);
-    Require(scalblnl_nid_postfix(1.0L, INT64_C(0x100000001)) == 2.0L && scalblnl_nid_postfix(1.0L, INT64_MAX) == 0.5L);
+    Require(ilogbl_nid_postfix(NAN) == INT_MAX && ilogbl_nid_postfix(0.0_x87) == INT_MIN && ilogbl_nid_postfix(8.0_x87) == 3);
+    Require(scalblnl_nid_postfix(1.0_x87, INT64_C(0x100000001)) == 2.0_x87 && scalblnl_nid_postfix(1.0_x87, INT64_MAX) == 0.5_x87);
     Require(scalbln_nid_postfix(1.0, INT64_C(0x100000001)) == INFINITY && scalbln_nid_postfix(1.0, INT64_MIN) == 0.0);
     Require(lrint_nid_postfix(0x1p40) == INT64_C(0x10000000000));
     for (const double outside : {0x1p63, -0x1p64, 1e300, static_cast<double>(INFINITY), -static_cast<double>(INFINITY), static_cast<double>(NAN)}) {
@@ -221,177 +222,177 @@ static void CheckRoundingModes() {
         double positive;
     };
     const Case cases[] = {{FE_TONEAREST, -2.0, 2.0}, {FE_DOWNWARD, -2.0, 1.0}, {FE_UPWARD, -1.0, 2.0}, {FE_TOWARDZERO, -1.0, 1.0}};
-    const int saved = std::fegetround();
+    const int saved = X87Math::fegetround();
     for (const auto& test : cases) {
-        Require(std::fesetround(test.mode) == 0);
+        Require(X87Math::fesetround(test.mode) == 0);
         Require(rint_nid_postfix(-1.5) == test.negative && rint_nid_postfix(1.5) == test.positive);
         Require(rintf_nid_postfix(-1.5f) == static_cast<float>(test.negative) && rintf_nid_postfix(1.5f) == static_cast<float>(test.positive));
-        Require(rintl_nid_postfix(-1.5L) == test.negative && rintl_nid_postfix(1.5L) == test.positive);
+        Require(rintl_nid_postfix(-1.5_x87) == test.negative && rintl_nid_postfix(1.5_x87) == test.positive);
         Require(lrint_nid_postfix(-1.5) == static_cast<std::int64_t>(test.negative) && llrint_nid_postfix(1.5) == static_cast<long long>(test.positive));
         for (const double small : {0.0, 0.1, 0.5, 0x1.8p-1030}) {
-            Require(floor_nid_postfix(small) == 0.0 && !std::signbit(floor_nid_postfix(small)));
-            Require(floorf_nid_postfix(static_cast<float>(small)) == 0.0f && !std::signbit(floorf_nid_postfix(static_cast<float>(small))));
+            Require(floor_nid_postfix(small) == 0.0 && !X87Math::signbit(floor_nid_postfix(small)));
+            Require(floorf_nid_postfix(static_cast<float>(small)) == 0.0f && !X87Math::signbit(floorf_nid_postfix(static_cast<float>(small))));
         }
         for (const float small : {std::numeric_limits<float>::denorm_min(), 0x1p-130f, std::numeric_limits<float>::min()})
-            Require(floorf_nid_postfix(small) == 0.0f && !std::signbit(floorf_nid_postfix(small)));
+            Require(floorf_nid_postfix(small) == 0.0f && !X87Math::signbit(floorf_nid_postfix(small)));
         Require(floor_nid_postfix(-0.5) == -1.0 && floorf_nid_postfix(-0.5f) == -1.0f);
-        Require(std::signbit(floor_nid_postfix(-0.0)) && std::signbit(floorf_nid_postfix(-0.0f)));
-        Require(std::fegetround() == test.mode);
+        Require(X87Math::signbit(floor_nid_postfix(-0.0)) && X87Math::signbit(floorf_nid_postfix(-0.0f)));
+        Require(X87Math::fegetround() == test.mode);
     }
-    Require(std::fesetround(saved) == 0);
+    Require(X87Math::fesetround(saved) == 0);
 }
 
 static void CheckLongDoubleExpOverflowRounding() {
-    const long double infinity = std::numeric_limits<long double>::infinity();
-    const int saved = std::fegetround();
+    const X87LongDouble infinity = std::numeric_limits<X87LongDouble>::infinity();
+    const int saved = X87Math::fegetround();
     for (const int mode : {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO}) {
-        Require(std::fesetround(mode) == 0);
-        for (const long double multiplier : {1.0L, -1.0L}) {
+        Require(X87Math::fesetround(mode) == 0);
+        for (const X87LongDouble multiplier : {1.0_x87, -1.0_x87}) {
             errno = 0;
-            std::feclearexcept(FE_ALL_EXCEPT);
-            long double result = 1.0L;
+            X87Math::feclearexcept(FE_ALL_EXCEPT);
+            X87LongDouble result = 1.0_x87;
             const short kind = _LExp_nid_postfix(&result, multiplier, 16384);
-            Require(SameBits(result, std::copysign(infinity, multiplier)));
+            Require(SameBits(result, X87Math::copysign(infinity, multiplier)));
             Require(kind == 1);
             Require(errno == ERANGE);
-            Require((std::fetestexcept(FE_ALL_EXCEPT) & (FE_OVERFLOW | FE_INEXACT)) == (FE_OVERFLOW | FE_INEXACT));
+            Require((X87Math::fetestexcept(FE_ALL_EXCEPT) & (FE_OVERFLOW | FE_INEXACT)) == (FE_OVERFLOW | FE_INEXACT));
         }
     }
-    Require(std::fesetround(FE_TOWARDZERO) == 0);
-    for (const long double multiplier : {1.0L, -1.0L}) {
+    Require(X87Math::fesetround(FE_TOWARDZERO) == 0);
+    for (const X87LongDouble multiplier : {1.0_x87, -1.0_x87}) {
         errno = 0;
-        std::feclearexcept(FE_ALL_EXCEPT);
-        long double result = 30000.0L;
+        X87Math::feclearexcept(FE_ALL_EXCEPT);
+        X87LongDouble result = 30000.0_x87;
         Require(_LExp_nid_postfix(&result, multiplier, 0) == 1);
-        Require(SameBits(result, std::copysign(infinity, multiplier)));
-        Require(errno == ERANGE && (std::fetestexcept(FE_ALL_EXCEPT) & FE_OVERFLOW) != 0);
+        Require(SameBits(result, X87Math::copysign(infinity, multiplier)));
+        Require(errno == ERANGE && (X87Math::fetestexcept(FE_ALL_EXCEPT) & FE_OVERFLOW) != 0);
         errno = 0;
-        std::feclearexcept(FE_ALL_EXCEPT);
-        result = -30000.0L;
+        X87Math::feclearexcept(FE_ALL_EXCEPT);
+        result = -30000.0_x87;
         Require(_LExp_nid_postfix(&result, multiplier, 0) == 0);
-        Require(SameBits(result, std::copysign(0.0L, multiplier)));
-        Require(errno == 0 && std::fetestexcept(FE_ALL_EXCEPT) == 0);
+        Require(SameBits(result, X87Math::copysign(0.0_x87, multiplier)));
+        Require(errno == 0 && X87Math::fetestexcept(FE_ALL_EXCEPT) == 0);
     }
     errno = 0;
-    std::feclearexcept(FE_ALL_EXCEPT);
-    long double result = 1.0L;
-    Require(_LExp_nid_postfix(&result, 1.0L, -16400) == -1);
+    X87Math::feclearexcept(FE_ALL_EXCEPT);
+    X87LongDouble result = 1.0_x87;
+    Require(_LExp_nid_postfix(&result, 1.0_x87, -16400) == -1);
     Require(__fpclassifyl_nid_postfix(result) == -2);
-    Require(errno == 0 && (std::fetestexcept(FE_ALL_EXCEPT) & FE_INEXACT) != 0);
-    Require((std::fetestexcept(FE_ALL_EXCEPT) & (FE_UNDERFLOW | FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO)) == 0);
+    Require(errno == 0 && (X87Math::fetestexcept(FE_ALL_EXCEPT) & FE_INEXACT) != 0);
+    Require((X87Math::fetestexcept(FE_ALL_EXCEPT) & (FE_UNDERFLOW | FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO)) == 0);
     errno = 0;
-    std::feclearexcept(FE_ALL_EXCEPT);
-    result = -0.5L;
-    Require(_LExp_nid_postfix(&result, 1.0L, -16400) == -1);
-    Require(SameBits(result, 0x0.0001368b2fc6f96p-16385L));
-    Require(errno == 0 && (std::fetestexcept(FE_ALL_EXCEPT) & FE_INEXACT) != 0);
-    Require(std::fesetround(saved) == 0);
+    X87Math::feclearexcept(FE_ALL_EXCEPT);
+    result = -0.5_x87;
+    Require(_LExp_nid_postfix(&result, 1.0_x87, -16400) == -1);
+    Require(SameBits(result, 0x0.0001368b2fc6f96p-16385_x87));
+    Require(errno == 0 && (X87Math::fetestexcept(FE_ALL_EXCEPT) & FE_INEXACT) != 0);
+    Require(X87Math::fesetround(saved) == 0);
 }
 
 static void CheckLongDoubleExpMeasuredRange() {
     struct Case {
-        long double x;
-        long double multiplier;
+        X87LongDouble x;
+        X87LongDouble multiplier;
         short scale;
         bool infinity;
     };
     const Case cases[] = {
-        {30000.0L, 1.0L, -32768, true},
-        {30000.0L, -1.0L, -32768, true},
-        {-30000.0L, 1.0L, 32767, false},
-        {-30000.0L, -1.0L, 32767, false},
-        {1.0L, std::numeric_limits<long double>::max(), -2, true},
-        {1.0L, -std::numeric_limits<long double>::max(), -2, true},
+        {30000.0_x87, 1.0_x87, -32768, true},
+        {30000.0_x87, -1.0_x87, -32768, true},
+        {-30000.0_x87, 1.0_x87, 32767, false},
+        {-30000.0_x87, -1.0_x87, 32767, false},
+        {1.0_x87, std::numeric_limits<X87LongDouble>::max(), -2, true},
+        {1.0_x87, -std::numeric_limits<X87LongDouble>::max(), -2, true},
     };
-    const long double infinity = std::numeric_limits<long double>::infinity();
+    const X87LongDouble infinity = std::numeric_limits<X87LongDouble>::infinity();
     for (const auto& test : cases) {
         errno = 0;
-        std::feclearexcept(FE_ALL_EXCEPT);
-        long double result = test.x;
+        X87Math::feclearexcept(FE_ALL_EXCEPT);
+        X87LongDouble result = test.x;
         const short kind = _LExp_nid_postfix(&result, test.multiplier, test.scale);
         if (test.infinity) {
-            Require(kind == 1 && SameBits(result, std::copysign(infinity, test.multiplier)));
-            Require(errno == ERANGE && (std::fetestexcept(FE_ALL_EXCEPT) & (FE_OVERFLOW | FE_INEXACT)) == (FE_OVERFLOW | FE_INEXACT));
+            Require(kind == 1 && SameBits(result, X87Math::copysign(infinity, test.multiplier)));
+            Require(errno == ERANGE && (X87Math::fetestexcept(FE_ALL_EXCEPT) & (FE_OVERFLOW | FE_INEXACT)) == (FE_OVERFLOW | FE_INEXACT));
         } else {
-            Require(kind == 0 && SameBits(result, std::copysign(0.0L, test.multiplier)));
-            Require(errno == 0 && std::fetestexcept(FE_ALL_EXCEPT) == 0);
+            Require(kind == 0 && SameBits(result, X87Math::copysign(0.0_x87, test.multiplier)));
+            Require(errno == 0 && X87Math::fetestexcept(FE_ALL_EXCEPT) == 0);
         }
     }
 }
 
 static void CheckLongDoubleExpTinyMultiplierOverflow() {
-    const long double tiny = std::numeric_limits<long double>::denorm_min();
-    const long double infinity = std::numeric_limits<long double>::infinity();
+    const X87LongDouble tiny = std::numeric_limits<X87LongDouble>::denorm_min();
+    const X87LongDouble infinity = std::numeric_limits<X87LongDouble>::infinity();
     for (const int mode : {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO}) {
-        Require(std::fesetround(mode) == 0);
-        for (const long double multiplier : {tiny, -tiny}) {
-            for (const long double x : {50000.0L, 50001.0L}) {
+        Require(X87Math::fesetround(mode) == 0);
+        for (const X87LongDouble multiplier : {tiny, -tiny}) {
+            for (const X87LongDouble x : {50000.0_x87, 50001.0_x87}) {
                 errno = 0;
-                std::feclearexcept(FE_ALL_EXCEPT);
-                long double result = x;
+                X87Math::feclearexcept(FE_ALL_EXCEPT);
+                X87LongDouble result = x;
                 const short kind = _LExp_nid_postfix(&result, multiplier, 0);
-                Require(SameBits(result, std::copysign(infinity, multiplier)));
+                Require(SameBits(result, X87Math::copysign(infinity, multiplier)));
                 Require(kind == 1 && errno == ERANGE);
-                const int raised = std::fetestexcept(FE_ALL_EXCEPT);
+                const int raised = X87Math::fetestexcept(FE_ALL_EXCEPT);
                 Require((raised & (FE_OVERFLOW | FE_INEXACT)) == (FE_OVERFLOW | FE_INEXACT));
                 Require((raised & (FE_UNDERFLOW | FE_INVALID | FE_DIVBYZERO)) == 0);
             }
         }
     }
-    Require(std::fesetround(FE_TONEAREST) == 0);
+    Require(X87Math::fesetround(FE_TONEAREST) == 0);
 }
 
 static void CheckLongDoubleExpTinyRounding() {
     struct Case {
         int mode;
-        long double multiplier;
-        long double x;
+        X87LongDouble multiplier;
+        X87LongDouble x;
         short scale;
     };
     const Case cases[] = {
-        {FE_TONEAREST, 1.0L, 0.0L, -20000},
-        {FE_TOWARDZERO, 1.0L, 0.0L, -20000},
-        {FE_DOWNWARD, 1.0L, 0.0L, -20000},
-        {FE_UPWARD, 1.0L, 0.0L, -20000},
-        {FE_TONEAREST, -1.0L, 0.0L, -20000},
-        {FE_TOWARDZERO, -1.0L, 0.0L, -20000},
-        {FE_UPWARD, -1.0L, 0.0L, -20000},
-        {FE_DOWNWARD, -1.0L, 0.0L, -20000},
-        {FE_TONEAREST, 1.0L, -0.001L, -16446},
-        {FE_TOWARDZERO, 1.0L, -0.001L, -16446},
-        {FE_DOWNWARD, 1.0L, -0.001L, -16446},
-        {FE_UPWARD, 1.0L, -0.001L, -16446},
-        {FE_TONEAREST, -1.0L, -0.001L, -16446},
-        {FE_TOWARDZERO, -1.0L, -0.001L, -16446},
-        {FE_UPWARD, -1.0L, -0.001L, -16446},
-        {FE_DOWNWARD, -1.0L, -0.001L, -16446},
+        {FE_TONEAREST, 1.0_x87, 0.0_x87, -20000},
+        {FE_TOWARDZERO, 1.0_x87, 0.0_x87, -20000},
+        {FE_DOWNWARD, 1.0_x87, 0.0_x87, -20000},
+        {FE_UPWARD, 1.0_x87, 0.0_x87, -20000},
+        {FE_TONEAREST, -1.0_x87, 0.0_x87, -20000},
+        {FE_TOWARDZERO, -1.0_x87, 0.0_x87, -20000},
+        {FE_UPWARD, -1.0_x87, 0.0_x87, -20000},
+        {FE_DOWNWARD, -1.0_x87, 0.0_x87, -20000},
+        {FE_TONEAREST, 1.0_x87, -0.001_x87, -16446},
+        {FE_TOWARDZERO, 1.0_x87, -0.001_x87, -16446},
+        {FE_DOWNWARD, 1.0_x87, -0.001_x87, -16446},
+        {FE_UPWARD, 1.0_x87, -0.001_x87, -16446},
+        {FE_TONEAREST, -1.0_x87, -0.001_x87, -16446},
+        {FE_TOWARDZERO, -1.0_x87, -0.001_x87, -16446},
+        {FE_UPWARD, -1.0_x87, -0.001_x87, -16446},
+        {FE_DOWNWARD, -1.0_x87, -0.001_x87, -16446},
     };
-    const int saved = std::fegetround();
+    const int saved = X87Math::fegetround();
     for (const auto& test : cases) {
-        Require(std::fesetround(test.mode) == 0);
+        Require(X87Math::fesetround(test.mode) == 0);
         errno = 0;
-        std::feclearexcept(FE_ALL_EXCEPT);
-        long double result = test.x;
+        X87Math::feclearexcept(FE_ALL_EXCEPT);
+        X87LongDouble result = test.x;
         const short kind = _LExp_nid_postfix(&result, test.multiplier, test.scale);
-        Require(result == 0.0L && !std::signbit(result) && kind == 0);
+        Require(result == 0.0_x87 && !X87Math::signbit(result) && kind == 0);
         Require(errno == ERANGE);
-        Require((std::fetestexcept(FE_ALL_EXCEPT) & (FE_UNDERFLOW | FE_INEXACT)) == (FE_UNDERFLOW | FE_INEXACT));
+        Require((X87Math::fetestexcept(FE_ALL_EXCEPT) & (FE_UNDERFLOW | FE_INEXACT)) == (FE_UNDERFLOW | FE_INEXACT));
     }
-    Require(std::fesetround(saved) == 0);
+    Require(X87Math::fesetround(saved) == 0);
 }
 
 static void CheckIntegralRoundingInexact() {
-    const auto inexact = [](long double (APS5_VABI *function)(long double), long double input, long double expected) {
-        std::feclearexcept(FE_ALL_EXCEPT);
-        const long double result = function(input);
-        const int flags = std::fetestexcept(FE_ALL_EXCEPT) & FE_INEXACT;
-        std::feclearexcept(FE_ALL_EXCEPT);
+    const auto inexact = [](X87LongDouble (APS5_VABI *function)(X87LongDouble), X87LongDouble input, X87LongDouble expected) {
+        X87Math::feclearexcept(FE_ALL_EXCEPT);
+        const X87LongDouble result = function(input);
+        const int flags = X87Math::fetestexcept(FE_ALL_EXCEPT) & FE_INEXACT;
+        X87Math::feclearexcept(FE_ALL_EXCEPT);
         return SameBits(result, expected) && flags == (SameBits(input, expected) ? 0 : FE_INEXACT);
     };
-    Require(inexact(floorl_nid_postfix, 2.5L, 2.0L) && inexact(floorl_nid_postfix, -2.5L, -3.0L) && inexact(floorl_nid_postfix, 0.5L, 0.0L));
-    Require(inexact(ceill_nid_postfix, 2.5L, 3.0L) && inexact(ceill_nid_postfix, -2.5L, -2.0L) && inexact(ceill_nid_postfix, -0.5L, -0.0L));
-    Require(inexact(truncl_nid_postfix, 2.5L, 2.0L) && inexact(truncl_nid_postfix, -2.5L, -2.0L) && inexact(truncl_nid_postfix, 0.5L, 0.0L));
-    for (const long double whole : {0.0L, -0.0L, 3.0L, -3.0L, 0x1p70L, std::numeric_limits<long double>::infinity()}) {
+    Require(inexact(floorl_nid_postfix, 2.5_x87, 2.0_x87) && inexact(floorl_nid_postfix, -2.5_x87, -3.0_x87) && inexact(floorl_nid_postfix, 0.5_x87, 0.0_x87));
+    Require(inexact(ceill_nid_postfix, 2.5_x87, 3.0_x87) && inexact(ceill_nid_postfix, -2.5_x87, -2.0_x87) && inexact(ceill_nid_postfix, -0.5_x87, -0.0_x87));
+    Require(inexact(truncl_nid_postfix, 2.5_x87, 2.0_x87) && inexact(truncl_nid_postfix, -2.5_x87, -2.0_x87) && inexact(truncl_nid_postfix, 0.5_x87, 0.0_x87));
+    for (const X87LongDouble whole : {0.0_x87, -0.0_x87, 3.0_x87, -3.0_x87, 0x1p70_x87, std::numeric_limits<X87LongDouble>::infinity()}) {
         Require(inexact(floorl_nid_postfix, whole, whole) && inexact(ceill_nid_postfix, whole, whole) && inexact(truncl_nid_postfix, whole, whole));
     }
 }
@@ -399,262 +400,262 @@ static void CheckIntegralRoundingInexact() {
 static void CheckRoundlAndFdimlFlags() {
     constexpr int Flags = FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW | FE_INEXACT;
     const auto raised = [] {
-        const int flags = std::fetestexcept(FE_ALL_EXCEPT) & Flags;
-        std::feclearexcept(FE_ALL_EXCEPT);
+        const int flags = X87Math::fetestexcept(FE_ALL_EXCEPT) & Flags;
+        X87Math::feclearexcept(FE_ALL_EXCEPT);
         return flags;
     };
-    const long double infinity = std::numeric_limits<long double>::infinity();
-    const long double signaling = Extended(0x7fff, 0xa000000000000000ull);
-    std::feclearexcept(FE_ALL_EXCEPT);
-    Require(SameBits(roundl_nid_postfix(2.5L), 3.0L) && raised() == FE_INEXACT);
-    Require(SameBits(roundl_nid_postfix(-2.5L), -3.0L) && raised() == FE_INEXACT);
-    Require(SameBits(roundl_nid_postfix(0.25L), 0.0L) && raised() == FE_INEXACT);
-    Require(SameBits(roundl_nid_postfix(3.0L), 3.0L) && raised() == 0);
-    Require(SameBits(roundl_nid_postfix(-0.0L), -0.0L) && raised() == 0);
-    Require(SameBits(roundl_nid_postfix(0x1p70L), 0x1p70L) && raised() == FE_INEXACT);
+    const X87LongDouble infinity = std::numeric_limits<X87LongDouble>::infinity();
+    const X87LongDouble signaling = Extended(0x7fff, 0xa000000000000000ull);
+    X87Math::feclearexcept(FE_ALL_EXCEPT);
+    Require(SameBits(roundl_nid_postfix(2.5_x87), 3.0_x87) && raised() == FE_INEXACT);
+    Require(SameBits(roundl_nid_postfix(-2.5_x87), -3.0_x87) && raised() == FE_INEXACT);
+    Require(SameBits(roundl_nid_postfix(0.25_x87), 0.0_x87) && raised() == FE_INEXACT);
+    Require(SameBits(roundl_nid_postfix(3.0_x87), 3.0_x87) && raised() == 0);
+    Require(SameBits(roundl_nid_postfix(-0.0_x87), -0.0_x87) && raised() == 0);
+    Require(SameBits(roundl_nid_postfix(0x1p70_x87), 0x1p70_x87) && raised() == FE_INEXACT);
     Require(SameBits(roundl_nid_postfix(Extended(0xc045, 0x8000000000000001ull)), Extended(0xc045, 0x8000000000000001ull)) && raised() == FE_INEXACT);
     Require(SameBits(roundl_nid_postfix(signaling), signaling) && raised() == 0);
-    Require(SameBits(fdiml_nid_postfix(3.0L, 5.0L), 0.0L) && raised() == 0);
-    Require(SameBits(fdiml_nid_postfix(5.0L, 3.0L), 2.0L) && raised() == 0);
-    Require(SameBits(fdiml_nid_postfix(0x1p-68L, 1.0L), 0.0L) && raised() == FE_INEXACT);
-    Require(SameBits(fdiml_nid_postfix(1.0L, 0x1p-68L), 1.0L) && raised() == FE_INEXACT);
-    Require(SameBits(fdiml_nid_postfix(infinity, infinity), 0.0L) && raised() == FE_INVALID);
-    Require(SameBits(fdiml_nid_postfix(signaling, 1.0L), signaling) && raised() == 0);
-    Require(SameBits(fdiml_nid_postfix(1.0L, signaling), signaling) && raised() == 0);
+    Require(SameBits(fdiml_nid_postfix(3.0_x87, 5.0_x87), 0.0_x87) && raised() == 0);
+    Require(SameBits(fdiml_nid_postfix(5.0_x87, 3.0_x87), 2.0_x87) && raised() == 0);
+    Require(SameBits(fdiml_nid_postfix(0x1p-68_x87, 1.0_x87), 0.0_x87) && raised() == FE_INEXACT);
+    Require(SameBits(fdiml_nid_postfix(1.0_x87, 0x1p-68_x87), 1.0_x87) && raised() == FE_INEXACT);
+    Require(SameBits(fdiml_nid_postfix(infinity, infinity), 0.0_x87) && raised() == FE_INVALID);
+    Require(SameBits(fdiml_nid_postfix(signaling, 1.0_x87), signaling) && raised() == 0);
+    Require(SameBits(fdiml_nid_postfix(1.0_x87, signaling), signaling) && raised() == 0);
 }
 
 static void CheckRintTiesToEven() {
-    const int saved = std::fegetround();
-    Require(std::fesetround(FE_TONEAREST) == 0);
-    Require(rint_nid_postfix(0.5) == 0.0 && !std::signbit(rint_nid_postfix(0.5)));
-    Require(rint_nid_postfix(-0.5) == 0.0 && std::signbit(rint_nid_postfix(-0.5)));
+    const int saved = X87Math::fegetround();
+    Require(X87Math::fesetround(FE_TONEAREST) == 0);
+    Require(rint_nid_postfix(0.5) == 0.0 && !X87Math::signbit(rint_nid_postfix(0.5)));
+    Require(rint_nid_postfix(-0.5) == 0.0 && X87Math::signbit(rint_nid_postfix(-0.5)));
     Require(rint_nid_postfix(2.5) == 2.0 && rint_nid_postfix(3.5) == 4.0 && rint_nid_postfix(-2.5) == -2.0);
-    Require(!std::signbit(rint_nid_postfix(0.0)) && std::signbit(rint_nid_postfix(-0.0)));
+    Require(!X87Math::signbit(rint_nid_postfix(0.0)) && X87Math::signbit(rint_nid_postfix(-0.0)));
     Require(rint_nid_postfix(INFINITY) == INFINITY && rint_nid_postfix(-INFINITY) == -INFINITY);
-    Require(std::isnan(rint_nid_postfix(NAN)));
+    Require(X87Math::isnan(rint_nid_postfix(NAN)));
     Require(rint_nid_postfix(4503599627370497.0) == 4503599627370497.0);
-    Require(rintf_nid_postfix(2.5f) == 2.0f && rintf_nid_postfix(0.5f) == 0.0f && !std::signbit(rintf_nid_postfix(0.5f)));
-    Require(std::signbit(rintf_nid_postfix(-0.5f)) && rintf_nid_postfix(8388609.0f) == 8388609.0f);
-    Require(rintl_nid_postfix(2.5L) == 2.0L && rintl_nid_postfix(3.5L) == 4.0L && std::signbit(rintl_nid_postfix(-0.5L)));
-    Require(std::fesetround(saved) == 0);
+    Require(rintf_nid_postfix(2.5f) == 2.0f && rintf_nid_postfix(0.5f) == 0.0f && !X87Math::signbit(rintf_nid_postfix(0.5f)));
+    Require(X87Math::signbit(rintf_nid_postfix(-0.5f)) && rintf_nid_postfix(8388609.0f) == 8388609.0f);
+    Require(rintl_nid_postfix(2.5_x87) == 2.0_x87 && rintl_nid_postfix(3.5_x87) == 4.0_x87 && X87Math::signbit(rintl_nid_postfix(-0.5_x87)));
+    Require(X87Math::fesetround(saved) == 0);
 }
 
 static void CheckClassification() {
-    const long double pseudoDenormal = Extended(0x0000, 0x8000000000000000ull);
+    const X87LongDouble pseudoDenormal = Extended(0x0000, 0x8000000000000000ull);
     Require(_LDtest_nid_postfix(&pseudoDenormal) == -1 && __fpclassifyl_nid_postfix(pseudoDenormal) == -2);
-    for (const long double unnormal : {Extended(0x3fff, 0x4000000000000000ull), Extended(0x8001, 0), Extended(0x7ffe, 0x7fffffffffffffffull)}) {
+    for (const X87LongDouble unnormal : {Extended(0x3fff, 0x4000000000000000ull), Extended(0x8001, 0), Extended(0x7ffe, 0x7fffffffffffffffull)}) {
         Require(_LDtest_nid_postfix(&unnormal) == -2 && _LDclass_nid_postfix(unnormal) == -2);
         Require(__fpclassifyl_nid_postfix(unnormal) == -1 && __isnormall_nid_postfix(unnormal) == 1);
     }
-    const long double zero = 0.0L, infinity = INFINITY, nan = NAN, denormal = Extended(0, 1);
+    const X87LongDouble zero = 0.0_x87, infinity = INFINITY, nan = NAN, denormal = Extended(0, 1);
     Require(_LDtest_nid_postfix(&zero) == 0 && _LDtest_nid_postfix(&infinity) == 1 && _LDtest_nid_postfix(&nan) == 2 && _LDtest_nid_postfix(&denormal) == -2);
-    Require(__fpclassifyl_nid_postfix(1.0L) == -1 && __fpclassifyl_nid_postfix(0.0L) == 0 && __fpclassifyl_nid_postfix(INFINITY) == 1);
+    Require(__fpclassifyl_nid_postfix(1.0_x87) == -1 && __fpclassifyl_nid_postfix(0.0_x87) == 0 && __fpclassifyl_nid_postfix(INFINITY) == 1);
     Require(__isnanl_nid_postfix(NAN) == 1 && __isnanl_nid_postfix(INFINITY) == 0);
-    Require(__isnormall_nid_postfix(1.0L) == 1 && __isnormall_nid_postfix(denormal) == 0);
+    Require(__isnormall_nid_postfix(1.0_x87) == 1 && __isnormall_nid_postfix(denormal) == 0);
     Require(_Dclass_nid_postfix(5e-324) == -2 && _Dclass_nid_postfix(-0.0) == 0);
-    Require(_LDsign_nid_postfix(-2.0L) == -32768 && _LDsign_nid_postfix(2.0L) == 0);
+    Require(_LDsign_nid_postfix(-2.0_x87) == -32768 && _LDsign_nid_postfix(2.0_x87) == 0);
 }
 
 static void CheckPowSpecialValues() {
     Require(pow_nid_postfix(2.0, 10.0) == 1024.0 && pow_nid_postfix(-2.0, 3.0) == -8.0 && pow_nid_postfix(-2.0, 2.0) == 4.0 && pow_nid_postfix(2.0, -1.0) == 0.5);
     Require(pow_nid_postfix(5.0, 0.0) == 1.0 && pow_nid_postfix(-5.0, -0.0) == 1.0 && pow_nid_postfix(NAN, 0.0) == 1.0 && pow_nid_postfix(INFINITY, 0.0) == 1.0);
-    Require(std::isnan(pow_nid_postfix(NAN, 1.0)) && std::isnan(pow_nid_postfix(2.0, NAN)));
+    Require(X87Math::isnan(pow_nid_postfix(NAN, 1.0)) && X87Math::isnan(pow_nid_postfix(2.0, NAN)));
 
     Require(pow_nid_postfix(0.0, -3.0) == INFINITY && pow_nid_postfix(-0.0, -3.0) == -INFINITY);
     Require(pow_nid_postfix(0.0, -2.0) == INFINITY && pow_nid_postfix(-0.0, -2.0) == INFINITY);
     Require(pow_nid_postfix(0.0, -INFINITY) == INFINITY && pow_nid_postfix(-0.0, -INFINITY) == INFINITY);
-    Require(pow_nid_postfix(0.0, 3.0) == 0.0 && !std::signbit(pow_nid_postfix(0.0, 3.0)));
-    Require(pow_nid_postfix(-0.0, 3.0) == 0.0 && std::signbit(pow_nid_postfix(-0.0, 3.0)));
-    Require(pow_nid_postfix(0.0, 2.0) == 0.0 && !std::signbit(pow_nid_postfix(0.0, 2.0)));
-    Require(pow_nid_postfix(-0.0, 2.0) == 0.0 && !std::signbit(pow_nid_postfix(-0.0, 2.0)));
-    Require(pow_nid_postfix(-0.0, 0.5) == 0.0 && !std::signbit(pow_nid_postfix(-0.0, 0.5)));
+    Require(pow_nid_postfix(0.0, 3.0) == 0.0 && !X87Math::signbit(pow_nid_postfix(0.0, 3.0)));
+    Require(pow_nid_postfix(-0.0, 3.0) == 0.0 && X87Math::signbit(pow_nid_postfix(-0.0, 3.0)));
+    Require(pow_nid_postfix(0.0, 2.0) == 0.0 && !X87Math::signbit(pow_nid_postfix(0.0, 2.0)));
+    Require(pow_nid_postfix(-0.0, 2.0) == 0.0 && !X87Math::signbit(pow_nid_postfix(-0.0, 2.0)));
+    Require(pow_nid_postfix(-0.0, 0.5) == 0.0 && !X87Math::signbit(pow_nid_postfix(-0.0, 0.5)));
 
     Require(pow_nid_postfix(0.5, INFINITY) == 0.0 && pow_nid_postfix(-0.5, INFINITY) == 0.0 && pow_nid_postfix(2.0, INFINITY) == INFINITY && pow_nid_postfix(-2.0, INFINITY) == INFINITY);
     Require(pow_nid_postfix(0.5, -INFINITY) == INFINITY && pow_nid_postfix(-0.5, -INFINITY) == INFINITY && pow_nid_postfix(2.0, -INFINITY) == 0.0 && pow_nid_postfix(-2.0, -INFINITY) == 0.0);
 
-    Require(pow_nid_postfix(INFINITY, -1.0) == 0.0 && !std::signbit(pow_nid_postfix(INFINITY, -1.0)) && pow_nid_postfix(INFINITY, 1.0) == INFINITY);
-    Require(pow_nid_postfix(-INFINITY, -3.0) == 0.0 && std::signbit(pow_nid_postfix(-INFINITY, -3.0)));
-    Require(pow_nid_postfix(-INFINITY, -2.0) == 0.0 && !std::signbit(pow_nid_postfix(-INFINITY, -2.0)));
+    Require(pow_nid_postfix(INFINITY, -1.0) == 0.0 && !X87Math::signbit(pow_nid_postfix(INFINITY, -1.0)) && pow_nid_postfix(INFINITY, 1.0) == INFINITY);
+    Require(pow_nid_postfix(-INFINITY, -3.0) == 0.0 && X87Math::signbit(pow_nid_postfix(-INFINITY, -3.0)));
+    Require(pow_nid_postfix(-INFINITY, -2.0) == 0.0 && !X87Math::signbit(pow_nid_postfix(-INFINITY, -2.0)));
     Require(pow_nid_postfix(-INFINITY, 3.0) == -INFINITY && pow_nid_postfix(-INFINITY, 2.0) == INFINITY);
 
-    Require(std::isnan(pow_nid_postfix(-8.0, 0.5)) && std::isnan(pow_nid_postfix(-2.0, -1.5)));
+    Require(X87Math::isnan(pow_nid_postfix(-8.0, 0.5)) && X87Math::isnan(pow_nid_postfix(-2.0, -1.5)));
     Require(pow_nid_postfix(10.0, 400.0) == INFINITY && pow_nid_postfix(10.0, -400.0) == 0.0);
 }
 
 static void CheckLongDoubleExp() {
-    const long double e = std::exp(1.0L);
-    const int saved = std::fegetround();
-    long double result = 1.0L;
-    Require(_LExp_nid_postfix(&result, 1.0L, 0) == -1);
-    Require(std::fabs(result - e) <= std::fabs(e) * 1e-17L);
-    result = 0.0L;
-    Require(_LExp_nid_postfix(&result, 1.0L, 0) == -1 && result == 1.0L);
-    result = 1.0L;
-    Require(_LExp_nid_postfix(&result, 1.0L, 10) == -1);
-    Require(std::fabs(result - e * 1024.0L) <= std::fabs(e * 1024.0L) * 1e-17L);
-    result = 1.0L;
-    Require(_LExp_nid_postfix(&result, 3.0L, 0) == -1);
-    Require(std::fabs(result - 3.0L * e) <= std::fabs(3.0L * e) * 1e-17L);
-    result = 1.0L;
-    Require(_LExp_nid_postfix(&result, -2.0L, 0) == -1);
-    Require(std::fabs(result + 2.0L * e) <= std::fabs(2.0L * e) * 1e-17L);
-    result = 0.0L;
-    Require(_LExp_nid_postfix(&result, 5.0L, 0) == -1 && result == 5.0L);
+    const X87LongDouble e = X87Math::exp(1.0_x87);
+    const int saved = X87Math::fegetround();
+    X87LongDouble result = 1.0_x87;
+    Require(_LExp_nid_postfix(&result, 1.0_x87, 0) == -1);
+    Require(X87Math::fabs(result - e) <= X87Math::fabs(e) * 1e-17_x87);
+    result = 0.0_x87;
+    Require(_LExp_nid_postfix(&result, 1.0_x87, 0) == -1 && result == 1.0_x87);
+    result = 1.0_x87;
+    Require(_LExp_nid_postfix(&result, 1.0_x87, 10) == -1);
+    Require(X87Math::fabs(result - e * 1024.0_x87) <= X87Math::fabs(e * 1024.0_x87) * 1e-17_x87);
+    result = 1.0_x87;
+    Require(_LExp_nid_postfix(&result, 3.0_x87, 0) == -1);
+    Require(X87Math::fabs(result - 3.0_x87 * e) <= X87Math::fabs(3.0_x87 * e) * 1e-17_x87);
+    result = 1.0_x87;
+    Require(_LExp_nid_postfix(&result, -2.0_x87, 0) == -1);
+    Require(X87Math::fabs(result + 2.0_x87 * e) <= X87Math::fabs(2.0_x87 * e) * 1e-17_x87);
+    result = 0.0_x87;
+    Require(_LExp_nid_postfix(&result, 5.0_x87, 0) == -1 && result == 5.0_x87);
     for (int i = -200; i <= 200; ++i) {
-        const long double x = static_cast<long double>(i) / 16.0L;
-        const long double expected = std::exp(x);
+        const X87LongDouble x = static_cast<X87LongDouble>(i) / 16.0_x87;
+        const X87LongDouble expected = X87Math::exp(x);
         result = x;
-        Require(_LExp_nid_postfix(&result, 1.0L, 0) == -1);
-        Require(std::fabs(result - expected) <= std::fabs(expected) * 1e-17L);
+        Require(_LExp_nid_postfix(&result, 1.0_x87, 0) == -1);
+        Require(X87Math::fabs(result - expected) <= X87Math::fabs(expected) * 1e-17_x87);
     }
-    result = 1.0L;
-    Require(_LExp_nid_postfix(&result, 0.0L, 0) == 0 && result == 0.0L);
-    result = 1.0L;
-    Require(_LExp_nid_postfix(&result, -0.0L, 0) == 0 && SameBits(result, -0.0L));
+    result = 1.0_x87;
+    Require(_LExp_nid_postfix(&result, 0.0_x87, 0) == 0 && result == 0.0_x87);
+    result = 1.0_x87;
+    Require(_LExp_nid_postfix(&result, -0.0_x87, 0) == 0 && SameBits(result, -0.0_x87));
     errno = 0;
-    std::feclearexcept(FE_ALL_EXCEPT);
-    result = -60000.0L;
-    Require(_LExp_nid_postfix(&result, 1.0L, 0) == 0 && SameBits(result, 0.0L));
-    Require(errno == 0 && std::fetestexcept(FE_ALL_EXCEPT) == 0);
+    X87Math::feclearexcept(FE_ALL_EXCEPT);
+    result = -60000.0_x87;
+    Require(_LExp_nid_postfix(&result, 1.0_x87, 0) == 0 && SameBits(result, 0.0_x87));
+    Require(errno == 0 && X87Math::fetestexcept(FE_ALL_EXCEPT) == 0);
     errno = 0;
-    std::feclearexcept(FE_ALL_EXCEPT);
-    result = -60000.0L;
+    X87Math::feclearexcept(FE_ALL_EXCEPT);
+    result = -60000.0_x87;
     Require(_LExp_nid_postfix(&result, INFINITY, 0) == 1 && SameBits(result, INFINITY));
-    Require(errno == 0 && std::fetestexcept(FE_ALL_EXCEPT) == 0);
-    Require(std::fesetround(FE_TOWARDZERO) == 0);
+    Require(errno == 0 && X87Math::fetestexcept(FE_ALL_EXCEPT) == 0);
+    Require(X87Math::fesetround(FE_TOWARDZERO) == 0);
     errno = 0;
-    std::feclearexcept(FE_ALL_EXCEPT);
-    result = -5.0L;
+    X87Math::feclearexcept(FE_ALL_EXCEPT);
+    result = -5.0_x87;
     Require(_LExp_nid_postfix(&result, INFINITY, 0) == 1 && SameBits(result, INFINITY));
-    Require(errno == 0 && std::fetestexcept(FE_ALL_EXCEPT) == 0);
+    Require(errno == 0 && X87Math::fetestexcept(FE_ALL_EXCEPT) == 0);
     errno = 0;
-    std::feclearexcept(FE_ALL_EXCEPT);
+    X87Math::feclearexcept(FE_ALL_EXCEPT);
     result = NAN;
-    Require(_LExp_nid_postfix(&result, 0.0L, 0) == 2 && std::isnan(result) && errno == 0 && std::fetestexcept(FE_ALL_EXCEPT) == 0);
+    Require(_LExp_nid_postfix(&result, 0.0_x87, 0) == 2 && X87Math::isnan(result) && errno == 0 && X87Math::fetestexcept(FE_ALL_EXCEPT) == 0);
     result = NAN;
-    Require(_LExp_nid_postfix(&result, 0.0L, 17) == 2 && std::isnan(result));
-    result = 29491.0L;
-    Require(_LExp_nid_postfix(&result, 0.0L, 0) == 0 && result == 0.0L);
+    Require(_LExp_nid_postfix(&result, 0.0_x87, 17) == 2 && X87Math::isnan(result));
+    result = 29491.0_x87;
+    Require(_LExp_nid_postfix(&result, 0.0_x87, 0) == 0 && result == 0.0_x87);
     result = INFINITY;
-    Require(_LExp_nid_postfix(&result, 0.0L, -17) == 2 && std::isnan(result) && errno == EDOM && (std::fetestexcept(FE_ALL_EXCEPT) & FE_INVALID) != 0);
+    Require(_LExp_nid_postfix(&result, 0.0_x87, -17) == 2 && X87Math::isnan(result) && errno == EDOM && (X87Math::fetestexcept(FE_ALL_EXCEPT) & FE_INVALID) != 0);
     errno = 0;
-    std::feclearexcept(FE_ALL_EXCEPT);
+    X87Math::feclearexcept(FE_ALL_EXCEPT);
     result = -INFINITY;
-    Require(_LExp_nid_postfix(&result, INFINITY, 0) == 2 && std::isnan(result) && errno == EDOM && (std::fetestexcept(FE_ALL_EXCEPT) & FE_INVALID) != 0);
+    Require(_LExp_nid_postfix(&result, INFINITY, 0) == 2 && X87Math::isnan(result) && errno == EDOM && (X87Math::fetestexcept(FE_ALL_EXCEPT) & FE_INVALID) != 0);
     errno = 0;
-    std::feclearexcept(FE_ALL_EXCEPT);
+    X87Math::feclearexcept(FE_ALL_EXCEPT);
     result = INFINITY;
-    Require(_LExp_nid_postfix(&result, -INFINITY, 0) == 1 && std::isinf(result) && result < 0.0L && errno == 0 && std::fetestexcept(FE_ALL_EXCEPT) == 0);
+    Require(_LExp_nid_postfix(&result, -INFINITY, 0) == 1 && X87Math::isinf(result) && result < 0.0_x87 && errno == 0 && X87Math::fetestexcept(FE_ALL_EXCEPT) == 0);
     result = -INFINITY;
-    Require(_LExp_nid_postfix(&result, 1.0L, 0) == 0 && result == 0.0L);
+    Require(_LExp_nid_postfix(&result, 1.0_x87, 0) == 0 && result == 0.0_x87);
     errno = 0;
-    std::feclearexcept(FE_ALL_EXCEPT);
+    X87Math::feclearexcept(FE_ALL_EXCEPT);
     result = INFINITY;
-    Require(_LExp_nid_postfix(&result, 1.0L, 0) == 1 && std::isinf(result) && errno == 0 && std::fetestexcept(FE_ALL_EXCEPT) == 0);
+    Require(_LExp_nid_postfix(&result, 1.0_x87, 0) == 1 && X87Math::isinf(result) && errno == 0 && X87Math::fetestexcept(FE_ALL_EXCEPT) == 0);
     errno = 0;
-    std::feclearexcept(FE_ALL_EXCEPT);
+    X87Math::feclearexcept(FE_ALL_EXCEPT);
     result = NAN;
-    Require(_LExp_nid_postfix(&result, 1.0L, 0) == 2 && std::isnan(result) && errno == 0 && std::fetestexcept(FE_ALL_EXCEPT) == 0);
+    Require(_LExp_nid_postfix(&result, 1.0_x87, 0) == 2 && X87Math::isnan(result) && errno == 0 && X87Math::fetestexcept(FE_ALL_EXCEPT) == 0);
     errno = 0;
-    std::feclearexcept(FE_ALL_EXCEPT);
-    result = 1.0L;
-    Require(_LExp_nid_postfix(&result, NAN, 0) == 2 && std::isnan(result) && errno == 0 && std::fetestexcept(FE_ALL_EXCEPT) == 0);
+    X87Math::feclearexcept(FE_ALL_EXCEPT);
+    result = 1.0_x87;
+    Require(_LExp_nid_postfix(&result, NAN, 0) == 2 && X87Math::isnan(result) && errno == 0 && X87Math::fetestexcept(FE_ALL_EXCEPT) == 0);
     errno = 0;
-    std::feclearexcept(FE_ALL_EXCEPT);
-    result = 1.0L;
-    Require(_LExp_nid_postfix(&result, INFINITY, 0) == 1 && std::isinf(result) && result > 0.0L && errno == 0 && std::fetestexcept(FE_ALL_EXCEPT) == 0);
+    X87Math::feclearexcept(FE_ALL_EXCEPT);
+    result = 1.0_x87;
+    Require(_LExp_nid_postfix(&result, INFINITY, 0) == 1 && X87Math::isinf(result) && result > 0.0_x87 && errno == 0 && X87Math::fetestexcept(FE_ALL_EXCEPT) == 0);
     errno = 0;
-    std::feclearexcept(FE_ALL_EXCEPT);
-    result = 1.0L;
-    Require(_LExp_nid_postfix(&result, -INFINITY, 0) == 1 && std::isinf(result) && result < 0.0L && errno == 0 && std::fetestexcept(FE_ALL_EXCEPT) == 0);
+    X87Math::feclearexcept(FE_ALL_EXCEPT);
+    result = 1.0_x87;
+    Require(_LExp_nid_postfix(&result, -INFINITY, 0) == 1 && X87Math::isinf(result) && result < 0.0_x87 && errno == 0 && X87Math::fetestexcept(FE_ALL_EXCEPT) == 0);
     errno = 0;
-    std::feclearexcept(FE_ALL_EXCEPT);
+    X87Math::feclearexcept(FE_ALL_EXCEPT);
     result = INFINITY;
-    Require(_LExp_nid_postfix(&result, NAN, 0) == 2 && std::isnan(result) && errno == 0 && std::fetestexcept(FE_ALL_EXCEPT) == 0);
-    result = 12000.0L;
-    Require(_LExp_nid_postfix(&result, 1.0L, 0) == 1 && std::isinf(result));
-    result = -12000.0L;
-    Require(_LExp_nid_postfix(&result, 1.0L, 0) == 0 && result == 0.0L);
-    result = 1.0L;
-    Require(_LExp_nid_postfix(&result, 1.0L, -20000) == 0 && result == 0.0L);
-    result = 1.0L;
-    Require(_LExp_nid_postfix(&result, 1.0L, 20000) == 1 && std::isinf(result));
-    Require(std::fesetround(saved) == 0);
+    Require(_LExp_nid_postfix(&result, NAN, 0) == 2 && X87Math::isnan(result) && errno == 0 && X87Math::fetestexcept(FE_ALL_EXCEPT) == 0);
+    result = 12000.0_x87;
+    Require(_LExp_nid_postfix(&result, 1.0_x87, 0) == 1 && X87Math::isinf(result));
+    result = -12000.0_x87;
+    Require(_LExp_nid_postfix(&result, 1.0_x87, 0) == 0 && result == 0.0_x87);
+    result = 1.0_x87;
+    Require(_LExp_nid_postfix(&result, 1.0_x87, -20000) == 0 && result == 0.0_x87);
+    result = 1.0_x87;
+    Require(_LExp_nid_postfix(&result, 1.0_x87, 20000) == 1 && X87Math::isinf(result));
+    Require(X87Math::fesetround(saved) == 0);
 }
 
 static void CheckLogSpecialValues() {
-    Require(log_nid_postfix(1.0) == 0.0 && !std::signbit(log_nid_postfix(1.0)));
+    Require(log_nid_postfix(1.0) == 0.0 && !X87Math::signbit(log_nid_postfix(1.0)));
     errno = 0;
     Require(log_nid_postfix(0.0) == -INFINITY && errno == ERANGE);
     errno = 0;
     Require(log_nid_postfix(-0.0) == -INFINITY && errno == ERANGE);
     errno = 0;
-    Require(std::isnan(log_nid_postfix(-1.0)) && errno == EDOM);
+    Require(X87Math::isnan(log_nid_postfix(-1.0)) && errno == EDOM);
     errno = 0;
-    Require(std::isnan(log_nid_postfix(-INFINITY)) && errno == EDOM);
+    Require(X87Math::isnan(log_nid_postfix(-INFINITY)) && errno == EDOM);
     Require(log_nid_postfix(INFINITY) == INFINITY);
-    Require(std::isnan(log_nid_postfix(NAN)));
-    Require(std::abs(log_nid_postfix(2.0) - 0.6931471805599453) <= 0.6931471805599453 * 1e-15);
-    Require(std::abs(log_nid_postfix(0.5) + 0.6931471805599453) <= 0.6931471805599453 * 1e-15);
-    Require(std::abs(log_nid_postfix(2.718281828459045) - 1.0) <= 1e-15);
+    Require(X87Math::isnan(log_nid_postfix(NAN)));
+    Require(X87Math::abs(log_nid_postfix(2.0) - 0.6931471805599453) <= 0.6931471805599453 * 1e-15);
+    Require(X87Math::abs(log_nid_postfix(0.5) + 0.6931471805599453) <= 0.6931471805599453 * 1e-15);
+    Require(X87Math::abs(log_nid_postfix(2.718281828459045) - 1.0) <= 1e-15);
 
-    Require(logf_nid_postfix(1.0f) == 0.0f && !std::signbit(logf_nid_postfix(1.0f)));
+    Require(logf_nid_postfix(1.0f) == 0.0f && !X87Math::signbit(logf_nid_postfix(1.0f)));
     errno = 0;
     Require(logf_nid_postfix(0.0f) == -INFINITY && errno == ERANGE);
     errno = 0;
     Require(logf_nid_postfix(-0.0f) == -INFINITY && errno == ERANGE);
     errno = 0;
-    Require(std::isnan(logf_nid_postfix(-1.0f)) && errno == EDOM);
+    Require(X87Math::isnan(logf_nid_postfix(-1.0f)) && errno == EDOM);
     errno = 0;
-    Require(std::isnan(logf_nid_postfix(-INFINITY)) && errno == EDOM);
+    Require(X87Math::isnan(logf_nid_postfix(-INFINITY)) && errno == EDOM);
     Require(logf_nid_postfix(INFINITY) == INFINITY);
-    Require(std::isnan(logf_nid_postfix(NAN)));
-    Require(std::abs(logf_nid_postfix(2.0f) - 0.6931472f) <= 0.6931472f * 1e-6f);
-    Require(std::abs(logf_nid_postfix(0.5f) + 0.6931472f) <= 0.6931472f * 1e-6f);
-    Require(std::abs(logf_nid_postfix(1.4012985e-45f) + 103.27893f) <= 103.27893f * 1e-6f);
+    Require(X87Math::isnan(logf_nid_postfix(NAN)));
+    Require(X87Math::abs(logf_nid_postfix(2.0f) - 0.6931472f) <= 0.6931472f * 1e-6f);
+    Require(X87Math::abs(logf_nid_postfix(0.5f) + 0.6931472f) <= 0.6931472f * 1e-6f);
+    Require(X87Math::abs(logf_nid_postfix(1.4012985e-45f) + 103.27893f) <= 103.27893f * 1e-6f);
 }
 
 static void CheckRoundHalfwayAwayFromZero() {
     const double doubleCases[][2] = {{0.5, 1.0}, {-0.5, -1.0}, {1.5, 2.0}, {2.5, 3.0}, {-1.5, -2.0}, {-2.5, -3.0}, {0.4, 0.0}, {-0.6, -1.0}, {4503599627370495.5, 4503599627370496.0}, {-4503599627370495.5, -4503599627370496.0}};
     for (const auto& item : doubleCases) Require(round_nid_postfix(item[0]) == item[1]);
-    Require(round_nid_postfix(0.49999999999999994) == 0.0 && !std::signbit(round_nid_postfix(0.49999999999999994)));
-    Require(std::signbit(round_nid_postfix(-0.4)) && round_nid_postfix(-0.4) == 0.0);
-    Require(!std::signbit(round_nid_postfix(0.0)) && std::signbit(round_nid_postfix(-0.0)));
+    Require(round_nid_postfix(0.49999999999999994) == 0.0 && !X87Math::signbit(round_nid_postfix(0.49999999999999994)));
+    Require(X87Math::signbit(round_nid_postfix(-0.4)) && round_nid_postfix(-0.4) == 0.0);
+    Require(!X87Math::signbit(round_nid_postfix(0.0)) && X87Math::signbit(round_nid_postfix(-0.0)));
     Require(round_nid_postfix(INFINITY) == INFINITY && round_nid_postfix(-INFINITY) == -INFINITY);
-    Require(std::isnan(round_nid_postfix(NAN)));
+    Require(X87Math::isnan(round_nid_postfix(NAN)));
     Require(round_nid_postfix(4503599627370497.0) == 4503599627370497.0 && round_nid_postfix(1e300) == 1e300);
 
     const float floatCases[][2] = {{0.5f, 1.0f}, {-0.5f, -1.0f}, {1.5f, 2.0f}, {2.5f, 3.0f}, {-1.5f, -2.0f}, {-2.5f, -3.0f}, {0.4f, 0.0f}, {-0.6f, -1.0f}, {8388607.5f, 8388608.0f}, {-8388607.5f, -8388608.0f}};
     for (const auto& item : floatCases) Require(roundf_nid_postfix(item[0]) == item[1]);
-    Require(roundf_nid_postfix(0.49999997f) == 0.0f && !std::signbit(roundf_nid_postfix(0.49999997f)));
-    Require(std::signbit(roundf_nid_postfix(-0.4f)) && roundf_nid_postfix(-0.4f) == 0.0f);
-    Require(!std::signbit(roundf_nid_postfix(0.0f)) && std::signbit(roundf_nid_postfix(-0.0f)));
+    Require(roundf_nid_postfix(0.49999997f) == 0.0f && !X87Math::signbit(roundf_nid_postfix(0.49999997f)));
+    Require(X87Math::signbit(roundf_nid_postfix(-0.4f)) && roundf_nid_postfix(-0.4f) == 0.0f);
+    Require(!X87Math::signbit(roundf_nid_postfix(0.0f)) && X87Math::signbit(roundf_nid_postfix(-0.0f)));
     Require(roundf_nid_postfix(INFINITY) == INFINITY && roundf_nid_postfix(-INFINITY) == -INFINITY);
-    Require(std::isnan(roundf_nid_postfix(NAN)));
+    Require(X87Math::isnan(roundf_nid_postfix(NAN)));
     Require(roundf_nid_postfix(8388609.0f) == 8388609.0f && roundf_nid_postfix(1e38f) == 1e38f);
 }
 
 static void CheckFmalSpecials() {
-    const long double infinity = INFINITY;
-    Require(std::isnan(fmal_nid_postfix(infinity, 0.0L, 1.0L)) && std::isnan(fmal_nid_postfix(0.0L, -infinity, 1.0L)));
-    Require(std::isnan(fmal_nid_postfix(infinity, 2.0L, -infinity)) && std::isnan(fmal_nid_postfix(-infinity, 2.0L, infinity)));
-    Require(fmal_nid_postfix(infinity, 2.0L, 3.0L) == infinity && fmal_nid_postfix(infinity, -2.0L, 3.0L) == -infinity);
-    Require(fmal_nid_postfix(2.0L, 3.0L, infinity) == infinity && fmal_nid_postfix(2.0L, 3.0L, -infinity) == -infinity);
-    Require(std::isnan(fmal_nid_postfix(static_cast<long double>(NAN), 1.0L, 1.0L)) && std::isnan(fmal_nid_postfix(1.0L, static_cast<long double>(NAN), 1.0L)));
-    Require(std::isnan(fmal_nid_postfix(1.0L, 1.0L, static_cast<long double>(NAN))) && std::isnan(fmal_nid_postfix(0.0L, 1.0L, static_cast<long double>(NAN))));
-    Require(!std::signbit(fmal_nid_postfix(0.0L, 1.0L, -0.0L)) && std::signbit(fmal_nid_postfix(-0.0L, 1.0L, -0.0L)));
-    Require(!std::signbit(fmal_nid_postfix(0.0L, -1.0L, 0.0L)) && std::signbit(fmal_nid_postfix(0.0L, -1.0L, -0.0L)));
-    Require(std::signbit(fmal_nid_postfix(0x1p-9000L, -0x1p-9000L, 0.0L)) && fmal_nid_postfix(0x1p-9000L, -0x1p-9000L, 0.0L) == 0.0L);
-    Require(fmal_nid_postfix(0x1p9000L, 0x1p9000L, 1.0L) == infinity && fmal_nid_postfix(0x1p9000L, -0x1p9000L, 1.0L) == -infinity);
-    Require(fmal_nid_postfix(LDBL_MAX, 1.0L, LDBL_MAX) == infinity && fmal_nid_postfix(-LDBL_MAX, 1.0L, -LDBL_MAX) == -infinity);
-    Require(fmal_nid_postfix(3.0L, 5.0L, -15.0L) == 0.0L && !std::signbit(fmal_nid_postfix(3.0L, 5.0L, -15.0L)));
-    Require(fmal_nid_postfix(3.0L, 5.0L, 1.0L) == 16.0L && fmal_nid_postfix(-3.0L, 5.0L, 1.0L) == -14.0L);
+    const X87LongDouble infinity = INFINITY;
+    Require(X87Math::isnan(fmal_nid_postfix(infinity, 0.0_x87, 1.0_x87)) && X87Math::isnan(fmal_nid_postfix(0.0_x87, -infinity, 1.0_x87)));
+    Require(X87Math::isnan(fmal_nid_postfix(infinity, 2.0_x87, -infinity)) && X87Math::isnan(fmal_nid_postfix(-infinity, 2.0_x87, infinity)));
+    Require(fmal_nid_postfix(infinity, 2.0_x87, 3.0_x87) == infinity && fmal_nid_postfix(infinity, -2.0_x87, 3.0_x87) == -infinity);
+    Require(fmal_nid_postfix(2.0_x87, 3.0_x87, infinity) == infinity && fmal_nid_postfix(2.0_x87, 3.0_x87, -infinity) == -infinity);
+    Require(X87Math::isnan(fmal_nid_postfix(static_cast<X87LongDouble>(NAN), 1.0_x87, 1.0_x87)) && X87Math::isnan(fmal_nid_postfix(1.0_x87, static_cast<X87LongDouble>(NAN), 1.0_x87)));
+    Require(X87Math::isnan(fmal_nid_postfix(1.0_x87, 1.0_x87, static_cast<X87LongDouble>(NAN))) && X87Math::isnan(fmal_nid_postfix(0.0_x87, 1.0_x87, static_cast<X87LongDouble>(NAN))));
+    Require(!X87Math::signbit(fmal_nid_postfix(0.0_x87, 1.0_x87, -0.0_x87)) && X87Math::signbit(fmal_nid_postfix(-0.0_x87, 1.0_x87, -0.0_x87)));
+    Require(!X87Math::signbit(fmal_nid_postfix(0.0_x87, -1.0_x87, 0.0_x87)) && X87Math::signbit(fmal_nid_postfix(0.0_x87, -1.0_x87, -0.0_x87)));
+    Require(X87Math::signbit(fmal_nid_postfix(0x1p-9000_x87, -0x1p-9000_x87, 0.0_x87)) && fmal_nid_postfix(0x1p-9000_x87, -0x1p-9000_x87, 0.0_x87) == 0.0_x87);
+    Require(fmal_nid_postfix(0x1p9000_x87, 0x1p9000_x87, 1.0_x87) == infinity && fmal_nid_postfix(0x1p9000_x87, -0x1p9000_x87, 1.0_x87) == -infinity);
+    Require(fmal_nid_postfix(std::numeric_limits<X87LongDouble>::max(), 1.0_x87, std::numeric_limits<X87LongDouble>::max()) == infinity && fmal_nid_postfix(-std::numeric_limits<X87LongDouble>::max(), 1.0_x87, -std::numeric_limits<X87LongDouble>::max()) == -infinity);
+    Require(fmal_nid_postfix(3.0_x87, 5.0_x87, -15.0_x87) == 0.0_x87 && !X87Math::signbit(fmal_nid_postfix(3.0_x87, 5.0_x87, -15.0_x87)));
+    Require(fmal_nid_postfix(3.0_x87, 5.0_x87, 1.0_x87) == 16.0_x87 && fmal_nid_postfix(-3.0_x87, 5.0_x87, 1.0_x87) == -14.0_x87);
 }
 
 static void CheckFmalExactResults() {
     struct Case {
         int mode;
-        long double x, y, z, expected;
+        X87LongDouble x, y, z, expected;
     };
     const Case cases[] = {
     {FE_TONEAREST, Extended(0xbffc, 0xd80abeb4fa460f27ull), Extended(0xbff4, 0xe21454d37039f87cull), Extended(0xbff2, 0xbecaa4c8a13997a9ull), Extended(0x3fb2, 0x93815b7c884c1ee4ull)},
@@ -770,57 +771,57 @@ static void CheckFmalExactResults() {
     {FE_UPWARD, Extended(0x3fff, 0xf8288e1a506478daull), Extended(0xbfff, 0x9d0d14add9e6799bull), Extended(0x4000, 0x983d8d410c5f940dull), Extended(0xbfbf, 0xcfd523eb0fa06bfbull)},
     {FE_TOWARDZERO, Extended(0xbfff, 0xc8ff1e2cd147296aull), Extended(0x3fff, 0xd70eff42427ca905ull), Extended(0x4000, 0xa8da08b56f3e47bfull), Extended(0x3fbf, 0xb813b0fd17da6ddbull)},
     };
-    const int saved = std::fegetround();
+    const int saved = X87Math::fegetround();
     for (const auto& item : cases) {
-        Require(std::fesetround(item.mode) == 0);
-        const long double result = fmal_nid_postfix(item.x, item.y, item.z);
-        std::fesetround(saved);
+        Require(X87Math::fesetround(item.mode) == 0);
+        const X87LongDouble result = fmal_nid_postfix(item.x, item.y, item.z);
+        X87Math::fesetround(saved);
         Require(SameBits(result, item.expected));
     }
 }
 
 static void CheckFmalDirectedZero() {
-    const int saved = std::fegetround();
+    const int saved = X87Math::fegetround();
     for (const int mode : {FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO}) {
-        Require(std::fesetround(mode) == 0);
-        const long double result = fmal_nid_postfix(3.0L, 5.0L, -15.0L);
-        std::fesetround(saved);
-        Require(result == 0.0L && std::signbit(result) == (mode == FE_DOWNWARD));
+        Require(X87Math::fesetround(mode) == 0);
+        const X87LongDouble result = fmal_nid_postfix(3.0_x87, 5.0_x87, -15.0_x87);
+        X87Math::fesetround(saved);
+        Require(result == 0.0_x87 && X87Math::signbit(result) == (mode == FE_DOWNWARD));
     }
 }
 
 static void CheckFmalFarApartDirected() {
     struct Case {
         int mode;
-        long double y, z, expected;
+        X87LongDouble y, z, expected;
     };
-    const long double one = Extended(0x3fff, 0x8000000000000000ull), above = Extended(0x3fff, 0x8000000000000001ull), below = Extended(0x3ffe, 0xffffffffffffffffull);
-    const long double aboveNegative = Extended(0xbfff, 0x8000000000000001ull), belowNegative = Extended(0xbffe, 0xffffffffffffffffull);
-    const long double tiny = 0x1p-200L;
+    const X87LongDouble one = Extended(0x3fff, 0x8000000000000000ull), above = Extended(0x3fff, 0x8000000000000001ull), below = Extended(0x3ffe, 0xffffffffffffffffull);
+    const X87LongDouble aboveNegative = Extended(0xbfff, 0x8000000000000001ull), belowNegative = Extended(0xbffe, 0xffffffffffffffffull);
+    const X87LongDouble tiny = 0x1p-200_x87;
     const Case cases[] = {
     {FE_TONEAREST, tiny, one, one}, {FE_TONEAREST, -tiny, -one, -one},
     {FE_TOWARDZERO, tiny, one, one}, {FE_TOWARDZERO, tiny, -one, belowNegative}, {FE_TOWARDZERO, -tiny, one, below}, {FE_TOWARDZERO, -tiny, -one, -one},
     {FE_DOWNWARD, tiny, one, one}, {FE_DOWNWARD, tiny, -one, -one}, {FE_DOWNWARD, -tiny, one, below}, {FE_DOWNWARD, -tiny, -one, aboveNegative},
     {FE_UPWARD, tiny, one, above}, {FE_UPWARD, tiny, -one, belowNegative}, {FE_UPWARD, -tiny, one, one}, {FE_UPWARD, -tiny, -one, -one},
     };
-    const int saved = std::fegetround();
+    const int saved = X87Math::fegetround();
     for (const auto& item : cases) {
-        Require(std::fesetround(item.mode) == 0);
-        const long double result = fmal_nid_postfix(1.0L, item.y, item.z);
-        std::fesetround(saved);
+        Require(X87Math::fesetround(item.mode) == 0);
+        const X87LongDouble result = fmal_nid_postfix(1.0_x87, item.y, item.z);
+        X87Math::fesetround(saved);
         Require(SameBits(result, item.expected));
     }
 }
 
 static void CheckFmalSubnormalStepErrno() {
-    const int saved = std::fegetround();
+    const int saved = X87Math::fegetround();
     const int savedError = errno;
-    Require(std::fesetround(FE_DOWNWARD) == 0 && std::feclearexcept(FE_ALL_EXCEPT) == 0);
+    Require(X87Math::fesetround(FE_DOWNWARD) == 0 && X87Math::feclearexcept(FE_ALL_EXCEPT) == 0);
     errno = 97;
-    const long double result = fmal_nid_postfix(Extended(0x1f51, 0x8a418d0c40da77ffull), Extended(0x9f95, 0xe33ba935df33d6a8ull), Extended(0x0000, 0x0000000000000f3bull));
-    const int exceptions = std::fetestexcept(FE_UNDERFLOW | FE_INEXACT);
+    const X87LongDouble result = fmal_nid_postfix(Extended(0x1f51, 0x8a418d0c40da77ffull), Extended(0x9f95, 0xe33ba935df33d6a8ull), Extended(0x0000, 0x0000000000000f3bull));
+    const int exceptions = X87Math::fetestexcept(FE_UNDERFLOW | FE_INEXACT);
     const int error = errno;
-    Require(std::fesetround(saved) == 0);
+    Require(X87Math::fesetround(saved) == 0);
     errno = savedError;
     Require(SameBits(result, Extended(0x0000, 0x0000000000000f3aull)) && exceptions == (FE_UNDERFLOW | FE_INEXACT) && error == ERANGE);
 }
@@ -828,19 +829,19 @@ static void CheckFmalSubnormalStepErrno() {
 static void CheckExpSpecialValues() {
     Require(exp_nid_postfix(0.0) == 1.0 && exp_nid_postfix(-0.0) == 1.0);
     Require(exp_nid_postfix(INFINITY) == INFINITY);
-    Require(exp_nid_postfix(-INFINITY) == 0.0 && !std::signbit(exp_nid_postfix(-INFINITY)));
-    Require(std::isnan(exp_nid_postfix(NAN)));
-    Require(std::abs(exp_nid_postfix(1.0) - 2.718281828459045) <= 2.718281828459045 * 1e-15);
-    Require(std::abs(exp_nid_postfix(-1.0) - 0.36787944117144233) <= 0.36787944117144233 * 1e-15);
+    Require(exp_nid_postfix(-INFINITY) == 0.0 && !X87Math::signbit(exp_nid_postfix(-INFINITY)));
+    Require(X87Math::isnan(exp_nid_postfix(NAN)));
+    Require(X87Math::abs(exp_nid_postfix(1.0) - 2.718281828459045) <= 2.718281828459045 * 1e-15);
+    Require(X87Math::abs(exp_nid_postfix(-1.0) - 0.36787944117144233) <= 0.36787944117144233 * 1e-15);
     errno = 0;
     Require(exp_nid_postfix(710.0) == INFINITY && errno == ERANGE);
     Require(exp_nid_postfix(-746.0) == 0.0);
 
     Require(expf_nid_postfix(0.0f) == 1.0f && expf_nid_postfix(-0.0f) == 1.0f);
     Require(expf_nid_postfix(INFINITY) == INFINITY);
-    Require(expf_nid_postfix(-INFINITY) == 0.0f && !std::signbit(expf_nid_postfix(-INFINITY)));
-    Require(std::isnan(expf_nid_postfix(NAN)));
-    Require(std::abs(expf_nid_postfix(1.0f) - 2.7182817f) <= 2.7182817f * 1e-6f);
+    Require(expf_nid_postfix(-INFINITY) == 0.0f && !X87Math::signbit(expf_nid_postfix(-INFINITY)));
+    Require(X87Math::isnan(expf_nid_postfix(NAN)));
+    Require(X87Math::abs(expf_nid_postfix(1.0f) - 2.7182817f) <= 2.7182817f * 1e-6f);
     errno = 0;
     Require(expf_nid_postfix(89.0f) == INFINITY && errno == ERANGE);
     Require(expf_nid_postfix(-110.0f) == 0.0f);
@@ -883,37 +884,37 @@ static bool RejectsKeepingErrno(Call call) {
 
 static void CheckExpOffsetsBeyond16Bits() {
     const auto raises = [](int flag, int error) {
-        const bool matched = (std::fetestexcept(FE_ALL_EXCEPT) & (FE_OVERFLOW | FE_UNDERFLOW)) == flag && errno == error;
+        const bool matched = (X87Math::fetestexcept(FE_ALL_EXCEPT) & (FE_OVERFLOW | FE_UNDERFLOW)) == flag && errno == error;
         errno = 0;
-        std::feclearexcept(FE_ALL_EXCEPT);
+        X87Math::feclearexcept(FE_ALL_EXCEPT);
         return matched;
     };
     errno = 0;
-    std::feclearexcept(FE_ALL_EXCEPT);
-    long double extended = -23000.0L;
-    Require(_LExp_nid_postfix(&extended, 1.0L, 40000) == -1 && SameBits(extended, Extended(0x5aa1, 0x8140e579a04783f7ull)) && raises(0, 0));
-    extended = 23000.0L;
-    Require(_LExp_nid_postfix(&extended, 1.0L, -40000) == -1 && SameBits(extended, Extended(0x255c, 0xfd846e6c1f803df8ull)) && raises(0, 0));
-    extended = 1.0L;
-    Require(_LExp_nid_postfix(&extended, 1.0L, 40000) == 1 && SameBits(extended, Extended(0x7fff, 0x8000000000000000ull)) && raises(FE_OVERFLOW, ERANGE));
-    extended = 1.0L;
-    Require(_LExp_nid_postfix(&extended, 1.0L, -40000) == 0 && SameBits(extended, Extended(0, 0)) && raises(FE_UNDERFLOW, ERANGE));
-    extended = 0.0L;
-    Require(_LExp_nid_postfix(&extended, 1.5L, 40000) == 1 && SameBits(extended, Extended(0x7fff, 0x8000000000000000ull)) && raises(FE_OVERFLOW, ERANGE));
-    extended = 0.0L;
-    Require(_LExp_nid_postfix(&extended, 1.5L, -40000) == 0 && SameBits(extended, Extended(0, 0)) && raises(FE_UNDERFLOW, ERANGE));
+    X87Math::feclearexcept(FE_ALL_EXCEPT);
+    X87LongDouble extended = -23000.0_x87;
+    Require(_LExp_nid_postfix(&extended, 1.0_x87, 40000) == -1 && SameBits(extended, Extended(0x5aa1, 0x8140e579a04783f7ull)) && raises(0, 0));
+    extended = 23000.0_x87;
+    Require(_LExp_nid_postfix(&extended, 1.0_x87, -40000) == -1 && SameBits(extended, Extended(0x255c, 0xfd846e6c1f803df8ull)) && raises(0, 0));
+    extended = 1.0_x87;
+    Require(_LExp_nid_postfix(&extended, 1.0_x87, 40000) == 1 && SameBits(extended, Extended(0x7fff, 0x8000000000000000ull)) && raises(FE_OVERFLOW, ERANGE));
+    extended = 1.0_x87;
+    Require(_LExp_nid_postfix(&extended, 1.0_x87, -40000) == 0 && SameBits(extended, Extended(0, 0)) && raises(FE_UNDERFLOW, ERANGE));
+    extended = 0.0_x87;
+    Require(_LExp_nid_postfix(&extended, 1.5_x87, 40000) == 1 && SameBits(extended, Extended(0x7fff, 0x8000000000000000ull)) && raises(FE_OVERFLOW, ERANGE));
+    extended = 0.0_x87;
+    Require(_LExp_nid_postfix(&extended, 1.5_x87, -40000) == 0 && SameBits(extended, Extended(0, 0)) && raises(FE_UNDERFLOW, ERANGE));
     double binary = 1.0;
     Require(_Exp_nid_postfix(&binary, 1.0, 40000) == 1 && binary == std::numeric_limits<double>::infinity() && raises(FE_OVERFLOW, ERANGE));
     binary = 1.0;
-    Require(_Exp_nid_postfix(&binary, 1.0, -40000) == 0 && binary == 0.0 && !std::signbit(binary) && raises(FE_UNDERFLOW, ERANGE));
+    Require(_Exp_nid_postfix(&binary, 1.0, -40000) == 0 && binary == 0.0 && !X87Math::signbit(binary) && raises(FE_UNDERFLOW, ERANGE));
     binary = -700.0;
     Require(_Exp_nid_postfix(&binary, -1.0, 40000) == 1 && binary == -std::numeric_limits<double>::infinity() && raises(FE_OVERFLOW, ERANGE));
     binary = 0.0;
-    Require(_Exp_nid_postfix(&binary, 1.5, -40000) == 0 && binary == 0.0 && !std::signbit(binary) && raises(FE_UNDERFLOW, ERANGE));
+    Require(_Exp_nid_postfix(&binary, 1.5, -40000) == 0 && binary == 0.0 && !X87Math::signbit(binary) && raises(FE_UNDERFLOW, ERANGE));
     float single = 1.0f;
     Require(_FExp_nid_postfix(&single, 1.0f, 40000) == 1 && single == std::numeric_limits<float>::infinity() && raises(FE_OVERFLOW, ERANGE));
     single = 1.0f;
-    Require(_FExp_nid_postfix(&single, 1.0f, -40000) == 0 && single == 0.0f && !std::signbit(single) && raises(FE_UNDERFLOW, ERANGE));
+    Require(_FExp_nid_postfix(&single, 1.0f, -40000) == 0 && single == 0.0f && !X87Math::signbit(single) && raises(FE_UNDERFLOW, ERANGE));
     single = 0.0f;
     Require(_FExp_nid_postfix(&single, -1.5f, 40000) == 1 && single == -std::numeric_limits<float>::infinity() && raises(FE_OVERFLOW, ERANGE));
 }
@@ -948,85 +949,85 @@ static void CheckPowlBitsFlagsAndErrno() {
              Case{0x3ffe, 0x8000000000000000ull, 0xffff, 0x8000000000000000ull, 0x7fff, 0x8000000000000000ull, 0, 0},
          }) {
         errno = 0;
-        std::feclearexcept(FE_ALL_EXCEPT);
-        const long double result = powl_nid_postfix(Extended(entry.baseExponent, entry.baseMantissa), Extended(entry.powerExponent, entry.powerMantissa));
+        X87Math::feclearexcept(FE_ALL_EXCEPT);
+        const X87LongDouble result = powl_nid_postfix(Extended(entry.baseExponent, entry.baseMantissa), Extended(entry.powerExponent, entry.powerMantissa));
         Require(SameBits(result, Extended(entry.resultExponent, entry.resultMantissa)));
-        Require((std::fetestexcept(FE_ALL_EXCEPT) & Flags) == entry.flags && errno == entry.error);
+        Require((X87Math::fetestexcept(FE_ALL_EXCEPT) & Flags) == entry.flags && errno == entry.error);
     }
-    std::feclearexcept(FE_ALL_EXCEPT);
+    X87Math::feclearexcept(FE_ALL_EXCEPT);
     errno = 0;
 }
 
 static void CheckGuestPointers() {
-    auto* unmappedValue = reinterpret_cast<long double*>(std::uintptr_t{0x10});
+    auto* unmappedValue = reinterpret_cast<X87LongDouble*>(std::uintptr_t{0x10});
     auto* unmappedExponent = reinterpret_cast<short*>(std::uintptr_t{0x10});
     auto* unmappedWords = reinterpret_cast<std::uint16_t*>(std::uintptr_t{0x10});
     Require(RejectsKeepingErrno([&] { _LDtest_nid_postfix(unmappedValue); }));
-    Require(RejectsKeepingErrno([&] { _LExp_nid_postfix(unmappedValue, 1.0L, 0); }));
+    Require(RejectsKeepingErrno([&] { _LExp_nid_postfix(unmappedValue, 1.0_x87, 0); }));
     Require(RejectsKeepingErrno([&] { _LDint_nid_postfix(unmappedValue, 0); }));
     Require(RejectsKeepingErrno([&] { _LDscale_nid_postfix(unmappedValue, 1); }));
     short exponent = 7;
     Require(RejectsKeepingErrno([&] { _LDunscale_nid_postfix(&exponent, unmappedValue); }) && exponent == 7);
-    long double value = 8.0L;
+    X87LongDouble value = 8.0_x87;
     Require(RejectsKeepingErrno([&] { _LDunscale_nid_postfix(unmappedExponent, &value); }));
     Require(RejectsKeepingErrno([&] { _LDnorm_nid_postfix(unmappedWords); }));
-    Require(RejectsKeepingErrno([&] { _LPoly_nid_postfix(2.0L, reinterpret_cast<const long double*>(std::uintptr_t{0x10}), 3); }));
+    Require(RejectsKeepingErrno([&] { _LPoly_nid_postfix(2.0_x87, reinterpret_cast<const X87LongDouble*>(std::uintptr_t{0x10}), 3); }));
     Require(RejectsKeepingErrno([&] { _ZNSt8__sce_v25_PolyEdPKdi_nid_postfix(2.0, reinterpret_cast<const double*>(std::uintptr_t{0x10}), 3); }));
 
     int quotient = -4;
-    long double whole = 2.5L;
-    Require(RejectsKeepingErrno([&] { remquol_nid_postfix(-7.0L, 2.0L, reinterpret_cast<int*>(std::uintptr_t{0x10})); }) && quotient == -4);
-    Require(RejectsKeepingErrno([&] { modfl_nid_postfix(2.5L, reinterpret_cast<long double*>(std::uintptr_t{0x10})); }));
+    X87LongDouble whole = 2.5_x87;
+    Require(RejectsKeepingErrno([&] { remquol_nid_postfix(-7.0_x87, 2.0_x87, reinterpret_cast<int*>(std::uintptr_t{0x10})); }) && quotient == -4);
+    Require(RejectsKeepingErrno([&] { modfl_nid_postfix(2.5_x87, reinterpret_cast<X87LongDouble*>(std::uintptr_t{0x10})); }));
 
-    long double longTable[41];
+    X87LongDouble longTable[41];
     double table[41];
-    long double longExpected = 1.0L;
+    X87LongDouble longExpected = 1.0_x87;
     double expected = 1.0;
     for (int index = 0; index < 41; ++index) {
-        longTable[index] = static_cast<long double>(index + 1);
+        longTable[index] = static_cast<X87LongDouble>(index + 1);
         table[index] = static_cast<double>(index + 1);
         if (index > 0) {
-            longExpected = longExpected * 0.5L + longTable[index];
+            longExpected = longExpected * 0.5_x87 + longTable[index];
             expected = expected * 0.5 + table[index];
         }
     }
-    Require(_LPoly_nid_postfix(0.5L, longTable, 40) == longExpected);
+    Require(_LPoly_nid_postfix(0.5_x87, longTable, 40) == longExpected);
     Require(_ZNSt8__sce_v25_PolyEdPKdi_nid_postfix(0.5, table, 40) == expected);
-    Require(_LPoly_nid_postfix(0.5L, longTable, -3) == 1.0L && _ZNSt8__sce_v25_PolyEdPKdi_nid_postfix(0.5, table, -3) == 1.0);
+    Require(_LPoly_nid_postfix(0.5_x87, longTable, -3) == 1.0_x87 && _ZNSt8__sce_v25_PolyEdPKdi_nid_postfix(0.5, table, -3) == 1.0);
 
     GuardedPage page;
-    auto* tail = reinterpret_cast<long double*>(page.End() - 3 * sizeof(long double));
+    auto* tail = reinterpret_cast<X87LongDouble*>(page.End() - 3 * sizeof(X87LongDouble));
     auto* doubleTail = reinterpret_cast<double*>(page.End() - 3 * sizeof(double));
-    for (int index = 0; index < 3; ++index) tail[index] = 1.0L;
-    Require(_LPoly_nid_postfix(1.0L, tail, 2) == 3.0L);
-    Require(RejectsKeepingErrno([&] { _LPoly_nid_postfix(1.0L, tail, 3); }));
+    for (int index = 0; index < 3; ++index) tail[index] = 1.0_x87;
+    Require(_LPoly_nid_postfix(1.0_x87, tail, 2) == 3.0_x87);
+    Require(RejectsKeepingErrno([&] { _LPoly_nid_postfix(1.0_x87, tail, 3); }));
     for (int index = 0; index < 3; ++index) doubleTail[index] = 1.0;
     Require(_ZNSt8__sce_v25_PolyEdPKdi_nid_postfix(1.0, doubleTail, 2) == 3.0);
     Require(RejectsKeepingErrno([&] { _ZNSt8__sce_v25_PolyEdPKdi_nid_postfix(1.0, doubleTail, 3); }));
 
-    auto* finite = reinterpret_cast<long double*>(page.End() - 4 * sizeof(long double));
-    auto* nan = reinterpret_cast<long double*>(page.End() - 5 * sizeof(long double));
-    auto* words = reinterpret_cast<std::uint16_t*>(page.End() - 6 * sizeof(long double));
-    *finite = 2.5L;
-    *nan = std::numeric_limits<long double>::quiet_NaN();
+    auto* finite = reinterpret_cast<X87LongDouble*>(page.End() - 4 * sizeof(X87LongDouble));
+    auto* nan = reinterpret_cast<X87LongDouble*>(page.End() - 5 * sizeof(X87LongDouble));
+    auto* words = reinterpret_cast<std::uint16_t*>(page.End() - 6 * sizeof(X87LongDouble));
+    *finite = 2.5_x87;
+    *nan = std::numeric_limits<X87LongDouble>::quiet_NaN();
     const std::uint64_t mantissa = 1;
     std::memcpy(words, &mantissa, sizeof(mantissa));
-    auto* quotientSlot = reinterpret_cast<int*>(page.End() - 7 * sizeof(long double));
-    auto* integralSlot = reinterpret_cast<long double*>(page.End() - 8 * sizeof(long double));
+    auto* quotientSlot = reinterpret_cast<int*>(page.End() - 7 * sizeof(X87LongDouble));
+    auto* integralSlot = reinterpret_cast<X87LongDouble*>(page.End() - 8 * sizeof(X87LongDouble));
     *quotientSlot = -4;
-    *integralSlot = 2.5L;
+    *integralSlot = 2.5_x87;
     page.ReadOnly();
     Require(_LDtest_nid_postfix(finite) == -1);
     Require(_LDint_nid_postfix(nan, 0) == 2 && _LDscale_nid_postfix(nan, 3) == 2);
-    Require(_LExp_nid_postfix(nan, 1.0L, 0) == 2);
+    Require(_LExp_nid_postfix(nan, 1.0_x87, 0) == 2);
     Require(RejectsKeepingErrno([&] { _LDint_nid_postfix(finite, 0); }));
     Require(RejectsKeepingErrno([&] { _LDscale_nid_postfix(finite, 1); }));
-    Require(RejectsKeepingErrno([&] { _LExp_nid_postfix(finite, 1.0L, 0); }));
+    Require(RejectsKeepingErrno([&] { _LExp_nid_postfix(finite, 1.0_x87, 0); }));
     Require(RejectsKeepingErrno([&] { _LDunscale_nid_postfix(&exponent, finite); }));
     Require(RejectsKeepingErrno([&] { _LDnorm_nid_postfix(words); }));
-    Require(RejectsKeepingErrno([&] { remquol_nid_postfix(-7.0L, 2.0L, quotientSlot); }) && *quotientSlot == -4);
-    Require(RejectsKeepingErrno([&] { modfl_nid_postfix(2.5L, integralSlot); }));
-    Require(*finite == 2.5L && *integralSlot == 2.5L && std::memcmp(words, &mantissa, sizeof(mantissa)) == 0);
+    Require(RejectsKeepingErrno([&] { remquol_nid_postfix(-7.0_x87, 2.0_x87, quotientSlot); }) && *quotientSlot == -4);
+    Require(RejectsKeepingErrno([&] { modfl_nid_postfix(2.5_x87, integralSlot); }));
+    Require(*finite == 2.5_x87 && *integralSlot == 2.5_x87 && std::memcmp(words, &mantissa, sizeof(mantissa)) == 0);
 }
 
 int main(int argc, char** argv) {

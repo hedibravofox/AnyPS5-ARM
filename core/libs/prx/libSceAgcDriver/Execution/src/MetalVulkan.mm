@@ -655,6 +655,7 @@ VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physical, const VkDeviceCreate
     auto device = std::make_unique<Device>();
     device->physical = AsPhysical(physical);
     device->metal = device->physical->device;
+    OpenPipelineArchive(device->pipelines, device->metal, PipelineArchiveDirectory(device->metal));
     device->commands = [device->metal newCommandQueueWithMaxCommandBufferCount:1024];
     if (device->commands == nil) return VK_ERROR_INITIALIZATION_FAILED;
     MTLResidencySetDescriptor* residency = [MTLResidencySetDescriptor new];
@@ -677,6 +678,13 @@ void VKAPI_CALL DestroyDevice(VkDevice device, const VkAllocationCallbacks*) {
     static_cast<void>(SettleQueue(*owned->queue));
     owned->queue->StopEncoder();
     [owned->commands removeResidencySet:owned->residency];
+    std::shared_ptr<ArgumentChunk> lastArguments;
+    {
+        std::lock_guard lock(owned->arguments->mutex);
+        lastArguments = std::move(owned->arguments->current);
+    }
+    lastArguments.reset();
+    static_cast<void>(SavePipelineArchive(owned->pipelines));
     delete owned;
 }
 

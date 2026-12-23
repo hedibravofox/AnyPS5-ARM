@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalArguments.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanEntryPoints.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
@@ -670,11 +671,13 @@ VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physical, const VkDeviceCreate
     device->queue = std::make_unique<Queue>();
     device->queue->device = device.get();
     *result = reinterpret_cast<VkDevice>(device.release());
+    NoteDevice(*result, true);
     return VK_SUCCESS;
 }
 
 void VKAPI_CALL DestroyDevice(VkDevice device, const VkAllocationCallbacks*) {
     if (device == VK_NULL_HANDLE) return;
+    NoteDevice(device, false);
     auto* owned = AsDevice(device);
     static_cast<void>(SettleQueue(*owned->queue));
     owned->queue->StopEncoder();

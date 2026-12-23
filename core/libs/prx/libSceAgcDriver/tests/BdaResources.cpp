@@ -3081,7 +3081,7 @@ void spacePatchedAfterImportChangeTests(const Context& context) {
         GuestAllocations::GuestAllocationsEnd_nid_postfix(mutation);
     };
     for (std::size_t index = 0; index < blocks.size(); ++index) {
-        blocks[index] = ::operator new(bytes, std::align_val_t{bytes});
+        blocks[index] = ::operator new(2 * bytes, std::align_val_t{bytes});
         std::memset(blocks[index], static_cast<int>(0x40 + index), bytes);
         at[index] = reinterpret_cast<std::uintptr_t>(blocks[index]);
         change(index, true);
@@ -4260,13 +4260,14 @@ void releaseSparse(std::byte* block, std::size_t reserved) {
 }
 
 void importPartlyCommittedWindowTests(const Context& context) {
-    constexpr std::size_t piece = 4096;
-    constexpr std::size_t reserved = 8 * piece;
+    const auto piece = std::max<std::size_t>(4096, static_cast<std::size_t>(sysconf(_SC_PAGESIZE)));
+    const std::size_t reserved = 8 * piece;
     auto importing = context;
     importing.hostImportAlignment = piece;
     auto* block = reserveSparse(reserved, piece);
     struct Cleanup {
         std::byte* block;
+        std::size_t reserved;
         Context importing;
         ~Cleanup() {
             {
@@ -4277,7 +4278,7 @@ void importPartlyCommittedWindowTests(const Context& context) {
             SetHostImportRangeWindow(std::uint64_t{64} << 20u);
             releaseSparse(block, reserved);
         }
-    } cleanup{block, importing};
+    } cleanup{block, reserved, importing};
     {
         GuestAllocations::Mutation mutation;
         mutation.Add(block, reserved, true, false, true);

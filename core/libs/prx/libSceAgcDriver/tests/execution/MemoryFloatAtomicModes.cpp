@@ -14,6 +14,7 @@
 #include <span>
 #include <string>
 #include <vector>
+#include <unistd.h>
 
 namespace {
 
@@ -26,7 +27,7 @@ constexpr std::uint32_t Results = 32;
 constexpr std::uint32_t TargetDwords = 512;
 constexpr std::uint32_t Format32Float = 22;
 constexpr std::uint32_t Type2D = 9;
-constexpr std::size_t BlockBytes = 4096;
+const std::size_t BlockBytes = std::max<std::size_t>(4096, static_cast<std::size_t>(sysconf(_SC_PAGESIZE)));
 alignas(256) std::array<std::uint32_t, Threads * Inputs> Input{};
 alignas(256) std::array<std::uint32_t, Threads * Results + TargetDwords> Output{};
 alignas(4096) std::array<std::uint32_t, 4096> Texels{};

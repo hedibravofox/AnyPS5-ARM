@@ -40,7 +40,6 @@ Elf::Elf(const std::filesystem::path& path) {
     const auto phentsize = Read<std::uint16_t>(bytes, 54);
     const auto phnum = Read<std::uint16_t>(bytes, 56);
     if (phentsize != 56 || phoff + static_cast<std::uint64_t>(phnum) * 56 > bytes.size()) throw std::runtime_error("bad program header table");
-    programHeaders.assign(bytes.begin() + static_cast<std::ptrdiff_t>(phoff), bytes.begin() + static_cast<std::ptrdiff_t>(phoff + phnum * 56ull));
     std::uint64_t dynamicOffset = 0, dynamicSize = 0;
     for (std::uint16_t i = 0; i < phnum; ++i) {
         const auto header = phoff + static_cast<std::uint64_t>(i) * phentsize;
@@ -50,6 +49,7 @@ Elf::Elf(const std::filesystem::path& path) {
         const auto vaddr = Read<std::uint64_t>(bytes, header + 16);
         const auto fileSize = Read<std::uint64_t>(bytes, header + 32);
         const auto memorySize = Read<std::uint64_t>(bytes, header + 40);
+        if (type != PtLoad || flags != 0) programHeaders.insert(programHeaders.end(), bytes.begin() + static_cast<std::ptrdiff_t>(header), bytes.begin() + static_cast<std::ptrdiff_t>(header + 56));
         if (type == PtLoad && flags != 0) loads.push_back({vaddr, offset, fileSize, memorySize, flags});
         if (type == PtLoad && flags == 0) dynamicData.push_back({vaddr, offset, fileSize, memorySize, flags});
         if (type == PtTls) {

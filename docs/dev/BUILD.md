@@ -269,27 +269,41 @@ To compare several saved cases, run `python tools/frame_replay_sweep.py --case c
 
 Replay throughput measures the captured driver workload, not title FPS. The report checks exact `skipped_bytes` when present and uses `skipped_mib` rounded to 0.1 MiB for older results. The native result truncates its `frame_ms.each` values to whole milliseconds. Reference comparisons cover final recorded display buffers, not every frame. Capture omissions, original scheduling and mapping history can remain unknown even when all reported checks match. Fresh processes do not retain in-process draw/resource caches, and per-arm application-cache seeds do not control driver caches, GPU clocks or equal cache warmness across builds. Host reports identify the selected GPU and compiled AGC commit, but do not provide a physical-device UUID or dirty state. Staged file hashes do not independently enumerate every library the OS loaded. Live-title performance claims still need the project's same-machine, same-scene summaries and traces.
 
-## Repeated Vulkan validation
+## Metal API validation
 
-`tools/vulkan_validation_gate.py` builds two pinned clean source worktrees into a new output directory and alternates the same focused CTests between them. Linux hardware runs establish GPU behaviour; macOS synthetic tool tests do not establish native Linux or GPU correctness. Use a POSIX host. Each configure, build and CTest command runs in its own process group.
+`tools/metal_validation_gate.py` builds two pinned clean source worktrees into a new output directory and alternates the same focused CTests between them under Apple's Metal API validation, which reports wrong use of Metal. Each configure, build and CTest command runs in its own process group.
 
 ```sh
-python3 tools/vulkan_validation_gate.py \
+python3 tools/metal_validation_gate.py \
   --baseline /path/to/main FULL_MAIN_COMMIT \
   --candidate /path/to/change FULL_CHANGE_COMMIT \
   --output /path/to/new-validation-run \
-  --target agc_driver_recorder_tests --target libs \
-  --tests '^agc_recorder_completion_labels$' --gpu 'expected device name' \
-  --repeat 20 --runtime core/libs/libs
+  --target agc_driver_depth_bias_per_face_tests --target libs \
+  --tests '^agc_driver_depth_bias_per_face$' \
+  --repeat 2 --timeout 3600 --runtime core/libs/libs
 ```
 
-Both worktrees must have the expected full commit ID and no tracked or untracked source changes. Output must be outside both worktrees and must not already exist. Each build uses Ninja, Release and `BUILD_TESTING=ON`; shared cache options can be supplied as `--cmake-arg=-DNAME=VALUE`. Test targets are explicit; the tool does not infer them. Configure and build logs, selected CTest commands, compiler/build configuration, commit IDs and hashes of selected command files and explicit build-relative `--runtime` files/directories are retained. Other dynamically loaded libraries and ignored source files are not inventoried. A clean commit alone does not identify an arbitrary existing binary, so existing build directories are not accepted.
+Both worktrees must have the expected full commit ID and no tracked or untracked source changes; Finder's `.DS_Store` files inside submodules count as changes. Output must be outside both worktrees and must not already exist. Each build uses Ninja, Release and `BUILD_TESTING=ON`; shared cache options can be supplied as `--cmake-arg=-DNAME=VALUE`. Test targets are explicit; the tool does not infer them. Configure and build logs, selected CTest commands, compiler/build configuration, commit IDs and hashes of selected command files and explicit build-relative `--runtime` files/directories are retained. Other dynamically loaded libraries and ignored source files are not inventoried. A clean commit alone does not identify an arbitrary existing binary, so existing build directories are not accepted.
 
-Each iteration runs serially with `ANYPS5_REQUIRE_METAL=1`, `ANYPS5_NO_SHADER_CACHE=1`, `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`, `VK_LOADER_DEBUG=layer` and the requested `ANYPS5_GPU`. The tool rejects declared test properties that override those values or the recorded `VK_ICD_FILENAMES`, `VK_DRIVER_FILES` and `VK_LAYER_PATH` values. The GPU name is a selection request, not an independent hardware measurement. Every iteration retains verbose output and JUnit, with CTest's passed/failed output-size limits disabled so diagnostics near either end of a long output are retained. Missing, disabled or skipped selected tests, test failures, the exact missing-layer phrase and test output without the loader's `Insert instance layer "VK_LAYER_KHRONOS_validation"` line fail the gate, even if CTest returns zero. The insertion line is required because the loader ignores `VK_LAYER_PATH` in elevated processes without reporting a missing layer.
+Each iteration runs one test at a time with these settings. The tool drops every other `MTL_` variable of the caller and rejects test properties that change one.
 
-The gate compares VUID, synchronization-hazard and bracketed `UNASSIGNED-` validation IDs per test across all baseline and candidate iterations. A new candidate ID fails; occurrence counts are reported without treating a count increase as a new violation. Existing baseline diagnostics remain visible and do not establish a clean validation run. Parsing covers standard `Validation Error/Warning:` and `VUID/SYNC-HAZARD (ERROR/WARNING / ...)` messages in JUnit test-body output, not arbitrary application formats or verbose CTest configuration text. Retain the logs for manual review of other formats. Source identity and selected artifact hashes are checked again after testing.
+| Setting | Effect |
+|---|---|
+| `MTL_DEBUG_LAYER=1` | turns API validation on |
+| `MTL_DEBUG_LAYER_ERROR_MODE=nslog` | logs an error and goes on; what the program does after an error is undefined |
+| `MTL_DEBUG_LAYER_WARNING_MODE=ignore` | leaves out warnings, which are mostly redundant state calls |
+| `ANYPS5_REQUIRE_METAL=1` | fails a test instead of skipping it when there is no usable GPU |
+| `ANYPS5_NO_SHADER_CACHE=1` | compiles the shaders again |
 
-`report.json` records the comparison and execution order. Exit 0 means the comparison completed with no detected regression, 1 means a test/coverage/layer or new diagnostic failure, 2 means setup, attribution or incomplete evidence, and 130 means interrupted. `--test-timeout` supplies CTest's default timeout; explicit test timeout properties still apply. `--timeout` bounds each configure/build/CTest command. The active POSIX process group is killed on completion, timeout or interruption. Repetitions report observed outcomes; they do not prove absence of intermittent faults or statistical significance.
+On macOS 27 some errors end the process even with `nslog`, for example a texture larger than the device allows. The tool counts those too, and the test then fails.
+
+The tool compares the errors per test across all baseline and candidate iterations. An error is its title with one line of its text, and each line counts, with memory addresses replaced. Metal does not mark where the text ends: the next Metal message, an empty line or a line that starts with `[` ends it, so program output printed right after an error can be counted too. A new error in the candidate fails; a higher count of a known one is only reported. Errors that the baseline already has stay visible in the report. Failed, missing, disabled or skipped tests fail the gate, and so does a test whose output lacks the line `Metal API Validation Enabled`, even if CTest returns zero. Source identity and selected artifact hashes are checked again after testing.
+
+The tool refuses tests that `.github/anytogether-ci/ctest-known-failures.txt` leaves out of the Mac's GPU run, because some of them hang the GPU and restart the Mac.
+
+Shader validation (`MTL_SHADER_VALIDATION=1`) is not used. It rewrites every shader and changes the timing and the load on the GPU.
+
+`report.json` records the comparison and execution order. Exit 0 means the comparison completed with no detected regression, 1 means a test, coverage or new validation failure, 2 means setup, attribution or incomplete evidence, and 130 means interrupted. `--test-timeout` supplies CTest's default timeout; explicit test timeout properties still apply. `--timeout` bounds each configure/build/CTest command. The active process group is killed on completion, timeout or interruption. Repetitions report observed outcomes; they do not prove absence of intermittent faults or statistical significance.
 
 ## Write watch tests
 
@@ -580,7 +594,7 @@ Changed-test selection uses the configured CMake target sources. The Sanitizers 
 
 `ANYPS5_AGC_EXECUTION_TESTS` accepts source file stems from [tests/execution](../../core/libs/prx/libSceAgcDriver/tests/execution), not CMake target or CTest names. For example, select `BufferDescriptorRuntime`, build `agc_driver_buffer_descriptor_runtime_tests`, then run `ctest --test-dir build -R "^agc_driver_buffer_descriptor_runtime$" -V`. The filter does not select standalone fixtures such as `agc_driver_graphics_tests`, whose source is [tests/Graphics.cpp](../../core/libs/prx/libSceAgcDriver/tests/Graphics.cpp). Supplying `Graphics` as an execution source fails configuration.
 
-`agc_driver_graphics` uses `MockVulkan`; its result does not establish execution on a physical GPU. For hardware checks, select an execution fixture such as `agc_driver_buffer_descriptor_runtime` and verify the selected device and actual validation-layer insertion in its verbose log, as described under [Repeated Vulkan validation](#repeated-vulkan-validation). A test name containing `graphics` or a passing CTest result alone does not establish that coverage.
+`agc_driver_graphics` uses `MockVulkan`; its result does not establish execution on a physical GPU. For hardware checks, select an execution fixture such as `agc_driver_buffer_descriptor_runtime` and verify the selected device and the line `Metal API Validation Enabled` in its verbose log, as described under [Metal API validation](#metal-api-validation). A test name containing `graphics` or a passing CTest result alone does not establish that coverage.
 
 - `tools/build_changed_guest_tests.py <build_dir> [changed_paths] [--output-log FILE]` builds and runs the changed guest and host-only `core/libs` tests.
 

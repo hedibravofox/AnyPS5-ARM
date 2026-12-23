@@ -57,7 +57,9 @@ public struct TogetherCloudSave: Sendable {
     }
 
     /// The slot every game's saves go in: the whole of _sd, _sd_mem and _trophy.
-    public static let slot = "AnyPS5 saves"
+    public static let slot = slot(of: .rosetta)
+
+    public static func slot(of kind: CopyKind) -> String { kind == .native ? "AnyPS5 saves, native" : "AnyPS5 saves" }
 
     public let client: TogetherClient
     public let game: URL
@@ -68,10 +70,14 @@ public struct TogetherCloudSave: Sendable {
     public let device: String
     public let launcherVersion: String?
     public let questions: Questions
+    public let kind: CopyKind
+
+    var slot: String { Self.slot(of: kind) }
+    var recordName: String { titleID + kind.suffix }
 
     /// `game` is the game folder (_sd, _sd_mem, _trophy), `backups` where this Mac's saves go
     /// before a download replaces them, `workspace` a folder for this account's records.
-    public init(client: TogetherClient, game: URL, titleID: String, backups: URL, workspace: URL, device: String, launcherVersion: String?, questions: Questions) {
+    public init(client: TogetherClient, game: URL, titleID: String, backups: URL, workspace: URL, device: String, launcherVersion: String?, questions: Questions, kind: CopyKind = .rosetta) {
         self.client = client
         self.game = game
         self.titleID = titleID
@@ -80,6 +86,7 @@ public struct TogetherCloudSave: Sendable {
         self.device = device
         self.launcherVersion = launcherVersion
         self.questions = questions
+        self.kind = kind
     }
 
     /// This account's records: Application Support/AnyPS5/Together/CloudSaves/<user ID>.
@@ -88,9 +95,13 @@ public struct TogetherCloudSave: Sendable {
             .appendingPathComponent("AnyPS5/Together/CloudSaves/\(userID.replacingOccurrences(of: "/", with: "-"))")
     }
 
-    var stateFile: URL { workspace.appendingPathComponent("\(titleID).json") }
-    var outgoing: URL { workspace.appendingPathComponent("\(titleID).zip") }
-    func incoming(_ version: Int) -> URL { workspace.appendingPathComponent("\(titleID)-v\(version).zip.part") }
+    public static func record(in workspace: URL, titleID: String, slot: String) -> URL? {
+        CopyKind.allCases.first { self.slot(of: $0) == slot }.map { workspace.appendingPathComponent("\(titleID)\($0.suffix).json") }
+    }
+
+    var stateFile: URL { workspace.appendingPathComponent("\(recordName).json") }
+    var outgoing: URL { workspace.appendingPathComponent("\(recordName).zip") }
+    func incoming(_ version: Int) -> URL { workspace.appendingPathComponent("\(recordName)-v\(version).zip.part") }
 
     // MARK: Sync
 
@@ -127,7 +138,7 @@ public struct TogetherCloudSave: Sendable {
     }
 
     private func latestVersion() async throws -> TogetherSaveVersion? {
-        try await client.saveSlots(titleId: titleID).slots.first { $0.slot == Self.slot }?.latest
+        try await client.saveSlots(titleId: titleID).slots.first { $0.slot == slot }?.latest
     }
 
     private func choose(_ latest: TogetherSaveVersion?, state: inout State, date: Date) async throws -> Outcome {
@@ -164,7 +175,7 @@ public struct TogetherCloudSave: Sendable {
             let size = (try FileManager.default.attributesOfItem(atPath: outgoing.path)[.size] as? Int) ?? 0
             while true {
                 do {
-                    upload = try await client.beginSaveUpload(titleId: titleID, slot: Self.slot, size: size, sha256: sha, device: device,
+                    upload = try await client.beginSaveUpload(titleId: titleID, slot: slot, size: size, sha256: sha, device: device,
                                                               launcherVersion: launcherVersion, baseVersion: base, replaceLatest: replace)
                     break
                 } catch let problem as TogetherProblem where problem.saveConflict {

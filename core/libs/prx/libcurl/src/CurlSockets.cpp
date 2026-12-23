@@ -113,9 +113,7 @@ void CopyAddressToHost(const GuestAddress& guest, curl_sockaddr& native) {
     auto* address = reinterpret_cast<sockaddr*>(&native.addr);
     std::memset(address, 0, length);
     address->sa_family = static_cast<decltype(address->sa_family)>(family);
-#ifdef __APPLE__
     address->sa_len = static_cast<unsigned char>(length);
-#endif
     if (family == AF_INET) {
         native.addrlen = sizeof(sockaddr_in);
         auto* v4 = reinterpret_cast<sockaddr_in*>(address);

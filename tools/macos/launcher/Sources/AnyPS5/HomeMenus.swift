@@ -320,7 +320,7 @@ extension AppModel {
             case .up, .left: move(-1, count: 2)
             case .down, .right: move(1, count: 2)
             case .back, .options: closeOverlay()
-            case .select: menuIndex == 0 ? sendLauncherReport() : putLauncherReportAside()
+            case .select: menuIndex == 0 ? saveLauncherReport() : putLauncherReportAside()
             default: break
             }
         case .confirmCancelUnlock:
@@ -889,7 +889,7 @@ struct GameMenuCard: View {
             return [Item(id: 0, title: T.text(.cancel), symbol: "arrow.uturn.backward"),
                     Item(id: 1, title: TH.text(.quitApp), detail: model.runningGame.map { TH.format(.quitWithGame, $0.name) }, symbol: "power", destructive: true)]
         case .launcherReport:
-            return [Item(id: 0, title: TC.text(.launcherReportSend), detail: TC.text(.launcherReportSendDetail), symbol: "paperplane.fill"),
+            return [Item(id: 0, title: TC.text(.launcherReportSave), detail: TC.text(.launcherReportSaveDetail), symbol: "square.and.arrow.down"),
                     Item(id: 1, title: TC.text(.launcherReportLater), detail: TC.text(.launcherReportLaterDetail), symbol: "clock.arrow.circlepath")]
         case .confirmCancelUnlock:
             return [Item(id: 0, title: TUnlock.text(.keepGoing), symbol: "arrow.uturn.backward"),

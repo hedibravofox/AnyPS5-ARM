@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/EmptySlots.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ComputeCommands.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
@@ -2915,6 +2916,7 @@ void ShaderResources::buildPrepare(std::span<const CompiledShader> shaders, cons
                 if (flat != programBindings.end()) srtGuardFaults.push_back({IrStage(shader.stage), flat->guestDescriptor});
             }
             const VkShaderStageFlags flags = VulkanStage(shader);
+            if (LogsEmptySlots()) noteEmptySlots(shader);
             std::uint64_t stageStorageBuffers = 0;
             std::uint64_t stageResources = shader.stage == ShaderRecompiler::ShaderStage::Fragment ? colorAttachments : 0;
             Require(stageResources <= context.limits.maxPerStageResources, "shader descriptors exceed per-stage limits");
@@ -6169,6 +6171,29 @@ std::uint64_t ShaderResources::guestBufferBytes(std::span<const std::uint32_t> w
 std::uint64_t ShaderResources::BytesUpToTarget(std::uint64_t address, std::uint64_t bytes, std::uint64_t stride, const ColorTarget* target) {
     if (target == nullptr || stride == 0 || address >= target->MemoryAddress() || address + bytes <= target->MemoryAddress() || address + bytes - target->MemoryAddress() >= stride) return bytes;
     return target->MemoryAddress() - address;
+}
+
+void ShaderResources::noteEmptySlots(const CompiledShader& shader) const {
+    const auto& program = *shader.program;
+    const char* stage = shader.stage == ShaderRecompiler::ShaderStage::Vertex ? "vertex" : shader.stage == ShaderRecompiler::ShaderStage::Fragment ? "pixel" : shader.stage == ShaderRecompiler::ShaderStage::Compute ? "compute" : "other";
+    for (const auto& binding : program.bindings) {
+        const bool buffer = binding.role == ShaderRecompiler::DescriptorRole::GuestBuffers;
+        const bool image = binding.role == ShaderRecompiler::DescriptorRole::GuestImages;
+        const std::size_t elementWords = buffer ? 4u : 8u;
+        if ((!buffer && !image) || binding.guestDescriptor.size() != binding.count * elementWords) continue;
+        for (std::uint32_t element = 0; element < binding.count; ++element) {
+            const auto words = std::span<const std::uint32_t>(binding.guestDescriptor).subspan(element * elementWords, elementWords);
+            auto kind = EmptySlotKind::Empty;
+            if (buffer) {
+                const ShaderRecompiler::ShaderBufferResource descriptor{{words[0], words[1] & ~0x40000000u, words[2], words[3]}};
+                if (descriptor.Base48() != 0 && guestBufferBytes(words) != 0) continue;
+                if (descriptor.Base48() != 0 && descriptor.GetSize() != 0) kind = EmptySlotKind::Lost;
+            } else if (binding.kind == ShaderRecompiler::DescriptorKind::SampledImage ? !IsNullSampledTextureResource(words) : !IsNullTextureResource(words)) {
+                continue;
+            }
+            NoteEmptySlot({kind, stage, buffer ? "buffer" : "image", program.spirv.ContentHash().low, program.msl.ContentHash().low, binding.binding, element}, words);
+        }
+    }
 }
 
 std::size_t ShaderResources::addGuestBuffer(std::span<const std::uint32_t> words, const ColorTarget* target, std::uint64_t indexAddress, std::size_t indexBytes, bool written, bool atomic, bool read, std::uint32_t extent) {

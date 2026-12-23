@@ -190,7 +190,7 @@ extension AppModel {
                 self?.pickGamesFolder()
             }),
             PanelRow(id: "storage", title: TPrep.text(.noSpaceStorage), detail: TPrep.text(.noSpaceStorageDetail), symbol: "internaldrive", kind: .action(destructive: false) {
-                if let url = URL(string: "x-apple.systempreferences:com.apple.settings.Storage") { NSWorkspace.shared.open(url) }
+                if let url = URL(string: "x-apple.systempreferences:com.apple.settings.Storage") { UserScreen.open(url) }
             }),
             PanelRow(id: "retry", title: TPrep.text(.noSpaceRetry), detail: TPrep.text(.noSpaceRetryDetail), symbol: "arrow.clockwise", kind: .action(destructive: false) { [weak self] in
                 self?.closeOverlay()
@@ -361,17 +361,19 @@ extension AppModel {
                      }),
             PanelRow(id: "pauseOnMenu", title: TH.text(.pauseOnMenu), detail: TH.text(.pauseOnMenuDetail), symbol: "pause.circle",
                      kind: .toggle(preferences.pauseOnMenu ?? true) { [weak self] value in self?.preferences.pauseOnMenu = value ? nil : false }),
-        ] + saveSyncRows() + [
-            PanelRow(id: "checkUpdates", title: T.text(.checkUpdates), detail: T.text(.checkUpdatesDetail), symbol: "arrow.down.circle", kind: .toggle(preferences.checkUpdates ?? true) { [weak self] value in
+        ] + saveSyncRows()
+        if !updatesOff {
+            behaviour.append(PanelRow(id: "checkUpdates", title: T.text(.checkUpdates), detail: T.text(.checkUpdatesDetail), symbol: "arrow.down.circle", kind: .toggle(preferences.checkUpdates ?? true) { [weak self] value in
                 self?.preferences.checkUpdates = value
                 if value { self?.checkForUpdate() }
-            }),
-        ]
+            }))
+        }
         // Now playing, after Discord's two rows, as on Windows and Linux.
         if let discord = behaviour.firstIndex(where: { $0.id == "discordJoin" }) { behaviour.insert(contentsOf: nowPlayingSettingsRows(), at: discord + 1) }
-        if rosettaMissing {
+        let rosettaUsed = builtInToolkit?.kind != .native || installedRecords.values.contains { ($0.kind ?? .rosetta) == .rosetta }
+        if rosettaUsed, rosettaMissing {
             behaviour.append(PanelRow(id: "rosetta", title: T.text(.rosettaInstall), detail: T.text(.rosettaMissing), symbol: "cpu", kind: .action(destructive: false) { [weak self] in self?.installRosetta() }))
-        } else {
+        } else if rosettaUsed {
             behaviour.append(PanelRow(id: "rosetta", title: T.text(.rosettaInstalled), symbol: "checkmark.seal", kind: .info("")))
         }
 
@@ -379,49 +381,20 @@ extension AppModel {
         var about: [PanelRow] = [
             PanelRow(id: "text", title: T.text(.aboutText), kind: .info("")),
             PanelRow(id: "version", title: T.text(.version), kind: .info(version + (updateChannel == .nightly ? " · " + T.text(.channelNightlyShort) : ""))),
-            PanelRow(id: "channel", title: T.text(.updateChannel), detail: T.text(updateChannel == .nightly ? .updateChannelNightlyDetail : .updateChannelStableDetail),
-                     symbol: "point.3.connected.trianglepath.dotted",
-                     kind: .choice(options: [T.text(.channelStable), T.text(.channelNightly)], selected: updateChannel == .nightly ? 1 : 0) { [weak self] index in
-                         self?.setUpdateChannel(index == 1 ? .nightly : .stable)
-                     }),
         ]
-        // The launcher's own update: at most one row that acts, then the check and its state.
-        let updateState = launcherUpdateState
-        switch updateState {
-        case .ready(let version):
-            if restartAfterGame {
-                about.append(PanelRow(id: "update", title: TU.text(.noticeWaiting), detail: TU.text(.cancelRestart), symbol: "hourglass", kind: .action(destructive: false) { [weak self] in
-                    self?.cancelRestartAfterGame()
-                }))
-            } else {
-                about.append(PanelRow(id: "update", title: TU.format(.noticeReady, version) + " · " + TU.text(.restartNow), detail: TU.text(.noticeReadyDetail),
-                                      symbol: "arrow.clockwise.circle.fill", kind: .action(destructive: false) { [weak self] in self?.restartForUpdate() }))
-            }
-        case .downloading(let version, _):
-            about.append(PanelRow(id: "update", title: TU.format(.stateDownloading, version, updateState.percent ?? 0), symbol: "arrow.down.circle", kind: .info("")))
-        case .available(let version):
-            about.append(PanelRow(id: "update", title: T.format(.updateTo, version), detail: canReplaceItself ? TU.text(.stateAvailableDetail) : T.text(.updateNotWritable),
-                                  symbol: "arrow.down.circle.fill", kind: .action(destructive: false) { [weak self] in self?.installUpdate() }))
-        default:
-            break
-        }
-        if let update = readyUpdate?.release ?? availableUpdate {
-            about.append(PanelRow(id: "whatsNew", title: T.text(.whatsNew), detail: update.page.absoluteString.replacingOccurrences(of: "https://", with: ""), symbol: "sparkles", kind: .action(destructive: false) {
-                NSWorkspace.shared.open(update.page)
-            }))
-        }
-        about.append(PanelRow(id: "checkForUpdates", title: T.text(.checkForUpdatesNow), detail: TU.checkLine(updateState),
-                              symbol: "arrow.triangle.2.circlepath", kind: .action(destructive: false) { [weak self] in self?.checkForUpdatesNow() }))
+        about += updatesOff
+            ? [PanelRow(id: "updatesOff", title: T.text(.updatesOff), detail: T.text(.updatesOffDetail), symbol: "arrow.down.circle", kind: .info(""), wraps: true)]
+            : updateRows()
         about += [
             PanelRow(id: "toolkit", title: T.text(.toolkitVersion), kind: .info(builtInToolkit.map { Toolkit.shortVersion($0.version) } ?? "—")),
         ]
         about += creditRows()
         about += [
             PanelRow(id: "github", title: "GitHub", detail: "github.com/AnyTogether/AnyPS5-ARM", symbol: "chevron.left.forwardslash.chevron.right", kind: .action(destructive: false) {
-                NSWorkspace.shared.open(URL(string: "https://github.com/AnyTogether/AnyPS5-ARM")!)
+                UserScreen.open(URL(string: "https://github.com/AnyTogether/AnyPS5-ARM")!)
             }),
             PanelRow(id: "upstream", title: T.text(.builtOn), detail: "github.com/boykopovar/AnyPS5", symbol: "heart", kind: .action(destructive: false) {
-                NSWorkspace.shared.open(URL(string: "https://github.com/boykopovar/AnyPS5")!)
+                UserScreen.open(URL(string: "https://github.com/boykopovar/AnyPS5")!)
             }),
         ]
         if translocated {
@@ -521,6 +494,9 @@ extension AppModel {
             self?.update(game) { $0.language = index == 0 ? nil : languages[index - 1].number }
         }))
         rows.append(gameEngineRow(game))
+        if preferences.saveSync == true, copyKind(of: game) == .native {
+            rows.append(PanelRow(id: "nativeSaves", title: TNative.text(.savesStay), detail: TNative.text(.savesStayDetail), symbol: "icloud.slash", kind: .info(""), wraps: true))
+        }
         rows.append(PanelRow(id: "addUpdate", title: TFiles.text(.addUpdate), detail: TFiles.text(.addUpdateDetail), symbol: "plus.square.on.square",
                              kind: .action(destructive: false) { [weak self] in self?.addUpdate(game) }))
         let state = state(of: game)
@@ -531,7 +507,12 @@ extension AppModel {
                 self?.stopRunningGame()
             }), at: 0)
         }
-        if case .installed = state {
+        if case .installed = state, olderKind(game) {
+            rows.insert(PanelRow(id: "makeNative", title: TNative.text(.makeNative), detail: TNative.text(.makeNativeDetail), symbol: "cpu", kind: .action(destructive: false) { [weak self] in
+                self?.closeOverlay()
+                self?.unlock(game)
+            }, wraps: true), at: 0)
+        } else if case .installed = state {
             rows.append(PanelRow(id: "reinstall", title: T.text(.reinstall), symbol: "arrow.triangle.2.circlepath", kind: .action(destructive: false) { [weak self] in
                 self?.closeOverlay()
                 self?.unlock(game)
@@ -780,7 +761,7 @@ extension AppModel {
         panel.allowsMultipleSelection = false
         panel.prompt = T.text(.pickFolder)
         if let root = libraryRoots.first { panel.directoryURL = root }
-        if panel.runModal() == .OK, let url = panel.url { chooseFolder(url, first: first) }
+        if panel.ask() == .OK, let url = panel.url { chooseFolder(url, first: first) }
     }
 
     func chooseBackdrop(_ kind: Preferences.Backdrop) {
@@ -789,7 +770,7 @@ extension AppModel {
         panel.canChooseDirectories = false
         panel.allowedContentTypes = kind == .video ? [.movie, .mpeg4Movie, .quickTimeMovie] : [.image]
         panel.prompt = T.text(.chooseFile)
-        if panel.runModal() == .OK, let url = panel.url {
+        if panel.ask() == .OK, let url = panel.url {
             preferences.backdropFile = url.path
             preferences.backdrop = kind
         }
@@ -802,7 +783,44 @@ extension AppModel {
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [.audio]
         panel.prompt = T.text(.chooseFile)
-        if panel.runModal() == .OK, let url = panel.url { preferences.menuMusicFile = url.path }
+        if panel.ask() == .OK, let url = panel.url { preferences.menuMusicFile = url.path }
+    }
+
+    private func updateRows() -> [PanelRow] {
+        var rows = [
+            PanelRow(id: "channel", title: T.text(.updateChannel), detail: T.text(updateChannel == .nightly ? .updateChannelNightlyDetail : .updateChannelStableDetail),
+                     symbol: "point.3.connected.trianglepath.dotted",
+                     kind: .choice(options: [T.text(.channelStable), T.text(.channelNightly)], selected: updateChannel == .nightly ? 1 : 0) { [weak self] index in
+                         self?.setUpdateChannel(index == 1 ? .nightly : .stable)
+                     }),
+        ]
+        let updateState = launcherUpdateState
+        switch updateState {
+        case .ready(let version):
+            if restartAfterGame {
+                rows.append(PanelRow(id: "update", title: TU.text(.noticeWaiting), detail: TU.text(.cancelRestart), symbol: "hourglass", kind: .action(destructive: false) { [weak self] in
+                    self?.cancelRestartAfterGame()
+                }))
+            } else {
+                rows.append(PanelRow(id: "update", title: TU.format(.noticeReady, version) + " · " + TU.text(.restartNow), detail: TU.text(.noticeReadyDetail),
+                                      symbol: "arrow.clockwise.circle.fill", kind: .action(destructive: false) { [weak self] in self?.restartForUpdate() }))
+            }
+        case .downloading(let version, _):
+            rows.append(PanelRow(id: "update", title: TU.format(.stateDownloading, version, updateState.percent ?? 0), symbol: "arrow.down.circle", kind: .info("")))
+        case .available(let version):
+            rows.append(PanelRow(id: "update", title: T.format(.updateTo, version), detail: canReplaceItself ? TU.text(.stateAvailableDetail) : T.text(.updateNotWritable),
+                                  symbol: "arrow.down.circle.fill", kind: .action(destructive: false) { [weak self] in self?.installUpdate() }))
+        default:
+            break
+        }
+        if let update = readyUpdate?.release ?? availableUpdate {
+            rows.append(PanelRow(id: "whatsNew", title: T.text(.whatsNew), detail: update.page.absoluteString.replacingOccurrences(of: "https://", with: ""), symbol: "sparkles", kind: .action(destructive: false) {
+                UserScreen.open(update.page)
+            }))
+        }
+        rows.append(PanelRow(id: "checkForUpdates", title: T.text(.checkForUpdatesNow), detail: TU.checkLine(updateState),
+                              symbol: "arrow.triangle.2.circlepath", kind: .action(destructive: false) { [weak self] in self?.checkForUpdatesNow() }))
+        return rows
     }
 
     // MARK: Panel input

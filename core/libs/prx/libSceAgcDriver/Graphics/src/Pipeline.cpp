@@ -1172,7 +1172,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         const bool quantizeDepth16 = QuantizesDepth16(context, state);
         const bool maskAfterEarlyTests = SampleMaskAfterEarlyTests(context, state, shaders);
         Require(!quantizeDepth16 || !maskAfterEarlyTests, "a sample mask applied in the pixel shader, from a pixel program with early depth or stencil tests that writes memory, is not implemented on a 16-bit depth target with stencil that the device stores in another depth format");
-        const bool mslStages = InstalledDrawVerifier() == nullptr && !state.stages.tessellation && (!state.rectList || rectCorners) && !barycentricPatches && !state.perSampleShading;
+        const bool mslStages = InstalledDrawVerifier() == nullptr && (!state.rectList || rectCorners) && !barycentricPatches && !state.perSampleShading;
         if (InstalledDrawVerifier() != nullptr) {
             for (const auto& shader : shaders) CheckModuleFacts(shader);
         }
@@ -1181,10 +1181,10 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
             const auto& shader = *shaders[i].program;
             const bool fragment = shaders[i].stage == ShaderRecompiler::ShaderStage::Fragment;
             const auto patched = (barycentricPatches || (state.rectList && !rectCorners)) && shaders[i].stage == ShaderRecompiler::ShaderStage::Vertex ? DemoteVertexLayerOutput(shader.spirv.Words()) : quantizeDepth16 && fragment ? QuantizeFragmentDepth16(shaders[i]) : maskAfterEarlyTests && fragment && !DeclaresEarlyFragmentTests(shader) ? WithEarlyFragmentTests(shader.spirv.Words()) : std::vector<std::uint32_t>{};
-            const bool written = mslStages && patched.empty() && !shader.msl.empty() && (fragment || shaders[i].stage == ShaderRecompiler::ShaderStage::Vertex);
+            const bool written = mslStages && patched.empty() && !shader.msl.empty() && (fragment || (shaders[i].stage == ShaderRecompiler::ShaderStage::Vertex && !state.stages.tessellation));
             Require(!rectCorners || shaders[i].stage != ShaderRecompiler::ShaderStage::Vertex || written, "a rect list drawn as two triangles per rectangle needs its MSL vertex function");
             if (!shader.msl.empty() || !shader.mslRefusal.empty()) {
-                const char* pipelineRefusal = state.stages.tessellation ? "in a tessellated pipeline" : state.rectList && !rectCorners ? "in a rect-list pipeline" : barycentricPatches ? "with emulated barycentrics" : state.perSampleShading ? "with per-sample shading" : !patched.empty() ? "patched for this pipeline" : InstalledDrawVerifier() != nullptr ? "kept for the draw checker" : "stage not written as MSL";
+                const char* pipelineRefusal = state.stages.tessellation && !fragment ? "in a tessellated pipeline" : state.rectList && !rectCorners ? "in a rect-list pipeline" : barycentricPatches ? "with emulated barycentrics" : state.perSampleShading ? "with per-sample shading" : !patched.empty() ? "patched for this pipeline" : InstalledDrawVerifier() != nullptr ? "kept for the draw checker" : "stage not written as MSL";
                 ShaderRecompiler::NoteShaderRoute(RouteStage(shaders[i].stage), shader.spirv.ContentHash().low, written ? std::string_view{} : !shader.mslRefusal.empty() ? std::string_view(shader.mslRefusal) : std::string_view(pipelineRefusal));
             }
             const auto words = written ? shader.msl.Words() : patched.empty() ? shader.spirv.Words() : std::span<const std::uint32_t>(patched);

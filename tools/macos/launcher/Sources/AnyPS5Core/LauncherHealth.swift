@@ -78,7 +78,7 @@ extension JSONDecoder {
 /// - `problem.json`: a stall the watchdog saw (written from its own thread, so even an interface
 ///   that never answers again leaves it), or a crash found at start.
 ///
-/// Nothing leaves the Mac: the report is a GitHub issue the user opens and sends.
+/// Nothing leaves the Mac: the report is a file the user keeps.
 public final class LauncherHealth: @unchecked Sendable {
     public let folder: URL
     public let version: String
@@ -150,7 +150,7 @@ public final class LauncherHealth: @unchecked Sendable {
                     write(found, to: problemFile)
                 }
                 guard found == nil, let marker else { continue }
-                // macOS's report first: the issue keeps the start of a long error.
+                // macOS's report first.
                 let error = [macOSReport(marker.started, other), marker.error, caught].compactMap { $0 }.filter { !$0.isEmpty }
                 found = LauncherProblem(kind: .crash, at: marker.alive, version: marker.version, platform: marker.platform,
                                         error: error.isEmpty ? nil : error.joined(separator: "\n\n"), lines: marker.lines, pid: other, started: marker.started)
@@ -218,7 +218,7 @@ public final class LauncherHealth: @unchecked Sendable {
     /// The exception and its codes, the termination reason, what the crashing library said and
     /// the crashed thread's first frames of a macOS crash report (.ips), with its file.
     static func summary(ofCrashReport report: String, file: URL? = nil) -> String {
-        var lines = ["\(macOSHeading)" + (file.map { " (\($0.path), attach it to the issue)" } ?? "") + ":"]
+        var lines = ["\(macOSHeading)" + (file.map { " (\($0.path))" } ?? "") + ":"]
         let body = Diagnosis.crashBody(report)
         if let exception = Diagnosis.crashException(report) {
             let details = body?["exception"] as? [String: Any]

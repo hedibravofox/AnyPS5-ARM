@@ -166,7 +166,7 @@ extension AppModel {
             if steam.closedSteam {
                 rows.append(PanelRow(id: "steamOpen", title: TSteam.text(.open), symbol: "arrow.up.forward.app", kind: .action(destructive: false) { [weak self] in
                     self?.steam.closedSteam = false
-                    if let url = URL(string: "steam://open/games") { NSWorkspace.shared.open(url) }
+                    if let url = URL(string: "steam://open/games") { UserScreen.open(url) }
                 }))
             }
             if count > 0 {

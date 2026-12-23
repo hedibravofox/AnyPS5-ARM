@@ -49,9 +49,9 @@ public struct SaveSync: Sendable {
 
     /// The game's folder in a sync folder: <sync>/AnyPS5/Saves/<title ID>, or for a profile
     /// after the first <sync>/AnyPS5/Profiles/<profile>/Saves/<title ID>.
-    public static func folder(in sync: URL, titleID: String, profile: String? = nil) -> URL {
-        guard let profile else { return sync.appendingPathComponent("AnyPS5/Saves/\(titleID)") }
-        return sync.appendingPathComponent("AnyPS5/Profiles/\(profile)/Saves/\(titleID)")
+    public static func folder(in sync: URL, titleID: String, profile: String? = nil, kind: CopyKind = .rosetta) -> URL {
+        guard let profile else { return sync.appendingPathComponent("AnyPS5/Saves/\(titleID)\(kind.suffix)") }
+        return sync.appendingPathComponent("AnyPS5/Profiles/\(profile)/Saves/\(titleID)\(kind.suffix)")
     }
 
     /// iCloud Drive's folder, where it is set up on this Mac.

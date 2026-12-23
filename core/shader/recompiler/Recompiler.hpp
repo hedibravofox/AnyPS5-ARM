@@ -15,6 +15,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -851,22 +852,40 @@ public:
         return *this;
     }
 
+    using Unpacker = std::vector<std::uint32_t> (*)(std::span<const std::byte> packed, std::size_t count);
+    [[nodiscard]] static SharedSpirv Packed(std::shared_ptr<const void> owner, std::span<const std::byte> packed, bool mapped, std::size_t count, SpirvContentHash hash, Unpacker unpacker) {
+        SharedSpirv spirv;
+        spirv.holder = std::make_shared<Holder>(std::vector<std::uint32_t>{}, std::move(owner), std::span<const std::uint32_t>{});
+        spirv.holder->packed = std::make_unique<PackedWords>(packed, mapped, count, unpacker);
+        spirv.holder->StoreHash(hash);
+        return spirv;
+    }
+
     [[nodiscard]] std::span<const std::uint32_t> Words() const { return holder ? holder->Words() : std::span<const std::uint32_t>{}; }
-    [[nodiscard]] bool Mapped() const { return holder != nullptr && holder->owner != nullptr; }
+    [[nodiscard]] bool Mapped() const { return holder != nullptr && holder->owner != nullptr && (holder->packed == nullptr || holder->packed->mapped); }
+    [[nodiscard]] std::span<const std::byte> StoredBytes() const { return holder == nullptr ? std::span<const std::byte>{} : holder->packed != nullptr ? holder->packed->bytes : std::as_bytes(holder->Words()); }
+    [[nodiscard]] SharedSpirv Unpacked() const {
+        if (holder == nullptr || holder->packed == nullptr) return *this;
+        SharedSpirv spirv;
+        spirv.holder = holder->Unpack();
+        return spirv;
+    }
     [[nodiscard]] SpirvContentHash ContentHash() const {
         if (holder == nullptr) return {};
         if (holder->hashed.load(std::memory_order_acquire)) return {holder->hashLow.load(std::memory_order_relaxed), holder->hashHigh.load(std::memory_order_relaxed)};
         const auto words = holder->Words();
         if (words.empty()) return {};
         const SpirvContentHash hash{HashSpirvWords(words, 0x5eed5a1d00000001ull), HashSpirvWords(words, 0x5eed5a1d00000002ull)};
-        holder->hashLow.store(hash.low, std::memory_order_relaxed);
-        holder->hashHigh.store(hash.high, std::memory_order_relaxed);
-        holder->hashed.store(true, std::memory_order_release);
+        holder->StoreHash(hash);
         return hash;
     }
-    [[nodiscard]] std::vector<std::uint32_t> Copy() const { return {Words().begin(), Words().end()}; }
-    [[nodiscard]] std::size_t size() const { return Words().size(); }
-    [[nodiscard]] bool empty() const { return Words().empty(); }
+    [[nodiscard]] std::vector<std::uint32_t> Copy() const {
+        const auto source = Unpacked();
+        const auto words = source.Words();
+        return {words.begin(), words.end()};
+    }
+    [[nodiscard]] std::size_t size() const { return holder == nullptr ? 0u : holder->packed != nullptr ? holder->packed->count : holder->Words().size(); }
+    [[nodiscard]] bool empty() const { return size() == 0u; }
     [[nodiscard]] const std::uint32_t* data() const { return Words().data(); }
     [[nodiscard]] std::uint32_t* data() { return Mutable().data(); }
     [[nodiscard]] const std::uint32_t& operator[](std::size_t index) const { return Words()[index]; }
@@ -899,19 +918,62 @@ public:
     }
 
 private:
+    struct PackedWords {
+        PackedWords(std::span<const std::byte> bytes, bool mapped, std::size_t count, Unpacker unpacker) : bytes(bytes), mapped(mapped), count(count), unpacker(unpacker) {}
+        std::span<const std::byte> bytes;
+        bool mapped;
+        std::size_t count;
+        Unpacker unpacker;
+        std::mutex mutex;
+        std::weak_ptr<Holder> live;
+        std::shared_ptr<Holder> kept;
+        std::atomic<const Holder*> keptWords{nullptr};
+    };
+
     struct Holder {
         Holder(std::vector<std::uint32_t> words, std::shared_ptr<const void> owner, std::span<const std::uint32_t> view) : words(std::move(words)), owner(std::move(owner)), view(view) {}
-        [[nodiscard]] std::span<const std::uint32_t> Words() const { return owner ? view : std::span<const std::uint32_t>(words); }
+        [[nodiscard]] std::span<const std::uint32_t> Words() const {
+            if (packed != nullptr) return KeptWords();
+            return owner ? view : std::span<const std::uint32_t>(words);
+        }
+        [[nodiscard]] std::shared_ptr<Holder> Unpack() const {
+            std::lock_guard lock(packed->mutex);
+            return UnpackLocked();
+        }
+        void StoreHash(SpirvContentHash hash) const {
+            hashLow.store(hash.low, std::memory_order_relaxed);
+            hashHigh.store(hash.high, std::memory_order_relaxed);
+            hashed.store(true, std::memory_order_release);
+        }
         std::vector<std::uint32_t> words;
         std::shared_ptr<const void> owner;
         std::span<const std::uint32_t> view;
+        std::unique_ptr<PackedWords> packed;
+        bool unpacked = false;
         mutable std::atomic<std::uint64_t> hashLow{0};
         mutable std::atomic<std::uint64_t> hashHigh{0};
         mutable std::atomic<bool> hashed{false};
+
+    private:
+        [[nodiscard]] std::shared_ptr<Holder> UnpackLocked() const {
+            if (auto unpacked = packed->live.lock()) return unpacked;
+            auto unpacked = std::make_shared<Holder>(packed->unpacker(packed->bytes, packed->count), nullptr, std::span<const std::uint32_t>{});
+            if (hashed.load(std::memory_order_acquire)) unpacked->StoreHash({hashLow.load(std::memory_order_relaxed), hashHigh.load(std::memory_order_relaxed)});
+            unpacked->unpacked = true;
+            packed->live = unpacked;
+            return unpacked;
+        }
+        [[nodiscard]] std::span<const std::uint32_t> KeptWords() const {
+            if (const auto* kept = packed->keptWords.load(std::memory_order_acquire)) return kept->words;
+            std::lock_guard lock(packed->mutex);
+            if (packed->kept == nullptr) packed->kept = UnpackLocked();
+            packed->keptWords.store(packed->kept.get(), std::memory_order_release);
+            return packed->kept->words;
+        }
     };
 
     std::vector<std::uint32_t>& Mutable() {
-        if (holder == nullptr || holder.use_count() != 1 || holder->owner != nullptr) {
+        if (holder == nullptr || holder.use_count() != 1 || holder->owner != nullptr || holder->unpacked) {
             holder = std::make_shared<Holder>(Copy(), nullptr, std::span<const std::uint32_t>{});
         } else {
             holder->hashed.store(false, std::memory_order_relaxed);
@@ -988,6 +1050,7 @@ struct CompiledShaderArtifact {
     bool stencilReplaySafe = false;
     bool bdaWrites = false;
     bool layerReplaySafe = false;
+    bool atomicLockTable = false;
     std::uint32_t stencilReferenceDword = 0xffffffffu;
     std::uint64_t variantId = 0;
 

@@ -13,13 +13,8 @@
 #include <cstdlib>
 #include <limits>
 #include <stdexcept>
-#if defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
-#else
-#include <fstream>
-#include <string>
-#endif
 
 namespace {
 
@@ -60,7 +55,6 @@ bool CopyOut(void* destination, const T& value) {
 bool IsExecutableAddress(const void* address) {
     if (address == nullptr) return false;
     const ErrnoGuard savedErrno;
-#if defined(__APPLE__)
     const mach_vm_address_t query = reinterpret_cast<mach_vm_address_t>(address);
     mach_vm_address_t region = query;
     mach_vm_size_t size = 0;
@@ -73,24 +67,6 @@ bool IsExecutableAddress(const void* address) {
     }
     if (object != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), object);
     return query >= region && (query - region) < size && (info.protection & VM_PROT_EXECUTE) != 0;
-#else
-    const std::uintptr_t target = reinterpret_cast<std::uintptr_t>(address);
-    std::ifstream maps("/proc/self/maps");
-    std::string line;
-    while (std::getline(maps, line)) {
-        const std::size_t dash = line.find('-');
-        const std::size_t space = line.find(' ');
-        if (dash == std::string::npos || space == std::string::npos || space <= dash + 1) continue;
-        char* endFirst = nullptr;
-        char* endSecond = nullptr;
-        const unsigned long long start = std::strtoull(line.c_str(), &endFirst, 16);
-        const unsigned long long end = std::strtoull(line.c_str() + dash + 1, &endSecond, 16);
-        if (endFirst != line.c_str() + dash || endSecond != line.c_str() + space) continue;
-        if (target < start || target >= end) continue;
-        return space + 3 < line.size() && line[space + 3] == 'x';
-    }
-    return false;
-#endif
 }
 
 void* ReferenceCountAddress(GuestLocale::Implementation* locale) {

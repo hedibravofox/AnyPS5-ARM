@@ -17,7 +17,7 @@ struct NanSpeculationConfig;
 
 namespace ShaderRecompiler::ShaderDiskCache {
 
-inline constexpr std::uint32_t FormatVersion = 103;
+inline constexpr std::uint32_t FormatVersion = 104;
 
 enum class LoadStatus {
     Loaded,
@@ -52,6 +52,12 @@ struct Counters {
     std::uint64_t maxLoadNanoseconds = 0;
     std::uint64_t prebuiltBytesRead = 0;
     std::uint64_t prebuiltLoadNanoseconds = 0;
+    std::uint64_t packs = 0;
+    std::uint64_t packedBytes = 0;
+    std::uint64_t packNanoseconds = 0;
+    std::uint64_t unpacks = 0;
+    std::uint64_t unpackedBytes = 0;
+    std::uint64_t unpackNanoseconds = 0;
 };
 
 [[nodiscard]] std::uint64_t SourceVersion();

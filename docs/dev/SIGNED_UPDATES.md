@@ -1,5 +1,9 @@
 # Signed updates
 
+This fork publishes no signed releases, so its launcher neither updates itself nor downloads engines:
+`ReleaseSource.repository` in `tools/macos/launcher/Sources/AnyPS5Core/ReleaseSource.swift` is `nil`.
+The checks below stay in the code. They need this fork's own release key before a repository is set there.
+
 The macOS launcher's self-update and engine downloads, and AnyPS5 Desktop's own updates and
 downloads from our repositories, are signed with one Ed25519 release key. The apps check the
 signature with keys built into them before they replace themselves or use an engine, so a
@@ -50,18 +54,9 @@ tools/release/verify.sh out                                          # what the 
 gh release create <tag> out/* ...                                    # SHA256SUMS + SHA256SUMS.sig included
 ```
 
-A release's files come from CI: pushing its `vX.Y.Z-arm` tag builds the Linux engine
-(`engine-toolkits.yml`, artifacts), and
-`gh workflow run engine-nightly.yml -R AnyTogether/AnyPS5-ARM -f release=vX.Y.Z-arm` builds
-`AnyPS5-macOS.zip` and `AnyPS5-toolkit-macos-X.Y.Z-arm.zip` at that tag (artifact
-`engine-toolkit-macos`), named and versioned after the tag. Download the artifacts into one folder
-with the phone app and the Desktop files, then sign as above.
-
 `sign.sh` refuses a key that other users can read, a key that is not listed in
 `release-signing.pub` (no launcher would trust it), and two files with the same name. It checks
-its own result with `verify.sh` before it writes anything. `tools/macos/publish_nightly.sh` (the older,
-all-local nightly) signs nightlies this way. With `ANYPS5_SKIP_SIGN=1` it publishes unsigned, and new launchers then
-refuse that nightly.
+its own result with `verify.sh` before it writes anything.
 
 AnyPS5 Desktop releases are signed the same way, on this Mac, once the Windows and Linux builds
 are collected: `AnyPS5-Desktop/packaging/sign-release.sh <files…>` calls this repository's
@@ -70,78 +65,6 @@ release's `SHA256SUMS` too.
 
 To add files to a release that is already signed, sign all of them again and replace both
 `SHA256SUMS` and `SHA256SUMS.sig`.
-The Linux engine archives AnyPS5 Desktop downloads are added this way; how they are
-built is in [LINUX_ENGINE.md](LINUX_ENGINE.md).
-
-### Nightly builds from CI
-
-`.github/workflows/engine-nightly.yml` builds the Linux engine, `AnyPS5.app`
-(`AnyPS5-macOS.zip`, signed ad hoc as the releases are) and the macOS engine toolkit
-(`AnyPS5-toolkit-macos-<version>.zip`) from main once a day when `core/`, `tools/macos/` or
-`mobile/` changed. The app and the toolkit carry the nightly's version, which the job checks
-against `git describe`. It publishes them as one pre-release, once every build has ended
-(`v<next>-arm-nightly.<YYYYMMDD>.<n>`). CI has no key, so that pre-release comes out unsigned. The
-launchers refuse it until it is signed.
-
-When the macOS job fails, the pre-release goes out with the Linux engine alone, and
-re-running the failed job adds the Mac files. The next signing run then signs it over every file.
-The phone app is not built by CI: the APK would carry the runner's debug key, not the one the
-release Mac signs it with, and Android refuses it as an update. A nightly's phone app is the last
-release's.
-
-To sign it, run this on the release Mac:
-
-```sh
-tools/release/sign_nightly.sh v0.2.31-arm-nightly.20261102.1   # the nightly's tag
-```
-
-It signs an upstream nightly the same way
-(`tools/release/sign_nightly.sh upstream-nightly.20261106.bf80054e7`; see
-[LINUX_ENGINE.md](LINUX_ENGINE.md)).
-
-AnyPS5 Desktop's own nightly launcher builds are signed the same way, with `-R`
-(`tools/release/sign_nightly.sh -R AnyTogether/AnyPS5-Desktop v0.1.21-nightly.20261109.1`). CI
-in that repository publishes them unsigned (`.github/workflows/nightly.yml` there), tagged
-`v<next>-nightly.<YYYYMMDD>.<n>`; the launcher's Nightly channel offers one once it is signed.
-
-The script downloads the pre-release's files and signs them with `sign.sh`. It checks them with
-`verify.sh` and uploads `SHA256SUMS` and `SHA256SUMS.sig` to the release. `-k` is passed on to
-`sign.sh` during a key rotation.
-
-### Signing the nightlies on the release Mac
-
-`tools/release/nightly_mac.sh` signs what CI published, so the launchers offer it. It builds
-nothing:
-
-```sh
-tools/release/nightly_mac.sh --dry-run    # what it would sign
-tools/release/nightly_mac.sh [<tag>]      # default: today's and yesterday's nightlies (UTC)
-tools/release/nightly_mac.sh --install    # the daily launchd agent
-```
-
-It signs the newest AnyPS5-ARM nightly of today or yesterday, and the upstream nightlies and
-AnyPS5 Desktop nightlies of today or yesterday, unless `SHA256SUMS` already lists every file. For
-each it runs `sign_nightly.sh` and then `verify.sh --signature-only`. An AnyPS5-ARM nightly
-without the Mac files is signed as it is, for Linux. If the files come later, the next
-run signs it again.
-
-The signing scripts come from origin/main of a small clone of its own in
-`~/Library/Application Support/AnyPS5/nightly-mac/repo` (`tools/release` only). It needs no
-checkout: launchd agents are refused access to `~/Desktop`, so nothing it uses may live there.
-
-It does nothing, and tries again the next day, when less than 6 GB of disk is free or a game is
-running. With no nightly of today or yesterday it exits quietly.
-
-`--install` copies the script to `~/Library/Application Support/AnyPS5/nightly-mac/` and loads the
-launchd agent `net.anytogether.anyps5.nightly-mac`
-(`~/Library/LaunchAgents/net.anytogether.anyps5.nightly-mac.plist`). It runs daily at 04:45 UTC
-under `taskpolicy -b` and logs to `~/Library/Logs/AnyPS5/nightly-mac.log`. launchd counts local
-time, so the hour is converted when installing; run `--install` again after a summer-time change.
-Each scheduled run replaces the installed copy with origin/main's `nightly_mac.sh`, so it follows
-main. Check the agent with `launchctl print gui/$(id -u)/net.anytogether.anyps5.nightly-mac`.
-
-CI's scheduled runs have started hours after their 02:23 UTC cron, so the 04:45 run usually
-finds the previous day's nightly; that is why it also takes yesterday's.
 
 ## What the launchers check
 

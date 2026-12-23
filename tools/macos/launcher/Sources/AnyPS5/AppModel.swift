@@ -545,7 +545,9 @@ final class AppModel: ObservableObject {
     /// The launcher's own crash or stall last time, until offered (LauncherReport.swift).
     var launcherReport: LauncherReportState?
     /// Opens a link in the browser; the tests keep it.
-    var openLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    var openLink: (URL) -> Void = { UserScreen.open($0) }
+    var showFile: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+    var launcherReportFolder = LauncherProblemReport.defaultFolder
     @Published private(set) var galleryShots: [URL] = []
     @Published var onboardingStep = 0
     @Published var onboardingChoices: [Int: Int] = [:]
@@ -1125,6 +1127,8 @@ final class AppModel: ObservableObject {
         lookUpUpdate(told: true)
     }
 
+    var updatesOff: Bool { ReleaseSource.repository == nil }
+
     func checkForUpdate() {
         guard persists, preferences.checkUpdates ?? true, updateProgress == nil, !checkingUpdates else { return }
         lookUpUpdate(told: false)
@@ -1147,6 +1151,7 @@ final class AppModel: ObservableObject {
     }
 
     private func lookUpUpdate(told: Bool) {
+        guard !updatesOff else { return }
         let current = AppModel.runningVersion
         let channel = updateChannel
         checkingUpdates = true
@@ -1178,6 +1183,8 @@ final class AppModel: ObservableObject {
                 } else if told {
                     self.show(T.format(.launcherUpToDate, current), symbol: "checkmark.circle.fill")
                 }
+            case .off:
+                break
             case .failed:
                 self.updateCheckFailed = true
                 if told { self.show(T.text(.updateCheckFailed), symbol: "exclamationmark.triangle.fill") }
@@ -1719,6 +1726,10 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func copyKind(of game: Game) -> CopyKind? { installedRecords[game.id].map { $0.kind ?? .rosetta } }
+
+    func olderKind(_ game: Game) -> Bool { copyKind(of: game) == .rosetta && toolkit(for: game)?.kind == .native }
+
     func state(of game: Game) -> GameState {
         if starting?.id == game.id { return .starting }
         if running?.game.id == game.id || emulator?.game.id == game.id { return stopping ? .stopping : .running }
@@ -1728,7 +1739,7 @@ final class AppModel: ObservableObject {
         if queue.contains(game.id) { return .queued }
         if let failure = failures[game.id] { return .failed(failure) }
         // An update dumped (or removed) since the unlock needs its executable relinked: unlocking again applies it.
-        if let record = installedRecords[game.id], record.update == game.update?.version { return .installed(outdated: engineVersion(for: game).map { $0 != record.toolkit } ?? false) }
+        if let record = installedRecords[game.id], record.update == game.update?.version { return .installed(outdated: !olderKind(game) && engineVersion(for: game).map { $0 != record.toolkit } ?? false) }
         if game.executable == .unreadable { return .unreadable }
         return .locked
     }
@@ -1834,7 +1845,7 @@ final class AppModel: ObservableObject {
     }
 
     func resolutionChoices(for game: Game) -> [String] {
-        guard let toolkit = toolkit(for: game), let patches = GamePatches.load(titleID: game.titleID, from: toolkit.patches) else { return [] }
+        guard let toolkit = toolkit(for: game), (copyKind(of: game) ?? toolkit.kind) == .rosetta, let patches = GamePatches.load(titleID: game.titleID, from: toolkit.patches) else { return [] }
         return patches.resolution?.choices ?? []
     }
 
@@ -1923,6 +1934,11 @@ final class AppModel: ObservableObject {
             rebuildDone(id, succeeded: false)
         case .failure(let shortage as SpaceShortage):
             tellShortage(shortage, for: game)
+        case .failure(let error) where error is CopyRuns || error is ToolsMissing:
+            togetherUnlockDone(id, succeeded: false)
+            rebuildDone(id, succeeded: false)
+            show(error is CopyRuns ? TNative.format(.closeFirst, game.name) : TNative.text(.toolsMissing), symbol: "exclamationmark.triangle.fill")
+            if error is ToolsMissing { offerAppleTools() }
         case .failure(let error):
             failures[id] = error.localizedDescription
             togetherUnlockDone(id, succeeded: false)
@@ -1933,6 +1949,16 @@ final class AppModel: ObservableObject {
         startResumed()
         startNext()
         stepPrepare()
+    }
+
+    private func offerAppleTools() {
+        guard UserScreen.allows(.program("xcode-select")) else { return }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
+        process.arguments = ["--install"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try? process.run()
     }
 
     /// Starts unlocking `game`: its progress, its log, the toolkit checked again where it was
@@ -2401,21 +2427,22 @@ final class AppModel: ObservableObject {
     /// notice says so.
     /// Delete game uninstalls too, from the games folder it knew (`given`), the places it read
     /// while the dump was still there (`places`) and without the notices (`quiet`): it has its own.
-    func uninstall(_ game: Game, root given: URL? = nil, places: Installer.Places? = nil, quiet: Bool = false) {
+    func uninstall(_ game: Game, root given: URL? = nil, places: [Installer.Places]? = nil, quiet: Bool = false) {
         guard let root = given ?? root(of: game), removals[game.id] == nil else { return }
-        let going: [URL]
+        var going: [URL] = []
         do {
-            going = try Installer.uninstall(places ?? Installer.places(for: game, root: root), root: root)
+            for copy in places ?? [Installer.places(for: game, root: root)] { going += try Installer.uninstall(copy, root: root) }
         } catch {
+            Task.detached(priority: .utility) { [going] in Installer.remove(going) }
             // Nothing of the player's is lost: the installation stays where it is.
             if !quiet { show(T.format(.uninstallFailed, error.localizedDescription), symbol: "exclamationmark.triangle.fill") }
             return
         }
-        installedRecords[game.id] = nil
+        installedRecords[game.id] = places == nil ? Installer.record(of: Installer.bundle(for: game, root: root)) : nil
         recordsGeneration += 1
         if !quiet { show(T.text(.uninstallDone), symbol: "trash") }
         let id = game.id
-        removals[id] = Task.detached(priority: .utility) {
+        removals[id] = Task.detached(priority: .utility) { [going] in
             Installer.remove(going)
             await MainActor.run { self.removals[id] = nil }
         }
@@ -2512,7 +2539,7 @@ final class AppModel: ObservableObject {
         }
         // Where the installation is, read while the dump is there: its names hash the dump's path
         // as it reads now.
-        let places = Installer.places(for: game, root: plan.root)
+        let places = CopyKind.allCases.map { Installer.places(for: game, root: plan.root, kind: $0) }
         hide(game)
         let trash = trashItem, permanent = ask.permanent
         deletions[game.id] = Task.detached(priority: .userInitiated) {
@@ -2521,7 +2548,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func deletionEnded(_ plan: DeletionPlan, places: Installer.Places, permanent: Bool, outcome: DeletionOutcome) {
+    private func deletionEnded(_ plan: DeletionPlan, places: [Installer.Places], permanent: Bool, outcome: DeletionOutcome) {
         let game = plan.game
         deletions[game.id] = nil
         switch outcome {
@@ -2579,7 +2606,7 @@ final class AppModel: ObservableObject {
     }
 
     func clearShaderCache(_ game: Game) {
-        let cache = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/\(game.bundleIdentifier)")
+        let cache = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/\(game.bundleIdentifier(of: copyKind(of: game) ?? .rosetta))")
         try? FileManager.default.removeItem(at: cache)
         show(T.text(.cacheCleared), symbol: "sparkles")
     }
@@ -2771,7 +2798,7 @@ final class AppModel: ObservableObject {
         alert.informativeText = T.format(.useGamesFolderDetail, found.count, root.abbreviatedPath)
         alert.addButton(withTitle: T.text(.useGamesFolderConfirm))
         alert.addButton(withTitle: T.text(.cancel))
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard alert.ask() == .alertFirstButtonReturn else { return }
         chooseFolder(root)
         if let single, let index = games.firstIndex(where: { $0.titleID == single.titleID }) { selected = index }
     }
@@ -2789,10 +2816,10 @@ final class AppModel: ObservableObject {
 
     var syncRoot: URL? { preferences.syncFolder.map { URL(fileURLWithPath: $0) } ?? SaveSync.iCloudDrive }
 
-    private func saveSync(for game: Game) -> SaveSync? {
-        guard preferences.saveSync == true, let root = syncRoot, let folder = gameFolder(game) else { return nil }
+    func saveSync(for game: Game) -> SaveSync? {
+        guard preferences.saveSync == true, copyKind(of: game) != .native, let root = syncRoot, let folder = gameFolder(game) else { return nil }
         let profile = saveSyncProfile
-        return SaveSync(game: folder, cloud: SaveSync.folder(in: root, titleID: game.titleID, profile: profile), backups: SaveBackup.folder(for: game),
+        return SaveSync(game: folder, cloud: SaveSync.folder(in: root, titleID: game.titleID, profile: profile, kind: copyKind(of: game) ?? .rosetta), backups: SaveBackup.folder(for: game),
                         mac: Host.current().localizedName ?? "Mac", profile: profile)
     }
 
@@ -3126,7 +3153,7 @@ final class AppModel: ObservableObject {
         sessionStart = nil
         familyGameEnded()
         showWindows()
-        NSApp.activate(ignoringOtherApps: true)
+        UserScreen.activate()
         if !emulatorStopped, code != 0 { show(TRetro.format(.retroEmulatorExited, disc.platform.emulator, Int(code)), symbol: "exclamationmark.triangle.fill") }
         if let next = launchAfterExit, let game = games.first(where: { $0.id == next }) {
             launchAfterExit = nil
@@ -3191,7 +3218,7 @@ final class AppModel: ObservableObject {
         }
         endCover()
         showWindows()
-        NSApp.activate(ignoringOtherApps: true)
+        UserScreen.activate()
         if let next = launchAfterExit, let game = games.first(where: { $0.id == next }) {
             launchAfterExit = nil
             selected = games.firstIndex(of: game) ?? selected
@@ -3654,7 +3681,7 @@ final class AppModel: ObservableObject {
     func bringLauncherFront() {
         guard !NSApp.isActive else { return }
         showWindows()
-        NSApp.activate(ignoringOtherApps: true)
+        UserScreen.activate()
     }
 
     // MARK: Trophy notifications
@@ -3805,7 +3832,7 @@ final class AppModel: ObservableObject {
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "\(game.name) - AnyPS5.json".replacingOccurrences(of: "/", with: "-")
         panel.prompt = T.text(.exportSettings)
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.ask() == .OK, let url = panel.url else { return }
         do {
             try SharedSettings(game: game, settings: settings(for: game)).data().write(to: url, options: .atomic)
             show(T.text(.settingsExported), symbol: "square.and.arrow.up")
@@ -3819,7 +3846,7 @@ final class AppModel: ObservableObject {
         panel.allowedContentTypes = [.json]
         panel.allowsMultipleSelection = false
         panel.prompt = T.text(.importSettings)
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.ask() == .OK, let url = panel.url else { return }
         guard let data = try? Data(contentsOf: url), let shared = try? SharedSettings.read(data) else {
             show(T.text(.settingsFileFailed), symbol: "exclamationmark.triangle.fill")
             return
@@ -3849,7 +3876,7 @@ final class AppModel: ObservableObject {
         panel.allowsMultipleSelection = false
         panel.prompt = T.text(.pickFolder)
         panel.directoryURL = start
-        return panel.runModal() == .OK ? panel.url : nil
+        return panel.ask() == .OK ? panel.url : nil
     }
 
     func chooseScreenshotsFolder() {
@@ -3862,7 +3889,7 @@ final class AppModel: ObservableObject {
 
     func showScreenshots() {
         try? FileManager.default.createDirectory(at: screenshotsFolder, withIntermediateDirectories: true)
-        NSWorkspace.shared.open(screenshotsFolder)
+        UserScreen.open(screenshotsFolder)
     }
 
     // MARK: Files
@@ -3956,7 +3983,7 @@ final class AppModel: ObservableObject {
         panel.allowsMultipleSelection = false
         panel.directoryURL = FileManager.default.fileExists(atPath: backups.path) ? backups : nil
         panel.prompt = T.text(.restoreSaves)
-        guard panel.runModal() == .OK, let backup = panel.url else { return }
+        guard panel.ask() == .OK, let backup = panel.url else { return }
         do {
             try SaveBackup.restore(backup, into: folder, keepingIn: backups, date: Date())
             loadTrophies(game, again: true)

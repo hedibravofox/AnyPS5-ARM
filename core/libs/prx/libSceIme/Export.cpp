@@ -79,11 +79,7 @@ constexpr uint32_t EventUpdateText = 1;
 constexpr uint32_t EventUpdateCaret = 2;
 constexpr uint32_t EventPressClose = 4;
 constexpr uint32_t EventPressEnter = 5;
-#ifdef __APPLE__
 constexpr bool kAppleBuild = true;
-#else
-constexpr bool kAppleBuild = false;
-#endif
 constexpr uint32_t CaretMoveLeft = 1;
 constexpr uint32_t CaretMoveRight = 2;
 

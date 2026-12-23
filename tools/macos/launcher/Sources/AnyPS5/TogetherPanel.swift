@@ -98,7 +98,7 @@ extension AppModel {
                                      // Made first, so it opens even before a game wrote one.
                                      let folder = OnlinePlayHost.logFolder
                                      try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                                     NSWorkspace.shared.open(folder)
+                                     UserScreen.open(folder)
                                  }))
             rows += profileEditRows() + privateIdentityRows() + privacyRows() + (familyAllows(.discovery) ? discoveryRows() : []) + serverRows()
             rows.append(PanelRow(id: "together-signout", title: T.text(.togetherSignOut), symbol: "rectangle.portrait.and.arrow.right", kind: .action(destructive: true) { [weak self] in
@@ -137,7 +137,7 @@ extension AppModel {
             rows += [
                 PanelRow(id: "together-device", title: code, detail: T.format(.togetherTypeCode, url.host() ?? ""), symbol: "qrcode", kind: .info("")),
                 PanelRow(id: "together-open", title: T.text(.togetherOpenWebsite), symbol: "safari", kind: .action(destructive: false) {
-                    NSWorkspace.shared.open(url)
+                    UserScreen.open(url)
                 }),
                 PanelRow(id: "together-cancel", title: T.text(.cancel), symbol: "xmark", kind: .action(destructive: false) { [weak self] in self?.togetherCancel() }),
             ]

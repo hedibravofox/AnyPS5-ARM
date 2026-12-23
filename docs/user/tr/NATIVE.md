@@ -40,7 +40,7 @@ python3 tools/package_native_title.py check "My Game.app"
 
 1. **`prepare`**, `eboot.bin`'i ve oyunun bütün modüllerini bulur, açar ve `work/title.json` içinde listeler.
 2. **`translate`** bunları çevirir; `--jobs` başka bir sayı vermedikçe aynı anda dört tane. Büyük bir oyun uzun sürer ve `work` içinde birkaç GB ister. Adım kaldığı yerden devam eder.
-3. **`link`** her şeyi tek bir arm64 programda birleştirir. `--libs` klasörünü içeren motor derlemesini okur, bu yüzden o derleme klasörünü silme; başka yere kopyalanmış kütüphaneler için derlemeyi `--build` ile göster. Hiçbir arm64 kütüphanesinin sağlamadığı import'lar `work/link/stubbed.txt` dosyasına yazılır; biri çağrılırsa oyun onun adıyla durur.
+3. **`link`** her şeyi tek bir arm64 programda birleştirir. `--libs` klasörünü içeren motor derlemesini okur, bu yüzden o derleme klasörünü silme; başka yere kopyalanmış kütüphaneler için derlemeyi `--build` ile göster ya da çağrı tablolarını `package_native_title.py host-abi` ile bir kere yazdırıp dosyayı `--host-abi` ile ver. Hiçbir arm64 kütüphanesinin sağlamadığı import'lar `work/link/stubbed.txt` dosyasına yazılır; biri çağrılırsa oyun onun adıyla durur.
 4. **`bundle`** `.app`'i yazar. Oyunun verileri için dump'a bağlanır; `--copy-game` verileri uygulamanın içine kopyalar.
 5. **`check`** uygulamayı geri okur: her dosya arm64 ve imzalı mı, her import'un karşılığı var mı.
 
@@ -62,7 +62,7 @@ Uygulamaya çift tıkla ya da terminalden `open "My Game.app"` ile başlat.
 | Değişken | Etkisi |
 |---|---|
 | `APS5_NATIVE_TRACE=1` | host'tan oyun koduna her çağrıyı (thread girişleri, callback'ler) loglar |
-| `APS5_PAD_SCRIPT=6:cross,9:cross,...` | verilen saniyelerde kol tuşlarına basar, otomatik denemeler için |
+| `APS5_PAD_SCRIPT=/yol/script.txt` | verilen zamanlarda kol tuşlarına basar, otomatik denemeler için; her satır bir olaydır, örneğin 6 saniye sonra Çarpı için `6000 cross` |
 | `APS5_PRESENT_OCCLUDED=1` | pencere kapalıyken de çizmeye devam eder |
 
 Bütün değişkenler: [ENVIRONMENT.md](../../dev/ENVIRONMENT.md).
@@ -83,10 +83,10 @@ Küçük PS5 programlarını çevirir, çalıştırır ve çıktılarını karş
 4. **Oyuna geri çağrılar:** thread girişleri ve callback'ler host'un doğrudan çağırdığı oyun adresleri. Oyunun imajı çalıştırılabilir olmadığından çağrı hata veriyor; runtime bu hatayı yakalayıp çevrilmiş fonksiyonu çalıştırıyor.
 5. **Thread başına:** her thread'in kendi x86 register durumu, yığını ve PS5'in beklediği düzende TLS bloğu var.
 
-Tasarım ayrıntıları, zor kısımlar ve plan: [NATIVE_ARM64.md](../../dev/NATIVE_ARM64.md).
+Tasarım ayrıntıları ve zor kısımlar: [NATIVE_ARM64.md](../../dev/NATIVE_ARM64.md).
 
 ## Bilinen sınırlar
 
-- main'deki çevirici ve kütüphaneler, şimdiye kadar denenen ticari oyunlar için henüz yeterli değil; gereken değişiklikler açık pull request'lerde.
+- Şimdiye kadar az sayıda ticari oyun denendi ve bazıları yavaş çalışıyor: bkz. [uyumluluk listesi](../COMPATIBILITY.md#türkçe).
 - Henüz desteklenmeyen bir komut ya da fonksiyon, oyunu onun adını veren bir mesajla durdurur.
 - Yeni üretilen NaN'ler arm64'te pozitif, x86'da negatif; NaN'in işaretine bakan kod farklı davranabilir.

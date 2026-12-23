@@ -13,9 +13,7 @@
 #include <set>
 #include <source_location>
 #include <vector>
-#if defined(__APPLE__)
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -63,14 +61,12 @@ struct Watch {
     std::size_t page = 0;
 
     explicit Watch(Mapping& value) : mapping(value) {
-#if defined(__APPLE__)
         enabled = GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix();
         page = static_cast<std::size_t>(getpagesize());
         if (enabled && !GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(mapping.data), MappingBytes)) {
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(mapping.data, MappingBytes);
             registered = true;
         }
-#endif
         if (enabled) Require(page != 0);
     }
 
@@ -81,14 +77,12 @@ struct Watch {
     std::set<std::uintptr_t> Collect() {
         std::set<std::uintptr_t> written;
         if (!enabled) return written;
-#if defined(__APPLE__)
         struct Target { std::set<std::uintptr_t>* written; std::size_t page; } target{&written, page};
         Require(GuestWriteWatch::GuestWriteWatchCollect_nid_postfix(reinterpret_cast<std::uintptr_t>(mapping.data), MappingBytes,
             [](void* context, std::uintptr_t begin, std::uintptr_t end) {
                 auto& target = *static_cast<Target*>(context);
                 for (auto address = begin; address < end; address += target.page) target.written->insert(address);
             }, &target));
-#endif
         return written;
     }
 

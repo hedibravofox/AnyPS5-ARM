@@ -43,6 +43,7 @@ constexpr Case Cases[]{
     {VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA, 0u, true, true},
     {VK_DRIVER_ID_MESA_LLVMPIPE, 0u, true, true},
     {VK_DRIVER_ID_MOLTENVK, 0u, false, true},
+    {AgcDriver::MetalDriverId, 0u, false, true},
 };
 
 constexpr std::array<std::uint32_t, 19> BranchedLdsStep{
@@ -165,8 +166,8 @@ void verifyEmittedBarriers() {
 
 void verifyLdsLockFenceDrivers() {
     for (const auto& item : Cases) {
-        require(AgcDriver::LdsLockFencesRequired(item.driver) == (item.driver == VK_DRIVER_ID_MOLTENVK), "driver " + std::to_string(static_cast<int>(item.driver)) + ": expected LDS lock fences only on MoltenVK");
-        require(AgcDriver::LdsAtomicLaneOrderRequired(item.driver) == (item.driver == VK_DRIVER_ID_MOLTENVK), "driver " + std::to_string(static_cast<int>(item.driver)) + ": expected lane-ordered LDS atomic returns only on MoltenVK");
+        require(AgcDriver::LdsLockFencesRequired(item.driver) == AgcDriver::MetalBackedDriver(item.driver), "driver " + std::to_string(static_cast<int>(item.driver)) + ": expected LDS lock fences only on Metal");
+        require(AgcDriver::LdsAtomicLaneOrderRequired(item.driver) == AgcDriver::MetalBackedDriver(item.driver), "driver " + std::to_string(static_cast<int>(item.driver)) + ": expected lane-ordered LDS atomic returns only on Metal");
         require(AgcDriver::DeviceAtomicWorkgroupMemoryBarriersRequired(item.driver) == (item.driver == VK_DRIVER_ID_AMD_PROPRIETARY), "driver " + std::to_string(static_cast<int>(item.driver)) + ": expected workgroup-memory device atomic barriers only on AMD proprietary");
     }
 }
@@ -201,7 +202,7 @@ void verifyDeviceAtomicMemoryBarrierSemantics() {
 
 void verifyCoherentBufferAtomicLoadDrivers() {
     for (const auto& item : Cases) {
-        require(AgcDriver::CoherentBufferAtomicsRequired(item.driver) == (item.driver == VK_DRIVER_ID_MOLTENVK), "driver " + std::to_string(static_cast<int>(item.driver)) + ": expected atomic coherent buffer loads only on MoltenVK");
+        require(AgcDriver::CoherentBufferAtomicsRequired(item.driver) == AgcDriver::MetalBackedDriver(item.driver), "driver " + std::to_string(static_cast<int>(item.driver)) + ": expected atomic coherent buffer loads only on Metal");
     }
 }
 

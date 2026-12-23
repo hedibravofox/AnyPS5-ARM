@@ -21,7 +21,7 @@ alignas(4096) std::array<float, DepthFastClearHarness::Width * DepthFastClearHar
 alignas(256) constexpr std::array<std::uint32_t, 8> ExportOnePointFive{0x7e0002f2, 0xf800100f, 0x00000000, 0x7e0202ff, 0x3fc00000, 0xf8001881, 0x00000001, 0xbf810000};
 alignas(256) constexpr std::array<std::uint32_t, 8> ExportMinusHalf{0x7e0002f2, 0xf800100f, 0x00000000, 0x7e0202ff, 0xbf000000, 0xf8001881, 0x00000001, 0xbf810000};
 
-Shaders WithDepthExport(AgcDriver::VulkanDevice& device, const Shaders& plain, std::span<const std::uint32_t> code, float minimum, float maximum) {
+Shaders WithDepthExport(AgcDriver::VulkanDevice& device, const Shaders& plain, std::span<const std::uint32_t> code, float minimum, float maximum, bool earlyTests = false) {
     Shaders shaders = plain;
     const auto target = device.Target();
     ShaderRecompiler::ShaderPixelStageInfo pixel{};
@@ -34,6 +34,7 @@ Shaders WithDepthExport(AgcDriver::VulkanDevice& device, const Shaders& plain, s
     pixel.depthExportEnable = true;
     pixel.depthExportMin = minimum;
     pixel.depthExportMax = maximum;
+    pixel.earlyZ = earlyTests;
     std::vector<std::uint32_t> pixelUserData(4, 0u);
     const std::array<ShaderRecompiler::MemoryRegion, 1> pixelMemory{{{reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(code)}}};
     ShaderRecompiler::RecompileRequest fragment{
@@ -66,6 +67,10 @@ int main() {
         const auto open = WithDepthExport(*device, plain, ExportOnePointFive, -std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity());
         Require(Draw(*device, open, surface, {.depthTest = true, .depthWrite = true, .depthCompare = VK_COMPARE_OP_ALWAYS}) == Covered, "the unclamped depth-exporting draw did not cover the target");
         Require(Draw(*device, plain, surface, {.depthTest = true, .depthWrite = false, .depthCompare = VK_COMPARE_OP_GREATER, .minDepth = 0.9f, .maxDepth = 0.9f}) == 0u, "an unclamped depth export (DISABLE_VIEWPORT_CLAMP) was clamped");
+        const auto early = WithDepthExport(*device, plain, ExportOnePointFive, low, high, true);
+        Require(Draw(*device, early, surface, {.depthTest = true, .depthWrite = true, .depthCompare = VK_COMPARE_OP_ALWAYS, .minDepth = 0.5f, .maxDepth = 0.5f}) == Covered, "the depth-exporting draw with early tests did not cover the target");
+        Require(Draw(*device, plain, surface, {.depthTest = true, .depthWrite = false, .depthCompare = VK_COMPARE_OP_GREATER, .minDepth = 0.6f, .maxDepth = 0.6f}) == Covered, "early tests stored the exported depth, not the depth of the primitive");
+        Require(Draw(*device, plain, surface, {.depthTest = true, .depthWrite = false, .depthCompare = VK_COMPARE_OP_LESS, .minDepth = 0.4f, .maxDepth = 0.4f}) == Covered, "early tests stored a depth below the depth of the primitive");
         std::puts("depth export clamp tests passed");
         return 0;
     } catch (const std::exception& error) {

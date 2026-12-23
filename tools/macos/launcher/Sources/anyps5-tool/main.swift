@@ -72,6 +72,7 @@ case "toolkit-check":
         fail("FAIL: \(error.localizedDescription)")
     }
 case "engines":
+    guard ReleaseSource.repository != nil else { fail("engine downloads are off: this launcher has no release source") }
     let done = DispatchSemaphore(value: 0)
     Task {
         if let entries = await EngineCatalogue.fetch() {
@@ -87,6 +88,7 @@ case "engines":
     done.wait()
 case "update-check":
     guard arguments.count >= 2 else { fail(usage) }
+    guard ReleaseSource.repository != nil else { fail("updates are off: this launcher has no release source") }
     let current = arguments[1]
     let download = arguments.contains("--download")
     let done = DispatchSemaphore(value: 0)

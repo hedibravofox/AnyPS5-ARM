@@ -1,6 +1,11 @@
 from pathlib import Path
+import contextlib
+import io
 import json
+import re
+import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -209,6 +214,64 @@ class EngineBuild(unittest.TestCase):
     def test_refuses_libraries_without_their_build(self):
         with self.assertRaises(tool.Failure):
             tool.engine_build(self.libs, None)
+
+
+class CallingTables(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.root = Path(self.scratch.name).resolve()
+        self.addCleanup(self.scratch.cleanup)
+
+    def main(self, *arguments):
+        with mock.patch.object(sys, "argv", ["package_native_title.py", *map(str, arguments)]), contextlib.redirect_stderr(io.StringIO()) as errors:
+            return tool.main(), errors.getvalue()
+
+    def test_host_abi_reads_the_build_that_holds_the_libraries(self):
+        libs = self.root / "build/core/libs/libs"
+        libs.mkdir(parents=True)
+        for name in ("CMakeCache.txt", "build.ninja"):
+            (self.root / "build" / name).write_text("")
+        with mock.patch.object(tool, "run") as run:
+            self.assertEqual(self.main("host-abi", "--libs", libs, "--jobs", "2", self.root / "out/host_abi.c")[0], 0)
+        command = [str(part) for part in run.call_args.args]
+        self.assertEqual(command[2:], [str(self.root / "out/host_abi.c"), "--build", str(self.root / "build"), "--report", str(self.root / "out/host_abi.txt"), "--jobs", "2"])
+
+    def test_link_with_tables_asks_for_no_build(self):
+        work = self.root / "work"
+        (work / "objects").mkdir(parents=True)
+        (work / "objects/shard0.o").write_text("")
+        (work / "title.json").write_text(json.dumps({"modules": [{"name": "eboot", "elf": "eboot.elf"}]}))
+        (work / "translation.json").write_text(json.dumps({"shards": 1, "modules": {}}))
+        common = ("link", "--work", work, "--libs", self.root, "--translator", self.root)
+        code, errors = self.main(*common, "--host-abi", self.root / "absent.c")
+        self.assertEqual((code, "no calling tables" in errors), (1, True))
+        self.assertIn("is no engine build", self.main(*common)[1])
+        tables = self.root / "host_abi.c"
+        tables.write_text("")
+        with mock.patch.object(tool, "engine_build") as build, self.assertRaises(FileNotFoundError):
+            self.main(*common, "--host-abi", tables)
+        build.assert_not_called()
+
+
+class ShippedScripts(unittest.TestCase):
+    def test_the_engine_folder_s_scripts_start_outside_the_repository(self):
+        repository = Path(__file__).resolve().parents[2]
+        layout = (repository / "tools/macos/toolkit_layout.sh").read_text(encoding="utf-8")
+        copies = re.findall(r'^    cp ((?:"\$_tk_root/tools/[^"]+\.py" )+)"\$_tk_out/(scripts/[^"]*)"$', layout, re.M)
+        self.assertEqual(len(copies), 3)
+        with tempfile.TemporaryDirectory() as scratch:
+            for sources, folder in copies:
+                target = Path(scratch) / folder
+                target.mkdir(parents=True, exist_ok=True)
+                for source in re.findall(r"\$_tk_root/([^\"]+)", sources):
+                    shutil.copy2(repository / source, target)
+            script = Path(scratch) / "scripts/package_native_title.py"
+            listing = subprocess.run([sys.executable, "-B", script, "--help"], capture_output=True, text=True, timeout=60)
+            self.assertEqual(listing.returncode, 0, listing.stderr)
+            empty = Path(scratch) / "empty"
+            empty.mkdir()
+            refused = subprocess.run([sys.executable, "-B", script, "prepare", "--dump", empty, "--work", Path(scratch) / "work", "--patches", empty], capture_output=True, text=True, timeout=60)
+            self.assertIn("no eboot.bin", refused.stderr)
 
 
 class LoadedLibraries(unittest.TestCase):

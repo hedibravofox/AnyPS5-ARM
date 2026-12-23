@@ -1,5 +1,6 @@
 #include "prx/libSceAgcDriver/Execution/include/Driver/Driver.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
 #include "prx/libSceAgcDriver/Submit/include/Dcb.hpp"
 #include "VulkanTestDevice.hpp"
 #include <algorithm>
@@ -358,10 +359,13 @@ void UserDataMovesEachDraw() {
 }
 
 int Edges() {
+    bool mslModules = false;
     {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
+        mslModules = device->Target().mslModules;
     }
+    const auto expandedBefore = AgcDriver::Graphics::ExpandedRectListDraws();
     ZeroAreaMemory.fill(Kept);
     DiagonalMemory.fill(std::byte{0});
     FirstVertexMemory.fill(Kept);
@@ -377,6 +381,9 @@ int Edges() {
     std::puts("first vertex: the rect-list draw with GE_INDX_OFFSET 3 covered exactly the rectangle of vertices 3..5");
     UserDataMovesEachDraw();
     std::puts("vertex user data: two rect-list draws that differ only in vertex user data covered columns 8..15 and 40..47");
+    const auto expanded = AgcDriver::Graphics::ExpandedRectListDraws() - expandedBefore;
+    Require(!mslModules || expanded == 6u, "on a device that asks for MSL modules, " + std::to_string(expanded) + " of the 6 rect-list draws were drawn as two triangles per rectangle by the MSL vertex function, expected all 6");
+    std::printf("route: %llu of 6 rect-list draws drawn by the MSL vertex function\n", static_cast<unsigned long long>(expanded));
     AgcDriverShutdown_nid_postfix();
     return 0;
 }

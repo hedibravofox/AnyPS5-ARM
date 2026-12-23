@@ -23,7 +23,7 @@ from import_fixture import fixture as import_fixture
 import package_native_title
 
 
-PT_LOAD, PT_GNU_STACK = 1, 0x6474e551
+PT_LOAD, PT_GNU_STACK, PT_OS_PROCPARAM = 1, 0x6474e551, 0x61000001
 VECTOR_FLAGS = ["-mavx2", "-mfma", "-mbmi", "-mbmi2", "-mlzcnt", "-mpopcnt"]
 
 
@@ -64,12 +64,35 @@ def module_start(directory):
     guesttools.link_executable([part], [str(directory / "afirst.elf"), stubs], str(directory / "eboot.elf"))
 
 
+def compiled_with_heap(source):
+    def build(directory):
+        compiled_guest(directory, source, ())
+        add_process_parameters(directory / "eboot.elf")
+    return build
+
+
+def program_headers(data):
+    start, count = struct.unpack_from("<Q", data, 32)[0], struct.unpack_from("<H", data, 56)[0]
+    return {start + 56 * index: struct.unpack_from("<IIQQQQQQ", data, start + 56 * index) for index in range(count)}
+
+
+def add_process_parameters(path):
+    """Points a program header at the parameters of guest_heap.hpp, as a console executable has. libc's
+    allocator reads them at its first call."""
+    data = bytearray(path.read_bytes())
+    headers = program_headers(data)
+    offset = data.index(struct.pack("<QI", 0x40, 0x4942524f))
+    address = next(vaddr + offset - at for kind, _, at, vaddr, _, size, _, _ in headers.values() if kind == PT_LOAD and at <= offset < at + size)
+    spare = next(at for at, header in headers.items() if header[0] == PT_GNU_STACK)
+    struct.pack_into("<IIQQQQQQ", data, spare, PT_OS_PROCPARAM, 4, offset, address, address, 0x40, 0x40, 8)
+    path.write_bytes(data)
+
+
 def add_unmapped_segment(path):
     """Gives the ELF a last PT_LOAD without access, as a console executable has for its linking data. It is
     not part of the native image, so what follows the image in memory lies at its addresses."""
     data = bytearray(path.read_bytes())
-    start, count = struct.unpack_from("<Q", data, 32)[0], struct.unpack_from("<H", data, 56)[0]
-    headers = {start + 56 * index: struct.unpack_from("<IIQQQQQQ", data, start + 56 * index) for index in range(count)}
+    headers = program_headers(data)
     end = max(vaddr + size for kind, _, _, vaddr, _, _, size, _ in headers.values() if kind == PT_LOAD)
     spare = next(at for at, header in headers.items() if header[0] == PT_GNU_STACK)
     struct.pack_into("<IIQQQQQQ", data, spare, PT_LOAD, 0, 0, (end + 0x3fff) & ~0x3fff, 0, 0, 0x200000, 0x4000)
@@ -154,7 +177,7 @@ def host_abi(work, name, *selection):
 
 
 def abi_library(directory):
-    names = ["MixedSum", "QuadSum", "QuadMake", "BigSum", "RectMake", "Twice", "Crowded", "MixedMake", "LongHalf", "TaggedValue", "LongTwice", "VariadicMix", "ExtendedBits", "ExtendedHalf",
+    names = ["MixedSum", "QuadSum", "QuadMake", "BigSum", "RectMake", "Twice", "Crowded", "MixedMake", "LongHalf", "TaggedValue", "LongTwice", "VariadicMix", "Wide", "WideMixed", "WideRect", "ExtendedBits", "ExtendedHalf",
              "ExtendedSwap", "ExtendedComplexBits"]
     aliases = [flag for name in names for flag in ("-Wl,-alias,_" + name + ",_" + nid(name),)]
     subprocess.run(["clang", "-arch", "arm64", "-dynamiclib", str(HERE / "abi_library.c"), *aliases, "-install_name", "@rpath/libabi.prx", "-o", str(directory / "libs" / "libabi.prx")], check=True)
@@ -163,7 +186,11 @@ def abi_library(directory):
 
 LIBRARY_LOG = re.compile(r"\[\S+:\d+ \w+\] ")
 SIGNAL_FIXTURES = ["signal-sets", "underscore-jumps", "signal-context", "signal-handler-mask", "raise-exception", "raise-exception-posix", "raise-in-callback"]
-EXTRA_LIBRARIES = {**{name: ["libkernel.prx", "libSceLibcInternal.prx"] for name in ("signals", *(f"signals-reject-{kind}" for kind in range(5)))}, **{name: ["libkernel.prx", "libkernel_sys.prx", "libSceLibcInternal.prx"] for name in ("user-context", "user-context-exit")}, "routine-table": ["libkernel.prx"], "module-unwind": ["libkernel.prx"], "raise-exception-reject": ["libkernel.prx", "libSceLibcInternal.prx"], **{name: ["libkernel.prx", "libSceLibcInternal.prx"] for name in SIGNAL_FIXTURES}, "fiber": ["libkernel.prx", "libSceFiber.prx"], "contexts": ["libkernel.prx", "libkernel_sys.prx", "libSceLibcInternal.prx"],
+EXPECTED_ERRORS = {
+    "unwind-reject-0": "libunwind: getRegister - unsupported x86_64 register", "unwind-reject-1": "libunwind: setRegister - unsupported x86_64 register",
+    "unwind-reject-2": "libunwind: getFloatRegister - no x86_64 float registers", "unwind-reject-3": "libunwind: setFloatRegister - no x86_64 float registers"}
+EXTRA_LIBRARIES = {**{name: ["libkernel.prx"] for name in ("unwind", "exception-pointer")}, "thread-suspend": ["libkernel.prx", "libkernel_sys.prx"], "libpng": ["libkernel.prx", "libpng16.prx"], "exception-virtuals": ["libkernel.prx", "libSceLibcInternal.prx"],
+                   **{name: ["libkernel.prx", "libSceLibcInternal.prx"] for name in ("signals", *(f"signals-reject-{kind}" for kind in range(5)))}, **{name: ["libkernel.prx", "libkernel_sys.prx", "libSceLibcInternal.prx"] for name in ("user-context", "user-context-exit")}, "routine-table": ["libkernel.prx"], "module-unwind": ["libkernel.prx"], "raise-exception-reject": ["libkernel.prx", "libSceLibcInternal.prx"], **{name: ["libkernel.prx", "libSceLibcInternal.prx"] for name in SIGNAL_FIXTURES}, "fiber": ["libkernel.prx", "libSceFiber.prx"], "contexts": ["libkernel.prx", "libkernel_sys.prx", "libSceLibcInternal.prx"],
                    "thread-stack": ["libkernel.prx", "libkernel_sys.prx"], "module-start": ["libkernel.prx"], "reserved-window": ["libkernel.prx"], "module-start-packaged": ["libkernel.prx"], "fenv": ["libkernel.prx"], "mmx": ["libkernel.prx"], **{f"fenv-reject-{which}": ["libkernel.prx"] for which in range(1, 5)}}
 
 
@@ -190,6 +217,8 @@ def translate_and_run(build, libraries, directory, expected_exit, expected_outpu
     output = "\n".join(line for line in executed.stdout.splitlines() if not LIBRARY_LOG.match(line)).strip()
     if executed.returncode != expected_exit or output != expected_output:
         return f"exit {executed.returncode}, expected {expected_exit}; output {output!r}: {executed.stderr.strip()[-300:]}"
+    if EXPECTED_ERRORS.get(directory.name, "") not in executed.stderr:
+        return f"no {EXPECTED_ERRORS[directory.name]!r} in the error output: {executed.stderr.strip()[-300:]}"
     return None
 
 
@@ -248,6 +277,12 @@ def main():
     cases.append(("module-start-packaged", module_start, 0, ""))
     cases.extend((name, compiled(f"{name.replace('-', '_')}_smoke.cpp"), 0, "") for name in SIGNAL_FIXTURES)
     cases.append(("raise-exception-reject", compiled("raise_exception_posix_smoke.cpp", ["-DREJECT"]), -6, ""))
+    cases.append(("unwind", compiled("unwind_smoke.cpp"), 0, ""))
+    cases.extend((f"unwind-reject-{which}", compiled("unwind_smoke.cpp", [f"-DREJECT={which}"]), -6, "") for which in range(4))
+    cases.append(("exception-pointer", compiled("exception_pointer_smoke.cpp"), 0, ""))
+    cases.append(("exception-virtuals", compiled_with_heap("exception_virtuals_smoke.cpp"), 0, ""))
+    cases.append(("thread-suspend", compiled("thread_suspend_smoke.cpp"), 0, ""))
+    cases.append(("libpng", compiled_with_heap("libpng_smoke.cpp"), 0, ""))
     cases.append(("module-unwind", module_unwind, 0, ""))
     cases.append(("reserved-window", compiled("reserved_window_smoke.c"), 0, ""))
     cases.append(("routine-table", compiled("routine_table_smoke.cpp"), 0, ""))
@@ -261,7 +296,7 @@ def main():
     cases.extend((f"fenv-reject-{which}", compiled("fenv_smoke.c", [f"-DREJECT={which}"]), -6, "") for which in range(1, 5))
     cases.append(("vector-smoke", compiled("vector_smoke.c", VECTOR_FLAGS), 20, "487f29a16d809914"))
     cases.append(("x87-string-smoke", compiled("x87_string_smoke.c", VECTOR_FLAGS + ["-msse4.2"]), 92, "5ba177f3f05e5d5c"))
-    tables = {None: host_abi(work, "host_abi_libc", "--build", str(libraries.resolve().parents[2]), "--libraries", "libc", "libSceLibcInternal"),
+    tables = {None: host_abi(work, "host_abi_libc", "--build", str(libraries.resolve().parents[2]), "--libraries", "libc", "libSceLibcInternal", "libpng16"),
               abi_library: host_abi(work, "host_abi_fixture", "--sources", str(HERE / "abi_library.c"))}
     checked = subprocess.run([str(build / "state-addresses-test")], capture_output=True, text=True)
     failures = int(checked.returncode != 0)

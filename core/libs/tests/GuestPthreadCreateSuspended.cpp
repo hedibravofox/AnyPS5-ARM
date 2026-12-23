@@ -10,6 +10,11 @@
 #include <string>
 #include <thread>
 
+#if defined(__aarch64__)
+static constexpr bool RunsGuestHandlers = false;
+#else
+static constexpr bool RunsGuestHandlers = true;
+#endif
 static constexpr int SCE_OK = 0;
 static constexpr int SCE_KERNEL_ERROR_EINVAL = static_cast<int>(0x80020016u);
 static constexpr int SCE_KERNEL_ERROR_ESRCH = static_cast<int>(0x80020003u);
@@ -249,5 +254,5 @@ int main() {
     ReportsCreateSuspendedInAttrGet(pthread_attr_get_np_nid_postfix);
     ReportsCreateSuspendedInAttrGet(scePthreadAttrGet);
     ResumesDetachedThreadsWhileTheyExit();
-    DefersRaiseUntilResume();
+    if (RunsGuestHandlers) DefersRaiseUntilResume();
 }

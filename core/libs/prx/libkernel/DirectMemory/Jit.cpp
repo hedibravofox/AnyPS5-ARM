@@ -125,7 +125,10 @@ int CreateBacking(std::size_t bytes, int* descriptor, std::shared_ptr<JitObject>
 }
 
 int NativeProtection(int protection) {
-    const int granted = Granted(protection);
+    int granted = Granted(protection);
+#if defined(__aarch64__)
+    if ((granted & CpuWrite) != 0) granted &= ~CpuExecute;
+#endif
     return ((granted & CpuRead) != 0 ? PROT_READ : 0) | ((granted & CpuWrite) != 0 ? PROT_WRITE : 0) | ((granted & CpuExecute) != 0 ? PROT_EXEC : 0);
 }
 

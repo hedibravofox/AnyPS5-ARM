@@ -130,3 +130,22 @@ double VariadicMix(const char* kinds, ...) {
     for (const char* kind = kinds; *kind != 0; ++kind) total = total * 3 + (*kind == 'd' ? GuestDouble(&list) : (double)GuestInteger(&list));
     return total;
 }
+
+long Wide(long a, long b, long c, long d, long e, long f, int g, int h, int i, short j, signed char k, int l, long m, unsigned char n) {
+    const long values[] = {a, b, c, d, e, f, g, h, i, j, k, l, m, n};
+    long total = 0;
+    for (int index = 0; index < 14; ++index) total = total * 7 + values[index];
+    return total;
+}
+
+double WideMixed(double a, double b, double c, double d, double e, double f, double g, double h, float i, double j, long k, long l, long m, long n, long o, long p, long q, long r, int s, int t) {
+    const double values[] = {a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t};
+    double total = 0;
+    for (int index = 0; index < 20; ++index) total = total * 3 + values[index];
+    return total;
+}
+
+struct Rect WideRect(int a, int b, int c, int d, int e, int f, int g, int h, int i, int j) {
+    struct Rect r = {a + b + c, d + e + f, g * 100 + h, i * 100 + j};
+    return r;
+}

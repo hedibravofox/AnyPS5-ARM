@@ -1471,10 +1471,12 @@ public:
             if (writesPointSize && inputInfo.vertex->pointList) result.source += "    aps5_out.point_size = " + FloatConstant(InitialPointSize()) + ";\n";
         } else if (pixelStage) {
             result.source += PixelInterface();
-            if (DeclaresEarlyTests()) result.source += "[[early_fragment_tests]] ";
+            result.source += "#if APS5_EARLY_TESTS\n[[early_fragment_tests]]\n#endif\n";
             result.source += "fragment aps5_pixel_out main0(";
             result.source += Parameters();
+            if (!usesPosition) result.source += std::string("\n#if APS5_MSL_DEPTH16\n") + (Parameters().empty() ? "" : ", ") + "float4 aps5_position [[position]]\n#endif\n";
             result.source += ")\n{\n    aps5_pixel_out aps5_out = {};\n";
+            if (!writesDepth) result.source += "#if APS5_MSL_DEPTH16\n    aps5_out.depth = aps5_position.z;\n#endif\n";
             if (readsHelper || writesFromPixels) result.source += "    const bool aps5_helper = simd_is_helper_thread();\n";
             if (pixelValidMask) result.source += "    uint aps5_valid = 1u;\n";
             if (inputInfo.pixel->QuadMasked()) result.source += QuadCoverage();
@@ -3057,7 +3059,7 @@ private:
         }
         if (!storage && image.dimension == RdnaImageDimension::Dim2DMsaa) return "texture2d_ms<" + scalar + ">";
         if (!storage && image.dimension == RdnaImageDimension::Dim2DMsaaArray) return "texture2d_ms_array<" + scalar + ">";
-        if (storage) scalar += CoherentImageKind(DescriptorBindingForImage(image)) ? ", access::read_write, memory_coherence_device" : ", access::read_write";
+        if (storage) scalar += image.atomic64 || CoherentImageKind(DescriptorBindingForImage(image)) ? ", access::read_write, memory_coherence_device" : ", access::read_write";
         switch (image.dimension) {
         case RdnaImageDimension::Dim1D:
         case RdnaImageDimension::Dim2D: return "texture2d<" + scalar + ">";
@@ -3787,9 +3789,23 @@ static inline float aps5_quantize(float texel, uint4 words) {
         default: throw MslNotYet("image dimension");
         }
         const auto opcode = instruction.Opcode();
-        if (image.atomic64) throw std::runtime_error("MSL emitter: a 32-bit image atomic on a 64-bit image view");
+        if (image.atomic64 != IsImageAtomic64Opcode(opcode)) throw std::runtime_error("MSL emitter: an image atomic and its image view disagree on 64 bits");
         operands.texture = Texture(image, memory.resource);
         operands.value = Arg(instruction, 2);
+        if (image.atomic64) {
+            RefuseNativeAtomics64(spv::CapabilityInt64ImageEXT);
+            atomics64 = true;
+            std::vector<std::string> texel;
+            for (std::uint32_t index = 0; index < info.coordinateComponents; ++index) texel.push_back(coordinate(index));
+            const auto name = Name(instruction);
+            const MslAtomic64Operands wide{Qword(instruction, 2u), IsMslCompareSwap64(opcode) ? Qword(instruction, 3u) : std::string(), false};
+            Line("if (" + condition + ") {");
+            ++indent;
+            Locked(name + "_", "device", TexelLock(texel), "atomic_thread_fence(mem_flags::mem_device | mem_flags::mem_texture, memory_order_seq_cst, thread_scope_device);", name + " = " + MslAtomic64Texel(opcode, operands.texture, operands.coordinate, name + "_lock", wide) + ";");
+            --indent;
+            Line("}");
+            return;
+        }
         if (opcode == IrOpcode::ImageAtomicCmpSwap32 || opcode == IrOpcode::ImageAtomicFCmpSwap32) operands.comparator = Arg(instruction, 3);
         operands.flushDenormals = memory.flushDenormals;
         if (const auto bits = NarrowImageAtomicBits(image); bits != 0u) {
@@ -6496,7 +6512,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     void Atomic64(const IrValue& instruction) {
         const auto opcode = instruction.Opcode();
-        if (IsImageAtomic64Opcode(opcode)) throw MslNotYet("64-bit image atomic");
+        if (IsImageAtomic64Opcode(opcode)) return ImageAtomic(instruction);
         if (SharedAccessOf(opcode) == SharedAccess::Atomic) return SharedAtomic64(instruction);
         if (BufferAccessOf(opcode) == BufferAccess::Atomic) return BufferAtomic64(instruction);
         AddressAtomic64(instruction);
@@ -7150,15 +7166,15 @@ static inline float aps5_quantize(float texel, uint4 words) {
             if ((exp.en & 1u) != 0u && writesDepth) {
                 const auto depth = "as_type<float>(" + data + ".x)";
                 if (std::isinf(pixel.psDepthExportMin) && std::isinf(pixel.psDepthExportMax)) {
-                    Line("aps5_out.depth = " + depth + ";");
+                    Line("APS5_STORE_DEPTH(" + depth + ");");
                 } else {
                     const auto bound = [](float value) { return "as_type<float>(" + Hex(std::bit_cast<std::uint32_t>(value)) + ")"; };
-                    Line("aps5_out.depth = precise::fmin(precise::fmax(" + depth + ", " + bound(pixel.psDepthExportMin) + "), " + bound(pixel.psDepthExportMax) + ");");
+                    Line("APS5_STORE_DEPTH(precise::fmin(precise::fmax(" + depth + ", " + bound(pixel.psDepthExportMin) + "), " + bound(pixel.psDepthExportMax) + "));");
                 }
             }
             if ((exp.en & 2u) != 0u && writesStencil) {
                 const auto raw = data + ".y";
-                Line("aps5_out.stencil = " + (pixel.psStencilOperationValueExport ? "((" + raw + " >> 8u) & 0xffu)" : raw) + ";");
+                Line("APS5_STORE_STENCIL(" + (pixel.psStencilOperationValueExport ? "((" + raw + " >> 8u) & 0xffu)" : raw) + ");");
             }
             if ((exp.en & 4u) != 0u && writesCoverage) Line("aps5_out.coverage = " + data + ".z" + (pixel.QuadSampleMaskPartial() ? " & aps5_covered;" : ";"));
             --indent;
@@ -7268,12 +7284,12 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
         for (const auto& output : program.Info().outputs) {
             if (output.kind == StageOutputKind::Depth) {
-                writesDepth = !DeclaresEarlyTests();
+                writesDepth = true;
                 continue;
             }
             if (output.kind == StageOutputKind::StencilRef) {
                 if (std::find(target.supportedCapabilities.begin(), target.supportedCapabilities.end(), static_cast<std::uint32_t>(spv::CapabilityStencilExportEXT)) == target.supportedCapabilities.end()) throw MslNotYet("stencil reference replay");
-                writesStencil = !DeclaresEarlyTests();
+                writesStencil = true;
                 continue;
             }
             if (output.kind == StageOutputKind::SampleMask) {
@@ -7300,6 +7316,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto dual = Spec(PipelineSpecialization::DualSourceBlend);
         const auto reversed = Spec(PipelineSpecialization::ReversedBlend);
         text += "#if defined(APS5_MSL_SAMPLE_RATE) && APS5_MSL_SAMPLE_RATE\n#error a pixel function that runs per sample is not written as MSL\n#endif\n#ifndef APS5_MSL_SAMPLE_MASK\n#define APS5_MSL_SAMPLE_MASK 0xffffffffu\n#endif\n";
+        text += "#ifndef APS5_MSL_EARLY_TESTS\n#define APS5_MSL_EARLY_TESTS 0\n#endif\n#ifndef APS5_MSL_DEPTH16\n#define APS5_MSL_DEPTH16 0\n#endif\n#if APS5_MSL_EARLY_TESTS && APS5_MSL_DEPTH16\n#error early fragment tests cannot be combined with a depth rounded in the pixel function\n#endif\n";
+        text += std::string("#if ") + (DeclaresEarlyTests() ? "!APS5_MSL_DEPTH16" : "APS5_MSL_EARLY_TESTS") + "\n#define APS5_EARLY_TESTS 1\n#define APS5_STORE_DEPTH(value)\n#define APS5_STORE_STENCIL(value)\n#else\n#define APS5_EARLY_TESTS 0\n#define APS5_STORE_DEPTH(value) aps5_out.depth = value\n#define APS5_STORE_STENCIL(value) aps5_out.stencil = value\n#endif\n";
         text += "struct aps5_pixel_out {\n";
         for (const auto& [index, location] : colorOutputs) {
             const auto packing = Spec(PipelineSpecialization::ExportPackingBase + index);
@@ -7329,21 +7347,24 @@ static inline float aps5_quantize(float texel, uint4 words) {
             text += "#if " + dual + " != 0u\n#error reversed-order blending cannot be combined with dual-source blending\n#endif\n";
             text += "    float4 c0_second [[color(0), index(1)]];\n#endif\n";
         }
+        text += "#if APS5_MSL_DEPTH16\n    float depth [[depth(any)]];\n";
         if (writesDepth) {
             const auto conservative = inputInfo.pixel->psConservativeZExport;
-            text += std::string("    float depth [[depth(") + (conservative == ConservativeZExport::LessThanZ ? "less" : conservative == ConservativeZExport::GreaterThanZ ? "greater" : "any") + ")]];\n";
+            text += std::string("#elif !APS5_EARLY_TESTS\n    float depth [[depth(") + (conservative == ConservativeZExport::LessThanZ ? "less" : conservative == ConservativeZExport::GreaterThanZ ? "greater" : "any") + ")]];\n";
         }
-        if (writesStencil) text += "    uint stencil [[stencil]];\n";
+        text += "#endif\n";
+        if (writesStencil) text += "#if !APS5_EARLY_TESTS\n    uint stencil [[stencil]];\n#endif\n";
         text += writesCoverage ? "    uint coverage [[sample_mask]];\n" : "#if APS5_MSL_SAMPLE_MASK != 0xffffffffu\n    uint coverage [[sample_mask]];\n#endif\n";
         text += "};\n";
         text += std::string("#if APS5_MSL_SAMPLE_MASK != 0xffffffffu\n#define APS5_COVERAGE_FINISH aps5_out.coverage ") + (writesCoverage ? "&=" : "=") + " APS5_MSL_SAMPLE_MASK;\n#else\n#define APS5_COVERAGE_FINISH\n#endif\n";
         text += "static inline float4 aps5_route(float4 value, uint code, uint shift) {\n    float4 routed;\n    for (uint component = 0u; component < 4u; ++component) {\n        const uint route = (code >> (shift + " + Decimal(ReversedBlendCode::RouteBits) + "u * component)) & " + Hex(ReversedBlendCode::RouteMask) + ";\n        routed[component] = route == " + Hex(ReversedBlendCode::Own) + " ? value[component] : route == " + Hex(ReversedBlendCode::Component0) + " ? value[0] : route == " + Hex(ReversedBlendCode::Zero) + " ? 0.0f : 1.0f;\n    }\n    return routed;\n}\n";
         text += "static inline uint aps5_widened_half(uint bits) {\n    const uint sign = (bits & 0x8000u) << 16u;\n    const uint exponent = (bits >> 10u) & 0x1fu;\n    const uint mantissa = bits & 0x3ffu;\n    const uint fraction = mantissa << 13u;\n    const uint finite = ((exponent + 112u) << 23u) | fraction;\n    const uint infinite = 0x7f800000u | fraction | (mantissa == 0u ? 0u : 0x400000u);\n    const uint msb = 31u - clz(mantissa | 1u);\n    const uint subnormal = ((msb + 103u) << 23u) | ((mantissa << (23u - msb)) & 0x7fffffu);\n    const uint tiny = mantissa == 0u ? 0u : subnormal;\n    return sign | (exponent == 0u ? tiny : (exponent == 0x1fu ? infinite : finite));\n}\n";
+        text += "#if APS5_MSL_DEPTH16\n#define APS5_DEPTH_FINISH aps5_out.depth = rint(precise::clamp(aps5_out.depth, 0.0f, 1.0f) * 65535.0f) * as_type<float>(0x37800080u);\n#else\n#define APS5_DEPTH_FINISH\n#endif\n";
         std::string keep = "aps5_valid != 0u";
         if (readsHelper) keep += " || aps5_helper";
         const std::string kill = pixelValidMask ? "if (!(" + keep + ")) discard_fragment(); " : std::string();
         const std::string stop = masksWrites ? "if (" + Faulted(0u) + ") { discard_fragment(); return aps5_out; } " : std::string();
-        text += "#define APS5_PIXEL_RETURN { " + stop + kill + "APS5_COVERAGE_FINISH return aps5_out; }\n";
+        text += "#define APS5_PIXEL_RETURN { " + stop + kill + "APS5_DEPTH_FINISH APS5_COVERAGE_FINISH return aps5_out; }\n";
         return text;
     }
 

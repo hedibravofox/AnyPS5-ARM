@@ -536,6 +536,22 @@ bool ShadersWriteMemory(std::span<const CompiledShader> shaders) {
     return false;
 }
 
+ShaderRecompiler::SharedSpirv PixelMslWithSettings(const ShaderRecompiler::SharedSpirv& msl, bool earlyTests, bool depth16) {
+    using Key = std::tuple<std::uint64_t, std::uint64_t, bool, bool>;
+    static std::mutex mutex;
+    static auto& built = *new std::map<Key, ShaderRecompiler::SharedSpirv>;
+    const auto hash = msl.ContentHash();
+    const Key key{hash.low, hash.high, earlyTests, depth16};
+    std::lock_guard lock(mutex);
+    auto found = built.find(key);
+    if (found == built.end()) {
+        auto program = ShaderRecompiler::UnpackMslModuleWords(msl.Words());
+        program.source.insert(0, std::string(earlyTests ? "#define APS5_MSL_EARLY_TESTS 1\n" : "") + (depth16 ? "#define APS5_MSL_DEPTH16 1\n" : ""));
+        found = built.emplace(key, ShaderRecompiler::SharedSpirv(ShaderRecompiler::PackMslModuleWords(program))).first;
+    }
+    return found->second;
+}
+
 bool SampleMaskAfterEarlyTests(const Context& context, const State& state, std::span<const CompiledShader> shaders) {
     if (!state.pixelEarlyZ || !PartialSampleMask(state) || !DepthStencilTests(state)) return false;
     if (UniformSampleMask(state) && !SampleMaskInShader(state, HostSampleLocationsFor(context, state).order, context.staticSampleMaskStopsShading)) return false;
@@ -1180,14 +1196,17 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         for (std::uint32_t i = 0; i < shaders.size(); ++i) {
             const auto& shader = *shaders[i].program;
             const bool fragment = shaders[i].stage == ShaderRecompiler::ShaderStage::Fragment;
-            const auto patched = (barycentricPatches || (state.rectList && !rectCorners)) && shaders[i].stage == ShaderRecompiler::ShaderStage::Vertex ? DemoteVertexLayerOutput(shader.spirv.Words()) : quantizeDepth16 && fragment ? QuantizeFragmentDepth16(shaders[i]) : maskAfterEarlyTests && fragment && !DeclaresEarlyFragmentTests(shader) ? WithEarlyFragmentTests(shader.spirv.Words()) : std::vector<std::uint32_t>{};
+            const bool mslSettings = mslStages && fragment && !shader.msl.empty() && (quantizeDepth16 || maskAfterEarlyTests);
+            if (mslSettings && quantizeDepth16) Require(!DeclaresEarlyFragmentTests(shader) || !ShadersWriteMemory(std::span(&shaders[i], 1)), "early fragment tests with memory writes on a 16-bit depth target with stencil that the device stores in another depth format are not implemented");
+            const auto patched = mslSettings ? std::vector<std::uint32_t>{} : ((barycentricPatches || (state.rectList && !rectCorners)) && shaders[i].stage == ShaderRecompiler::ShaderStage::Vertex ? DemoteVertexLayerOutput(shader.spirv.Words()) : quantizeDepth16 && fragment ? QuantizeFragmentDepth16(shaders[i]) : maskAfterEarlyTests && fragment && !DeclaresEarlyFragmentTests(shader) ? WithEarlyFragmentTests(shader.spirv.Words()) : std::vector<std::uint32_t>{});
             const bool written = mslStages && patched.empty() && !shader.msl.empty() && (fragment || (shaders[i].stage == ShaderRecompiler::ShaderStage::Vertex && !state.stages.tessellation));
             Require(!rectCorners || shaders[i].stage != ShaderRecompiler::ShaderStage::Vertex || written, "a rect list drawn as two triangles per rectangle needs its MSL vertex function");
             if (!shader.msl.empty() || !shader.mslRefusal.empty()) {
                 const char* pipelineRefusal = state.stages.tessellation && !fragment ? "in a tessellated pipeline" : state.rectList && !rectCorners ? "in a rect-list pipeline" : barycentricPatches ? "with emulated barycentrics" : state.perSampleShading ? "with per-sample shading" : !patched.empty() ? "patched for this pipeline" : InstalledDrawVerifier() != nullptr ? "kept for the draw checker" : "stage not written as MSL";
                 ShaderRecompiler::NoteShaderRoute(RouteStage(shaders[i].stage), shader.spirv.ContentHash().low, written ? std::string_view{} : !shader.mslRefusal.empty() ? std::string_view(shader.mslRefusal) : std::string_view(pipelineRefusal));
             }
-            const auto words = written ? shader.msl.Words() : patched.empty() ? shader.spirv.Words() : std::span<const std::uint32_t>(patched);
+            const auto settled = written && mslSettings ? PixelMslWithSettings(shader.msl, maskAfterEarlyTests && !quantizeDepth16, quantizeDepth16) : shader.msl;
+            const auto words = written ? settled.Words() : patched.empty() ? shader.spirv.Words() : std::span<const std::uint32_t>(patched);
             _modules[i] = CreateShaderModule(context, words.data(), words.size() * sizeof(std::uint32_t), "vkCreateShaderModule graphics");
             const auto stage = VulkanStage(shaders[i]);
             stages[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;

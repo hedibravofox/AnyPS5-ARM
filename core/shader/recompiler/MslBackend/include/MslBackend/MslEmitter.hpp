@@ -5,6 +5,7 @@
 #include "Optimization/BindingAllocator.hpp"
 #include "Optimization/ShaderStageInputInfo.hpp"
 #include "PipelineSpecialization.hpp"
+#include "ShaderModuleFacts.hpp"
 #include "SpirvBackend/SpirvEmitter.hpp"
 
 #include <array>
@@ -46,6 +47,7 @@ struct MslProgram {
     std::vector<std::pair<std::uint32_t, std::uint32_t>> refused;
     bool expandsRectLists = false;
     bool readsBarycentrics = false;
+    ShaderModuleFacts facts;
 };
 
 inline constexpr std::uint32_t MslModuleMagic = 0x314c534du;

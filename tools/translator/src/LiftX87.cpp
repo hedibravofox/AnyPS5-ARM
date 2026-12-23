@@ -212,9 +212,9 @@ bool Lifter::Impl::EmitX87(const Instruction& instruction) {
             case 6: {
                 auto* area = memory();
                 auto* fcw = builder.CreateLoad(builder.getInt16Ty(), Field(StateLayout::Fcw));
-                Store(builder.CreateZExt(fcw, builder.getInt32Ty()), area);
-                Store(builder.CreateZExt(X87StatusWord(), builder.getInt32Ty()), builder.CreateAdd(area, builder.getInt64(4)));
-                Store(builder.getInt32(0xFFFF), builder.CreateAdd(area, builder.getInt64(8)));
+                Store(builder.CreateOr(builder.CreateZExt(fcw, builder.getInt32Ty()), builder.getInt32(0xFFFF0000)), area);
+                Store(builder.CreateOr(builder.CreateZExt(X87StatusWord(), builder.getInt32Ty()), builder.getInt32(0xFFFF0000)), builder.CreateAdd(area, builder.getInt64(4)));
+                Store(builder.getInt32(0xFFFFFFFF), builder.CreateAdd(area, builder.getInt64(8)));
                 for (unsigned offset = 12; offset < 28; offset += 4) Store(builder.getInt32(0), builder.CreateAdd(area, builder.getInt64(offset)));
                 builder.CreateStore(builder.CreateOr(fcw, builder.getInt16(0x3F)), Field(StateLayout::Fcw));
                 return true;

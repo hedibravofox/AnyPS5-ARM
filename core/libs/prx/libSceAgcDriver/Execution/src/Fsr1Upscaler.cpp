@@ -2,15 +2,21 @@
 #include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Fsr1Upscaler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
+#include "prx/libSceAgcDriver/Graphics/shaders/Fsr1Easu_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/Fsr1Rcas_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/Fsr1Easu_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/Fsr1EasuWide_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/Fsr1Rcas_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/Fsr1RcasWide_spv.h"
+#include <array>
 #include <cmath>
+#include <span>
 #include <stdexcept>
 #include <stdint.h>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #define A_CPU 1
@@ -91,14 +97,15 @@ Fsr1Upscaler::Fsr1Upscaler(const Graphics::Context& context, VkFormat destinatio
         pipelineLayoutInfo.pushConstantRangeCount = 1;
         pipelineLayoutInfo.pPushConstantRanges = &push;
         check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &pipelineLayoutInfo, nullptr, &pipelineLayout), "vkCreatePipelineLayout");
-        const std::array<std::pair<const std::uint32_t*, std::size_t>, PassCount> code{{
-            wide ? std::pair<const std::uint32_t*, std::size_t>{FSR1_EASU_WIDE_SPV, sizeof(FSR1_EASU_WIDE_SPV)} : std::pair<const std::uint32_t*, std::size_t>{FSR1_EASU_SPV, sizeof(FSR1_EASU_SPV)},
-            wide ? std::pair<const std::uint32_t*, std::size_t>{FSR1_RCAS_WIDE_SPV, sizeof(FSR1_RCAS_WIDE_SPV)} : std::pair<const std::uint32_t*, std::size_t>{FSR1_RCAS_SPV, sizeof(FSR1_RCAS_SPV)}}};
+        struct Code {
+            std::string_view msl;
+            std::span<const std::uint32_t> spirv;
+        };
+        const std::array<Code, PassCount> code{{
+            {FSR1_EASU_MSL, wide ? std::span<const std::uint32_t>(FSR1_EASU_WIDE_SPV) : std::span<const std::uint32_t>(FSR1_EASU_SPV)},
+            {FSR1_RCAS_MSL, wide ? std::span<const std::uint32_t>(FSR1_RCAS_WIDE_SPV) : std::span<const std::uint32_t>(FSR1_RCAS_SPV)}}};
         for (std::size_t pass = 0; pass < PassCount; ++pass) {
-            VkShaderModuleCreateInfo moduleInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-            moduleInfo.codeSize = code[pass].second;
-            moduleInfo.pCode = code[pass].first;
-            check(context.Function<PFN_vkCreateShaderModule>("vkCreateShaderModule")(context.device, &moduleInfo, nullptr, &modules[pass]), "vkCreateShaderModule");
+            modules[pass] = Graphics::CreateInternalShader(context, code[pass].msl, {8, 8, 1}, code[pass].spirv, "vkCreateShaderModule FSR 1");
             VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
             pipelineInfo.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
             pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;

@@ -243,12 +243,16 @@ function(agc_embed_msl name symbol)
     set(source ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/${name}.metal)
     set(common ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/InternalShader.metal)
     set(header ${agcTextureDetileGeneratedDir}/${name}_msl.h)
+    set(library "")
+    if(ARGC GREATER 2)
+        set(library -DLIBRARY=${ARGV2})
+    endif()
     add_custom_command(
             OUTPUT "${header}"
             COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-            COMMAND ${CMAKE_COMMAND} -DINPUT=${source} -DCOMMON=${common} -DOUTPUT=${header} -DSYMBOL=${symbol}
+            COMMAND ${CMAKE_COMMAND} -DINPUT=${source} -DCOMMON=${common} -DOUTPUT=${header} -DSYMBOL=${symbol} ${library}
             -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_msl.cmake"
-            DEPENDS "${source}" "${common}" "${CMAKE_CURRENT_SOURCE_DIR}/embed_msl.cmake"
+            DEPENDS "${source}" "${common}" ${ARGV2} "${CMAKE_CURRENT_SOURCE_DIR}/embed_msl.cmake"
             VERBATIM
     )
     set(agcMslHeaders ${agcMslHeaders} ${header} PARENT_SCOPE)
@@ -256,6 +260,21 @@ endfunction()
 
 agc_embed_msl(Bc1Decode BC1_DECODE_MSL)
 agc_embed_msl(DispatchArguments DISPATCH_ARGUMENTS_MSL)
+foreach(agcFsrFilter IN ITEMS Easu Rcas)
+    string(TOUPPER "${agcFsrFilter}" agcFsrFilterSymbol)
+    set(agcFsrLibrary ${agcTextureDetileGeneratedDir}/Fsr${agcFsrFilter}Library.metal)
+    add_custom_command(
+            OUTPUT "${agcFsrLibrary}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
+            COMMAND ${CMAKE_COMMAND} -DCOMPILER=${CMAKE_CXX_COMPILER} -DUPSTREAM=${CMAKE_SOURCE_DIR}/3rdparty/FidelityFX-FSR/ffx-fsr
+            -DLANGUAGE=${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/FsrLanguage.metal -DFILTER=FSR_${agcFsrFilterSymbol}_F
+            -DOUTPUT=${agcFsrLibrary} -P "${CMAKE_CURRENT_SOURCE_DIR}/fsr_msl.cmake"
+            DEPENDS "${CMAKE_SOURCE_DIR}/3rdparty/FidelityFX-FSR/ffx-fsr/ffx_a.h" "${CMAKE_SOURCE_DIR}/3rdparty/FidelityFX-FSR/ffx-fsr/ffx_fsr1.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/FsrLanguage.metal" "${CMAKE_CURRENT_SOURCE_DIR}/fsr_msl.cmake"
+            VERBATIM
+    )
+    agc_embed_msl(Fsr1${agcFsrFilter} FSR1_${agcFsrFilterSymbol}_MSL ${agcFsrLibrary})
+endforeach()
 agc_embed_msl(MeshArguments MESH_ARGUMENTS_MSL)
 agc_embed_msl(PerformanceOverlayFrag PERFORMANCE_OVERLAY_FRAG_MSL)
 agc_embed_msl(PerformanceOverlayVert PERFORMANCE_OVERLAY_VERT_MSL)

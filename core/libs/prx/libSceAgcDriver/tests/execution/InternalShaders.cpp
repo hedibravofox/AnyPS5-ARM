@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Execution/include/Fsr1Upscaler.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceOverlay.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
@@ -598,6 +599,77 @@ void performanceOverlay(const Context& context) {
     }
 }
 
+void copyImage(const Context& context, VkCommandBuffer commands, const Buffer& buffer, const Target& image, VkExtent2D extent, bool upload) {
+    VkBufferImageCopy copy{};
+    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.imageExtent = {extent.width, extent.height, 1};
+    if (upload) context.Function<PFN_vkCmdCopyBufferToImage>("vkCmdCopyBufferToImage")(commands, buffer.Handle(), image.Handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    else context.Function<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer")(commands, image.Handle(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer.Handle(), 1, &copy);
+}
+
+Words picture(Random& random, VkExtent2D extent) {
+    Words texels(static_cast<std::size_t>(extent.width) * extent.height);
+    for (std::uint32_t y = 0; y < extent.height; ++y) {
+        for (std::uint32_t x = 0; x < extent.width; ++x) {
+            const auto noise = random.Next();
+            const std::uint32_t ramp = x * 255u / extent.width | (y * 255u / extent.height) << 8u | ((x + y) & 0xffu) << 16u;
+            const std::uint32_t edges = ((x / 9u + y / 5u) % 2u != 0u ? 0x00e6c828u : 0x0014283cu);
+            const auto third = x * 3u / extent.width;
+            texels[static_cast<std::size_t>(y) * extent.width + x] = 0xff000000u | (third == 0u ? noise & 0xffffffu : third == 1u ? ramp : edges);
+        }
+    }
+    return texels;
+}
+
+void fsr1Upscaler(const Context& context) {
+    struct Case {
+        VkFormat window;
+        std::uint32_t texelWords;
+        VkExtent2D source;
+        VkExtent2D output;
+        float sharpness;
+    };
+    constexpr std::array<Case, 6> cases{{
+        {VK_FORMAT_B8G8R8A8_UNORM, 1, {160, 90}, {320, 180}, 0.2f},
+        {VK_FORMAT_R8G8B8A8_UNORM, 1, {161, 91}, {397, 203}, 0.0f},
+        {VK_FORMAT_R8G8B8A8_UNORM, 1, {7, 5}, {9, 6}, 2.0f},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, 2, {160, 90}, {320, 180}, 0.2f},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, 2, {161, 91}, {397, 203}, 0.0f},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, 2, {3, 3}, {64, 64}, 1.0f},
+    }};
+    Random random(0xbb67ae85u);
+    for (std::size_t index = 0; index < cases.size(); ++index) {
+        const auto& test = cases[index];
+        const auto texels = picture(random, test.source);
+        const auto words = static_cast<std::size_t>(test.output.width) * test.output.height * test.texelWords;
+        const auto run = [&](const char* language) {
+            select(language);
+            AgcDriver::Fsr1Upscaler upscaler(context, test.window, test.sharpness);
+            upscaler.Resize(test.source, test.output);
+            Target source(context, VK_FORMAT_R8G8B8A8_UNORM, test.source, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+            Target window(context, test.window, test.output, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+            Buffer staging(context, texels.size() * 4u, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+            Buffer readback(context, words * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            std::memcpy(staging.Bytes().data(), texels.data(), texels.size() * 4u);
+            CommandBatch batch(context);
+            transition(context, batch.Handle(), source.Handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            copyImage(context, batch.Handle(), staging, source, test.source, true);
+            transition(context, batch.Handle(), source.Handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            transition(context, batch.Handle(), window.Handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            upscaler.Record(batch.Handle(), source.Handle(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 0, window.Handle(), {0, 0});
+            transition(context, batch.Handle(), window.Handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            copyImage(context, batch.Handle(), readback, window, test.output, false);
+            submit(context, batch);
+            Words result(words);
+            std::memcpy(result.data(), readback.Bytes().data(), words * 4u);
+            return result;
+        };
+        const auto msl = run("msl");
+        Require(std::adjacent_find(msl.begin(), msl.end(), std::not_equal_to<>()) != msl.end(), "the upscaled picture is one colour");
+        same(msl, run("spirv"), "FSR 1 upscaler case " + std::to_string(index) + ", MSL against SPIR-V");
+    }
+}
+
 }
 
 int main() {
@@ -613,6 +685,7 @@ int main() {
             sampleCounter(context);
             sampleDumps(context);
             performanceOverlay(context);
+            fsr1Upscaler(context);
             device->WaitIdle();
         }
         device.reset();

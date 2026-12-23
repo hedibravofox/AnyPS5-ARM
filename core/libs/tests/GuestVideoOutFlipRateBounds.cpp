@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
+#include "tests/HostMainThread.hpp"
 
 static constexpr int SYSTEM_USER = 255;
 static constexpr int MAIN_BUS = 0;
@@ -22,7 +23,7 @@ static bool RejectsHandle(int handle, int rate) {
     return false;
 }
 
-int main() {
+int runTests(int, char**) {
     VideoOutTestEnvironment environment;
 
     Require(RejectsHandle(0, 0));
@@ -104,4 +105,8 @@ int main() {
 
     LibcRunShutdown_nid_postfix();
     return 0;
+}
+
+int main(int argc, char** argv) {
+    return RunWithHostMainThread<runTests>(argc, argv);
 }

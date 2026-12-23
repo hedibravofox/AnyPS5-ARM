@@ -73,13 +73,11 @@ arm64   unwind_(cursor(_[gs]et_(float_)?register)?|callback_abi_(backtrace|force
 
 # Native arm64 build: AGC tests that pass in the x86-64 build under Rosetta on the same Mac. Causes not known yet
 # (docs/dev/debt/libSceAgcDriver.md); remove a line once its test passes.
-arm64   agc_driver_pipelined_flush_read_order                Fails natively (full run of 2026-12-22); cause not known yet.
+arm64   agc_driver_draw_pipeline_trace_disabled              Passes its check, then sometimes aborts at exit with "mutex lock failed" (2 of 5 repeated runs on 2026-12-23).
 arm64   agc_driver_msaa_dcc_clear_2                          A draw finds the resident DCC metadata stored over natively; cause not found yet (see libSceAgcDriver.md).
 arm64   agc_driver_msaa_dcc_clear_4                          A draw finds the resident DCC metadata stored over natively; cause not found yet (see libSceAgcDriver.md).
 arm64   agc_driver_msaa_dcc_clear_8                          A draw finds the resident DCC metadata stored over natively; cause not found yet (see libSceAgcDriver.md).
 arm64   agc_driver_native_depth_publication                  A driver store dirties its whole 16 KB host page; see "Driver stores on 16 KB host pages" in libSceAgcDriver.md.
-arm64   agc_driver_pipelined_flush_read_order_draw_pipeline  Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_pipelined_flush_read_order_plan_verify    Fails natively (full run of 2026-12-22); cause not known yet.
 
 # GitHub's hosted runners.
 vm      guest_filesystem                Aborts on GitHub's macOS 15 runner; passes on the self-hosted Mac.

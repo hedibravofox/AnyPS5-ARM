@@ -1726,6 +1726,10 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func copyKind(of game: Game) -> CopyKind? { installedRecords[game.id].map { $0.kind ?? .rosetta } }
+
+    func olderKind(_ game: Game) -> Bool { copyKind(of: game) == .rosetta && toolkit(for: game)?.kind == .native }
+
     func state(of game: Game) -> GameState {
         if starting?.id == game.id { return .starting }
         if running?.game.id == game.id || emulator?.game.id == game.id { return stopping ? .stopping : .running }
@@ -1735,7 +1739,7 @@ final class AppModel: ObservableObject {
         if queue.contains(game.id) { return .queued }
         if let failure = failures[game.id] { return .failed(failure) }
         // An update dumped (or removed) since the unlock needs its executable relinked: unlocking again applies it.
-        if let record = installedRecords[game.id], record.update == game.update?.version { return .installed(outdated: engineVersion(for: game).map { $0 != record.toolkit } ?? false) }
+        if let record = installedRecords[game.id], record.update == game.update?.version { return .installed(outdated: !olderKind(game) && engineVersion(for: game).map { $0 != record.toolkit } ?? false) }
         if game.executable == .unreadable { return .unreadable }
         return .locked
     }
@@ -1841,7 +1845,7 @@ final class AppModel: ObservableObject {
     }
 
     func resolutionChoices(for game: Game) -> [String] {
-        guard let toolkit = toolkit(for: game), let patches = GamePatches.load(titleID: game.titleID, from: toolkit.patches) else { return [] }
+        guard let toolkit = toolkit(for: game), (copyKind(of: game) ?? toolkit.kind) == .rosetta, let patches = GamePatches.load(titleID: game.titleID, from: toolkit.patches) else { return [] }
         return patches.resolution?.choices ?? []
     }
 
@@ -1930,6 +1934,11 @@ final class AppModel: ObservableObject {
             rebuildDone(id, succeeded: false)
         case .failure(let shortage as SpaceShortage):
             tellShortage(shortage, for: game)
+        case .failure(let error) where error is CopyRuns || error is ToolsMissing:
+            togetherUnlockDone(id, succeeded: false)
+            rebuildDone(id, succeeded: false)
+            show(error is CopyRuns ? TNative.format(.closeFirst, game.name) : TNative.text(.toolsMissing), symbol: "exclamationmark.triangle.fill")
+            if error is ToolsMissing { offerAppleTools() }
         case .failure(let error):
             failures[id] = error.localizedDescription
             togetherUnlockDone(id, succeeded: false)
@@ -1940,6 +1949,15 @@ final class AppModel: ObservableObject {
         startResumed()
         startNext()
         stepPrepare()
+    }
+
+    private func offerAppleTools() {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
+        process.arguments = ["--install"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try? process.run()
     }
 
     /// Starts unlocking `game`: its progress, its log, the toolkit checked again where it was
@@ -2408,21 +2426,22 @@ final class AppModel: ObservableObject {
     /// notice says so.
     /// Delete game uninstalls too, from the games folder it knew (`given`), the places it read
     /// while the dump was still there (`places`) and without the notices (`quiet`): it has its own.
-    func uninstall(_ game: Game, root given: URL? = nil, places: Installer.Places? = nil, quiet: Bool = false) {
+    func uninstall(_ game: Game, root given: URL? = nil, places: [Installer.Places]? = nil, quiet: Bool = false) {
         guard let root = given ?? root(of: game), removals[game.id] == nil else { return }
-        let going: [URL]
+        var going: [URL] = []
         do {
-            going = try Installer.uninstall(places ?? Installer.places(for: game, root: root), root: root)
+            for copy in places ?? [Installer.places(for: game, root: root)] { going += try Installer.uninstall(copy, root: root) }
         } catch {
+            Task.detached(priority: .utility) { [going] in Installer.remove(going) }
             // Nothing of the player's is lost: the installation stays where it is.
             if !quiet { show(T.format(.uninstallFailed, error.localizedDescription), symbol: "exclamationmark.triangle.fill") }
             return
         }
-        installedRecords[game.id] = nil
+        installedRecords[game.id] = places == nil ? Installer.record(of: Installer.bundle(for: game, root: root)) : nil
         recordsGeneration += 1
         if !quiet { show(T.text(.uninstallDone), symbol: "trash") }
         let id = game.id
-        removals[id] = Task.detached(priority: .utility) {
+        removals[id] = Task.detached(priority: .utility) { [going] in
             Installer.remove(going)
             await MainActor.run { self.removals[id] = nil }
         }
@@ -2519,7 +2538,7 @@ final class AppModel: ObservableObject {
         }
         // Where the installation is, read while the dump is there: its names hash the dump's path
         // as it reads now.
-        let places = Installer.places(for: game, root: plan.root)
+        let places = CopyKind.allCases.map { Installer.places(for: game, root: plan.root, kind: $0) }
         hide(game)
         let trash = trashItem, permanent = ask.permanent
         deletions[game.id] = Task.detached(priority: .userInitiated) {
@@ -2528,7 +2547,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func deletionEnded(_ plan: DeletionPlan, places: Installer.Places, permanent: Bool, outcome: DeletionOutcome) {
+    private func deletionEnded(_ plan: DeletionPlan, places: [Installer.Places], permanent: Bool, outcome: DeletionOutcome) {
         let game = plan.game
         deletions[game.id] = nil
         switch outcome {
@@ -2586,7 +2605,7 @@ final class AppModel: ObservableObject {
     }
 
     func clearShaderCache(_ game: Game) {
-        let cache = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/\(game.bundleIdentifier)")
+        let cache = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/\(game.bundleIdentifier(of: copyKind(of: game) ?? .rosetta))")
         try? FileManager.default.removeItem(at: cache)
         show(T.text(.cacheCleared), symbol: "sparkles")
     }
@@ -2796,8 +2815,8 @@ final class AppModel: ObservableObject {
 
     var syncRoot: URL? { preferences.syncFolder.map { URL(fileURLWithPath: $0) } ?? SaveSync.iCloudDrive }
 
-    private func saveSync(for game: Game) -> SaveSync? {
-        guard preferences.saveSync == true, let root = syncRoot, let folder = gameFolder(game) else { return nil }
+    func saveSync(for game: Game) -> SaveSync? {
+        guard preferences.saveSync == true, copyKind(of: game) != .native, let root = syncRoot, let folder = gameFolder(game) else { return nil }
         let profile = saveSyncProfile
         return SaveSync(game: folder, cloud: SaveSync.folder(in: root, titleID: game.titleID, profile: profile), backups: SaveBackup.folder(for: game),
                         mac: Host.current().localizedName ?? "Mac", profile: profile)

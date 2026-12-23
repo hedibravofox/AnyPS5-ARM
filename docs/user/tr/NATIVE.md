@@ -40,7 +40,7 @@ python3 tools/package_native_title.py check "My Game.app"
 
 1. **`prepare`**, `eboot.bin`'i ve oyunun bütün modüllerini bulur, açar ve `work/title.json` içinde listeler.
 2. **`translate`** bunları çevirir; `--jobs` başka bir sayı vermedikçe aynı anda dört tane. Büyük bir oyun uzun sürer ve `work` içinde birkaç GB ister. Adım kaldığı yerden devam eder.
-3. **`link`** her şeyi tek bir arm64 programda birleştirir. `--libs` klasörünü içeren motor derlemesini okur, bu yüzden o derleme klasörünü silme; başka yere kopyalanmış kütüphaneler için derlemeyi `--build` ile göster. Hiçbir arm64 kütüphanesinin sağlamadığı import'lar `work/link/stubbed.txt` dosyasına yazılır; biri çağrılırsa oyun onun adıyla durur.
+3. **`link`** her şeyi tek bir arm64 programda birleştirir. `--libs` klasörünü içeren motor derlemesini okur, bu yüzden o derleme klasörünü silme; başka yere kopyalanmış kütüphaneler için derlemeyi `--build` ile göster ya da çağrı tablolarını `package_native_title.py host-abi` ile bir kere yazdırıp dosyayı `--host-abi` ile ver. Hiçbir arm64 kütüphanesinin sağlamadığı import'lar `work/link/stubbed.txt` dosyasına yazılır; biri çağrılırsa oyun onun adıyla durur.
 4. **`bundle`** `.app`'i yazar. Oyunun verileri için dump'a bağlanır; `--copy-game` verileri uygulamanın içine kopyalar.
 5. **`check`** uygulamayı geri okur: her dosya arm64 ve imzalı mı, her import'un karşılığı var mı.
 

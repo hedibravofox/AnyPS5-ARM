@@ -896,6 +896,17 @@ void prepareInterface(const RecompileRequest& request, IrProgram& program) {
     shaderInfoCollector.Collect(program, inputInfo);
 }
 
+bool declaresAtomicLockTable(std::span<const std::uint32_t> words) {
+    for (std::size_t cursor = 5; cursor < words.size();) {
+        const auto count = words[cursor] >> 16u;
+        const auto op = static_cast<spv::Op>(words[cursor] & 0xffffu);
+        if (count == 0u || op == spv::OpFunction) break;
+        if (op == spv::OpDecorate && count == 4u && cursor + 3u < words.size() && words[cursor + 2u] == spv::DecorationSpecId && PipelineSpecialization::IsAtomicLockTable(words[cursor + 3u])) return true;
+        cursor += count;
+    }
+    return false;
+}
+
 CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program) {
     const auto inputInfo = RequestInputInfo(request);
     constexpr BindingAllocator bindingAllocator;
@@ -1095,7 +1106,7 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
         }
     }
 #endif
-
+    result.atomicLockTable = declaresAtomicLockTable(result.spirv.Words());
     return {request.layout, {}, std::move(static_cast<CompiledBindingLayout&>(bindings)), std::move(result)};
 }
 
@@ -1620,17 +1631,6 @@ void dumpFinalSpirv(const RecompileRequest& request, const RecompileResult& resu
     std::fprintf(stderr, "==== SPIR-V 0x%s written to %s\n", address, path);
 }
 
-bool declaresAtomicLockTable(std::span<const std::uint32_t> words) {
-    for (std::size_t cursor = 5; cursor < words.size();) {
-        const auto count = words[cursor] >> 16u;
-        const auto op = static_cast<spv::Op>(words[cursor] & 0xffffu);
-        if (count == 0u || op == spv::OpFunction) break;
-        if (op == spv::OpDecorate && count == 4u && cursor + 3u < words.size() && words[cursor + 2u] == spv::DecorationSpecId && PipelineSpecialization::IsAtomicLockTable(words[cursor + 3u])) return true;
-        cursor += count;
-    }
-    return false;
-}
-
 RecompileResult materializeResult(const CompiledVariant& variant, const RecompileRequest& request, const ResourceSnapshot& captured, bool registrationDefaults = false, MemoPatch* patch = nullptr, const std::vector<BufferSubstitute>* substituteSnapshot = nullptr) {
     const auto localSubstitutes = substituteSnapshot == nullptr && bufferSubstitutesEnabled() && variant.substitutes != nullptr ? variant.substitutes->Slots() : std::vector<BufferSubstitute>{};
     const auto substitutes = substituteSnapshot != nullptr ? std::span<const BufferSubstitute>(*substituteSnapshot) : std::span<const BufferSubstitute>(localSubstitutes);
@@ -1787,7 +1787,7 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
             auto selected = DescriptorBindingBuilder{}.Select(plan->bindings, module->bindings);
             entry->bindings = std::move(selected);
             entry->module = module;
-            if (!artifact.msl.empty()) entry->msl = SpecializeMslModule(artifact.msl.Words(), constantsOf());
+            if (!artifact.msl.empty()) entry->msl = SpecializeMslModule(artifact.msl.Unpacked().Words(), constantsOf());
             built = std::move(specialized.spirv);
         };
         runOnce(*entry, [&] {
@@ -1839,7 +1839,7 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
         for (std::uint32_t component = 0; component < PipelineSpecialization::WorkgroupOffsetWords; ++component) result.specialization.push_back({PipelineSpecialization::WorkgroupOffsetBase + component, 0u});
         result.specialization.push_back({PipelineSpecialization::StorePages, 0u});
     }
-    if (declaresAtomicLockTable(artifact.spirv.Words())) {
+    if (artifact.atomicLockTable) {
         for (std::uint32_t word = 0; word < PipelineSpecialization::AtomicLockTableWords; ++word) result.specialization.push_back({PipelineSpecialization::AtomicLockTableBase + word, 0u});
     }
     if (!artifact.stencilReferences.empty()) {
@@ -2020,6 +2020,7 @@ std::shared_ptr<const CompiledVariant> findOrCompileVariant(SourceEntry& source,
             loaded.artifact.variantId = nextVariantId();
             attachSubstitutes(loaded);
             ShaderDiskCache::ReleaseMapped(loaded.artifact.spirv);
+            ShaderDiskCache::ReleaseMapped(loaded.artifact.msl);
             variant = std::make_shared<const CompiledVariant>(std::move(loaded));
             NoteShader(2);
             if (NanSpeculation().enabled) {

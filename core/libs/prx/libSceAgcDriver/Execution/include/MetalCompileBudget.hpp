@@ -59,7 +59,7 @@ auto BuildWithRetry(CompileBudget& budget, std::size_t bytes, NSError* __strong&
         CompileShare share(budget, bytes);
         if (auto result = build(); result != nil) return result;
     }
-    if (error != nil && [error.localizedDescription containsString:@"program_source:"]) return decltype(build())(nil);
+    if (error != nil && ([error.localizedDescription containsString:@"program_source:"] || [error.localizedDescription containsString:@"aps5_missing_slot_"])) return decltype(build())(nil);
     std::fprintf(stderr, "[metal] a compile of %zu source bytes failed, trying again alone: %s\n", bytes, error != nil ? error.localizedDescription.UTF8String : "unknown error");
     error = nil;
     CompileShare alone(budget, CompileBytesAtOnce);

@@ -79,6 +79,8 @@ bool sameBindings(const std::vector<DescriptorBinding>& left, const std::vector<
 void requireSameArtifact(const CompiledShaderArtifact& left, const CompiledShaderArtifact& right, const char* what) {
     const std::string prefix = std::string(what) + ": ";
     require(left.spirv == right.spirv, prefix + "SPIR-V differs");
+    require(left.msl == right.msl, prefix + "MSL differs");
+    require(left.atomicLockTable == right.atomicLockTable, prefix + "atomic lock table flags differ");
     require(left.meshWindowBuffer == right.meshWindowBuffer, prefix + "mesh window buffer flags differ");
     require(left.bdaAbiVersion == right.bdaAbiVersion, prefix + "BDA ABI version differs");
     require(left.descriptorFaults == right.descriptorFaults, prefix + "descriptor fault count differs");
@@ -183,6 +185,8 @@ RecompileResult sampleResult() {
     for (std::size_t i = 0; i < words.size(); ++i) words[i] = static_cast<std::uint32_t>(i * 2654435761u);
     words[0] = 0x07230203u;
     result.spirv = std::move(words);
+    result.msl = std::vector<std::uint32_t>(600u, 0x20202020u);
+    result.atomicLockTable = true;
     result.bindings = {sampleBinding(1), sampleBinding(2)};
     result.bindings[1].kind = DescriptorKind::StorageBuffer;
     result.bindings[1].role = DescriptorRole::GuestBuffers;
@@ -518,19 +522,18 @@ void verifyPrebuiltPackOwnership(const std::filesystem::path& directory) {
     require(WriteFileAtomically(path, packBytes({{key, EncodeEntry(key, variant)}})), "cannot write the ownership test pack");
     CompiledVariant first, second;
     PackLoadTimings timings;
-    const std::uint32_t* words = nullptr;
     {
         CachePack pack(path);
         require(pack.Valid(), "the ownership test pack is invalid");
         require(pack.Load(key, first, timings) == LoadStatus::Loaded, "cannot load the first packed variant");
         require(pack.Load(key, second, timings) == LoadStatus::Loaded, "cannot load the second packed variant");
-        words = first.artifact.spirv.Words().data();
-        require(!first.artifact.spirv.empty() && words == second.artifact.spirv.Words().data(), "packed SPIR-V was copied instead of sharing its mapping");
+        require(!first.artifact.spirv.empty() && first.artifact.spirv.Mapped() && first.artifact.spirv.StoredBytes().data() == second.artifact.spirv.StoredBytes().data(), "packed SPIR-V was copied instead of sharing its mapping");
+        require(!first.artifact.msl.empty() && first.artifact.msl.Mapped() && first.artifact.msl.StoredBytes().data() == second.artifact.msl.StoredBytes().data(), "packed MSL was copied instead of sharing its mapping");
     }
     requireSameVariant(variant, first, "packed variant outlives its pack");
     auto edited = first.artifact.spirv;
     edited[0] ^= 1u;
-    require(edited.Words().data() != words && edited.Words()[0] != first.artifact.spirv.Words()[0], "editing packed SPIR-V modified the shared mapping");
+    require(edited.Words().data() != first.artifact.spirv.Words().data() && edited.Words()[0] != first.artifact.spirv.Words()[0], "editing packed SPIR-V modified the shared mapping");
     first = {};
     requireSameVariant(variant, second, "last packed variant retains its mapping");
     std::vector<std::byte> published;
@@ -552,7 +555,9 @@ void verifyPrebuiltPackOwnership(const std::filesystem::path& directory) {
         CachePack pack(path);
         require(pack.Valid(), "an unaligned packed entry was rejected");
         require(pack.Load(key, first, timings) == LoadStatus::Loaded && pack.Load(key, second, timings) == LoadStatus::Loaded, "an unaligned packed entry did not load");
-        require(first.artifact.spirv.Words().data() != second.artifact.spirv.Words().data(), "an unaligned packed module did not use aligned owned storage");
+        const auto stored = first.artifact.spirv.StoredBytes().data();
+        require(first.artifact.spirv.Mapped() && stored == second.artifact.spirv.StoredBytes().data(), "an unaligned packed module was copied instead of sharing its mapping");
+        require(reinterpret_cast<std::uintptr_t>(first.artifact.spirv.Words().data()) % alignof(std::uint32_t) == 0u, "an unaligned packed module did not unpack into aligned storage");
     }
     requireSameVariant(variant, first, "unaligned packed variant outlives its pack");
     requireSameVariant(variant, second, "second unaligned packed variant outlives its pack");
@@ -1184,6 +1189,68 @@ void verifyPersist() {
     std::filesystem::remove(path, error);
     require(!error, "cannot remove the replaced cache entry");
     requireSameArtifact(variant.artifact, persisted->artifact, "a persisted entry whose file was replaced and removed");
+}
+
+void verifyPackedModules() {
+    SampleRequest sample;
+    const auto key = sample.Key();
+    auto variant = sampleVariant();
+    std::vector<std::uint32_t> words(20000u);
+    for (std::size_t index = 0; index < words.size(); ++index) words[index] = static_cast<std::uint32_t>(index % 97u) * 0x01010101u;
+    const auto text = std::vector<std::uint32_t>(words.rbegin(), words.rend());
+    variant.artifact.spirv = words;
+    variant.artifact.msl = text;
+    const auto file = ShaderDiskCache::EncodeEntry(key, variant);
+    require(!file.empty() && file.size() < words.size() * sizeof(std::uint32_t) / 2u, "an entry with repetitive modules is not packed");
+
+    const auto path = ShaderDiskCache::EntryDirectory() / ShaderDiskCache::EntryName(key);
+    const auto load = [&](CompiledVariant& loaded) { return ShaderDiskCache::Load(key, loaded); };
+    require(WriteFileAtomically(path, file), "cannot write the packed entry");
+    const auto before = ShaderDiskCache::Totals();
+    CompiledVariant loaded;
+    require(load(loaded), "a packed entry does not load");
+    const auto& spirv = loaded.artifact.spirv;
+    require(spirv.Mapped() && loaded.artifact.msl.Mapped(), "a loaded entry does not keep its modules in the file");
+    require(spirv.size() == words.size() && !spirv.empty() && spirv.ContentHash() == SharedSpirv(words).ContentHash() && loaded.artifact.ModuleHash() == SharedSpirv(text).ContentHash(), "a packed module's size or hash differs");
+    require(ShaderDiskCache::Totals().unpacks == before.unpacks, "loading an entry or reading its hashes unpacked a module");
+    {
+        const auto first = spirv.Unpacked();
+        const auto second = spirv.Unpacked();
+        require(std::ranges::equal(first.Words(), words) && first.Words().data() == second.Words().data(), "two users of a packed module do not share its words");
+        require(first.ContentHash() == spirv.ContentHash() && ShaderDiskCache::Totals().unpacks == before.unpacks + 1u, "a shared module was unpacked twice or lost its hash");
+        auto edited = first;
+        edited[0] ^= 1u;
+        require(first[0] == words[0] && spirv.Copy()[0] == words[0], "editing an unpacked module changed its source");
+    }
+    require(ShaderDiskCache::Totals().unpacks == before.unpacks + 1u && std::ranges::equal(spirv.Unpacked().Words(), words) && ShaderDiskCache::Totals().unpacks == before.unpacks + 2u, "a module nobody uses stayed unpacked");
+    {
+        auto sole = spirv.Unpacked();
+        sole[0] ^= 1u;
+        require(sole[0] != words[0] && spirv.Unpacked()[0] == words[0] && spirv[0] == words[0], "a write by the only user of an unpacked module changed its source");
+    }
+    ShaderDiskCache::ReleaseMapped(spirv);
+    ShaderDiskCache::ReleaseMapped(loaded.artifact.msl);
+    requireSameArtifact(variant.artifact, loaded.artifact, "a packed entry whose pages were released");
+
+    CompiledVariant unmapped;
+    require(ShaderDiskCache::DecodeEntry(file, key, unmapped) == ShaderDiskCache::LoadStatus::Loaded && !unmapped.artifact.spirv.Mapped(), "an entry decoded from memory claims to be mapped");
+    ShaderDiskCache::ReleaseMapped(unmapped.artifact.spirv);
+    requireSameArtifact(variant.artifact, unmapped.artifact, "a packed entry decoded from memory");
+
+    auto damaged = file;
+    damaged[damaged.size() / 2u] ^= std::byte{0x10};
+    auto old = file;
+    old[4] = static_cast<std::byte>(ShaderDiskCache::FormatVersion - 1u);
+    for (const auto& broken : {std::vector<std::byte>(file.begin(), file.begin() + static_cast<std::ptrdiff_t>(file.size() / 2u)), damaged, old, std::vector<std::byte>{std::byte{0}}}) {
+        require(WriteFileAtomically(path, broken), "cannot write the broken entry");
+        const auto failures = ShaderDiskCache::Totals().loadFailures;
+        CompiledVariant rejected;
+        require(!load(rejected) && rejected.artifact.spirv.empty() && ShaderDiskCache::Totals().loadFailures == failures + 1u, "a cut-off, damaged or older entry was used");
+        require(ShaderDiskCache::Persist(key, variant) != nullptr && load(rejected), "a broken entry was not replaced");
+        requireSameArtifact(variant.artifact, rejected.artifact, "an entry written over a broken one");
+    }
+    std::error_code error;
+    std::filesystem::remove(path, error);
 }
 
 void verifyReleaseMapped() {
@@ -3012,6 +3079,7 @@ int main(int argc, char** argv) {
         verifySpecializedSwitch(argv[0]);
         verifyPersist();
         verifyReleaseMapped();
+        verifyPackedModules();
         verifyAcrossProcesses(ArgumentPath(argv, 0));
         verifyNarrowRefusal(ArgumentPath(argv, 0));
         verifyKeepSpecializedSwitchNeutral(ArgumentPath(argv, 0));

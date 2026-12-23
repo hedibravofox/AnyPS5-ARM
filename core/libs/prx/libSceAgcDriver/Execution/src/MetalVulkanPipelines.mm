@@ -1,3 +1,5 @@
+#include "prx/libSceAgcDriver/Graphics/include/EmptySlots.hpp"
+#include "Recompiler.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalCompileBudget.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalMslModule.hpp"
@@ -166,18 +168,43 @@ ShaderRequest RequestFor(const VkPipelineShaderStageCreateInfo& stage, const Pip
     return request;
 }
 
-id<MTLFunction> TranslatedFunction(Device& device, const ShaderRequest& request, MTLSize* workgroup, std::size_t* sourceBytes) {
-    const auto translation = IsMslModule(request.spirv) ? MslModuleTranslation(request) : CachedTranslation(request);
-    if (sourceBytes != nullptr) *sourceBytes = translation.source.size();
+static id<MTLFunction> FunctionOf(Device& device, const ShaderTranslation& translation) {
     const auto key = device.store.directory.empty() ? std::string() : LibraryStoreKey(translation.source, LibraryOptions());
     id<MTLFunction> function = key.empty() ? nil : StoredFunction(device.store, device.metal, key);
-    if (function == nil) {
-        id<MTLLibrary> library = CompileLibrary(device, translation.source);
-        NSError* error = nil;
-        function = [library newFunctionWithName:[NSString stringWithUTF8String:translation.entryPoint.c_str()] constantValues:[MTLFunctionConstantValues new] error:&error];
-        if (function == nil) throw std::runtime_error(std::string("Metal backend: the translated entry point is missing: ") + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
-        if (!key.empty()) NoteCompiledFunction(device.store, function, key);
+    if (function != nil) return function;
+    id<MTLLibrary> library = CompileLibrary(device, translation.source);
+    NSError* error = nil;
+    function = [library newFunctionWithName:[NSString stringWithUTF8String:translation.entryPoint.c_str()] constantValues:[MTLFunctionConstantValues new] error:&error];
+    if (function == nil) throw std::runtime_error(std::string("Metal backend: the translated entry point is missing: ") + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
+    if (!key.empty()) NoteCompiledFunction(device.store, function, key);
+    return function;
+}
+
+static const char* StageText(VkShaderStageFlagBits stage) {
+    switch (stage) {
+    case VK_SHADER_STAGE_VERTEX_BIT: return "vertex";
+    case VK_SHADER_STAGE_FRAGMENT_BIT: return "pixel";
+    case VK_SHADER_STAGE_COMPUTE_BIT: return "compute";
+    default: return "other";
     }
+}
+
+id<MTLFunction> TranslatedFunction(Device& device, const ShaderRequest& request, MTLSize* workgroup, std::size_t* sourceBytes) {
+    const bool written = IsMslModule(request.spirv);
+    const bool guarded = written && Graphics::LogsEmptySlots();
+    auto translation = written ? MslModuleTranslation(request, guarded) : CachedTranslation(request);
+    id<MTLFunction> function = nil;
+    try {
+        function = FunctionOf(device, translation);
+    } catch (const std::runtime_error& error) {
+        const auto missing = guarded ? Graphics::MissingSlotBindings(error.what()) : std::vector<std::uint32_t>{};
+        if (missing.empty()) throw;
+        const auto program = ShaderRecompiler::SharedSpirv(std::vector<std::uint32_t>(request.spirv.begin(), request.spirv.end())).ContentHash().low;
+        for (const auto binding : missing) Graphics::NoteEmptySlot({Graphics::EmptySlotKind::Missing, StageText(request.stage), "slot", 0u, program, binding, 0u}, {});
+        translation = MslModuleTranslation(request);
+        function = FunctionOf(device, translation);
+    }
+    if (sourceBytes != nullptr) *sourceBytes = translation.source.size();
     if (workgroup != nullptr) *workgroup = MTLSizeMake(translation.workgroup[0], translation.workgroup[1], translation.workgroup[2]);
     return function;
 }

@@ -1,11 +1,13 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalMslModule.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/EmptySlots.hpp"
 #include "MslBackend/MslEmitter.hpp"
 
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <stdexcept>
@@ -206,6 +208,28 @@ void RequestsReachTheSource() {
     main.spirv = mainWords;
     Expect(MslModuleTranslation(main).entryPoint == "main0", "a pipeline naming main does not take the module's main0");
 }
+
+constexpr char SlotSource[] = R"(#include <metal_stdlib>
+using namespace metal;
+
+struct Set0 {
+    device uint* values [[id(0)]];
+};
+#ifdef APS5_SLOT_0_7
+#define SLOT(element) (set.values + (element))
+#elif defined(APS5_MSL_GUARD_SLOTS)
+[[gnu::const]] device uint* aps5_missing_slot_0_7_buffer(uint element);
+#define SLOT(element) (aps5_missing_slot_0_7_buffer(uint(element)))
+#else
+#define SLOT(element) (static_cast<device uint*>(nullptr))
+#endif
+
+kernel void fill(constant Set0& set [[buffer(0)]], uint3 position [[thread_position_in_grid]]) {
+    const uint unused = SLOT(0)[3];
+    if (READS != 0u && position.x == 100u) set.values[1] = unused + SLOT(position.x)[0];
+    set.values[position.x] = position.x;
+}
+)";
 
 constexpr char CornerSource[] = R"(#include <metal_stdlib>
 using namespace metal;
@@ -493,12 +517,33 @@ void AModuleRunsOnTheDevice() {
 
     for (std::uint32_t i = 0; i < Written; ++i) Expect(values[i] == i * 3u + 32u, "value " + std::to_string(i) + " is " + std::to_string(values[i]) + ", not " + std::to_string(i * 3u + 32u));
     Expect(values[Written] == Sentinel, "the value after the last thread was written");
+
+    const auto builds = [&](bool reads) {
+        auto shader = Shader();
+        shader.source = "#define READS " + std::string(reads ? "1u\n" : "0u\n") + SlotSource;
+        const auto slotWords = PackMslModule(shader);
+        moduleInfo.codeSize = slotWords.size() * sizeof(std::uint32_t);
+        moduleInfo.pCode = slotWords.data();
+        Expect(vkCreateShaderModule(device, &moduleInfo, nullptr, &pipelineInfo.stage.module) == VK_SUCCESS, "vkCreateShaderModule failed for a module with a missing slot");
+        VkPipeline built = VK_NULL_HANDLE;
+        return vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &built) == VK_SUCCESS && built != VK_NULL_HANDLE;
+    };
+    Expect(builds(false) && AgcDriver::Graphics::EmptySlotSummary().starts_with("missing 0 slots"), "a missing slot whose value nothing uses is reported");
+    Expect(builds(true) && AgcDriver::Graphics::EmptySlotSummary().starts_with("missing 1 slots in 1 uses"), "a missing slot the text reads is not reported, or its pipeline is not built");
 }
 
+}
+
+void CompilerMessagesNameTheirSlots() {
+    using AgcDriver::Graphics::MissingSlotBindings;
+    Expect(MissingSlotBindings("'_Z21aps5_missing_slot_0_7j' and '_Z28aps5_missing_slot_0_29_bufferj' and '_Z21aps5_missing_slot_0_7j'") == std::vector<std::uint32_t>{7u, 29u}, "the missing slots of a compiler message are not read");
+    Expect(MissingSlotBindings("program_source:3: error").empty(), "a compiler message without a missing slot names one");
 }
 
 int main() {
+    setenv("APS5_LOG_EMPTY_SLOTS", "1", 1);
     try {
+        CompilerMessagesNameTheirSlots();
         ModulesPackAndUnpack();
         SpecializationWritesOnlyNamedConstants();
         AppendOutputsTravelWithTheModule();

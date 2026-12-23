@@ -35,6 +35,7 @@
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
+#include <zstd.h>
 
 namespace ShaderRecompiler {
 
@@ -153,6 +154,49 @@ std::size_t PayloadOffset(std::size_t keyBytes) {
     return (sizeof(FileHeader) + keyBytes + alignment - 1) / alignment * alignment;
 }
 
+enum class WordStorage { Raw, Packed };
+
+constexpr int PackLevel = 1;
+
+struct PackCounters {
+    std::atomic<std::uint64_t> packs{0}, packedBytes{0}, packNanoseconds{0}, unpacks{0}, unpackedBytes{0}, unpackNanoseconds{0};
+};
+
+PackCounters& packCounters() {
+    static PackCounters counters;
+    return counters;
+}
+
+std::uint64_t nanosecondsSince(std::chrono::steady_clock::time_point started) {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count());
+}
+
+std::vector<std::byte> packWords(std::span<const std::uint32_t> words) {
+    const auto started = std::chrono::steady_clock::now();
+    const auto source = std::as_bytes(words);
+    std::vector<std::byte> packed(ZSTD_compressBound(source.size()));
+    const auto size = ZSTD_compress(packed.data(), packed.size(), source.data(), source.size(), PackLevel);
+    if (ZSTD_isError(size) != 0) return {};
+    packed.resize(size);
+    auto& counters = packCounters();
+    counters.packs.fetch_add(1, std::memory_order_relaxed);
+    counters.packedBytes.fetch_add(source.size(), std::memory_order_relaxed);
+    counters.packNanoseconds.fetch_add(nanosecondsSince(started), std::memory_order_relaxed);
+    return packed;
+}
+
+std::vector<std::uint32_t> unpackWords(std::span<const std::byte> packed, std::size_t count) {
+    const auto started = std::chrono::steady_clock::now();
+    std::vector<std::uint32_t> words(count);
+    const auto bytes = count * sizeof(std::uint32_t);
+    if (ZSTD_decompress(words.data(), bytes, packed.data(), packed.size()) != bytes) throw std::runtime_error("Shader cache: a module that passed its check does not unpack");
+    auto& counters = packCounters();
+    counters.unpacks.fetch_add(1, std::memory_order_relaxed);
+    counters.unpackedBytes.fetch_add(bytes, std::memory_order_relaxed);
+    counters.unpackNanoseconds.fetch_add(nanosecondsSince(started), std::memory_order_relaxed);
+    return words;
+}
+
 class SharedPlanTable {
 public:
     std::shared_ptr<const IrResourcePlan> Get(std::span<const std::byte> payload, std::uint64_t shaderHash) {
@@ -234,6 +278,8 @@ class Writer {
 public:
     explicit Writer(std::vector<std::byte>& out) : out(out) {}
 
+    [[nodiscard]] bool Ok() const { return ok; }
+
     template<typename TValue>
     void Value(TValue value) requires (std::is_integral_v<TValue> || std::is_enum_v<TValue>) {
         if constexpr (std::is_same_v<TValue, bool>) {
@@ -250,6 +296,21 @@ public:
         Value<std::uint64_t>(values.size());
         const auto bytes = std::as_bytes(values);
         out.insert(out.end(), bytes.begin(), bytes.end());
+    }
+
+    void Module(const SharedSpirv& module, WordStorage storage) {
+        const auto source = module.Unpacked();
+        const auto words = source.Words();
+        if (storage == WordStorage::Raw) return Values(words);
+        Value<std::uint64_t>(words.size());
+        if (words.empty()) return;
+        const auto hash = source.ContentHash();
+        Value(hash.low);
+        Value(hash.high);
+        const auto packed = packWords(words);
+        ok = ok && !packed.empty();
+        Value<std::uint64_t>(packed.size());
+        out.insert(out.end(), packed.begin(), packed.end());
     }
 
     void Flags(const ElementFlags& flags) {
@@ -286,6 +347,7 @@ private:
     }
 
     std::vector<std::byte>& out;
+    bool ok = true;
 };
 
 class Reader {
@@ -339,6 +401,30 @@ public:
             std::memcpy(values.data(), bytes.data() + position, count * sizeof(TValue));
             position += count * sizeof(TValue);
         }
+    }
+
+    SharedSpirv Module(WordStorage storage) {
+        if (storage == WordStorage::Raw) return Spirv();
+        const auto count = Get<std::uint64_t>();
+        if (!ok || count == 0) return {};
+        SpirvContentHash hash;
+        Value(hash.low);
+        Value(hash.high);
+        const auto size = Count(1);
+        if (!ok || size == 0) {
+            ok = false;
+            return {};
+        }
+        const auto packed = bytes.subspan(position, size);
+        position += size;
+        if (count > std::numeric_limits<std::uint64_t>::max() / sizeof(std::uint32_t) || ZSTD_getFrameContentSize(packed.data(), packed.size()) != count * sizeof(std::uint32_t)) {
+            ok = false;
+            return {};
+        }
+        if (owner != nullptr) return SharedSpirv::Packed(owner, packed, true, count, hash, unpackWords);
+        auto copy = std::make_shared<const std::vector<std::byte>>(packed.begin(), packed.end());
+        const std::span<const std::byte> view(*copy);
+        return SharedSpirv::Packed(std::move(copy), view, false, count, hash, unpackWords);
     }
 
     SharedSpirv Spirv() {
@@ -504,10 +590,10 @@ void decodeBinding(Reader& reader, DescriptorBinding& binding) {
     reader.List(binding.imageOverwrites, 133, [](Reader& in, ImageOverwrite& proof) { decodeOverwrite(in, proof); });
 }
 
-void encodeArtifact(Writer& writer, const CompiledShaderArtifact& result) {
+void encodeArtifact(Writer& writer, const CompiledShaderArtifact& result, WordStorage storage) {
     writer.Value(result.runtimeAbiVersion);
-    writer.Values(std::span<const std::uint32_t>(result.spirv.Words()));
-    writer.Values(std::span<const std::uint32_t>(result.msl.Words()));
+    writer.Module(result.spirv, storage);
+    writer.Module(result.msl, storage);
     writer.Text(result.mslRefusal);
     for (const bool fact : {result.facts.fragmentInterlock, result.facts.earlyFragmentTests, result.facts.perSampleShading, result.facts.readsFrontFacing, result.facts.readsProvokingVertex, result.facts.writesLayerOrViewport, result.facts.storesThroughAddresses, result.facts.faultReportOnly, result.facts.declaresStorePages, result.facts.declaresAtomicLockTable, result.facts.exportsPosition}) writer.Value(fact);
     writer.Values(std::span<const std::uint32_t>(result.facts.inputs));
@@ -578,13 +664,14 @@ void encodeArtifact(Writer& writer, const CompiledShaderArtifact& result) {
     writer.Value(result.stencilReplaySafe);
     writer.Value(result.bdaWrites);
     writer.Value(result.layerReplaySafe);
+    writer.Value(result.atomicLockTable);
     writer.Value(result.stencilReferenceDword);
 }
 
-void decodeArtifact(Reader& reader, CompiledShaderArtifact& result) {
+void decodeArtifact(Reader& reader, CompiledShaderArtifact& result, WordStorage storage) {
     reader.Value(result.runtimeAbiVersion);
-    result.spirv = reader.Spirv();
-    result.msl = reader.Spirv();
+    result.spirv = reader.Module(storage);
+    result.msl = reader.Module(storage);
     reader.Text(result.mslRefusal);
     for (bool* fact : {&result.facts.fragmentInterlock, &result.facts.earlyFragmentTests, &result.facts.perSampleShading, &result.facts.readsFrontFacing, &result.facts.readsProvokingVertex, &result.facts.writesLayerOrViewport, &result.facts.storesThroughAddresses, &result.facts.faultReportOnly, &result.facts.declaresStorePages, &result.facts.declaresAtomicLockTable, &result.facts.exportsPosition}) reader.Value(*fact);
     reader.Values(result.facts.inputs);
@@ -662,6 +749,7 @@ void decodeArtifact(Reader& reader, CompiledShaderArtifact& result) {
     reader.Value(result.stencilReplaySafe);
     reader.Value(result.bdaWrites);
     reader.Value(result.layerReplaySafe);
+    reader.Value(result.atomicLockTable);
     reader.Value(result.stencilReferenceDword);
     result.variantId = 0;
 }
@@ -1579,7 +1667,7 @@ public:
     std::shared_ptr<const CompiledVariant> Persist(std::span<const std::byte> key, const CompiledVariant& variant) {
         const auto path = directory / EntryName(key);
         const auto file = EncodeEntry(key, variant);
-        if (!WriteFileAtomically(path, file)) return nullptr;
+        if (file.empty() || !WriteFileAtomically(path, file)) return nullptr;
         writes.fetch_add(1, std::memory_order_relaxed);
         bytesWritten.fetch_add(file.size(), std::memory_order_relaxed);
         auto mapped = MapFile(path);
@@ -1588,6 +1676,7 @@ public:
         const auto bytes = mapped->Bytes();
         if (DecodeEntry(bytes, key, *persisted, std::move(mapped)) != LoadStatus::Loaded) return nullptr;
         ReleaseMapped(persisted->artifact.spirv);
+        ReleaseMapped(persisted->artifact.msl);
         persisted->layout = variant.layout;
         persisted->artifact.variantId = variant.artifact.variantId;
         persisted->substitutes = variant.substitutes;
@@ -1639,6 +1728,13 @@ public:
         counters.maxLoadNanoseconds = maxLoadNanoseconds.load(std::memory_order_relaxed);
         counters.prebuiltBytesRead = prebuiltBytesRead.load(std::memory_order_relaxed);
         counters.prebuiltLoadNanoseconds = prebuiltLoadNanoseconds.load(std::memory_order_relaxed);
+        const auto& packing = packCounters();
+        counters.packs = packing.packs.load(std::memory_order_relaxed);
+        counters.packedBytes = packing.packedBytes.load(std::memory_order_relaxed);
+        counters.packNanoseconds = packing.packNanoseconds.load(std::memory_order_relaxed);
+        counters.unpacks = packing.unpacks.load(std::memory_order_relaxed);
+        counters.unpackedBytes = packing.unpackedBytes.load(std::memory_order_relaxed);
+        counters.unpackNanoseconds = packing.unpackNanoseconds.load(std::memory_order_relaxed);
         return counters;
     }
 
@@ -1883,7 +1979,8 @@ private:
         const auto delta = [](std::uint64_t after, std::uint64_t before) { return static_cast<unsigned long long>(after - before); };
         const auto baseChanged = totals.hits != reported.hits || totals.misses != reported.misses || totals.writes != reported.writes || totals.loadFailures != reported.loadFailures || totals.writeFailures != reported.writeFailures || totals.planHits != reported.planHits || totals.planMisses != reported.planMisses || totals.planWrites != reported.planWrites || totals.planLoadFailures != reported.planLoadFailures || totals.specializedHits != reported.specializedHits || totals.specializedMisses != reported.specializedMisses || totals.specializedWrites != reported.specializedWrites || totals.specializedLoadFailures != reported.specializedLoadFailures;
         const auto prebuiltChanged = totals.prebuiltHits != reported.prebuiltHits || totals.prebuiltMisses != reported.prebuiltMisses || totals.prebuiltRejected != reported.prebuiltRejected;
-        if (!baseChanged && !prebuiltChanged) return;
+        const auto packingChanged = totals.packs != reported.packs || totals.unpacks != reported.unpacks;
+        if (!baseChanged && !prebuiltChanged && !packingChanged) return;
         if (baseChanged) ShaderRecompiler::ProfileLine("[shader-disk-cache] (10 s): %llu hits, %llu misses, %llu writes (%.1f MiB), %llu load failures, %llu write failures; resource plans: %llu hits, %llu misses, %llu writes, %llu load failures; specialized modules: %llu hits, %llu misses, %llu writes, %llu load failures; %.1f MiB read in %.1f ms (totals: %llu hits, %llu misses, %llu writes; plans %llu hits, %llu misses)\n",
                      delta(totals.hits, reported.hits), delta(totals.misses, reported.misses), delta(totals.writes, reported.writes), static_cast<double>(totals.bytesWritten - reported.bytesWritten) / (1024.0 * 1024.0),
                      delta(totals.loadFailures, reported.loadFailures), delta(totals.writeFailures, reported.writeFailures),
@@ -1895,6 +1992,10 @@ private:
                      delta(totals.prebuiltHits, reported.prebuiltHits), delta(totals.prebuiltMisses, reported.prebuiltMisses), delta(totals.prebuiltRejected, reported.prebuiltRejected),
                      (totals.lookupNanoseconds - reported.lookupNanoseconds) / 1e6, (totals.readNanoseconds - reported.readNanoseconds) / 1e6, (totals.decodeNanoseconds - reported.decodeNanoseconds) / 1e6,
                      (totals.prebuiltLoadNanoseconds - reported.prebuiltLoadNanoseconds) / 1e6, totals.maxLoadNanoseconds / 1e6, static_cast<unsigned long long>(totals.prebuiltHits));
+        if (packingChanged) ShaderRecompiler::ProfileLine("[shader-disk-cache] packing: %llu modules packed (%.1f MiB before) in %.1f ms, %llu unpacked (%.1f MiB after) in %.1f ms (totals: %llu packed in %.1f ms, %llu unpacked in %.1f ms)\n",
+                     delta(totals.packs, reported.packs), static_cast<double>(totals.packedBytes - reported.packedBytes) / (1024.0 * 1024.0), static_cast<double>(totals.packNanoseconds - reported.packNanoseconds) / 1e6,
+                     delta(totals.unpacks, reported.unpacks), static_cast<double>(totals.unpackedBytes - reported.unpackedBytes) / (1024.0 * 1024.0), static_cast<double>(totals.unpackNanoseconds - reported.unpackNanoseconds) / 1e6,
+                     static_cast<unsigned long long>(totals.packs), static_cast<double>(totals.packNanoseconds) / 1e6, static_cast<unsigned long long>(totals.unpacks), static_cast<double>(totals.unpackNanoseconds) / 1e6);
         reported = totals;
         reportedLoadNs = loadNs;
     }
@@ -2011,7 +2112,7 @@ std::string EntryName(std::span<const std::byte> key) {
 
 void EncodeResult(const RecompileResult& result, std::vector<std::byte>& out) {
     Writer writer(out);
-    encodeArtifact(writer, result);
+    encodeArtifact(writer, result, WordStorage::Raw);
     encodeInvocation(writer, result);
     writer.Value(result.workgroupMemoryDwords);
     writer.Values(std::span<const std::uint32_t>(result.shaderDataUserWords));
@@ -2019,7 +2120,7 @@ void EncodeResult(const RecompileResult& result, std::vector<std::byte>& out) {
 
 bool DecodeResult(std::span<const std::byte> bytes, RecompileResult& result, std::shared_ptr<const void> owner) {
     Reader reader(bytes, std::move(owner));
-    decodeArtifact(reader, result);
+    decodeArtifact(reader, result, WordStorage::Raw);
     decodeInvocation(reader, result);
     reader.Value(result.workgroupMemoryDwords);
     reader.Values(result.shaderDataUserWords);
@@ -2030,11 +2131,11 @@ bool DecodeResult(std::span<const std::byte> bytes, RecompileResult& result, std
 
 std::vector<std::byte> EncodeEntry(std::span<const std::byte> key, const CompiledVariant& variant) {
     std::vector<std::byte> payload;
-    payload.reserve(variant.artifact.spirv.size() * sizeof(std::uint32_t) + 4096);
     Writer writer(payload);
-    encodeArtifact(writer, variant.artifact);
+    encodeArtifact(writer, variant.artifact, WordStorage::Packed);
     encodeInfo(writer, variant.info);
     encodeAllocation(writer, variant.bindings);
+    if (!writer.Ok()) return {};
     return wrapEntry(key, payload);
 }
 
@@ -2044,7 +2145,7 @@ LoadStatus DecodeEntry(std::span<const std::byte> file, std::span<const std::byt
     if (status != LoadStatus::Loaded) return status;
     Reader reader(payload, std::move(owner));
     CompiledVariant decoded;
-    decodeArtifact(reader, decoded.artifact);
+    decodeArtifact(reader, decoded.artifact, WordStorage::Packed);
     decodeInfo(reader, decoded.info);
     decodeAllocation(reader, decoded.bindings);
     if (!reader.Done() || decoded.artifact.runtimeAbiVersion != RuntimeAbi::Version) return LoadStatus::Rejected;
@@ -2142,7 +2243,7 @@ void Flush() {
 
 void ReleaseMapped(const SharedSpirv& spirv) noexcept {
     if (!spirv.Mapped()) return;
-    const auto words = spirv.Words();
+    const auto words = spirv.StoredBytes();
     if (words.empty()) return;
     const auto page = static_cast<std::uintptr_t>(sysconf(_SC_PAGESIZE));
     const auto first = reinterpret_cast<std::uintptr_t>(words.data());

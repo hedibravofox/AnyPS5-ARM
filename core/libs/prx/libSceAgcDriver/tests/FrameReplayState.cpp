@@ -1441,6 +1441,8 @@ void testStoreWindow(const std::filesystem::path& directory) {
     auto current = original;
     current[0x10] = std::byte{0x5c};
     AgcDriver::GuestMemory::WriteChanged(address(own + 4 * Page), current, original);
+    auto* neighbor = reinterpret_cast<std::uint32_t*>(own + 5 * Page + 0x20);
+    AgcDriver::GuestMemory::StoreOwnBytes(address(neighbor), sizeof(*neighbor), [&] { *neighbor = 9; });
     recorder->Suspend([] {});
     recorder->FrameBoundary();
     const FrameCaptureReader reader(directory);

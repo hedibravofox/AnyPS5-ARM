@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RenderCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ComputeCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
@@ -10,6 +11,11 @@
 #include "prx/libSceAgcDriver/Graphics/shaders/FirstSamplePacked_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/FirstSampleSint_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/FirstSampleUint_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/FirstSampleFloat_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/FirstSamplePacked_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/FirstSampleSint_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/FirstSampleUint_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/PresentationPassVert_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/PresentationPassVert_spv.h"
 #include <array>
 #include <memory>
@@ -38,11 +44,12 @@ bool uintFormat(VkFormat format) {
     }
 }
 
-std::span<const std::uint32_t> fragmentCode(VkFormat format, bool averagePacked) {
-    if (averagePacked) return FIRST_SAMPLE_PACKED_SPV;
-    if (sintFormat(format)) return FIRST_SAMPLE_SINT_SPV;
-    if (uintFormat(format)) return FIRST_SAMPLE_UINT_SPV;
-    return FIRST_SAMPLE_FLOAT_SPV;
+VkShaderModule fragmentModule(const Context& context, VkFormat format, bool averagePacked) {
+    constexpr auto operation = "vkCreateShaderModule first sample fragment";
+    if (averagePacked) return CreateInternalShader(context, FIRST_SAMPLE_PACKED_MSL, {1, 1, 1}, FIRST_SAMPLE_PACKED_SPV, operation, false);
+    if (sintFormat(format)) return CreateInternalShader(context, FIRST_SAMPLE_SINT_MSL, {1, 1, 1}, FIRST_SAMPLE_SINT_SPV, operation, false);
+    if (uintFormat(format)) return CreateInternalShader(context, FIRST_SAMPLE_UINT_MSL, {1, 1, 1}, FIRST_SAMPLE_UINT_SPV, operation, false);
+    return CreateInternalShader(context, FIRST_SAMPLE_FLOAT_MSL, {1, 1, 1}, FIRST_SAMPLE_FLOAT_SPV, operation, false);
 }
 
 struct DescriptorPool {
@@ -142,9 +149,8 @@ FirstSampleCopy::FirstSampleCopy(const Context& context, VkFormat format, VkExte
         framebufferInfo.layers = 1;
         Check(NativeFunction<PFN_vkCreateFramebuffer>(context, "vkCreateFramebuffer")(context.device, &framebufferInfo, nullptr, &framebuffer), "vkCreateFramebuffer first sample");
 
-        vertex = CreateShaderModule(context, PRESENTATION_PASS_VERT_SPV, sizeof(PRESENTATION_PASS_VERT_SPV), "vkCreateShaderModule first sample vertex");
-        const auto code = fragmentCode(format, averagePacked);
-        fragment = CreateShaderModule(context, code.data(), code.size_bytes(), "vkCreateShaderModule first sample fragment");
+        vertex = CreateInternalShader(context, PRESENTATION_PASS_VERT_MSL, {1, 1, 1}, PRESENTATION_PASS_VERT_SPV, "vkCreateShaderModule first sample vertex", false);
+        fragment = fragmentModule(context, format, averagePacked);
         VkPipelineShaderStageCreateInfo stages[2]{{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}, {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
         stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
         stages[0].module = vertex;

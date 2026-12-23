@@ -15484,6 +15484,7 @@ void pipelineJournalShaderTypeTests(bool mslFirst) {
             fragment.msl = std::vector<std::uint32_t>{mslMagic, 2u};
         }
         auto compute = vertex;
+        compute.specialization.push_back({3, 4});
         const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
         auto cache = std::make_unique<DescriptorCache>(context);
         context.descriptorCache = cache.get();

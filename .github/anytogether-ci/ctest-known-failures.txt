@@ -28,6 +28,8 @@ macos   guest_libcxx_exception_pointer  New upstream test (f56e21848f): host cod
 metal   agc_submit_progress(_no_timeline)?  Fails on the developers' Macs too.
 vm      nkwebkit_wtfparkinglot          New upstream check (2ae79d8437): 20 ParkingLot parks of 2 ms must end within 200 ms. On the runner's macOS VM any 2 ms timed wait takes 5 to 20 ms: in diagnostic run 47694949496 the 20 parks took 278 ms, 20 plain std::condition_variable::wait_for(2 ms) 313 ms and std::condition_variable_any 248 ms, so no timed wait can meet the bound there.
 macos   guest_memory                    Known macOS failure: mprotect of guest memory is refused (deterministic since the eighth merge).
+macos   agc_driver_frame_replay_multisample_depth(_faults)?  Its 4-sample depth draw covers no texels on macOS before any capture starts.
+macos   agc_driver_frame_replay_cold_pipelines  Checks the Vulkan pipeline cache file, which the Metal subset does not write.
 vm      guest_memory_lifetime           Its exit probe times out under Rosetta on the runner.
 vm      guest_ssl_transport_(kernel|net)  On the runner a server certificate passes the initial verify without a loaded CA (its trust store differs); needs a look.
 vm      guest_avplayer                  Its EOF stop latency median must stay under 10 ms; on the macOS runner it is 12-14 ms, even on retries.

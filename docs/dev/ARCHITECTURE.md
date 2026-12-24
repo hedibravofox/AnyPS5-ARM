@@ -110,10 +110,8 @@ flowchart LR
         cf --> tr["Translation:<br/>RDNA to IR"]
         tr --> opt["Optimization:<br/>SSA, resources,<br/>bindings"]
         opt --> msl["MslBackend:<br/>emit Metal's language"]
-        opt -. "operations MSL<br/>lacks so far" .-> spv["SpirvBackend:<br/>emit SPIR-V"]
     end
 
-    spv -- "SPIRV-Cross" --> vk
     msl --> vk["libSceAgcDriver/Graphics:<br/>pipeline"]
     vk --> metal["Execution/MetalVulkan:<br/>Vulkan subset on Metal"]
 ```

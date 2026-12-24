@@ -1,234 +1,158 @@
 #include "BdaShader.hpp"
-#include "SpirvBackend/SpirvBda.hpp"
-#include "SpirvBackend/SpirvMemory/SpirvTypes.hpp"
-#include "SpirvBackend/SpirvMemory/SpirvConstants.hpp"
-#include "IntermediateRepresentation/IrBuilder.hpp"
+#include "MslText.hpp"
+#include "Recompiler.hpp"
+#include <algorithm>
+#include <array>
+#include <spirv/unified1/spirv.hpp>
+#include <stdexcept>
+#include <string>
+#include <string_view>
 
 namespace {
 
-template<typename TEmit>
-std::vector<std::uint32_t> MakeShader(std::uint64_t address, bool coherent, bool stops, const TEmit& emit, std::uint32_t extracted = 0, bool writes = false) {
-    using namespace ShaderRecompiler;
-    IrProgram program;
-    program.Resources().stage = IrShaderStage::Compute;
-    program.Info().usesDma = true;
-    program.Info().bdaWrites = writes;
-    if (coherent) {
-        MemoryInfo memory;
-        memory.coherent = true;
-        program.Resources().memoryInfo = {memory};
-    }
-    SpirvEmitterState state(program, {});
-    EmitBaseHeader(state.module, program);
-    const auto define = [&](std::uint32_t binding) {
-        const auto variable = state.module.DefineGlobalVariable(TypeStorageBufferPointer(state), spv::StorageClassStorageBuffer);
-        state.module.AddAnnotation(spv::OpDecorate, variable, spv::DecorationDescriptorSet, 0u);
-        state.module.AddAnnotation(spv::OpDecorate, variable, spv::DecorationBinding, binding);
-        return variable;
+using namespace ShaderRecompiler;
+
+constexpr std::uint32_t CoherentBit = 0x00010000u;
+constexpr std::uint32_t WaitForLoads = 0xbf8c3f70u;
+constexpr std::uint32_t EndProgram = 0xbf810000u;
+constexpr std::uint32_t ZeroAddress = 0x7e020280u;
+constexpr std::uint32_t OneInV3 = 0x7e060281u;
+
+struct UserData {
+    std::uint64_t address = 0;
+    std::uint64_t second = 0;
+    std::array<std::uint32_t, 4> values{};
+    std::uint32_t outputBytes = BdaTestOutputBytes;
+};
+
+std::uint32_t LoadOpcode(std::uint32_t bits, std::uint32_t dwords) {
+    if (bits == 8u) return 8u;
+    if (bits == 16u) return 10u;
+    return dwords == 1u ? 12u : dwords == 2u ? 13u : dwords == 3u ? 15u : 14u;
+}
+
+std::uint32_t StoreOpcode(std::uint32_t bits, std::uint32_t dwords) {
+    return bits == 8u ? 24u : bits == 16u ? 26u : LoadOpcode(32u, dwords) + 16u;
+}
+
+std::uint32_t GlobalAccess(std::uint32_t opcode, std::int32_t offset, bool coherent) {
+    if (offset < -2048 || offset > 2047) throw std::runtime_error("a global access offset does not fit its instruction");
+    return 0xdc008000u | (opcode << 18u) | (coherent ? CoherentBit : 0u) | (static_cast<std::uint32_t>(offset) & 0xfffu);
+}
+
+std::uint32_t MoveScalar(std::uint32_t vector, std::uint32_t scalar) { return 0x7e000200u | (vector << 17u) | scalar; }
+
+void StoreOutput(std::vector<std::uint32_t>& code, std::uint32_t word, std::uint32_t vector) {
+    code.insert(code.end(), {0xe0700000u | word * 4u, 0x80010000u | (vector << 8u)});
+}
+
+RecompileResult Compile(std::span<const std::uint32_t> code, const UserData& data, std::uint32_t lanes) {
+    static constexpr std::array<std::uint32_t, 7> capabilities{
+        spv::CapabilityShader, spv::CapabilityInt64, spv::CapabilityGroupNonUniform, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess,
+        spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformShuffle,
     };
-    state.bdaPagetableVariable = define(0);
-    state.faultBufferVariable = define(1);
-    const auto output = define(2);
-    std::vector<std::uint32_t> interfaceVariables;
-    if (!stops) {
-        interfaceVariables.push_back(state.module.DefineGlobalVariable(TypePointer(state, spv::StorageClassInput, TypeU32(state)), spv::StorageClassInput));
-        state.module.AddAnnotation(spv::OpDecorate, interfaceVariables[0], spv::DecorationBuiltIn, spv::BuiltInLocalInvocationIndex);
+    static constexpr std::array<std::string_view, 3> extensions{"SPV_KHR_storage_buffer_storage_class", "SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
+    const auto low = [](std::uint64_t value) { return static_cast<std::uint32_t>(value); };
+    const auto high = [](std::uint64_t value) { return static_cast<std::uint32_t>(value >> 32u); };
+    const std::array<std::uint32_t, 16> userData{low(data.address), high(data.address), low(data.second), high(data.second), 0x1000u, 0u, data.outputBytes, 0x31016facu,
+        data.values[0], data.values[1], data.values[2], data.values[3], 0u, 0u, 0x1000u, 0x31016facu};
+    RecompileRequest request{};
+    request.shader = {ShaderStage::Compute, 0x20000u, code, 0, {}};
+    request.context.waveSize = 32u;
+    request.context.userData = userData;
+    request.context.compute = ShaderComputeStageInfo{{lanes, 1u, 1u}, 0u, {false, false, false}, false, 1u};
+    request.target.vulkanVersion = 0x00403000u;
+    request.target.spirvVersion = 0x00010600u;
+    request.target.subgroupSize = 32;
+    request.target.bdaAbiVersion = BdaAbi::Version;
+    request.target.supportedCapabilities = capabilities;
+    request.target.supportedExtensions = extensions;
+    request.target.maxWorkgroupSize = {1024u, 1024u, 64u};
+    request.target.maxWorkgroupInvocations = 1024;
+    request.target.maxWorkgroupSharedMemoryBytes = 32768;
+    request.target.coherentBufferAtomics = true;
+    request.target.mslModules = true;
+    request.layout = {0, 0, 0, 128};
+    request.useCache = false;
+    return Recompile(request);
+}
+
+BdaTestShader Make(std::span<const std::uint32_t> code, std::size_t access, const UserData& data, std::uint32_t lanes = 1) {
+    const auto result = Compile(code, data, lanes);
+    if (result.msl.empty()) throw std::runtime_error("a guest address test program has no Metal text: " + result.mslRefusal);
+    for (const auto& binding : result.bindings) {
+        const bool expected = binding.role == DescriptorRole::GuestBuffers || binding.role == DescriptorRole::BdaPagetable || binding.role == DescriptorRole::FaultBuffer;
+        if (!expected || binding.count != 1u) throw std::runtime_error("a guest address test program binds more than its table, its fault buffer and its output");
     }
-    state.bdaStopsInvocations = stops;
-    DefineGetBdaPointer(state);
-    const auto main = state.module.AllocateId();
-    state.module.AddFunction(spv::OpFunction, TypeVoid(state), main, spv::FunctionControlMaskNone, TypeFunction(state));
-    EmitLabel(state, state.module.AllocateId());
-    SpirvValueEmitContext ctx(state);
-    auto& instruction = writes ? program.CreateValue(IrOpcode::StoreAddressU32, IrType::Void) : extracted != 0u ? program.CreateValue(IrOpcode::LoadAddressU32x4, IrType::U32x4) : program.CreateValue(IrOpcode::LoadAddressU32, IrType::U32);
-    IrBuilder ir(program);
-    for (std::uint32_t dword = 0; dword < 4u; ++dword) {
-        if ((extracted & (1u << dword)) == 0u) continue;
-        auto& extract = program.CreateValue(IrOpcode::CompositeExtractU32x4, IrType::U32);
-        extract.AddArgument(&instruction);
-        extract.AddArgument(&ir.Constant(dword));
+    const auto words = result.msl.Words();
+    return {{words.begin(), words.end()}, result.pushConstants, static_cast<std::uint32_t>(access * sizeof(std::uint32_t))};
+}
+
+}
+
+BdaTestShader MakeBdaReadTestShader(std::uint64_t address, std::uint32_t bits, std::int32_t offset, bool coherent) {
+    std::vector<std::uint32_t> code{ZeroAddress, GlobalAccess(LoadOpcode(bits, 1u), offset, coherent), 0x04000001u, WaitForLoads};
+    StoreOutput(code, 0u, 4u);
+    code.push_back(EndProgram);
+    return Make(code, 1u, {.address = address});
+}
+
+BdaTestShader MakeBdaSpanReadTestShader(std::uint64_t address, std::int32_t offset, std::uint32_t dwords, std::uint32_t used, bool coherent) {
+    std::vector<std::uint32_t> code{ZeroAddress, GlobalAccess(LoadOpcode(32u, dwords), offset, coherent), 0x04000001u, WaitForLoads};
+    for (std::uint32_t dword = 0; dword < dwords; ++dword) {
+        if ((used & (1u << dword)) != 0u) StoreOutput(code, dword, 4u + dword);
     }
-    MemoryFlags flags{};
-    flags.pc = 0x1234;
-    instruction.SetFlags(flags);
-    auto base = BdaConstant(state, address);
-    if (!stops) {
-        const auto index = state.module.AllocateId();
-        state.module.AddFunction(spv::OpLoad, TypeU32(state), index, interfaceVariables[0]);
-        base = Binary(state, spv::OpIAdd, TypeScalarU64(state), base, Unary(state, spv::OpUConvert, TypeScalarU64(state), index));
-    }
-    const auto values = emit(ctx, instruction, base);
-    for (std::uint32_t index = 0; index < values.size(); ++index) state.module.AddFunction(spv::OpStore, BdaWord(state, output, ConstantU32(state, index)), values[index]);
-    state.module.AddFunction(spv::OpReturn);
-    state.module.AddFunction(spv::OpFunctionEnd);
-    state.module.AddExecutionMode(main, spv::ExecutionModeLocalSize, 1u, 1u, 1u);
-    state.module.EmitEntryPoint(spv::ExecutionModelGLCompute, main, "main", interfaceVariables);
-    return state.module.Finalize();
+    code.push_back(EndProgram);
+    return Make(code, 1u, {.address = address});
 }
 
+BdaTestShader MakeBdaLaneReadTestShader(std::uint64_t address, std::uint32_t lanes) {
+    const std::array<std::uint32_t, 10> code{0x34020082u, 0xe0301000u | BdaLaneInputWord * 4u, 0x80010201u, WaitForLoads, GlobalAccess(LoadOpcode(32u, 1u), 0, false), 0x03000002u, WaitForLoads, 0xe0701000u, 0x80010301u, EndProgram};
+    return Make(code, 4u, {.address = address, .outputBytes = (BdaLaneInputWord + lanes) * 4u}, lanes);
 }
 
-std::vector<std::uint32_t> MakeBdaTestShader(std::uint64_t address, std::uint32_t bits, std::int64_t offset) {
-    using namespace ShaderRecompiler;
-    return MakeShader(address, false, true, [&](SpirvValueEmitContext& ctx, const IrValue& instruction, std::uint32_t base) {
-        if (offset != 0) base = AddBdaAddress(ctx, instruction, base, BdaConstant(ctx.state, offset < 0 ? std::uint64_t{0} - static_cast<std::uint64_t>(offset) : static_cast<std::uint64_t>(offset)), offset < 0);
-        return std::vector<std::uint32_t>{EmitBdaRead(ctx, instruction, base, bits)};
-    });
-}
-
-std::vector<std::uint32_t> MakeBdaSpanReadTestShader(std::uint64_t address, std::uint32_t offset, std::uint32_t extracted, bool coherent, bool stops) {
-    using namespace ShaderRecompiler;
-    return MakeShader(address, coherent, stops, [&](SpirvValueEmitContext& ctx, const IrValue& instruction, std::uint32_t base) {
-        const auto values = EmitBdaDwordReads(ctx, instruction, base, offset, 4u);
-        return std::vector<std::uint32_t>(values.begin(), values.end());
-    }, extracted);
-}
-
-std::vector<std::uint32_t> MakeBdaDwordWriteTestShader(std::uint64_t address, std::uint32_t dwords, const std::uint32_t* values) {
-    using namespace ShaderRecompiler;
-    return MakeShader(address, false, true, [&](SpirvValueEmitContext& ctx, const IrValue& instruction, std::uint32_t base) {
-        auto& state = ctx.state;
-        std::vector<std::uint32_t> parts;
-        for (std::uint32_t dword = 0; dword < dwords; ++dword) parts.push_back(ConstantU32(state, values[dword]));
-        const auto composite = state.module.AllocateId();
-        if (dwords == 2u) state.module.AddFunction(spv::OpCompositeConstruct, TypeU32Vector(state, 2u), composite, parts[0], parts[1]);
-        else if (dwords == 3u) state.module.AddFunction(spv::OpCompositeConstruct, TypeU32Vector(state, 3u), composite, parts[0], parts[1], parts[2]);
-        else state.module.AddFunction(spv::OpCompositeConstruct, TypeU32Vector(state, 4u), composite, parts[0], parts[1], parts[2], parts[3]);
-        EmitBdaDwordWrites(ctx, instruction, base, 0u, dwords, composite);
-        return std::vector<std::uint32_t>{ConstantU32(state, 1u)};
-    }, 0u, true);
-}
-
-std::vector<std::uint32_t> MakeBdaDwordReadTestShader(std::uint64_t address, std::uint32_t dwords, bool coherent, bool stops) {
-    using namespace ShaderRecompiler;
-    return MakeShader(address, coherent, stops, [&](SpirvValueEmitContext& ctx, const IrValue& instruction, std::uint32_t base) {
-        const auto values = EmitBdaDwordReads(ctx, instruction, base, 0u, dwords, true);
-        return std::vector<std::uint32_t>(values.begin(), values.begin() + dwords);
-    });
-}
-
-std::vector<std::uint32_t> MakeBdaStoreTestShader(std::uint64_t address, std::uint32_t value, std::uint32_t bits, bool coherent) {
-    using namespace ShaderRecompiler;
-    auto shader = MakeShader(address, coherent, true, [&](SpirvValueEmitContext& ctx, const IrValue& instruction, std::uint32_t base) {
-        EmitBdaStore(ctx, instruction, base, ConstantU32(ctx.state, value), bits);
-        return std::vector<std::uint32_t>{ConstantU32(ctx.state, 1u)};
-    }, 0u, true);
+BdaTestShader MakeBdaFaultSequenceTestShader(std::initializer_list<BdaAbi::FaultReason> reasons) {
+    auto shader = MakeBdaReadTestShader(0x1000u, 32u);
+    auto program = UnpackMslModuleWords(shader.code);
+    const auto state = program.source.find("const aps5_bda aps5_b = ");
+    if (state == std::string::npos) throw std::runtime_error("the Metal text of a guest address read declares no address state");
+    program.source.resize(program.source.find('\n', state) + 1u);
+    shader.instruction = 0x1234u;
+    for (const auto reason : reasons) program.source += "    aps5_bda_fault(aps5_b, " + std::to_string(static_cast<std::uint32_t>(reason)) + "u, 0ul, 4u, 0x1234u);\n";
+    program.source += "}\n";
+    shader.code = PackMslModuleWords(program);
     return shader;
 }
 
-std::vector<std::uint32_t> MakeBdaWriteTestShader(std::uint64_t address, std::uint32_t value, std::uint32_t bits, bool coherent) {
-    using namespace ShaderRecompiler;
-    auto shader = MakeShader(address, coherent, true, [&](SpirvValueEmitContext& ctx, const IrValue& instruction, std::uint32_t base) {
-        EmitBdaWrite(ctx, instruction, base, ConstantU32(ctx.state, value), bits);
-        return std::vector<std::uint32_t>{ConstantU32(ctx.state, 1u)};
-    }, 0u, true);
-    return shader;
+BdaTestShader MakeBdaDwordWriteTestShader(std::uint64_t address, std::span<const std::uint32_t> values) {
+    const auto dwords = static_cast<std::uint32_t>(values.size());
+    UserData data{.address = address};
+    std::ranges::copy(values, data.values.begin());
+    std::vector<std::uint32_t> code{ZeroAddress};
+    for (std::uint32_t dword = 0; dword < dwords; ++dword) code.push_back(MoveScalar(4u + dword, 8u + dword));
+    const auto access = code.size();
+    code.insert(code.end(), {GlobalAccess(StoreOpcode(32u, dwords), 0, false), 0x00000401u, EndProgram});
+    return Make(code, access, data);
 }
 
-std::vector<std::uint32_t> MakeBdaStoreLoadTestShader(std::uint64_t store, std::uint64_t load, std::uint32_t value, std::uint32_t bits) {
-    using namespace ShaderRecompiler;
-    auto shader = MakeShader(store, false, true, [&](SpirvValueEmitContext& ctx, const IrValue& instruction, std::uint32_t base) {
-        EmitBdaStore(ctx, instruction, base, ConstantU32(ctx.state, value), bits);
-        return std::vector<std::uint32_t>{EmitBdaRead(ctx, instruction, BdaConstant(ctx.state, load), 32u)};
-    }, 0u, true);
-    return shader;
+BdaTestShader MakeBdaStoreTestShader(std::uint64_t address, std::uint32_t value, std::uint32_t bits, bool coherent) {
+    std::vector<std::uint32_t> code{ZeroAddress, MoveScalar(4u, 8u), GlobalAccess(StoreOpcode(bits, 1u), 0, coherent), 0x00000401u, OneInV3};
+    StoreOutput(code, 0u, 3u);
+    code.push_back(EndProgram);
+    return Make(code, 2u, {.address = address, .values = {value}});
 }
 
-std::vector<std::uint32_t> MakeBdaFaultSequenceTestShader(std::initializer_list<ShaderRecompiler::BdaAbi::FaultReason> reasons, std::uint64_t address) {
-    using namespace ShaderRecompiler;
-    return MakeShader(address, false, true, [&](SpirvValueEmitContext& ctx, const IrValue&, std::uint32_t base) {
-        for (const auto reason : reasons) RecordBdaFault(ctx.state, base, ConstantU32(ctx.state, 4u), ConstantU32(ctx.state, 0x1234u), reason);
-        return std::vector<std::uint32_t>{ConstantU32(ctx.state, 1u)};
-    });
+BdaTestShader MakeBdaRuntimeWriteTestShader(std::uint32_t value, std::uint32_t bits, bool coherent) {
+    std::vector<std::uint32_t> code{0xe0340000u | BdaRuntimeAddressWord * 4u, 0x80010500u, WaitForLoads, 0x7e180505u, 0x7e1a0506u, MoveScalar(4u, 8u),
+        0xe0000000u | (StoreOpcode(bits, 1u) << 18u) | (coherent ? 0x4000u : 0u), 0x80030400u, OneInV3};
+    StoreOutput(code, 0u, 3u);
+    code.push_back(EndProgram);
+    return Make(code, 6u, {.values = {value}});
 }
 
-std::vector<std::uint32_t> MakeBdaAnchoredReadTestShader(const BdaAnchoredReadProgram& reads, bool anchored) {
-    using namespace ShaderRecompiler;
-    IrProgram program;
-    program.Resources().stage = IrShaderStage::Compute;
-    program.Info().usesDma = true;
-    if (reads.coherent) {
-        MemoryInfo memory;
-        memory.coherent = true;
-        program.Resources().memoryInfo = {memory};
-    }
-    SpirvEmitterState state(program, {});
-    EmitBaseHeader(state.module, program);
-    if (reads.elect) {
-        state.module.EmitCapability(spv::CapabilityGroupNonUniform);
-        state.module.EmitCapability(spv::CapabilityGroupNonUniformBallot);
-        state.requirements.subgroupBallot = true;
-    }
-    const auto define = [&](std::uint32_t binding) {
-        const auto variable = state.module.DefineGlobalVariable(TypeStorageBufferPointer(state), spv::StorageClassStorageBuffer);
-        state.module.AddAnnotation(spv::OpDecorate, variable, spv::DecorationDescriptorSet, 0u);
-        state.module.AddAnnotation(spv::OpDecorate, variable, spv::DecorationBinding, binding);
-        return variable;
-    };
-    state.bdaPagetableVariable = define(0);
-    state.faultBufferVariable = define(1);
-    const auto output = define(2);
-    std::vector<std::uint32_t> interfaceVariables{state.module.DefineGlobalVariable(TypePointer(state, spv::StorageClassInput, TypeU32(state)), spv::StorageClassInput)};
-    state.module.AddAnnotation(spv::OpDecorate, interfaceVariables[0], spv::DecorationBuiltIn, spv::BuiltInLocalInvocationIndex);
-    state.bdaStopsInvocations = reads.stops;
-    DefineGetBdaPointer(state);
-    if (anchored) DefineBdaAnchorFunction(state);
-    const auto main = state.module.AllocateId();
-    state.module.AddFunction(spv::OpFunction, TypeVoid(state), main, spv::FunctionControlMaskNone, TypeFunction(state));
-    EmitLabel(state, state.module.AllocateId());
-    SpirvValueEmitContext ctx(state);
-    const auto u32 = TypeU32(state);
-    const auto u64 = TypeScalarU64(state);
-    const auto input = [&](std::uint32_t word) {
-        const auto value = state.module.AllocateId();
-        state.module.AddFunction(spv::OpLoad, u32, value, BdaWord(state, output, word));
-        return value;
-    };
-    const auto base = Binary(state, spv::OpBitwiseOr, u64, Unary(state, spv::OpUConvert, u64, input(ConstantU32(state, BdaAnchoredReadInputWord))), Binary(state, spv::OpShiftLeftLogical, u64, Unary(state, spv::OpUConvert, u64, input(ConstantU32(state, BdaAnchoredReadInputWord + 1u))), BdaConstant(state, 32u)));
-    SpirvEmitterState::BdaAnchor anchor{};
-    if (anchored) EmitBdaAnchorRange(state, anchor, base);
-    const auto selector = input(ConstantU32(state, BdaAnchoredReadInputWord + 2u));
-    const auto laneIndex = state.module.AllocateId();
-    state.module.AddFunction(spv::OpLoad, u32, laneIndex, interfaceVariables[0]);
-    const auto low = input(Binary(state, spv::OpIAdd, u32, laneIndex, ConstantU32(state, BdaAnchoredReadInputWord + 3u)));
-    const auto slot = Binary(state, spv::OpIMul, u32, laneIndex, ConstantU32(state, 4u));
-    IrBuilder ir(program);
-    for (std::uint32_t index = 0; index < reads.reads.size(); ++index) {
-        const auto& read = reads.reads[index];
-        const auto opcode = read.bits == 8u ? IrOpcode::LoadAddressU8 : read.bits == 16u ? IrOpcode::LoadAddressU16 : read.dwords == 2u ? IrOpcode::LoadAddressU32x2 : read.dwords == 3u ? IrOpcode::LoadAddressU32x3 : read.dwords == 4u ? IrOpcode::LoadAddressU32x4 : IrOpcode::LoadAddressU32;
-        const auto type = read.bits != 32u || read.dwords == 1u ? IrType::U32 : read.dwords == 2u ? IrType::U32x2 : read.dwords == 3u ? IrType::U32x3 : IrType::U32x4;
-        auto& instruction = program.CreateValue(opcode, type);
-        MemoryFlags flags{};
-        flags.pc = 0x1234;
-        instruction.SetFlags(flags);
-        if (read.bits == 32u && read.dwords > 1u) {
-            const auto extract = read.dwords == 2u ? IrOpcode::CompositeExtractU32x2 : read.dwords == 3u ? IrOpcode::CompositeExtractU32x3 : IrOpcode::CompositeExtractU32x4;
-            for (std::uint32_t dword = 0; dword < read.dwords; ++dword) {
-                if ((read.used & (1u << dword)) == 0u) continue;
-                auto& user = program.CreateValue(extract, IrType::U32);
-                user.AddArgument(&instruction);
-                user.AddArgument(&ir.Constant(dword));
-            }
-        }
-        EmitIfCondition(state, Binary(state, spv::OpIEqual, TypeBool(state), selector, ConstantU32(state, index)), [&] {
-            const auto lookup = [&] {
-                if (reads.sentinel) {
-                    const auto sentinel = ConstantU32(state, BdaAnchoredReadSentinel);
-                    return std::array<std::uint32_t, 4>{sentinel, sentinel, sentinel, sentinel};
-                }
-                const auto address = AddBdaAddress(ctx, instruction, base, Unary(state, spv::OpUConvert, u64, low), false);
-                if (read.bits == 32u) return EmitBdaDwordReads(ctx, instruction, address, static_cast<std::uint32_t>(read.immediate), read.dwords);
-                return std::array<std::uint32_t, 4>{EmitBdaRead(ctx, instruction, AddBdaImmediate(ctx, instruction, address, read.immediate), read.bits)};
-            };
-            const auto values = anchored ? EmitAnchoredBdaRead(state, instruction, anchor, low, read.immediate, read.bits, read.dwords, 0u, lookup) : lookup();
-            for (std::uint32_t dword = 0; dword < (read.bits == 32u ? read.dwords : 1u); ++dword) {
-                state.module.AddFunction(spv::OpStore, BdaWord(state, output, Binary(state, spv::OpIAdd, u32, slot, ConstantU32(state, dword))), values[dword]);
-            }
-        });
-    }
-    state.module.AddFunction(spv::OpReturn);
-    state.module.AddFunction(spv::OpFunctionEnd);
-    state.module.AddExecutionMode(main, spv::ExecutionModeLocalSize, reads.lanes, 1u, 1u);
-    state.module.EmitEntryPoint(spv::ExecutionModelGLCompute, main, "main", interfaceVariables);
-    return state.module.Finalize();
+BdaTestShader MakeBdaStoreLoadTestShader(std::uint64_t store, std::uint64_t load, std::uint32_t value, std::uint32_t bits) {
+    std::vector<std::uint32_t> code{ZeroAddress, MoveScalar(4u, 8u), GlobalAccess(StoreOpcode(bits, 1u), 0, false), 0x00000401u, GlobalAccess(LoadOpcode(32u, 1u), 0, false), 0x03020001u, WaitForLoads};
+    StoreOutput(code, 0u, 3u);
+    code.push_back(EndProgram);
+    return Make(code, 2u, {.address = store, .second = load, .values = {value}});
 }

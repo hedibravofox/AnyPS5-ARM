@@ -3,7 +3,6 @@
 #include "ColorTransferTests.hpp"
 #include "HostImportFailure.hpp"
 #include "MetalBufferDouble.hpp"
-#include <fstream>
 #include "prx/libSceAgcDriver/Execution/include/BdaFeatures.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
@@ -374,13 +373,6 @@ int main(int argc, char** argv) {
         RunBdaContractTests();
         const bool importFailures = argc == 2 && std::strcmp(argv[1], "--host-import-failures") == 0;
         const bool deferredFrees = argc == 2 && std::strcmp(argv[1], "--metal-deferred-frees") == 0;
-        if (argc == 2 && !importFailures && !deferredFrees) {
-            const auto shader = MakeBdaTestShader(0x7fff12340000ULL, 32);
-            std::ofstream file(argv[1], std::ios::binary);
-            file.write(reinterpret_cast<const char*>(shader.data()), static_cast<std::streamsize>(shader.size() * sizeof(std::uint32_t)));
-            Require(static_cast<bool>(file), "cannot save BDA test SPIR-V");
-            return 0;
-        }
         std::unique_ptr<Device> device;
         try {
             device = std::make_unique<Device>(importFailures);

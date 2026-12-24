@@ -4967,7 +4967,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     std::string SampleResult(const MemoryInfo& memory, const ImageResource& image, const std::string& value, bool gather) {
         std::string constants;
-        if (!gather) {
+        if (!gather && program.Info().images.at(memory.resource).table == NoTable) {
             const auto id = PipelineSpecialization::ImageComponentBase + memory.resource;
             dispatchSpecs.emplace(id, 0u);
             constants = Spec(id);

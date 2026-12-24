@@ -1025,7 +1025,8 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
         targetOptions.registrationModules = false;
         result.spirv = spirvEmitter.Emit(program, inputInfo, bindings, targetOptions, &emitted);
     }
-    if (const auto differences = DescribeExecutionValueDifferences(ComputeExecutionValues(program, inputInfo, targetOptions), emitted); !differences.empty()) {
+    const auto computed = ComputeExecutionValues(program, inputInfo, targetOptions);
+    if (const auto differences = DescribeExecutionValueDifferences(computed, emitted); !differences.empty()) {
         static const bool verify = std::getenv("APS5_VERIFY_EXECUTION_VALUES") != nullptr;
         char address[24];
         std::snprintf(address, sizeof(address), "0x%llx", static_cast<unsigned long long>(request.shader.codeAddress));
@@ -1055,6 +1056,7 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
     }
     if (emitted.missingFloat64 && result.msl.empty()) throw std::runtime_error("64-bit float instructions need the Float64 capability, which the device lacks, and the shader has no MSL module: " + result.mslRefusal);
     if (!emitted.keptPastUnreachable.empty()) std::fprintf(stderr, "[spanned-wave] 0x%llx keeps spanned waves past an OpUnreachable (APS5_SPANNED_UNREACHABLE_STAYS%s); counting it as an exit would refuse: %s\n", static_cast<unsigned long long>(request.shader.codeAddress), targetOptions.spannedUnreachableVerify ? ", verified as specialization-switch defaults" : "", emitted.keptPastUnreachable.c_str());
+    const ExecutionValues& execution = result.msl.empty() ? emitted : computed;
     result.registrationModule = registration;
     if (targetOptions.meshAsCompute) result.meshEmulation = MeshEmulationRole::Compute;
     if (request.shader.stage == ShaderStage::Mesh && request.graphics) result.meshBarycentrics = request.graphics->meshBarycentrics;
@@ -1068,14 +1070,14 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
     result.shaderDataDwords = bindings.layout.ShaderDataDwords();
     result.imageMetadataDword = bindings.layout.ImageMetadataDword();
     result.runtimeImageCount = bindings.layout.runtimeImageCount;
-    result.hostSubgroupSize = emitted.anySubgroupSize ? 0u : HostSubgroupSize(request);
-    result.fullSubgroups = emitted.fullSubgroups;
-    result.windowSelects = emitted.windowSelects;
-    result.functionLdsBuffer = emitted.functionLdsBuffer;
-    result.meshWindowBuffer = emitted.meshWindowBuffer;
+    result.hostSubgroupSize = execution.anySubgroupSize ? 0u : HostSubgroupSize(request);
+    result.fullSubgroups = execution.fullSubgroups;
+    result.windowSelects = execution.windowSelects;
+    result.functionLdsBuffer = execution.functionLdsBuffer;
+    result.meshWindowBuffer = execution.meshWindowBuffer;
     result.dispatchThreadLimit = bindings.layout.dispatchThreadLimit;
-    result.splitStateLanes = emitted.splitStateLanes;
-    result.scratchPoolSlotDwords = emitted.scratchPoolSlotDwords;
+    result.splitStateLanes = execution.splitStateLanes;
+    result.scratchPoolSlotDwords = execution.scratchPoolSlotDwords;
     result.vertexOffsetSgpr = program.Info().vertexOffsetSgpr;
     result.instanceOffsetSgpr = program.Info().instanceOffsetSgpr;
     result.vertexOffsetShared = program.Info().vertexOffsetShared;
@@ -1425,13 +1427,23 @@ void verifyMslSlots(const CompiledShaderArtifact& artifact, const SpecializedMod
     throw std::runtime_error("APS5_VERIFY_MSL_BINDINGS: " + line);
 }
 
-std::optional<MslReachedSlots> slotsFromText(const CompiledShaderArtifact& artifact, std::span<const PipelineSpecializationConstant> constants) {
-    if (artifact.msl.empty() || !artifact.mslSlots.complete) return std::nullopt;
+MslReachedSlots slotsFromText(const CompiledShaderArtifact& artifact, std::span<const PipelineSpecializationConstant> constants) {
+    if (!artifact.mslSlots.complete) throw std::runtime_error("the Metal text of shader variant " + std::to_string(artifact.variantId) + " has no complete binding list");
     std::map<std::uint32_t, std::uint32_t> values;
     for (const auto& constant : constants) values.insert_or_assign(constant.id, constant.value);
     auto reached = ReachedMslSlots(artifact.mslSlots, values);
-    if (!reached.uncertain.empty()) return std::nullopt;
+    if (!reached.uncertain.empty()) throw std::runtime_error("the Metal text of shader variant " + std::to_string(artifact.variantId) + " does not say whether it reads binding " + std::to_string(reached.uncertain.front()));
     return reached;
+}
+
+std::vector<PipelineSpecializationConstant> constantsFromText(const CompiledShaderArtifact& artifact, std::span<const PipelineSpecializationConstant> constants) {
+    std::vector<PipelineSpecializationConstant> result;
+    for (const auto id : MslPipelineConstants(UnpackMslModuleWords(artifact.msl.Unpacked().Words()).source)) {
+        const auto found = std::ranges::find(constants, id, &PipelineSpecializationConstant::id);
+        if (found == constants.end()) throw std::runtime_error("the Metal text of shader variant " + std::to_string(artifact.variantId) + " names pipeline constant " + std::to_string(id) + ", which has no value");
+        result.push_back(*found);
+    }
+    return result;
 }
 
 SpecializedSpirv buildSpecializedModule(const CompiledShaderArtifact& artifact, std::span<const std::uint32_t> classes, std::span<const PipelineSpecializationConstant> constants, const SpirvTarget& target) {
@@ -1498,6 +1510,7 @@ struct PreparedModuleEntry {
     std::exception_ptr failure;
     std::shared_ptr<const SpecializedModule> module;
     DescriptorBindingPlan bindings;
+    std::vector<PipelineSpecializationConstant> specialization;
     SharedSpirv msl;
 };
 
@@ -1868,13 +1881,14 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
             auto specialized = specialize();
             const auto& module = specialized.module;
             verifyMslSlots(artifact, *module, constantsOf(), request);
-            const auto fromText = slotsFromText(artifact, constantsOf());
-            const auto& slots = fromText.has_value() ? fromText->bindings : module->bindings;
-            const bool pushData = fromText.has_value() ? fromText->readsPushData : module->pushData;
+            const auto fromText = artifact.msl.empty() ? MslReachedSlots{} : slotsFromText(artifact, constantsOf());
+            const auto& slots = artifact.msl.empty() ? module->bindings : fromText.bindings;
+            const bool pushData = artifact.msl.empty() ? module->pushData : fromText.readsPushData;
             if (variant.bindings.layout.UsesPushData() && !pushData && variant.bindings.layout.ImageKindDword() != 0u) throw std::runtime_error("specialization removed the prepared push constant interface");
             auto selected = DescriptorBindingBuilder{}.Select(plan->bindings, slots);
             entry->bindings = std::move(selected);
             entry->module = module;
+            entry->specialization = artifact.msl.empty() ? module->specialization : constantsFromText(artifact, constantsOf());
             if (!artifact.msl.empty()) entry->msl = SpecializeMslModule(artifact.msl.Unpacked().Words(), constantsOf());
             built = std::move(specialized.spirv);
         };
@@ -1892,7 +1906,7 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
         result.specializationId = module->specializationId;
         result.spirv = std::move(built);
         result.msl = entry->msl;
-        result.specialization = module->specialization;
+        result.specialization = entry->specialization;
         bindingPlan = &entry->bindings;
     } else {
         result.spirv = artifact.spirv;

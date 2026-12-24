@@ -103,6 +103,7 @@ std::vector<std::uint32_t> SpecializeMslModule(std::span<const std::uint32_t> wo
 std::string MslSpecializationDefine(std::uint32_t id, std::uint32_t value);
 void NoteMslCoverage(const char* outcome);
 void NoteShaderRoute(IrShaderStage stage, std::uint64_t program, std::string_view refusal);
+void NoteCompiledProgram(bool spirvWritten);
 std::string ShaderRouteSummary();
 void ReportShaderRoutes();
 

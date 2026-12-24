@@ -38,6 +38,7 @@ struct TestHooks {
     bool (*pushConstants)(VkCommandBuffer commands, std::uint32_t offset, std::span<const std::byte> bytes) = nullptr;
     bool (*dispatch)(VkCommandBuffer commands, std::uint32_t baseX, std::uint32_t baseY, std::uint32_t baseZ, std::uint32_t x, std::uint32_t y, std::uint32_t z) = nullptr;
     bool (*dispatchIndirect)(VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset) = nullptr;
+    bool (*beginPass)(VkCommandBuffer commands, const PassTargets& targets, VkSubpassContents contents) = nullptr;
     bool (*beginRenderPass)(VkCommandBuffer commands, const VkRenderPassBeginInfo& begin, VkSubpassContents contents) = nullptr;
     bool (*endRenderPass)(VkCommandBuffer commands) = nullptr;
     bool (*bindVertexBuffers)(VkCommandBuffer commands, std::uint32_t first, std::span<const VkBuffer> buffers, std::span<const VkDeviceSize> offsets) = nullptr;

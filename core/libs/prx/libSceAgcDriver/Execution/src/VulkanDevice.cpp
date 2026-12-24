@@ -5067,6 +5067,8 @@ ShaderRecompiler::SpirvTarget VulkanDevice::buildTarget() const {
         return chosen == "msl";
     }();
     target.mslModules = mslModules;
+    static const bool spirvWanted = VerifyMslDispatches() || ComputePipelineDumpDirectory() != nullptr || std::ranges::any_of(std::array{"APS5_VERIFY_MSL_BINDINGS", "APS5_VERIFY_EXECUTION_VALUES", "APS5_DUMP_SPIRV"}, [](const char* name) { return std::getenv(name) != nullptr; });
+    target.omitSpirv = mslModules && !spirvWanted;
     if (target.mslModules && VerifyMslDispatches()) Metal::InstallMslDrawVerifier();
     target.laneOrderedLdsAtomics = true;
     target.spannedUnreachableStays = std::getenv("APS5_SPANNED_UNREACHABLE_STAYS") != nullptr;

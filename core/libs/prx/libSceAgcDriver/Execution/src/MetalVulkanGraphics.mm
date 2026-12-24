@@ -350,8 +350,29 @@ TessellationModes MergedModes(const TessellationModes& control, const Tessellati
     return result;
 }
 
+struct PassFormats {
+    std::vector<VkFormat> colors;
+    VkFormat depth = VK_FORMAT_UNDEFINED;
+};
+
+PassFormats PassFormatsOf(const VkGraphicsPipelineCreateInfo& info) {
+    PassFormats formats;
+    if (info.renderPass != VK_NULL_HANDLE) {
+        const auto& pass = *As<RenderPass>(info.renderPass);
+        for (const auto index : pass.colors) formats.colors.push_back(index == VK_ATTACHMENT_UNUSED ? VK_FORMAT_UNDEFINED : pass.attachments.at(index).format);
+        if (pass.depth != VK_ATTACHMENT_UNUSED) formats.depth = pass.attachments.at(pass.depth).format;
+        return formats;
+    }
+    const auto* rendering = FindIn<VkPipelineRenderingCreateInfoKHR>(info.pNext, VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR);
+    if (rendering == nullptr) throw std::runtime_error("Metal backend: a graphics pipeline without a render pass or target formats");
+    if (rendering->viewMask != 0) throw MetalUnsupported("Metal backend: multiview pipelines are not implemented");
+    formats.colors.assign(rendering->pColorAttachmentFormats, rendering->pColorAttachmentFormats + rendering->colorAttachmentCount);
+    formats.depth = rendering->depthAttachmentFormat != VK_FORMAT_UNDEFINED ? rendering->depthAttachmentFormat : rendering->stencilAttachmentFormat;
+    if (rendering->stencilAttachmentFormat != VK_FORMAT_UNDEFINED && rendering->stencilAttachmentFormat != formats.depth) throw MetalUnsupported("Metal backend: depth and stencil targets of different formats are not implemented");
+    return formats;
+}
+
 std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipelineCreateInfo& info) {
-    if (info.renderPass == VK_NULL_HANDLE) throw MetalUnsupported("Metal backend: graphics pipelines for dynamic rendering are not implemented");
     const VkPipelineShaderStageCreateInfo* vertexStage = nullptr;
     const VkPipelineShaderStageCreateInfo* controlStage = nullptr;
     const VkPipelineShaderStageCreateInfo* evaluationStage = nullptr;
@@ -364,7 +385,7 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
     if (tessellated && (vertexStage == nullptr || controlStage == nullptr || evaluationStage == nullptr)) throw MetalUnsupported("Metal backend: tessellation without a vertex, control and evaluation shader is not implemented");
     const auto* clipControl = info.pViewportState == nullptr ? nullptr : FindIn<VkPipelineViewportDepthClipControlCreateInfoEXT>(info.pViewportState->pNext, VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT);
     const bool negativeOneToOne = clipControl != nullptr && clipControl->negativeOneToOne == VK_TRUE;
-    const auto& pass = *As<RenderPass>(info.renderPass);
+    const auto formats = PassFormatsOf(info);
     const auto& layout = *As<PipelineLayout>(info.layout);
     auto pipeline = std::make_unique<Pipeline>();
     pipeline->bindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
@@ -385,7 +406,7 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
     descriptor.rasterSampleCount = samples;
     pipeline->samples = samples;
     const auto topology = info.pInputAssemblyState != nullptr ? info.pInputAssemblyState->topology : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    const auto depthFormat = pass.depth != VK_ATTACHMENT_UNUSED ? PixelFormatOf(pass.attachments[pass.depth].format) : MTLPixelFormatInvalid;
+    const auto depthFormat = formats.depth != VK_FORMAT_UNDEFINED ? PixelFormatOf(formats.depth) : MTLPixelFormatInvalid;
     const bool polygons = topology >= VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && topology <= VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
     const bool rasterizationDisabled = info.pRasterizationState != nullptr && (info.pRasterizationState->rasterizerDiscardEnable || (info.pRasterizationState->cullMode == VK_CULL_MODE_FRONT_AND_BACK && polygons));
     const auto prepare = [&](const VkPipelineShaderStageCreateInfo& stage) {
@@ -542,11 +563,10 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
     if (pipeline->fan && info.pInputAssemblyState->primitiveRestartEnable) throw MetalUnsupported("Metal backend: triangle fans with primitive restart are not implemented");
     pipeline->primitive = tessellated || pipeline->fan ? MTLPrimitiveTypeTriangle : info.pInputAssemblyState != nullptr ? PrimitiveOf(info.pInputAssemblyState->topology) : MTLPrimitiveTypeTriangle;
     descriptor.inputPrimitiveTopology = TopologyClassOf(pipeline->primitive);
-    for (std::size_t i = 0; i < pass.colors.size(); ++i) {
-        if (pass.colors[i] == VK_ATTACHMENT_UNUSED) continue;
-        const auto& attachment = pass.attachments[pass.colors[i]];
+    for (std::size_t i = 0; i < formats.colors.size(); ++i) {
+        if (formats.colors[i] == VK_FORMAT_UNDEFINED) continue;
         auto* color = descriptor.colorAttachments[i];
-        color.pixelFormat = PixelFormatOf(attachment.format);
+        color.pixelFormat = PixelFormatOf(formats.colors[i]);
         if (info.pColorBlendState != nullptr && i < info.pColorBlendState->attachmentCount) {
             const auto& blend = info.pColorBlendState->pAttachments[i];
             color.writeMask = WriteMaskOf(blend.colorWriteMask);
@@ -565,10 +585,9 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
         if (info.pColorBlendState->logicOpEnable) throw MetalUnsupported("Metal backend: color logic operations are not implemented");
         std::copy(info.pColorBlendState->blendConstants, info.pColorBlendState->blendConstants + 4, pipeline->blendConstants.begin());
     }
-    if (pass.depth != VK_ATTACHMENT_UNUSED) {
-        const auto format = PixelFormatOf(pass.attachments[pass.depth].format);
-        if (HasDepthFormat(format)) descriptor.depthAttachmentPixelFormat = format;
-        if (HasStencilFormat(format)) descriptor.stencilAttachmentPixelFormat = format;
+    if (formats.depth != VK_FORMAT_UNDEFINED) {
+        if (HasDepthFormat(depthFormat)) descriptor.depthAttachmentPixelFormat = depthFormat;
+        if (HasStencilFormat(depthFormat)) descriptor.stencilAttachmentPixelFormat = depthFormat;
     }
     if (info.pRasterizationState != nullptr) {
         const auto& raster = *info.pRasterizationState;
@@ -596,7 +615,7 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
     if (info.pDynamicState != nullptr) {
         for (std::uint32_t i = 0; i < info.pDynamicState->dynamicStateCount; ++i) pipeline->dynamic |= DynamicBitOf(info.pDynamicState->pDynamicStates[i]);
     }
-    if (info.pDepthStencilState != nullptr && pass.depth != VK_ATTACHMENT_UNUSED) {
+    if (info.pDepthStencilState != nullptr && formats.depth != VK_FORMAT_UNDEFINED) {
         pipeline->hasDepthStencil = true;
         pipeline->depthStencil = *info.pDepthStencilState;
         pipeline->depthStencil.pNext = nullptr;

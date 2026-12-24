@@ -1257,7 +1257,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
             }
         }
         const auto tessellationStage = [](const CompiledShader& shader) { return shader.stage == ShaderRecompiler::ShaderStage::Local || shader.stage == ShaderRecompiler::ShaderStage::TessellationControl || shader.stage == ShaderRecompiler::ShaderStage::TessellationEvaluation; };
-        static const bool tessellationOnText = [] { const char* value = std::getenv("APS5_MSL_TESSELLATION"); return value != nullptr && std::string_view(value) == "1"; }();
+        static const bool tessellationOnText = [] { const char* value = std::getenv("APS5_MSL_TESSELLATION"); return value == nullptr || std::string_view(value) != "0"; }();
         const bool tessellationText = state.stages.tessellation && tessellationOnText && std::ranges::all_of(shaders, [&](const CompiledShader& shader) { return !tessellationStage(shader) || !shader.program->msl.empty(); });
         VkShaderStageFlags patchedStages = 0;
         for (std::uint32_t i = 0; i < shaders.size(); ++i) {
@@ -1269,7 +1269,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
             const bool written = mslStages && patched.empty() && !shader.msl.empty() && (fragment || EmulatedMesh(shaders[i]) || (shaders[i].stage == ShaderRecompiler::ShaderStage::Vertex && !state.stages.tessellation) || (tessellationStage(shaders[i]) && tessellationText));
             Require(!rectCorners || shaders[i].stage != ShaderRecompiler::ShaderStage::Vertex || written, "a rect list drawn as two triangles per rectangle needs its MSL vertex function");
             if (!shader.msl.empty() || !shader.mslRefusal.empty()) {
-                const char* pipelineRefusal = state.stages.tessellation && !fragment ? (tessellationOnText ? "in a tessellated pipeline whose other tessellation stages have no Metal text" : "in a tessellated pipeline without APS5_MSL_TESSELLATION=1") : state.rectList && !rectCorners ? rectListRefusal.c_str() : barycentricPatches ? "with emulated barycentrics" : !patched.empty() ? "patched for this pipeline" : DrawsCompareSpirv() ? "kept for the draw checker" : "stage not written as MSL";
+                const char* pipelineRefusal = state.stages.tessellation && !fragment ? (tessellationOnText ? "in a tessellated pipeline whose other tessellation stages have no Metal text" : "in a tessellated pipeline with APS5_MSL_TESSELLATION=0") : state.rectList && !rectCorners ? rectListRefusal.c_str() : barycentricPatches ? "with emulated barycentrics" : !patched.empty() ? "patched for this pipeline" : DrawsCompareSpirv() ? "kept for the draw checker" : "stage not written as MSL";
                 ShaderRecompiler::NoteShaderRoute(RouteStage(shaders[i].stage), shader.ModuleHash().low, written ? std::string_view{} : !shader.mslRefusal.empty() ? std::string_view(shader.mslRefusal) : std::string_view(pipelineRefusal));
             }
             const auto settled = written && mslSettings ? PixelMslWithSettings(shader.msl, maskAfterEarlyTests && !quantizeDepth16, quantizeDepth16) : shader.msl;

@@ -3191,9 +3191,11 @@ private:
         if (storage) scalar += image.atomic64 || CoherentImageKind(DescriptorBindingForImage(image)) ? ", access::read_write, memory_coherence_device" : ", access::read_write";
         switch (image.dimension) {
         case RdnaImageDimension::Dim1D:
-        case RdnaImageDimension::Dim2D: return "texture2d<" + scalar + ">";
+        case RdnaImageDimension::Dim2D:
+        case RdnaImageDimension::Dim2DMsaa: return "texture2d<" + scalar + ">";
         case RdnaImageDimension::Dim1DArray:
-        case RdnaImageDimension::Dim2DArray: return "texture2d_array<" + scalar + ">";
+        case RdnaImageDimension::Dim2DArray:
+        case RdnaImageDimension::Dim2DMsaaArray: return "texture2d_array<" + scalar + ">";
         case RdnaImageDimension::Dim3D: return "texture3d<" + scalar + ">";
         default: throw MslNotYet("multisampled image");
         }
@@ -3956,7 +3958,6 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (image.resourceClass != ImageResourceClass::Storage) throw std::runtime_error("MSL emitter: an image store to a non-storage image");
         const auto& info = RdnaImageDimensionInfoFor(image.dimension);
         const auto& addressed = RdnaImageDimensionInfoFor(memory.imageDimension);
-        if (info.multisampled != 0u) throw MslNotYet("multisampled image store");
         const auto component = [&](std::uint32_t index) { return ImageAddressComponent(address, memory, index); };
         const bool dynamicMips = image.mipMode == ImageMipMode::DynamicStorage;
         if (dynamicMips && image.table != NoTable) throw MslNotYet("image table store through dynamic mips");
@@ -3973,6 +3974,18 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto encoded = std::min(info.coordinateComponents, addressed.coordinateComponents);
         if (memory.imageAddressComponents < encoded) throw std::runtime_error("MSL emitter: an image address has too few coordinate components");
         const auto coordinate = [&](std::uint32_t index) { return index < encoded ? component(index) : std::string("0u"); };
+        std::string sampleColumn;
+        if (info.multisampled != 0u) {
+            if (std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityStorageImageMultisample)) != target.supportedCapabilities.end()) throw MslNotYet("multisampled image store on a target with multisampled storage images");
+            if (image.targetMerge) throw MslNotYet("multisampled image store beside a color target merge");
+            if (dynamicMips) throw std::runtime_error("MSL emitter: a multisampled image store through dynamic mips");
+            if (addressed.multisampled == 0u || memory.imageAddressComponents <= addressed.coordinateComponents) throw std::runtime_error("MSL emitter: a multisampled image store has no sample index");
+            const auto shift = PipelineSpecialization::SampleShiftBase + memory.resource;
+            dispatchSpecs.emplace(shift, 0u);
+            const auto sample = component(addressed.coordinateComponents);
+            condition = "(" + condition + " && " + sample + " < (1u << " + Spec(shift) + "))";
+            sampleColumn = "((" + coordinate(0u) + " << " + Spec(shift) + ") | " + sample + ")";
+        }
         const auto name = "s" + Decimal(Number(instruction)) + (halves == 2u ? "_h" + Decimal(half) : std::string());
         Line("if (" + condition + ") {");
         ++indent;
@@ -4030,6 +4043,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
             case RdnaImageDimension::Dim1DArray: return texture + ".write(" + texel + ", uint2(" + coordinate(0u) + ", 0u), " + coordinate(1u) + ")";
             case RdnaImageDimension::Dim2D: return texture + ".write(" + texel + ", uint2(" + coordinate(0u) + ", " + coordinate(1u) + "))";
             case RdnaImageDimension::Dim2DArray: return texture + ".write(" + texel + ", uint2(" + coordinate(0u) + ", " + coordinate(1u) + "), " + coordinate(2u) + ")";
+            case RdnaImageDimension::Dim2DMsaa: return texture + ".write(" + texel + ", uint2(" + sampleColumn + ", " + coordinate(1u) + "))";
+            case RdnaImageDimension::Dim2DMsaaArray: return texture + ".write(" + texel + ", uint2(" + sampleColumn + ", " + coordinate(1u) + "), " + coordinate(2u) + ")";
             case RdnaImageDimension::Dim3D: return texture + ".write(" + texel + ", uint3(" + coordinate(0u) + ", " + coordinate(1u) + ", " + coordinate(2u) + "))";
             default: throw MslNotYet("image dimension");
             }

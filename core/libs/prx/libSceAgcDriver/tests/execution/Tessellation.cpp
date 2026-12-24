@@ -673,6 +673,11 @@ bool TessellationTextRequested() {
     return requested;
 }
 
+void RequireLoopGuard() {
+    const char* rounds = std::getenv("APS5_METAL_LOOP_GUARD");
+    Require(rounds != nullptr && std::strtoull(rounds, nullptr, 10) != 0u, "tessellation stages as Metal text are not run without APS5_METAL_LOOP_GUARD");
+}
+
 bool EveryDrawNeedsText = false;
 
 void RequireText(const Stages& stages) {
@@ -1461,6 +1466,7 @@ void RequireRegisteredMergedStages() {
 
 int main(int argc, char** argv) {
     try {
+        if (TessellationTextRequested()) RequireLoopGuard();
         if (argc == 3) return ReferenceChild(argv[1], argv[2]);
         if (argc == 2 && std::string_view(argv[1]) == "--reference") return RequireReference(argv[0]);
         auto device = OpenVulkanTestDevice();

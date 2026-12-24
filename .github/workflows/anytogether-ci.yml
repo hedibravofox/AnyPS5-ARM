@@ -229,8 +229,12 @@ jobs:
           set -o pipefail
           system_profiler SPDisplaysDataType | sed -n 1,12p
           run=(ctest --test-dir build)
-          if [ "${GPU_SET:-all}" = selected ]; then run=(python3 tools/select_tests.py ctest build); fi
-          "${run[@]}" --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -R "$GPU_TESTS" -E "$METAL_EXCLUDE" --output-on-failure --output-junit ctest-metal.xml | tail -400
+          empty=error
+          if [ "${GPU_SET:-all}" = selected ]; then run=(python3 tools/select_tests.py ctest build) empty=ignore; fi
+          status=0
+          "${run[@]}" --timeout 120 --parallel 3 --no-tests=$empty --repeat until-pass:3 -LE '^no_repeat$' -R "$GPU_TESTS" -E "$METAL_EXCLUDE" --output-on-failure --output-junit ctest-metal.xml | tail -400 || status=$?
+          "${run[@]}" --timeout 120 --no-tests=$empty --stop-on-failure -L '^no_repeat$' -R "$GPU_TESTS" -E "$METAL_EXCLUDE" --output-on-failure --output-junit ctest-metal-once.xml | tail -100 || status=$?
+          exit $status
         env:
           ANYPS5_REQUIRE_METAL: 1
       - name: Run the on-screen window tests
@@ -265,7 +269,7 @@ jobs:
       - name: List the failed tests
         if: ${{ failure() && github.event_name != 'push' }}
         run: |
-          python3 - build/ctest.xml build/ctest-core.xml build/ctest-metal.xml build/ctest-window.xml <<'P' | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 - build/ctest.xml build/ctest-core.xml build/ctest-metal.xml build/ctest-metal-once.xml build/ctest-window.xml <<'P' | tee -a "$GITHUB_STEP_SUMMARY"
           import os, sys, xml.etree.ElementTree as ET
           names, found = set(), False
           for path in sys.argv[1:]:
@@ -295,6 +299,7 @@ jobs:
             build/ctest.xml
             build/ctest-core.xml
             build/ctest-metal.xml
+            build/ctest-metal-once.xml
             build/ctest-window.xml
             build/Testing/Temporary/LastTest.log
           if-no-files-found: ignore

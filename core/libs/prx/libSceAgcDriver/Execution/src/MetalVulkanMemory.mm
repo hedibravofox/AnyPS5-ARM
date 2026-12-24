@@ -219,6 +219,7 @@ VkResult VKAPI_CALL CreateSemaphore(VkDevice device, const VkSemaphoreCreateInfo
     if (const auto* type = FindIn<VkSemaphoreTypeCreateInfo>(info->pNext, VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO)) {
         semaphore->timeline = type->semaphoreType == VK_SEMAPHORE_TYPE_TIMELINE;
         semaphore->event.signaledValue = type->initialValue;
+        semaphore->progress->Reach(type->initialValue);
     }
     *result = To<VkSemaphore>(semaphore.release());
     return VK_SUCCESS;
@@ -231,7 +232,7 @@ void VKAPI_CALL DestroySemaphore(VkDevice device, VkSemaphore semaphore, const V
 }
 
 VkResult VKAPI_CALL GetSemaphoreCounterValue(VkDevice device, VkSemaphore semaphore, std::uint64_t* value) {
-    *value = As<Semaphore>(semaphore)->event.signaledValue;
+    *value = As<Semaphore>(semaphore)->progress->Completed();
     return Finished(device);
 }
 
@@ -239,6 +240,7 @@ VkResult VKAPI_CALL SignalSemaphore(VkDevice device, const VkSemaphoreSignalInfo
     auto* semaphore = As<Semaphore>(info->semaphore);
     if (!semaphore->timeline) throw std::runtime_error("Metal backend: vkSignalSemaphore on a binary semaphore");
     semaphore->event.signaledValue = info->value;
+    semaphore->progress->Reach(info->value);
     As<Device>(device)->queue->CommitReady();
     return VK_SUCCESS;
 }
@@ -251,16 +253,17 @@ VkResult VKAPI_CALL WaitSemaphores(VkDevice device, const VkSemaphoreWaitInfo* i
         As<Device>(device)->queue->RethrowFailure();
         std::uint32_t reached = 0;
         for (std::uint32_t i = 0; i < info->semaphoreCount; ++i) {
-            reached += As<Semaphore>(info->pSemaphores[i])->event.signaledValue >= info->pValues[i] ? 1u : 0u;
+            reached += As<Semaphore>(info->pSemaphores[i])->progress->Completed() >= info->pValues[i] ? 1u : 0u;
         }
         if (reached == info->semaphoreCount || (any && reached != 0)) return Finished(device);
         if (lost.load()) return VK_ERROR_DEVICE_LOST;
         if (timeout == 0 || std::chrono::steady_clock::now() >= deadline) return VK_TIMEOUT;
         for (std::uint32_t i = 0; i < info->semaphoreCount; ++i) {
-            auto* semaphore = As<Semaphore>(info->pSemaphores[i]);
-            if (semaphore->event.signaledValue >= info->pValues[i]) continue;
+            auto& progress = *As<Semaphore>(info->pSemaphores[i])->progress;
+            if (progress.Completed() >= info->pValues[i]) continue;
             const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
-            [semaphore->event waitUntilSignaledValue:info->pValues[i] timeoutMS:static_cast<std::uint64_t>(std::max<long long>(1, std::min<long long>(left, 100)))];
+            std::unique_lock lock(progress.mutex);
+            progress.changed.wait_for(lock, std::chrono::milliseconds(std::max<long long>(1, std::min<long long>(left, 100))), [&] { return progress.completed >= info->pValues[i] || lost.load(); });
             break;
         }
     }
@@ -272,6 +275,19 @@ VkResult VKAPI_CALL CreateCommandPool(VkDevice, const VkCommandPoolCreateInfo* i
     return VK_SUCCESS;
 }
 
+}
+
+void SemaphoreProgress::Reach(std::uint64_t value) {
+    {
+        std::lock_guard lock(mutex);
+        completed = std::max(completed, value);
+    }
+    changed.notify_all();
+}
+
+std::uint64_t SemaphoreProgress::Completed() {
+    std::lock_guard lock(mutex);
+    return completed;
 }
 
 VkResult MakeBuffer(VkDevice device, std::uint64_t memoryBytes, std::uint64_t bufferBytes, VkBufferUsageFlags usage, std::uint32_t memoryType, MadeBuffer& made) {

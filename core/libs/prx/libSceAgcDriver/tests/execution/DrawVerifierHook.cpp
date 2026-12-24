@@ -43,6 +43,8 @@ using ShaderRecompiler::ShaderStage;
 
 constexpr std::size_t TargetBytes = std::size_t{Width} * Height * 4u;
 constexpr std::size_t SurfaceBytes = 65536;
+constexpr std::uint32_t PipelineTexel = 0xffffffffu;
+constexpr std::uint32_t TwinTexel = 0x00ffffffu;
 
 class Surface {
 public:
@@ -65,7 +67,7 @@ struct Copies {
     VkImage image = VK_NULL_HANDLE;
     VkImageSubresourceRange range{};
     std::shared_ptr<Buffer> pre;
-    std::shared_ptr<Buffer> twin;
+    std::shared_ptr<Buffer> first;
     std::shared_ptr<Buffer> kept;
 };
 
@@ -112,8 +114,21 @@ std::shared_ptr<Buffer> MakeBuffer(const VerifiedDraw& draw, VerifiedRecording& 
 }
 
 VkPipeline Twin(const Context& context, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo& info, std::span<const CompiledShader>, VkShaderStageFlags) {
+    Expect(info.pColorBlendState != nullptr && info.pColorBlendState->attachmentCount == 1, "the twin's pipeline does not have one color attachment");
+    auto attachment = info.pColorBlendState->pAttachments[0];
+    attachment.blendEnable = VK_TRUE;
+    attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+    attachment.colorBlendOp = VK_BLEND_OP_ADD;
+    attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+    attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+    attachment.alphaBlendOp = VK_BLEND_OP_ADD;
+    auto blend = *info.pColorBlendState;
+    blend.pAttachments = &attachment;
+    auto twinInfo = info;
+    twinInfo.pColorBlendState = &blend;
     VkPipeline pipeline = VK_NULL_HANDLE;
-    Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, cache, 1, &info, nullptr, &pipeline), "vkCreateGraphicsPipelines twin");
+    Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, cache, 1, &twinInfo, nullptr, &pipeline), "vkCreateGraphicsPipelines twin");
     ++calls.twins;
     return pipeline;
 }
@@ -133,7 +148,7 @@ bool Before(VerifiedDraw& draw, VerifiedRecording& recording) {
     copies->range = found.range;
 #endif
     copies->pre = MakeBuffer(draw, recording);
-    copies->twin = MakeBuffer(draw, recording);
+    copies->first = MakeBuffer(draw, recording);
     copies->kept = MakeBuffer(draw, recording);
     ToBuffer(draw, recording, *copies, *copies->pre);
     draw.state = copies;
@@ -145,7 +160,7 @@ void Between(VerifiedDraw& draw, VerifiedRecording& recording) {
     ++calls.between;
     Expect(calls.before == calls.between, "between ran without a before");
     auto& copies = *static_cast<Copies*>(draw.state.get());
-    ToBuffer(draw, recording, copies, *copies.twin);
+    ToBuffer(draw, recording, copies, *copies.first);
     const auto commands = recording.Commands();
     const auto region = Region(copies, draw.extent);
     draw.context.Function<PFN_vkCmdCopyBufferToImage>("vkCmdCopyBufferToImage")(commands, copies.pre->Handle(), copies.image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
@@ -194,16 +209,15 @@ void Draw(const Context& context, AgcDriver::VulkanDevice& device, const DepthFa
     AgcDriver::Graphics::Draw(context, state, draw, shaders);
 }
 
-bool Same(Buffer& left, Buffer& right) {
-    left.Invalidate();
-    right.Invalidate();
-    return std::memcmp(left.Bytes().data(), right.Bytes().data(), TargetBytes) == 0;
-}
-
-bool Zero(Buffer& buffer) {
+bool Filled(Buffer& buffer, std::uint32_t value) {
     buffer.Invalidate();
     const auto bytes = buffer.Bytes().first(TargetBytes);
-    return std::all_of(bytes.begin(), bytes.end(), [](std::byte value) { return value == std::byte{0}; });
+    for (std::size_t at = 0; at < bytes.size(); at += sizeof(value)) {
+        std::uint32_t texel = 0;
+        std::memcpy(&texel, bytes.data() + at, sizeof(texel));
+        if (texel != value) return false;
+    }
+    return true;
 }
 
 }
@@ -229,8 +243,8 @@ int main() {
             Expect(calls.skipped == 0, "the draw in its own batch was skipped");
             Expect(calls.before == 1 && calls.between == 1 && calls.after == 1, "the draw in its own batch ran before " + std::to_string(calls.before) + ", between " + std::to_string(calls.between) + " and after " + std::to_string(calls.after) + " times, not once each");
             const auto alone = std::move(calls.last);
-            Expect(!Same(*alone->pre, *alone->twin), "the twin run in its own batch did not draw");
-            Expect(Same(*alone->twin, *alone->kept), "the twin run and the kept run in one batch differ");
+            Expect(Filled(*alone->first, PipelineTexel), "the first run did not draw with the pipeline itself");
+            Expect(Filled(*alone->kept, TwinTexel), "the result that stays is not the twin's");
             Expect(calls.completed == 1, "the completion of a draw in its own batch ran " + std::to_string(calls.completed) + " times, not once");
             InstallDrawVerifier(nullptr);
             std::puts("draw verifier hook tests passed for a draw in its own batch");
@@ -245,9 +259,9 @@ int main() {
         Expect(calls.skipped == 0, "the plain draw was skipped");
         Expect(calls.before == 1 && calls.between == 1 && calls.after == 1, "the plain draw ran before " + std::to_string(calls.before) + ", between " + std::to_string(calls.between) + " and after " + std::to_string(calls.after) + " times, not once each");
         auto copies = std::move(calls.last);
-        Expect(Zero(*copies->pre), "the target before the draw is not the cleared guest bytes");
-        Expect(!Same(*copies->pre, *copies->twin), "the twin run did not draw");
-        Expect(Same(*copies->twin, *copies->kept), "the twin run and the kept run of the same SPIR-V differ");
+        Expect(Filled(*copies->pre, 0u), "the target before the draw is not the cleared guest bytes");
+        Expect(Filled(*copies->first, PipelineTexel), "the first run did not draw with the pipeline itself");
+        Expect(Filled(*copies->kept, TwinTexel), "the result that stays is not the twin's");
         InstallDrawVerifier(nullptr);
         Draw(context, *device, shaders, ColorB);
         recorder.Submit();

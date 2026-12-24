@@ -5,6 +5,7 @@
 #include "MslBackend/MslEmitter.hpp"
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -417,6 +418,13 @@ void AModuleRunsOnTheDevice() {
     LOAD(vkCmdDispatch);
     LOAD(vkQueueSubmit);
     LOAD(vkDeviceWaitIdle);
+    LOAD(vkCreateFence);
+    LOAD(vkResetFences);
+    LOAD(vkGetFenceStatus);
+    LOAD(vkCreateSemaphore);
+    LOAD(vkWaitSemaphores);
+    LOAD(vkGetSemaphoreCounterValue);
+    LOAD(vkDestroyPipeline);
 #undef LOAD
 
     VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO};
@@ -530,6 +538,51 @@ void AModuleRunsOnTheDevice() {
 
     for (std::uint32_t i = 0; i < Written; ++i) Expect(values[i] == i * 3u + 32u, "value " + std::to_string(i) + " is " + std::to_string(values[i]) + ", not " + std::to_string(i * 3u + 32u));
     Expect(values[Written] == Sentinel, "the value after the last thread was written");
+
+    VkSemaphoreTypeCreateInfo timelineInfo{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+    timelineInfo.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+    const VkSemaphoreCreateInfo semaphoreInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &timelineInfo, 0};
+    VkSemaphore timeline = VK_NULL_HANDLE;
+    Expect(vkCreateSemaphore(device, &semaphoreInfo, nullptr, &timeline) == VK_SUCCESS, "vkCreateSemaphore failed");
+    const VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    VkFence fence = VK_NULL_HANDLE;
+    Expect(vkCreateFence(device, &fenceInfo, nullptr, &fence) == VK_SUCCESS, "vkCreateFence failed");
+    constexpr std::uint64_t Rounds = 400;
+    std::uint32_t early = 0;
+    for (std::uint64_t round = 1; round <= Rounds; ++round) {
+        VkPipeline passing = VK_NULL_HANDLE;
+        Expect(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &passing) == VK_SUCCESS, "vkCreateComputePipelines failed for a short-lived pipeline");
+        Expect(vkAllocateCommandBuffers(device, &commandInfo, &commands) == VK_SUCCESS && vkBeginCommandBuffer(commands, &begin) == VK_SUCCESS, "a command buffer of the timeline rounds is refused");
+        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, passing);
+        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 0, 1, &set, 0, nullptr);
+        vkCmdDispatch(commands, Groups, 1, 1);
+        Expect(vkEndCommandBuffer(commands) == VK_SUCCESS && vkResetFences(device, 1, &fence) == VK_SUCCESS, "a round of the timeline is refused");
+        VkTimelineSemaphoreSubmitInfo values64{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
+        values64.signalSemaphoreValueCount = 1;
+        values64.pSignalSemaphoreValues = &round;
+        submit.pNext = &values64;
+        submit.signalSemaphoreCount = 1;
+        submit.pSignalSemaphores = &timeline;
+        Expect(vkQueueSubmit(queue, 1, &submit, fence) == VK_SUCCESS, "vkQueueSubmit failed with a timeline");
+        if (round % 2 == 0) {
+            std::uint64_t reached = 0;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (reached < round) {
+                Expect(vkGetSemaphoreCounterValue(device, timeline, &reached) == VK_SUCCESS, "vkGetSemaphoreCounterValue failed");
+                Expect(std::chrono::steady_clock::now() < deadline, "a timeline value is not reached within 10 s");
+            }
+        } else {
+            VkSemaphoreWaitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
+            wait.semaphoreCount = 1;
+            wait.pSemaphores = &timeline;
+            wait.pValues = &round;
+            Expect(vkWaitSemaphores(device, &wait, 10'000'000'000ull) == VK_SUCCESS, "vkWaitSemaphores failed");
+        }
+        early += vkGetFenceStatus(device, fence) == VK_SUCCESS ? 0u : 1u;
+        vkDestroyPipeline(device, passing, nullptr);
+    }
+    Expect(vkDeviceWaitIdle(device) == VK_SUCCESS, "vkDeviceWaitIdle failed after the timeline");
+    Expect(early == 0, "a timeline value was reported before Metal completed its command buffer in " + std::to_string(early) + " of " + std::to_string(Rounds) + " rounds");
 
     const auto builds = [&](bool reads) {
         auto shader = Shader();

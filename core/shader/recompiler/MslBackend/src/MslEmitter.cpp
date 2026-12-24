@@ -14,8 +14,10 @@
 #include "RuntimeAbi.hpp"
 #include "BdaAbi.hpp"
 #include "ImageTableAbi.hpp"
+#include "SplitStateAbi.hpp"
 #include "PipelineSpecialization.hpp"
 #include "EmitterSupport/AlphaCoverage.hpp"
+#include "EmitterSupport/LaneReductions.hpp"
 #include "EmitterSupport/ProgramRequirements.hpp"
 #include "EmitterSupport/ImageDimensions.hpp"
 #include "EmitterSupport/BufferFormatInfo.hpp"
@@ -563,26 +565,8 @@ uint aps5_permute(uint source, uint address, bool exec, uint lane)
 }
 )";
 
-std::optional<std::uint32_t> DppFirstLaneSource(std::uint32_t control) {
-    if ((control & DppMoveFlags::Lanes8) != 0u) return control & 7u;
-    if (control <= 0xffu) return control & 3u;
-    if (control >= 0x101u && control <= 0x10fu) return control & 0xfu;
-    if (control >= 0x121u && control <= 0x12fu) return 16u - (control & 0xfu);
-    if (control == 0x140u) return 15u;
-    if (control == 0x141u) return 7u;
-    if (control >= 0x150u && control <= 0x16fu) return control & 0xfu;
-    return std::nullopt;
-}
-
-std::uint32_t DsSwizzleFirstLaneSource(std::uint32_t control) {
-    if ((control & 0xe000u) == 0xe000u) return 0u;
-    if ((control & 0xc000u) == 0xc000u) {
-        const std::uint32_t rotate = (control >> 5u) & 0x1fu;
-        return ((control & 0x400u) != 0u ? 32u - rotate : rotate) & ~control & 0x1fu;
-    }
-    if ((control & 0x8000u) != 0u) return control & 3u;
-    return ((control >> 5u) ^ (control >> 10u)) & 0x1fu;
-}
+using LaneReductions::DppFirstLaneSource;
+using LaneReductions::DsSwizzleFirstLaneSource;
 
 std::string Hex(std::uint32_t value) {
     char text[16];
@@ -1630,6 +1614,7 @@ public:
         if (dma) {
             result.source += "    const aps5_bda aps5_b = {APS5_BUFFER_0_" + Decimal(BindingNumber(RuntimeAbi::Binding::BdaPagetable)) + "(0), uint(APS5_BUFFER_BYTES_0_" + Decimal(BindingNumber(RuntimeAbi::Binding::BdaPagetable)) + "(0) >> 2u), aps5_fault, " + Hex(static_cast<std::uint32_t>(program.Resources().stage)) + ", " + (program.Info().bdaWrites ? Spec(PipelineSpecialization::StorePages) : std::string("0u")) + "};\n";
         }
+        if (splitState) result.source += SplitStateStart() + "    uint aps5_loop_visits = 0u;\n    uint aps5_loop_pc = 0u;\n";
         if (privateLds) result.source += "    uint aps5_lds[" + Decimal(ldsDwords) + "];\n";
         else if (ldsDwords != 0u) result.source += "    threadgroup uint aps5_lds[" + Decimal(ldsDwords + (requirements.ldsLock ? 1u : 0u)) + "];\n";
         if (locksLds) {
@@ -1715,6 +1700,10 @@ private:
     std::map<std::uint32_t, std::uint32_t> usedBindings;
     std::map<std::uint32_t, std::set<std::uint32_t>> heapElements;
     bool usesPush = false;
+    static constexpr std::uint32_t SplitLoopLimit = 1u << 12u;
+    bool splitState = false;
+    bool splitPairs = false;
+    std::uint32_t loopLimit = 0;
     bool usesSet = false;
     bool usesGroup = false;
     bool usesLocal = false;
@@ -1837,7 +1826,6 @@ private:
             UseBinding(RuntimeAbi::Binding::BdaPagetable, 0u);
             if (program.Info().bdaWrites) dispatchSpecs.emplace(PipelineSpecialization::StorePages, 0u);
         }
-        if (program.Metadata().splitState) throw MslNotYet("split state");
         if (vertexStage) {
             PrepareVertex();
             workgroup = {1u, 1u, 1u};
@@ -1851,12 +1839,13 @@ private:
             if (compute == nullptr) throw std::runtime_error("MSL emitter: compute input info is missing");
             workgroup = {compute->threadsNum[0] != 0u ? compute->threadsNum[0] : 1u, compute->threadsNum[1] != 0u ? compute->threadsNum[1] : 1u, compute->threadsNum[2] != 0u ? compute->threadsNum[2] : 1u};
             singleLaneHost = target.subgroupSize == 1u || target.subgroupStages == 0u;
+            if (program.Metadata().splitState) PrepareSplitState();
         }
         const auto& order = program.BlockOrder();
         const auto& blocks = program.Metadata().blockInfo;
         if (order.size() != blocks.size()) throw std::runtime_error("MSL emitter: block order and block info disagree");
         hostWorkgroup = workgroup;
-        if (!pixelStage && !singleLaneHost && program.WaveSize() == 64u && target.subgroupSize == 32u && NeedsWholeWave()) {
+        if (!pixelStage && !singleLaneHost && program.WaveSize() == 64u && target.subgroupSize == 32u && (splitPairs || NeedsWholeWave())) {
             if (vertexStage) throw MslNotYet("wave64 cross-lane access in a vertex function");
             halves = 2;
             uniformValues = WaveUniformValues(program);
@@ -1889,6 +1878,74 @@ private:
     bool HasDescriptor(RuntimeAbi::Binding kind) const {
         const auto& descriptors = program.Metadata().bindings.descriptors;
         return std::any_of(descriptors.begin(), descriptors.end(), [&](const auto& descriptor) { return descriptor.kind == kind; });
+    }
+
+    void PrepareSplitState() {
+        if (!faults || !faultBuffer) throw std::runtime_error("MSL emitter: a split state program without a fault buffer");
+        splitState = true;
+        usesGroup = true;
+        usesOrigin = true;
+        loopLimit = SplitLoopLimit;
+        if (const char* given = std::getenv("APS5_LOOP_GUARD"); given != nullptr) {
+            if (const auto limit = static_cast<std::uint32_t>(std::strtoul(given, nullptr, 0)); limit != 0u) loopLimit = limit;
+        }
+        const bool spanned = target.spannedWaves && !requirements.computeDerivatives && workgroup[0] * workgroup[1] * workgroup[2] == 64u;
+        splitPairs = !singleLaneHost && program.WaveSize() == 64u && target.subgroupSize == 32u && !spanned;
+    }
+
+    std::string SplitStateStart() const {
+        using namespace SplitStateAbi;
+        const auto word = [](std::uint32_t index) { return "aps5_split[" + Decimal(index) + "u]"; };
+        std::string text = "    device uint* const aps5_split = aps5_set3.state;\n";
+        text += "    const uint aps5_split_launched = aps5_group.x + aps5_origin.x;\n";
+        text += "    const uint aps5_split_group = " + word(GroupListDword) + " != 0u ? aps5_split[" + word(GroupListOffsetDword) + " + aps5_split_launched] : aps5_split_launched;\n";
+        text += "    const uint aps5_split_linear = " + word(GroupBaseDword) + " + aps5_split_group;\n";
+        text += "    if (aps5_split_linear >= " + word(GroupCountDword) + " * " + word(GroupCountDword + 1u) + " * " + word(GroupCountDword + 2u) + ") return;\n";
+        return text;
+    }
+
+    std::string SplitGroup(std::uint32_t component) const {
+        const auto count = [](std::uint32_t axis) { return "aps5_split[" + Decimal(SplitStateAbi::GroupCountDword + axis) + "u]"; };
+        std::string divided = "aps5_split_linear";
+        for (std::uint32_t axis = 0; axis < component; ++axis) divided = "(" + divided + " / " + count(axis) + ")";
+        return component == 2u ? divided : "(" + divided + " % " + count(component) + ")";
+    }
+
+    std::string SplitWord(const IrValue& instruction) {
+        if (!splitState) throw std::runtime_error("MSL emitter: split state is accessed in a program that has no split state buffer");
+        usesIndex = true;
+        const auto threads = splitPairs ? hostWorkgroup[0] * hostWorkgroup[1] * hostWorkgroup[2] : workgroup[0] * workgroup[1] * workgroup[2];
+        const auto index = splitPairs ? std::string("aps5_index") : Builtin(static_cast<std::uint32_t>(StageInputKind::LocalInvocationIndex), 0u);
+        auto lane = "aps5_split_group * " + Decimal(threads) + "u + " + index;
+        if (splitPairs) lane = "(" + lane + ") * 2u + " + Decimal(half) + "u";
+        return "aps5_split[" + Arg(instruction, 0) + " * aps5_split[" + Decimal(SplitStateAbi::CapacityDword) + "u] + " + lane + " + " + Decimal(SplitStateAbi::HeaderDwords) + "u]";
+    }
+
+    void FaultWords(const std::string& condition, const std::string& low, const std::string& high, const std::string& bytes, const std::string& pc, BdaAbi::FaultReason reason) {
+        const auto call = "aps5_bda_fault(" + FaultState() + ", " + Decimal(static_cast<std::uint32_t>(reason)) + "u, ulong(" + low + ") | (ulong(" + high + ") << 32u), " + bytes + ", " + pc + ");";
+        Line(condition.empty() ? call : "if (" + condition + ") " + call);
+    }
+
+    bool LoopMerge(std::uint32_t id) const {
+        return std::ranges::any_of(program.Metadata().blockInfo, [&](const auto& info) { return info.terminator.loopHeader && info.terminator.mergeBlock == id; });
+    }
+
+    std::string LimitLoopExit(const BlockInfo& info, const std::string& condition) {
+        const auto& term = info.terminator;
+        if (loopLimit == 0u) return condition;
+        const bool leavesWhenTrue = LoopMerge(term.trueBlock);
+        if (!leavesWhenTrue && !LoopMerge(term.falseBlock)) return condition;
+        const auto tripped = "aps5_tripped" + Decimal(info.id);
+        Line("aps5_loop_visits += 1u;");
+        Line("const bool " + tripped + " = aps5_loop_visits > " + Decimal(loopLimit) + "u;");
+        Line("if (" + tripped + " && aps5_loop_pc == 0u) aps5_loop_pc = " + Hex(info.startPc + 1u) + ";");
+        return leavesWhenTrue ? "(" + condition + ") || " + tripped : "(" + condition + ") && !" + tripped;
+    }
+
+    void ReportLoopLimit() {
+        if (loopLimit == 0u) return;
+        const auto hash = program.Resources().shaderHash;
+        FaultWords("aps5_loop_pc != 0u", Hex(static_cast<std::uint32_t>(hash)), Hex(static_cast<std::uint32_t>(hash >> 32u)), Decimal(loopLimit) + "u", "aps5_loop_pc - 1u", BdaAbi::FaultReason::LoopLimit);
     }
 
     bool WaveOperations() const {
@@ -2135,6 +2192,7 @@ private:
             EmitBlockInstructions(index);
             const auto& term = info.terminator;
             if (term.kind == TerminatorKind::Return) {
+                ReportLoopLimit();
                 Line(std::string(StageReturn()) + ";");
                 return;
             }
@@ -2143,7 +2201,7 @@ private:
                 index = BlockIndex(term.trueBlock);
                 continue;
             }
-            const auto condition = BranchTest(info);
+            const auto condition = LimitLoopExit(info, BranchTest(info));
             const bool selection = !term.loopHeader && term.mergeBlock != InvalidControlFlowId;
             const auto arms = selection ? term.mergeBlock : end;
             Line("if (" + condition + ") {");
@@ -2474,8 +2532,81 @@ private:
         return "(" + name + "_from == 0u ? " + name + "0 : " + name + "_from == 1u ? " + name + "1 : " + name + "_from == 2u ? " + name + "2 : " + name + "3)";
     }
 
+    static const char* ReductionName(IrOpcode opcode) {
+        switch (opcode) {
+        case IrOpcode::UMin32:
+        case IrOpcode::SMin32: return "min";
+        case IrOpcode::UMax32:
+        case IrOpcode::SMax32: return "max";
+        case IrOpcode::IAdd32: return "sum";
+        case IrOpcode::BitwiseAnd32: return "and";
+        case IrOpcode::BitwiseOr32: return "or";
+        default: throw std::runtime_error("MSL emitter: a lane reduction has no SIMD-group operation");
+        }
+    }
+
+    static std::string Reduced(const LaneReductions::WaveReduction& reduction, const std::string& scope, const std::string& value) {
+        const auto call = scope + "_" + ReductionName(reduction.opcode);
+        if (reduction.opcode != IrOpcode::SMin32 && reduction.opcode != IrOpcode::SMax32) return call + "(" + value + ")";
+        return "as_type<uint>(" + call + "(as_type<int>(" + value + ")))";
+    }
+
+    std::string LaneSource(const IrValue& source) const {
+        return source.HasImmediate() ? Literal(source) : Name(source);
+    }
+
+    bool ReducedLane(const IrValue& instruction) {
+        const auto stage = program.Resources().stage;
+        if (stage == IrShaderStage::Compute || halves != 1u) return false;
+        if (instruction.Opcode() == IrOpcode::Permlane16U32) {
+            if (!instruction.Flags<PermlaneFlags>().x16 || target.subgroupSize > 16u || !OneLaneWave() || !LaneReductions::CrossesElectedMaxScan(instruction, program)) return false;
+            Define(instruction, Arg(instruction, 0));
+            return true;
+        }
+        if (instruction.Opcode() != IrOpcode::ReadLane) return false;
+        const IrValue* selector = instruction.Argument(1)->Resolve();
+        if (!selector->HasImmediate()) return false;
+        const auto lane = selector->ImmediateU32() & (program.WaveSize() - 1u);
+        const auto* read = instruction.Argument(0);
+        const bool halfLane = program.WaveSize() == 64u && (lane & 31u) == 31u;
+        const bool upper = lane >= 32u;
+        if (singleLaneHost) {
+            if (!halfLane) return false;
+            const auto elected = LaneReductions::MatchElectedMaxScan(read, program);
+            const auto scan = elected ? elected : LaneReductions::MatchHalfWaveScan(read, stage, false);
+            if (!scan || (!elected && scan->reduction->floating && !upper)) return false;
+            Define(instruction, upper ? Hex(scan->reduction->identity) : LaneSource(*scan->source));
+            return true;
+        }
+        if (!pixelStage || target.subgroupSize != 32u) return false;
+        if (halfLane) {
+            auto scan = LaneReductions::MatchHalfWaveScan(read, stage, false);
+            if (!scan) scan = LaneReductions::MatchHalfWaveScan(read, stage, true);
+            if (!scan) {
+                scan = LaneReductions::MatchHalfWaveScan(read, stage, false, false, true);
+                if (scan && (scan->reduction->floating || scan->reduction->opcode == IrOpcode::IAdd32)) scan.reset();
+            }
+            if (scan) {
+                if (scan->reduction->floating && !upper) return false;
+                const auto& reduction = *scan->reduction;
+                if (upper) Define(instruction, Hex(reduction.identity));
+                else Define(instruction, Reduced(reduction, "simd", scan->helperKeys ? Reduced(reduction, "quad", LaneSource(*scan->source)) : LaneSource(*scan->source)));
+                return true;
+            }
+        }
+        if ((lane & 15u) != 15u) return false;
+        auto rows = LaneReductions::MatchRowScan(read, stage, false);
+        if (!rows) rows = LaneReductions::MatchRowScan(read, stage, true);
+        if (!rows) return false;
+        const auto identity = Hex(rows->reduction->identity);
+        if (upper) Define(instruction, identity);
+        else Define(instruction, Reduced(*rows->reduction, "simd", "((" + SubgroupLane() + " >> 4u) == " + Decimal(lane >> 4u) + "u ? " + LaneSource(*rows->source) + " : " + identity + ")"));
+        return true;
+    }
+
     void EmitCrossLane(const IrValue& instruction) {
         CrossLane();
+        if (ReducedLane(instruction)) return;
         CheckOneLaneSource(instruction);
         CheckPixelLane(instruction);
         const auto a = [&](std::size_t index) { return Arg(instruction, index); };
@@ -2646,12 +2777,14 @@ private:
             usesLocal = true;
             return std::string("aps5_local") + axis;
         case StageInputKind::WorkgroupId: {
+            if (splitState) return SplitGroup(component);
             usesGroup = true;
             usesOrigin = true;
             dispatchSpecs.emplace(PipelineSpecialization::WorkgroupOffsetBase + component, 0u);
             return std::string("((aps5_group") + axis + " + aps5_origin" + axis + ") + " + Spec(PipelineSpecialization::WorkgroupOffsetBase + component) + ")";
         }
         case StageInputKind::GlobalInvocationId: {
+            if (splitState) return "(" + Builtin(static_cast<std::uint32_t>(StageInputKind::LocalInvocationId), component) + " + " + SplitGroup(component) + " * " + Hex(workgroup[component]) + ")";
             usesGlobal = true;
             usesOrigin = true;
             dispatchSpecs.emplace(PipelineSpecialization::WorkgroupOffsetBase + component, 0u);
@@ -3293,7 +3426,7 @@ static inline uint aps5_integer_half(uint value) {
     }
 
     std::string FaultState() const {
-        if (!faults || !faultBuffer) throw std::runtime_error("MSL emitter: a 64-bit atomic without a fault buffer");
+        if (!faults || !faultBuffer) throw std::runtime_error("MSL emitter: a fault is reported without a fault buffer");
         return dma ? std::string("aps5_b") : "aps5_bda{aps5_fault, 0u, aps5_fault, " + Hex(static_cast<std::uint32_t>(program.Resources().stage)) + ", 0u}";
     }
 
@@ -7360,6 +7493,16 @@ static inline float aps5_quantize(float texel, uint4 words) {
             Line("const uint2 " + name + "_q = " + name + "_m | (" + name + "_m >> 2u);");
             return Define(instruction, "((" + name + "_q & 0x11111111u) * 0xfu)");
         }
+        case IrOpcode::LoadSplitState: return Define(instruction, SplitWord(instruction));
+        case IrOpcode::StoreSplitState: return Line("if (" + a(2) + ") " + SplitWord(instruction) + " = " + a(1) + ";");
+        case IrOpcode::SplitStateGuard: return FaultWords(a(0), a(1), a(2), a(3), "0u", BdaAbi::FaultReason::SplitState);
+        case IrOpcode::WindowLaneGuard: return FaultWords(SubgroupLane() + " == (" + a(4) + " & " + Hex(program.WaveSize() - 1u) + ") && " + a(0) + " == " + a(3) + " && " + a(1) + " != " + a(2), a(3), a(4), a(1), "0u", BdaAbi::FaultReason::WindowLaneSpill);
+        case IrOpcode::UnlinkedCall:
+            FaultWords({}, a(0), a(1), "0u", a(2), BdaAbi::FaultReason::UnlinkedCall);
+            Line("aps5_stop = true;");
+            StopCheckpoint();
+            FoldStop(instruction);
+            return;
         case IrOpcode::DescriptorFault: {
             if (!faults || !faultBuffer) throw std::runtime_error("MSL emitter: reports an invalid descriptor without a fault buffer");
             const auto state = dma ? std::string("aps5_b") : "aps5_bda{aps5_fault, 0u, aps5_fault, " + Hex(static_cast<std::uint32_t>(program.Resources().stage)) + ", 0u}";
@@ -8280,6 +8423,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         for (const auto& [id, value] : dispatchSpecs) {
             text += "#ifndef " + Spec(id) + "\n#define " + Spec(id) + " " + Hex(value) + "\n#endif\n";
         }
+        if (splitState) text += "struct aps5_split_slots {\n    device uint* state [[id(0)]];\n};\n";
         if (!usesSet) return text + "\n";
         std::string slots = "1u";
         for (const auto& [binding, last] : usedBindings) {
@@ -8413,6 +8557,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (usesBaseInstance) parameters.push_back("uint aps5_base_instance [[base_instance]]");
         if (!usesSet && use == ParameterUse::RectListEntry) parameters.push_back("constant aps5_rect_slots& aps5_set0 [[buffer(" + Decimal(RuntimeAbi::DescriptorSet) + ")]]");
         if (usesSet) parameters.push_back(std::string(mergeTextures.empty() ? "constant aps5_set0_slots& aps5_set0" : "constant aps5_merge_slots& aps5_merges") + " [[buffer(" + Decimal(RuntimeAbi::DescriptorSet) + ")]]");
+        if (splitState) parameters.push_back("constant aps5_split_slots& aps5_set3 [[buffer(" + Decimal(SplitStateAbi::DescriptorSet) + ")]]");
         if (usesPush) parameters.push_back("constant uint* aps5_push [[buffer(8)]]");
         if (usesGroup) parameters.push_back("uint3 aps5_group [[threadgroup_position_in_grid]]");
         if (usesLocal) parameters.push_back("uint3 aps5_local [[thread_position_in_threadgroup]]");

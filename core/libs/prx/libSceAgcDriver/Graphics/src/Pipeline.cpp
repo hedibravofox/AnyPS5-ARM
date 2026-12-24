@@ -698,7 +698,7 @@ VkPipelineColorBlendAttachmentState keyedBlend(bool dynamicColorWriteMask, VkPip
 }
 
 bool AvoidsInterlockEpilog(const Context& context, std::span<const CompiledShader> shaders) {
-    return !context.orderedInterlockEpilogs && FragmentInterlock(shaders);
+    return FragmentInterlock(shaders);
 }
 
 template<typename TValue>

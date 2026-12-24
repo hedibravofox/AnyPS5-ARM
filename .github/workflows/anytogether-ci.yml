@@ -20,6 +20,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  APS5_VERIFY_EXECUTION_VALUES: 1
   KNOWN_FAILURES: .github/anytogether-ci/ctest-known-failures.txt
   # The tests of the GPU libraries (AGC driver, VideoOut): only the Metal step of the Mac job runs them.
   GPU_TESTS: '^(agc_|video_out|guest_video)'

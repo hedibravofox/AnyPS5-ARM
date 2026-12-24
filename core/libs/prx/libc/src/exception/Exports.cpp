@@ -51,27 +51,6 @@ extern "C" void* LibcSystemUnwindResume() {
     return resume;
 }
 
-#if defined(__x86_64__)
-asm(R"(
-    .text
-    .private_extern __Unwind_Resume
-    .p2align 4
-__Unwind_Resume:
-    movq (%rdi), %rax
-    andq $-2, %rax
-    movabsq $0x414e5950432b2b00, %rcx
-    cmpq %rcx, %rax
-    je 1f
-    cmpq $0, 16(%rdi)
-    jne 1f
-    pushq %rdi
-    callq _LibcSystemUnwindResume
-    popq %rdi
-    jmpq *%rax
-1:
-    jmp __Unwind_Resume_nid_postfix
-)");
-#else
 asm(R"(
     .text
     .private_extern __Unwind_Resume
@@ -86,4 +65,3 @@ __Unwind_Resume:
     ldp x29, x30, [sp], #32
     br x16
 )");
-#endif

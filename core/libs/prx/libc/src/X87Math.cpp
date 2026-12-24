@@ -1,4 +1,3 @@
-#if defined(__aarch64__)
 
 #include "prx/libc/include/X87Math.hpp"
 #include "prx/libc/src/X87SoftFloat.hpp"
@@ -752,5 +751,3 @@ X87LongDouble lgamma(const X87LongDouble x) { return ThroughDouble(x, [](const d
 X87LongDouble tgamma(const X87LongDouble x) { return ThroughDouble(x, [](const double value) { return std::tgamma(value); }); }
 
 }
-
-#endif

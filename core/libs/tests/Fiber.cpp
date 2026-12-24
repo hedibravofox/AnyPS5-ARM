@@ -10,29 +10,17 @@
 #include <string>
 #include <string_view>
 #include <thread>
-#if defined(__x86_64__)
-#include <xmmintrin.h>
-#endif
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include <sys/mman.h>
 
 using Entry = void (APS5_VABI*)(std::uint64_t, std::uint64_t);
 
-#if defined(__aarch64__)
 #define CALLEE_SAVED_0 "x19"
 #define CALLEE_SAVED_1 "x20"
 #define CALLEE_SAVED_2 "x21"
 #define CALLEE_SAVED_3 "x22"
 #define CALLEE_SAVED_4 "x23"
-#else
-#define CALLEE_SAVED_0 "rbx"
-#define CALLEE_SAVED_1 "r12"
-#define CALLEE_SAVED_2 "r13"
-#define CALLEE_SAVED_3 "r14"
-#define CALLEE_SAVED_4 "r15"
-#endif
 
-#if defined(__aarch64__)
 static std::uint32_t GetCsr() {
     std::uint64_t fpcr = 0;
     asm volatile("mrs %0, fpcr" : "=r"(fpcr));
@@ -59,29 +47,6 @@ static void WriteFpuControl(std::uint16_t) {}
 static std::uint64_t Packed(std::uint16_t, std::uint32_t csr) {
     return csr;
 }
-#else
-static std::uint32_t GetCsr() {
-    return _mm_getcsr();
-}
-
-static void SetCsr(std::uint32_t csr) {
-    _mm_setcsr(csr);
-}
-
-static std::uint16_t ReadFpuControl() {
-    std::uint16_t control = 0;
-    asm volatile("fnstcw %0" : "=m"(control));
-    return control;
-}
-
-static void WriteFpuControl(std::uint16_t control) {
-    asm volatile("fldcw %0" : : "m"(control));
-}
-
-static std::uint64_t Packed(std::uint16_t control, std::uint32_t csr) {
-    return (static_cast<std::uint64_t>(control) << 32) | csr;
-}
-#endif
 
 static void Require(bool value, const char* what) {
     if (!value) { std::fprintf(stderr, "Fiber check failed: %s\n", what); std::abort(); }

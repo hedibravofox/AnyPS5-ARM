@@ -15,9 +15,6 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
-#if defined(__x86_64__) || defined(_M_X64)
-#include <immintrin.h>
-#endif
 
 namespace {
 
@@ -77,9 +74,6 @@ bool spinAcquire(PthreadMutex mutex, TNative& native) {
     return MutexOperations::SpinAcquire(spins, mutex->_yieldloops.load(std::memory_order_relaxed), [&] {
         return mutex->_owner.load(std::memory_order_relaxed) == std::thread::id{} && native.try_lock();
     }, [] {
-#if defined(__x86_64__) || defined(_M_X64)
-        _mm_pause();
-#endif
     }, [] {
         g_mutexYields.fetch_add(1, std::memory_order_relaxed);
         std::this_thread::yield();

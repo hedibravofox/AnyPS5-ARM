@@ -1179,6 +1179,10 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
         return lastData[shapeKey % lastData.size()].exchange(data, std::memory_order_relaxed) == data;
     };
     const bool shapeNeedsEntry = shapeRefresh && registerKey && shapeKey != 0 && drawDataHits() && !drawParameters.indirect && dataEntry != nullptr && dataStagesCompiled != 0 && refreshSeenTwice();
+    if (drawParameters.indirect && !indirectCpu && Graphics::RewritesLastVertex(graphics, stages, localDevice->ProvokingVertexLast()) && !Graphics::LastVertexPatches(graphics, stages, localDevice->ProvokingVertexLast(), Graphics::BarycentricPatchStages(localDevice->Target()), localDevice->PrimitiveListRestart(), drawParameters.indexed)) {
+        indirectCpu = Graphics::IndirectDrawPath::ProvokingVertex;
+        if (EmptyIndirectSkip()) CpuIndirectPrograms()[programs.front().binary.codeAddress] = true;
+    }
     cacheDrawStages(stageEntries, drawHit, drawParameters, indirectCpu, programs, stageCaptures, vertexInfos, decodeReads, verifyHit, matched, stageData, fresh, drawKey, registerKey, decode, phaseTiming, reused, entry, shapeKey, shapeNeedsEntry, &tail.relocationPending);
     timing.Mark("shader_compile_and_link");
 
@@ -1217,9 +1221,10 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
             throw;
         }
     };
-    const bool rectCorners = graphics.rectList && programs.size() == 2 && stages.size() == 2 && programResults[0] != nullptr && programResults[1] != nullptr && Graphics::ExpandsRectList(graphics, *programResults[0], *programResults[1], drawParameters.indexed, static_cast<bool>(drawParameters.indirect), localDevice->Target());
+    const bool rectCorners = graphics.rectList && programs.size() == 2 && stages.size() == 2 && programResults[0] != nullptr && programResults[1] != nullptr && Graphics::ExpandsRectList(graphics, *programResults[0], *programResults[1], localDevice->Target());
     if (rectCorners) {
         results.reserve(programs.size() + 2u);
+        rectIndex = results.size();
         results.push_back(Graphics::RectListVertex(*programResults[0], *programResults[1], graphics.provokingVertexMode == VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT));
         stages[0].program = &results.back();
     } else if (graphics.rectList) buildRectList();
@@ -1506,8 +1511,12 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
             }
             fold(*programResults[0], direct);
             if (graphics.rectList && patched.contains(0)) {
-                require(!rectCorners, "a rect list drawn as two triangles per rectangle had its vertex program patched for indirect records");
-                buildRectList();
+                if (rectCorners) {
+                    results[rectIndex] = Graphics::RectListVertex(*programResults[0], *programResults[1], graphics.provokingVertexMode == VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT);
+                    stages[0].registeredImageViews = stageCaptures[0].registeredViews.get();
+                } else {
+                    buildRectList();
+                }
             }
             snapshot();
             if (auto known = localDevice->KnownDrawRejection(graphics, stages)) {

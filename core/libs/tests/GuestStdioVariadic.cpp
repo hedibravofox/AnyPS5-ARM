@@ -113,32 +113,10 @@ static int APS5_VABI ScanWideSized(const char16_t* input, const char16_t* format
     return result;
 }
 
-#if !defined(__aarch64__)
-static long APS5_VABI SumThroughCopy(int count, ...) {
-    HOST_VA_BEGIN(count);
-    unsigned char before[24];
-    std::memcpy(before, &args, sizeof(before));
-    std::va_list copy;
-    _Vacopy_nid_postfix(reinterpret_cast<unsigned char*>(&copy), reinterpret_cast<const unsigned char*>(&args));
-
-    Require(std::memcmp(&copy, &args, sizeof(before)) == 0, "_Vacopy copies all 24 bytes");
-    long sum = 0;
-    for (int index = 0; index < count; ++index) sum += __builtin_va_arg(copy, long) * (index + 1);
-    Require(std::memcmp(&args, before, sizeof(before)) == 0, "_Vacopy leaves the source untouched");
-    for (int index = 0; index < count; ++index) sum -= __builtin_va_arg(args, long);
-    HOST_VA_END();
-    return sum;
-}
-#endif
-
 static void CheckVacopy() {
     long expected = 0;
     for (long index = 1; index <= 9; ++index) expected += index * 100 * index - index * 100;
-#if !defined(__aarch64__)
-    Require(SumThroughCopy(9, 100L, 200L, 300L, 400L, 500L, 600L, 700L, 800L, 900L) == expected, "_Vacopy copy reads every argument");
-#else
     static_cast<void>(expected);
-#endif
     unsigned char overlap[32];
     for (int index = 0; index < 32; ++index) overlap[index] = static_cast<unsigned char>(index);
     _Vacopy_nid_postfix(overlap + 8, overlap);

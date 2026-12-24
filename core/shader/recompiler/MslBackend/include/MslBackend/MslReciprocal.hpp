@@ -1,0 +1,12 @@
+#ifndef CORE_SHADER_RECOMPILIER_MSLBACKEND_INCLUDE_MSLBACKEND_MSLRECIPROCAL_HPP
+#define CORE_SHADER_RECOMPILIER_MSLBACKEND_INCLUDE_MSLBACKEND_MSLRECIPROCAL_HPP
+
+#include <string>
+
+namespace ShaderRecompiler {
+
+std::string MslReciprocalPrelude();
+
+}
+
+#endif

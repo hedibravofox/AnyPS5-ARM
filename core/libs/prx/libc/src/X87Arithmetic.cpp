@@ -1,4 +1,3 @@
-#if defined(__aarch64__)
 
 #include "prx/libc/src/X87SoftFloat.hpp"
 
@@ -72,5 +71,3 @@ bool Less(const X87LongDouble left, const X87LongDouble right) { return RunPair(
 bool LessOrEqual(const X87LongDouble left, const X87LongDouble right) { return RunPair(left, right, extF80_le_quiet); }
 
 }
-
-#endif

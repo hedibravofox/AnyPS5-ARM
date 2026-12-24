@@ -18,11 +18,6 @@ void Require(bool condition, std::source_location location = std::source_locatio
 int main() {
     WebRtcAvailableCpuFeatures features = _ZN6webrtc23GetAvailableCpuFeaturesEv_nid_postfix();
     Require(features.sse2);
-#if defined(__x86_64__)
-    __builtin_cpu_init();
-    Require(features.sse2 == (__builtin_cpu_supports("sse2") != 0));
-    Require(features.avx2 == (__builtin_cpu_supports("avx2") != 0 && __builtin_cpu_supports("bmi2") != 0));
-#else
     const auto leaf1 = GuestCpu::Cpuid(1, 0);
     const auto leaf7 = GuestCpu::Cpuid(7, 0);
     const bool operatingSystemSavesAvx = (leaf1[2] & 0x1c000000u) == 0x1c000000u && (GuestCpu::Xgetbv(0) & 0x6u) == 0x6u;
@@ -37,7 +32,6 @@ int main() {
         rejected = true;
     }
     Require(rejected);
-#endif
     Require(!features.neon);
     WebRtcAvailableCpuFeatures again = _ZN6webrtc23GetAvailableCpuFeaturesEv_nid_postfix();
     Require(again.sse2 == features.sse2 && again.avx2 == features.avx2 && again.neon == features.neon);

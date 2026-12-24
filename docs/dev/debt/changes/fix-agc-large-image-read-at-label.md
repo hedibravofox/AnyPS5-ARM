@@ -6,5 +6,5 @@
 
 ## add Functional
 
-- [Interrupts and flips without a label](../../../core/libs/prx/libSceAgcDriver/Execution/src/Driver/Packets/PacketMemory.cpp) (libSceAgcDriver): an end-of-pipe interrupt that writes no label and is processed by `Driver::commitLabel`, and a flip, store only linear images that were drawn into. Every other image written on the GPU can still have old bytes in memory when the title gets the interrupt or sees the flip.
+- [Flips without a label](../../../core/libs/prx/libSceAgcDriver/Execution/src/Driver/Packets/PacketExecution.cpp) (libSceAgcDriver): a flip stores only linear images that were drawn into. Every other image written on the GPU can still have old bytes in memory when the title sees the flip. Whether titles use a flip as the sign that such an image can be read is not known.
 - [`APS5_EAGER_WRITEBACK`](../../../core/libs/prx/libSceAgcDriver/Graphics/src/Texture.cpp) (libSceAgcDriver): a store made at once by this switch is not ordered before the label that follows it, so a CPU read right after the label can still see the old bytes.

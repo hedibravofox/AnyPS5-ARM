@@ -1,3 +1,5 @@
+#include "prx/libkernel/include/Api.hpp"
+#include "prx/libSceAgcDriver/Eq/include/Event.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
@@ -6,6 +8,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/TextureTiling.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
+#include "prx/libkernel/Equeue/Equeue.hpp"
 #include "VulkanTestDevice.hpp"
 #include <algorithm>
 #include <array>
@@ -16,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <memory>
 #include <span>
 #include <string>
 #include <thread>
@@ -347,6 +351,59 @@ void OverwriteAfterLabel(LargeBlock& image, std::uint8_t* block, std::size_t kep
     if (kept != 0) Require(CountHolding(texels, kept, Written) == TiledThreads, "overwrite after label: the image is not in the bytes the CPU left alone");
 }
 
+class InterruptEvents {
+public:
+    InterruptEvents() {
+        Require(sceKernelCreateEqueue(&queue, "AGC image readback") == 0, "interrupt readback: event queue creation failed");
+        owner = EqueuePin_nid_postfix(queue);
+        Require(sceAgcDriverAddEqEvent(queue, 0, &tag) == 0, "interrupt readback: graphics event registration failed");
+    }
+
+    ~InterruptEvents() {
+        static_cast<void>(sceAgcDriverDeleteEqEvent(queue, 0));
+        owner.reset();
+        static_cast<void>(sceKernelDeleteEqueue(queue));
+    }
+
+    InterruptEvents(const InterruptEvents&) = delete;
+    InterruptEvents& operator=(const InterruptEvents&) = delete;
+
+    void Clear() {
+        std::array<KernelEvent, 4> stale{};
+        while (owner->GetTriggeredEvents(stale.data(), static_cast<int>(stale.size())) > 0) {}
+    }
+
+    bool Wait() {
+        std::array<KernelEvent, 1> delivered{};
+        const auto start = std::chrono::steady_clock::now();
+        while (owner->GetTriggeredEvents(delivered.data(), 1) != 1) {
+            if (std::chrono::steady_clock::now() - start > std::chrono::seconds(5)) return false;
+            std::this_thread::yield();
+        }
+        return delivered[0].udata == &tag;
+    }
+
+private:
+    KernelEqueue queue = 0;
+    KernelEqueueRef owner;
+    int tag = 0;
+};
+
+void ReadAfterInterrupt(InterruptEvents& events, LargeBlock& image, std::uint32_t side) {
+    auto* texels = reinterpret_cast<std::uint32_t*>(image.Data());
+    const auto bytes = AgcDriver::Graphics::DescribeSurface(AgcDriver::Graphics::DecodeTextureResource(TiledDescriptor(texels, side))).guestBytes;
+    Require(bytes <= LargeBytes, "interrupt readback: the test image does not fit its block");
+    std::fill(texels, texels + bytes / 4u, Untouched);
+    auto words = Commands(TiledStoreCode, TiledThreads, TiledUserData(texels, side), nullptr);
+    words.resize(words.size() - LabelWords);
+    words.insert(words.end(), {0xc0064900u, 0x514u, 2u << 24u, 0u, 0u, 0u, 0u, 0u});
+    events.Clear();
+    Packet packet{words.data(), static_cast<std::uint32_t>(words.size()), 0, {}};
+    AgcDriver::Submit(&packet, 0);
+    Require(events.Wait(), "interrupt readback: the interrupt after the dispatch was not delivered");
+    Require(CountHolding(texels, bytes, Written) == TiledThreads, "interrupt readback: an image of " + std::to_string(bytes) + " bytes is not in the bytes read after an interrupt without a label");
+}
+
 }
 
 int main() {
@@ -366,6 +423,16 @@ int main() {
             ReadCopyAfterLabel((*blocks)[1], (*blocks)[2], block.Data());
             OverwriteAfterLabel((*blocks)[3], block.Data(), 0);
             OverwriteAfterLabel((*blocks)[4], block.Data(), KeptBytes);
+        }
+        std::vector<std::unique_ptr<LargeBlock>> interrupted;
+        {
+            InterruptEvents events;
+            for (const bool watched : {false, true}) {
+                for (const auto side : {TiledSide, OccasionalSide, LargeSide}) {
+                    interrupted.push_back(std::make_unique<LargeBlock>(watched));
+                    ReadAfterInterrupt(events, *interrupted.back(), side);
+                }
+            }
         }
         AgcDriverWaitIdle_nid_postfix();
         AgcDriverShutdown_nid_postfix();

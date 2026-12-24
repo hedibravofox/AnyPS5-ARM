@@ -15,7 +15,6 @@ SPEC.loader.exec_module(fork_progress)
 DRAW = "core/libs/prx/libSceAgcDriver/Graphics/src/Draw.cpp"
 OTHER = "core/libs/prx/libSceAgcDriver/Graphics/src/Other.cpp"
 METAL = "core/libs/prx/libSceAgcDriver/Execution/src/MetalDraw.mm"
-FLOW = "core/shader/recompiler/SpirvBackend/src/SpirvFlowEmitter.cpp"
 MSL = "core/shader/recompiler/MslBackend/src/MslEmitter.cpp"
 DEVICE = "core/libs/prx/libSceAgcDriver/Execution/src/VulkanDevice.cpp"
 RECOMPILER = "core/shader/recompiler/Recompiler.cpp"
@@ -58,7 +57,7 @@ def platform(files, changes=None):
 def shaders(files, changes=None):
     directory, root = tree(files)
     with directory:
-        return fork_progress.shaders(root, changes)
+        return fork_progress.shaders(root, changes, ("abc", {"Add", "Swap", "Min"}))
 
 
 class Repository:
@@ -157,25 +156,45 @@ class GraphicsTests(unittest.TestCase):
 
 
 class ShaderTests(unittest.TestCase):
-    SPIRV = ("switch (op) {\ncase IrOpcode::Add: return Invoke(EmitAdd, ctx);\ncase IrOpcode::Swap:\ncase IrOpcode::Min: return InvokeSharedAtomic(EmitSwap, ctx);\n"
-             "case IrOpcode::GetExec: return Invoke(EmitGetExec, ctx);\ncase IrOpcode::Unreachable: return Invoke(EmitUnreachable, ctx);\n}\nvoid EmitAdd(int a) {\n    Write(a);\n}\nvoid EmitSwap(int a) { Write(a); }\nvoid EmitGetExec(int a) {\n    EmitUnreachable(a);\n}\nvoid EmitUnreachable(int a) {\n    ctx.Fail(a, \"no\");\n}\n")
+    def test_only_listed_operations_are_counted_and_later_ones_are_named_apart(self):
+        area = shaders({MSL: 'case IrOpcode::Add: return Define("+");\ncase IrOpcode::GetExec: return Define("e");\n'})
+        self.assertEqual((area["converted"], area["total"], area["later"]), (1, 3, ["GetExec"]))
+        self.assertIn("not in this figure: 1.", area["note"])
+        self.assertIn("at commit abc", area["means"])
 
-    def test_only_operations_spirv_writes_are_counted(self):
-        area = shaders({FLOW: self.SPIRV, MSL: 'case IrOpcode::Add: return Define("+");\ncase IrOpcode::GetExec: return Define("e");\n'})
-        self.assertEqual((area["converted"], area["total"]), (1, 3))
+    def test_the_list_names_its_commit_and_needs_no_spirv_source(self):
+        commit, names = fork_progress.operation_list()
+        self.assertRegex(commit, "^[0-9a-f]{11}$")
+        self.assertEqual(len(names), 415)
+        self.assertEqual(fork_progress.operation_list(Path("missing.txt")), (None, set()))
 
     def test_adding_msl_code_without_an_operation_does_not_raise_the_share(self):
         text = 'case IrOpcode::Add: return Define("+");\n'
         more = text + "int helper();\n" * 900 + "case IrOpcode::Swap:\ncase IrOpcode::Min: return true;\ncase IrOpcode::Min: throw MslNotYet();\n"
-        self.assertEqual(shaders({FLOW: self.SPIRV, MSL: more})["converted"], shaders({FLOW: self.SPIRV, MSL: text})["converted"])
+        self.assertEqual(shaders({MSL: more})["converted"], shaders({MSL: text})["converted"])
 
     def test_open_work_shows_the_operations_it_adds_once(self):
         added = 'case IrOpcode::Min: return Define("min");\n'
-        area = shaders({FLOW: self.SPIRV, MSL: ""}, [change(4, {MSL: ("", added)}), change(5, {MSL: ("", added)})])
+        area = shaders({MSL: ""}, [change(4, {MSL: ("", added)}), change(5, {MSL: ("", added)})])
         self.assertEqual((area["converted"], area["waiting"], area["waiting_from"]), (0, 1, "#4 #5"))
 
-    def test_a_missing_spirv_list_is_unavailable(self):
-        self.assertIsNotNone(shaders({MSL: 'case IrOpcode::Add: return Define("+");\n'})["problem"])
+    def test_a_missing_list_or_source_is_unavailable(self):
+        self.assertIsNotNone(shaders({DRAW: ""})["problem"])
+        directory, root = tree({MSL: ""})
+        with directory:
+            self.assertIsNotNone(fork_progress.shaders(root, None, (None, set()))["problem"])
+
+    def test_a_refusal_counts_once_and_its_class_does_not(self):
+        text = 'explicit MslNotYet(const std::string& r) {}\nthrow MslNotYet("a (b");\nthrow MslNotYet("a (b");\nthrow MslNotYet(Name(x) +\n    " \\" kind");\ncatch (const MslNotYet& e) {}\n'
+        area = shaders({MSL: text})
+        self.assertEqual(area["refusals"], ['"a (b"', 'Name(x) + " \\" kind"'])
+        self.assertIn(" 2 kinds of refusal are left", area["note"])
+
+    def test_refusals_change_no_share_and_none_are_named_when_none_are_left(self):
+        text = 'case IrOpcode::Add: return Define("+");\n'
+        without, refusing = shaders({MSL: text}), shaders({MSL: text + 'throw MslNotYet("a");'})
+        self.assertEqual((without["converted"], without["total"]), (refusing["converted"], refusing["total"]))
+        self.assertNotIn("refusal", without["note"])
 
     def test_the_default_route_is_read_from_the_code(self):
         directory, root = tree({DEVICE: DEFAULT, RECOMPILER: GATE})
@@ -471,7 +490,7 @@ class PageTests(unittest.TestCase):
         self.assertEqual([fork_progress.percent(value) for value in (0, 0.0004, 0.15586, 0.9999, 1)], ["0.0%", "under 0.1%", "15.6%", "99.9%", "100.0%"])
 
     def test_every_figure_says_what_it_means_and_there_is_no_total(self):
-        directory, root = tree({DRAW: call("A"), FLOW: ShaderTests.SPIRV})
+        directory, root = tree({DRAW: call("A")})
         with directory:
             areas = fork_progress.measure(root)
         html = fork_progress.render(areas, [{"number": 5, "title": "feat: a <b>", "mergedAt": "2026-12-20T10:00:00Z"}], [])
@@ -486,7 +505,7 @@ class PageTests(unittest.TestCase):
         self.assertEqual([html.count("<strong>" + fork_progress.escape(area["title"]) + "</strong>") for area in areas], [1] * len(areas))
 
     def test_the_path_lists_every_step_in_order_with_its_own_figures(self):
-        directory, root = tree({DRAW: call("A"), FLOW: ShaderTests.SPIRV})
+        directory, root = tree({DRAW: call("A")})
         with directory:
             areas = fork_progress.measure(root)
         html = fork_progress.render(areas, [], [])

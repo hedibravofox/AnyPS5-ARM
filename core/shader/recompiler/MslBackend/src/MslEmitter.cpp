@@ -55,7 +55,7 @@
 
 namespace ShaderRecompiler {
 
-enum class BarrierUse : std::uint8_t { None, Rounds, WaveLds, Guest };
+enum class BarrierUse : std::uint8_t { None, Rounds, WaveLds, Guest, Votes };
 
 static void NoteBarrierFlow(BarrierUse use, std::uint64_t program, bool severalSubgroups, const std::string& reason);
 
@@ -1734,6 +1734,8 @@ private:
     bool usesOrigin = false;
     bool singleLaneHost = false;
     const char* waveLdsBarrier = nullptr;
+    bool votesBranches = false;
+    std::unordered_set<std::uint32_t> votedBlocks;
     bool flatLds = false;
     bool ldsParts = false;
     bool scratch = false;
@@ -1975,7 +1977,20 @@ private:
             blockIndexOfId[blocks[index].id] = index;
             blockIndexOf[order[index]] = index;
         }
+        VoteBranches();
         CheckBarriers();
+    }
+
+    void VoteBranches() {
+        const auto stage = program.Resources().stage;
+        if ((stage != IrShaderStage::Compute && stage != IrShaderStage::Mesh) || singleLaneHost || (halves == 1u && program.WaveSize() > target.subgroupSize)) return;
+        if (waveLdsBarrier == nullptr && !WaveOperations()) return;
+        votesBranches = true;
+        const BarrierFlow flow(program, BarrierScope::Subgroup, ScalarBranches::Voted);
+        for (std::size_t index = 0; index < program.BlockOrder().size(); ++index) {
+            if (flow.ConditionDiffers(*program.BlockOrder()[index])) votedBlocks.insert(program.Metadata().blockInfo[index].id);
+        }
+        if (!votedBlocks.empty()) NoteBarrierFlow(BarrierUse::Votes, program.Resources().shaderHash, false, {});
     }
 
     void CheckBarriers() const {
@@ -1996,7 +2011,7 @@ private:
         const auto reasonOf = [&](const std::vector<const IrBlock*>& blocks, BarrierScope scope) {
             std::string reason;
             if (blocks.empty()) return reason;
-            const BarrierFlow flow(program, scope);
+            const BarrierFlow flow(program, scope, votesBranches ? ScalarBranches::Voted : ScalarBranches::PerLane);
             for (const IrBlock* block : blocks) {
                 if (const auto found = flow.Divergent(*block)) return *found;
             }
@@ -2237,6 +2252,11 @@ private:
         if (info.condition == nullptr) throw std::runtime_error("MSL emitter: a conditional branch without a condition");
         const IrValue* resolved = info.condition->Resolve();
         const auto value = [&](std::uint32_t which) { return resolved->HasImmediate() ? Literal(*resolved) : HalfName(*resolved, which); };
+        if (votedBlocks.contains(info.id)) {
+            const bool zero = info.terminator.condition == ShaderRecompiler::BranchCondition::SccZero;
+            const auto lane = [&](std::uint32_t which) { return (zero ? "!" : "") + value(which); };
+            return std::string(zero ? "!" : "") + "simd_any(" + lane(0u) + (halves == 2u && value(1u) != value(0u) ? " || " + lane(1u) : "") + ")";
+        }
         if (!IsWaveMaskBranch(info.terminator.condition)) return value(0u);
         const auto kind = info.terminator.condition;
         const bool nonZero = kind == ShaderRecompiler::BranchCondition::ExecNonZero || kind == ShaderRecompiler::BranchCondition::VccNonZero;
@@ -9138,7 +9158,7 @@ static const char* RouteStage(IrShaderStage stage) {
 struct BarrierFlows {
     std::mutex mutex;
     std::set<std::pair<std::uint64_t, BarrierUse>> seen;
-    std::array<std::array<std::uint64_t, 3>, 4> counts{};
+    std::array<std::array<std::uint64_t, 3>, 5> counts{};
 };
 
 static std::string BarrierSummary(const BarrierFlows& flows) {
@@ -9146,7 +9166,7 @@ static std::string BarrierSummary(const BarrierFlows& flows) {
         const auto& [programs, groups, divergent] = flows.counts[static_cast<std::size_t>(use)];
         return std::to_string(programs) + " (over several subgroups " + std::to_string(groups) + ", reached by only some lanes " + std::to_string(divergent) + ")";
     };
-    return "compute programs without a barrier " + std::to_string(flows.counts[static_cast<std::size_t>(BarrierUse::None)][0]) + ", with lane-ordered LDS atomics " + part(BarrierUse::Rounds) + ", with wave LDS barriers " + part(BarrierUse::WaveLds) + ", with s_barrier " + part(BarrierUse::Guest);
+    return "compute programs without a barrier " + std::to_string(flows.counts[static_cast<std::size_t>(BarrierUse::None)][0]) + ", with lane-ordered LDS atomics " + part(BarrierUse::Rounds) + ", with wave LDS barriers " + part(BarrierUse::WaveLds) + ", with s_barrier " + part(BarrierUse::Guest) + ", with scalar branches the wave votes on " + std::to_string(flows.counts[static_cast<std::size_t>(BarrierUse::Votes)][0]);
 }
 
 static void NoteBarrierFlow(BarrierUse use, std::uint64_t program, bool severalSubgroups, const std::string& reason) {

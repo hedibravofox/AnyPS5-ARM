@@ -112,7 +112,7 @@ std::string Pc(const BlockInfo& info) {
 
 }
 
-BarrierFlow::BarrierFlow(const IrProgram& program, BarrierScope scope) : program(program), scope(scope) {
+BarrierFlow::BarrierFlow(const IrProgram& program, BarrierScope scope, ScalarBranches branches) : program(program), scope(scope), branches(branches) {
     const auto& order = program.BlockOrder();
     if (order.size() != program.Metadata().blockInfo.size()) throw std::runtime_error("barrier flow: block order and block info disagree");
     exit = order.size();
@@ -141,6 +141,12 @@ std::optional<std::string> BarrierFlow::Divergent(const IrBlock& block) const {
     const auto& reason = decided[found->second];
     if (reason.empty()) return std::nullopt;
     return "the block at " + Pc(program.Metadata().blockInfo[found->second]) + " is reached by only some lanes: " + reason;
+}
+
+bool BarrierFlow::ConditionDiffers(const IrBlock& block) const {
+    const auto index = indices.at(&block);
+    const auto& info = program.Metadata().blockInfo[index];
+    return successors[index].size() > 1u && !IsWaveMaskBranch(info.terminator.condition) && Differs(info.condition);
 }
 
 void BarrierFlow::BuildFlow() {
@@ -268,7 +274,7 @@ bool BarrierFlow::Split(std::size_t block) {
     std::string root;
     if (IsWaveMaskBranch(info.terminator.condition)) {
         if (scope == BarrierScope::Workgroup && !info.condition->Resolve()->HasImmediate()) root = "a vote, equal within one subgroup only";
-    } else if (Differs(info.condition)) root = Root(info.condition);
+    } else if (Differs(info.condition) && (branches == ScalarBranches::PerLane || scope == BarrierScope::Workgroup)) root = Root(info.condition);
     if (root.empty() && !decided[block].empty()) root = "divergent flow";
     if (root.empty()) return false;
     split[block] = true;

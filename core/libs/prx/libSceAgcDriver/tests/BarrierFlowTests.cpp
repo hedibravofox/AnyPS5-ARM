@@ -181,6 +181,13 @@ void Memory() {
     Expect("a barrier under a scalar buffer word of a program that writes an image", read(IrOpcode::ImageWrite), 1, false, false);
     Expect("a barrier under a scalar buffer word of a program that writes memory", read(IrOpcode::StoreBufferU32), 1, true, true, "of memory StoreBufferU32 may write");
     Expect("a barrier under a scalar buffer word of a program that writes through an address", read(IrOpcode::StoreAddressU32), 1, true, true, "of memory StoreAddressU32 may write");
+    const auto racing = read(IrOpcode::StoreBufferU32);
+    const auto voted = [&](BarrierScope scope) { return BarrierFlow(racing.program, scope, ScalarBranches::Voted); };
+    const auto& blocks = racing.program.BlockOrder();
+    if (voted(BarrierScope::Subgroup).Divergent(*blocks[1]) || !voted(BarrierScope::Subgroup).ConditionDiffers(*blocks[0]) || !voted(BarrierScope::Workgroup).Divergent(*blocks[1])) {
+        std::fprintf(stderr, "a vote does not settle a branch on a racing read for one subgroup only\n");
+        failed = true;
+    }
     Expect("a barrier under an atomic result", Selection([](Builder& b) -> IrValue& { return b.Below(b.Emit(IrOpcode::SharedAtomicIAdd32, IrType::U32, {&b.Constant(0u)})); }), 1, true, true, "SharedAtomicIAdd32");
     Expect("a barrier under an LDS word", Selection([](Builder& b) -> IrValue& { return b.Below(b.Emit(IrOpcode::LoadSharedU32, IrType::U32, {&b.Constant(0u)})); }), 1, true, true, "LoadSharedU32");
     Expect("a barrier under a clock", Selection([](Builder& b) -> IrValue& { return b.Below(b.Emit(IrOpcode::ShaderClock, IrType::U32, {})); }), 1, true, true, "ShaderClock");

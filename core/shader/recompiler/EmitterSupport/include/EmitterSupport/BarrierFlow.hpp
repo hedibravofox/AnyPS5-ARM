@@ -11,11 +11,13 @@
 namespace ShaderRecompiler {
 
 enum class BarrierScope { Subgroup, Workgroup };
+enum class ScalarBranches { PerLane, Voted };
 
 class BarrierFlow {
 public:
-    BarrierFlow(const IrProgram& program, BarrierScope scope);
+    BarrierFlow(const IrProgram& program, BarrierScope scope, ScalarBranches branches = ScalarBranches::PerLane);
     [[nodiscard]] std::optional<std::string> Divergent(const IrBlock& block) const;
+    [[nodiscard]] bool ConditionDiffers(const IrBlock& block) const;
 
 private:
     void BuildFlow();
@@ -28,6 +30,7 @@ private:
 
     const IrProgram& program;
     BarrierScope scope;
+    ScalarBranches branches;
     const IrValue* writer = nullptr;
     std::size_t exit = 0;
     std::vector<std::vector<std::size_t>> successors;

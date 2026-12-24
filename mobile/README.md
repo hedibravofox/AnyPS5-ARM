@@ -113,4 +113,4 @@ To feel the rumble and the light bar without a game, with the app in front on a 
 
 ## Design
 
-[Design](docs/superpowers/specs/2026-10-22-phone-controller-design.md) · [Phase 1 plan](docs/superpowers/plans/2026-10-22-phone-controller-phase1.md)
+[Phase 1 plan](docs/superpowers/plans/2026-10-22-phone-controller-phase1.md)

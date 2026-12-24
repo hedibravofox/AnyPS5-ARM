@@ -10,7 +10,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureTiling.hpp"
 #include "FixtureDeviceSelection.hpp"
-#include "TexelFetch.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
@@ -48,7 +47,6 @@
 namespace {
 
 using namespace AgcDriver::Graphics;
-using TestSupport::FetchTexels;
 
 constexpr std::uint32_t Side = 256;
 constexpr std::uint32_t Format32UInt = 20;

@@ -33,7 +33,6 @@ using AgcDriver::Graphics::Require;
 using ShaderRecompiler::ShaderStage;
 
 bool ImportsEnabled = true;
-bool SparseMirrors = false;
 
 constexpr std::uint32_t Threads = 32;
 constexpr std::uint32_t Words = 64;
@@ -276,7 +275,7 @@ void StorePastEndTests(AgcDriver::VulkanDevice& device, const ShaderRecompiler::
         const ImportBudget budget(AgcDriver::Graphics::HostImportLiveBytes() + Committed + Block);
         store(heap);
     }
-    if (SparseMirrors) {
+    {
         SparseHeap heap(true, Committed);
         const ImportBudget budget(1);
         store(heap);
@@ -286,10 +285,6 @@ void StorePastEndTests(AgcDriver::VulkanDevice& device, const ShaderRecompiler::
 void DescriptorClampTests(AgcDriver::VulkanDevice& device) {
     if (!ImportsEnabled) {
         std::puts("the switch is off, so the in-place view is not compared with the mirror's");
-        return;
-    }
-    if (!SparseMirrors) {
-        std::puts("the device has no sparse residency, so the mirror view is not compared");
         return;
     }
     constexpr std::uint64_t Committed = 80 * Block;
@@ -343,14 +338,9 @@ int main() {
             return VulkanTestSkipped;
         }
         const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(*device);
-        SparseMirrors = context.sparseBinding && context.sparseResidencyBuffer && context.sparseResidencyAliased;
         ImportsEnabled = std::getenv("APS5_NO_SPARSE_HEAP_IMPORT") == nullptr;
         if (ImportsEnabled && context.hostImportAlignment == 0) {
             std::puts("skipped, the device does not import guest memory");
-            return VulkanTestSkipped;
-        }
-        if (!ImportsEnabled && !SparseMirrors) {
-            std::puts("skipped, the device lacks sparseBinding, sparseResidencyBuffer or sparseResidencyAliased, which the mirror path needs");
             return VulkanTestSkipped;
         }
         const auto compiled = Compile(*device);
@@ -359,8 +349,7 @@ int main() {
         GuestWriteBaseChangeTests(*device, compiled);
         StorePastEndTests(*device, compiled);
         DescriptorClampTests(*device);
-        if (SparseMirrors) BudgetFallbackTests(*device, compiled);
-        else std::puts("the device has no sparse residency, so the refused-import fallback is not tested");
+        BudgetFallbackTests(*device, compiled);
         std::puts("sparse heap import tests passed");
         return 0;
     } catch (const std::exception& error) {

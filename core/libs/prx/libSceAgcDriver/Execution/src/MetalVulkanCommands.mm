@@ -43,6 +43,32 @@ std::atomic<std::uint64_t> FanDrawsIndexed{0};
 std::atomic<std::uint64_t> FanDrawsIndirect{0};
 std::atomic<std::uint64_t> TessellatedDrawsRefused{0};
 
+constexpr const char* RectSource = R"(#include <metal_stdlib>
+using namespace metal;
+
+struct Draw {
+    uint vertexCount;
+    uint instanceCount;
+    uint firstVertex;
+    uint firstInstance;
+};
+
+kernel void rectArguments(const device uchar* records [[buffer(0)]], constant uint& stride [[buffer(1)]], device Draw* list [[buffer(2)]], uint record [[thread_position_in_grid]]) {
+    Draw draw = *reinterpret_cast<const device Draw*>(records + ulong(record) * stride);
+    draw.vertexCount = min(draw.vertexCount / 3u, 0xffffffffu / 6u) * 6u;
+    list[record] = draw;
+}
+)";
+
+struct RectDraw {
+    std::uint64_t indices = 0;
+    std::uint32_t base = 0;
+    std::uint32_t first = 0;
+    std::uint32_t limit = 0;
+    std::uint32_t bytes = 0;
+};
+static_assert(sizeof(RectDraw) == 24);
+
 constexpr const char* FanSource = R"(#include <metal_stdlib>
 using namespace metal;
 
@@ -413,6 +439,62 @@ struct Encoding {
         OpenRender();
         if (!PrepareDraw()) return;
         [render drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexType:MTLIndexTypeUInt32 indexBuffer:pattern indexBufferOffset:0 indirectBuffer:list indirectBufferOffset:0];
+    }
+
+    id<MTLComputePipelineState> RectKernel() {
+        std::lock_guard lock(device->libraryMutex);
+        if (device->rectKernel != nil) return device->rectKernel;
+        NSError* error = nil;
+        id<MTLLibrary> library = [device->metal newLibraryWithSource:[NSString stringWithUTF8String:RectSource] options:nil error:&error];
+        id<MTLFunction> function = library != nil ? [library newFunctionWithName:@"rectArguments"] : nil;
+        id<MTLComputePipelineState> state = function != nil ? [device->metal newComputePipelineStateWithFunction:function error:&error] : nil;
+        if (state == nil) throw std::runtime_error(std::string("Metal backend: the rect list kernel failed to build: ") + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
+        device->rectKernel = state;
+        return state;
+    }
+
+    void DrawRects(std::uint32_t vertices, std::uint32_t instances, std::uint32_t firstVertex, std::uint32_t firstInstance) {
+        if (!PrepareDraw() || vertices < 3) return;
+        const RectDraw rect;
+        [render setVertexBytes:&rect length:sizeof(rect) atIndex:RectDrawBufferIndex];
+        [render drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:firstVertex vertexCount:NSUInteger{vertices / 3u} * 6u instanceCount:instances baseInstance:firstInstance];
+    }
+
+    void DrawRectsIndexed(std::uint32_t indices, std::uint32_t instances, std::uint32_t firstIndex, std::int32_t vertexOffset, std::uint32_t firstInstance) {
+        if (!PrepareDraw() || indices < 3) return;
+        if (indexBuffer == nil) throw std::runtime_error("Metal backend: an indexed draw has no index buffer bound");
+        RectDraw rect;
+        rect.indices = indexBuffer.gpuAddress + indexOffset;
+        rect.base = static_cast<std::uint32_t>(vertexOffset);
+        rect.first = firstIndex;
+        rect.bytes = indexType == MTLIndexTypeUInt16 ? 2u : 4u;
+        rect.limit = static_cast<std::uint32_t>(std::min<NSUInteger>((indexBuffer.length - indexOffset) / rect.bytes, std::numeric_limits<std::uint32_t>::max()));
+        [render useResource:indexBuffer usage:MTLResourceUsageRead stages:MTLRenderStageVertex];
+        [render setVertexBytes:&rect length:sizeof(rect) atIndex:RectDrawBufferIndex];
+        [render drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:NSUInteger{indices / 3u} * 6u instanceCount:instances baseInstance:firstInstance];
+    }
+
+    void DrawRectsIndirect(id<MTLBuffer> arguments, NSUInteger offset, std::uint32_t count, std::uint32_t stride) {
+        if (render == nil) throw std::runtime_error("Metal backend: a draw outside a render pass");
+        if ((offset & 3u) != 0 || (stride & 3u) != 0) throw std::runtime_error("Metal backend: an indirect draw at an unaligned offset");
+        if (count == 0) return;
+        id<MTLComputePipelineState> kernel = RectKernel();
+        id<MTLBuffer> list = Transient(count * sizeof(MTLDrawPrimitivesIndirectArguments));
+        SuspendRender();
+        auto encoder = Compute();
+        [encoder setComputePipelineState:kernel];
+        [encoder setBuffer:arguments offset:offset atIndex:0];
+        [encoder setBytes:&stride length:sizeof(stride) atIndex:1];
+        [encoder setBuffer:list offset:0 atIndex:2];
+        [encoder dispatchThreads:MTLSizeMake(count, 1, 1) threadsPerThreadgroup:MTLSizeMake(std::min<NSUInteger>(count, kernel.threadExecutionWidth), 1, 1)];
+        End();
+        computeBindings.dirty = true;
+        computePushDirty = true;
+        OpenRender();
+        if (!PrepareDraw()) return;
+        const RectDraw rect;
+        [render setVertexBytes:&rect length:sizeof(rect) atIndex:RectDrawBufferIndex];
+        for (std::uint32_t i = 0; i < count; ++i) [render drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:list indirectBufferOffset:i * sizeof(MTLDrawPrimitivesIndirectArguments)];
     }
 
     void DrawTessellatedIndirect(id<MTLBuffer> arguments, NSUInteger offset) {
@@ -1134,6 +1216,7 @@ void Apply(Encoding& encoding, const LargePushRecord& record) {
 
 void Apply(Encoding& encoding, const DrawRecord& record) {
     if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) return encoding.DrawTessellated(record.vertices, record.instances, record.firstVertex, record.firstInstance, false, 0, &record);
+    if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->rectList) return encoding.DrawRects(record.vertices, record.instances, record.firstVertex, record.firstInstance);
     if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->fan) return encoding.DrawFan(record.vertices, record.instances, record.firstVertex, record.firstInstance);
     if (!encoding.PrepareDraw()) return;
     [encoding.render drawPrimitives:encoding.graphicsPipeline->primitive vertexStart:record.firstVertex vertexCount:record.vertices instanceCount:record.instances baseInstance:record.firstInstance];
@@ -1141,6 +1224,7 @@ void Apply(Encoding& encoding, const DrawRecord& record) {
 
 void Apply(Encoding& encoding, const DrawIndexedRecord& record) {
     if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) return encoding.DrawTessellated(record.indices, record.instances, record.vertexOffset, record.firstInstance, true, record.firstIndex, &record);
+    if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->rectList) return encoding.DrawRectsIndexed(record.indices, record.instances, record.firstIndex, record.vertexOffset, record.firstInstance);
     if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->fan) return encoding.DrawFanIndexed(record.indices, record.instances, record.firstIndex, record.vertexOffset, record.firstInstance);
     if (!encoding.PrepareDraw()) return;
     const NSUInteger size = encoding.indexType == MTLIndexTypeUInt16 ? 2 : 4;
@@ -2954,6 +3038,10 @@ void DrawIndirect(VkCommandBuffer buffer, VkBuffer arguments, std::uint64_t offs
             for (std::uint32_t i = 0; i < count; ++i) encoding.DrawTessellatedIndirect(located.first, located.second + i * stride);
             return;
         }
+        if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->rectList) {
+            encoding.DrawRectsIndirect(located.first, located.second, count, stride);
+            return;
+        }
         if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->fan) {
             for (std::uint32_t i = 0; i < count; ++i) encoding.DrawFanIndirect(located.first, located.second + i * stride);
             return;
@@ -2970,6 +3058,7 @@ void DrawIndexedIndirect(VkCommandBuffer buffer, VkBuffer arguments, std::uint64
     Record(buffer, [=](Encoding& encoding) {
         if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) throw MetalUnsupported("Metal backend: indexed indirect tessellated draws are not implemented");
         if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->fan) throw MetalUnsupported("Metal backend: indexed indirect triangle fans are not implemented");
+        if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->rectList) throw MetalUnsupported("Metal backend: indexed indirect rect lists are not implemented");
         if (!encoding.PrepareDraw()) return;
         for (std::uint32_t i = 0; i < count; ++i) [encoding.render drawIndexedPrimitives:encoding.graphicsPipeline->primitive indexType:encoding.indexType indexBuffer:encoding.indexBuffer indexBufferOffset:encoding.indexOffset indirectBuffer:located.first indirectBufferOffset:located.second + i * stride];
     });

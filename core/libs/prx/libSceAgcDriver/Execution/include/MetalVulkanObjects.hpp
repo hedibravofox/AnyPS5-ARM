@@ -118,6 +118,7 @@ struct Device {
     id<MTLBuffer> fanPattern = nil;
     NSUInteger fanTriangles = 0;
     std::array<id<MTLComputePipelineState>, 3> fanKernels{};
+    id<MTLComputePipelineState> rectKernel = nil;
     id<MTLFence> order = nil;
     std::mutex depthStencilMutex;
     std::unordered_map<std::string, id<MTLDepthStencilState>> depthStencilStates;
@@ -333,6 +334,7 @@ struct Pipeline {
     id<MTLRenderPipelineState> render = nil;
     MTLPrimitiveType primitive = MTLPrimitiveTypeTriangle;
     bool fan = false;
+    bool rectList = false;
     MTLCullMode cull = MTLCullModeNone;
     MTLWinding winding = MTLWindingCounterClockwise;
     MTLTriangleFillMode fill = MTLTriangleFillModeFill;

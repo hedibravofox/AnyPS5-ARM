@@ -3501,7 +3501,6 @@ static inline uint aps5_integer_half(uint value) {
     }
 
     void ImageRead(const IrValue& instruction) {
-        if (GcnGuestShaders()) throw MslNotYet("GCN image access");
         const auto& memory = Memory(instruction);
         const auto& images = program.Info().images;
         if (memory.resource >= images.size()) throw std::runtime_error("MSL emitter: an image read names no image");
@@ -3533,7 +3532,6 @@ static inline uint aps5_integer_half(uint value) {
     }
 
     void ImageQueryDimensions(const IrValue& instruction) {
-        if (GcnGuestShaders()) throw MslNotYet("GCN image access");
         const auto& memory = Memory(instruction);
         const auto& images = program.Info().images;
         if (memory.resource >= images.size()) throw std::runtime_error("MSL emitter: an image query names no image");
@@ -3564,7 +3562,6 @@ static inline uint aps5_integer_half(uint value) {
     }
 
     void ImageQueryLod(const IrValue& instruction) {
-        if (GcnGuestShaders()) throw MslNotYet("GCN image access");
         if (!pixelStage) throw MslNotYet("LOD query outside a pixel function");
         const auto& memory = Memory(instruction);
         const auto& images = program.Info().images;
@@ -3596,7 +3593,8 @@ static inline uint aps5_integer_half(uint value) {
         Line("}");
     }
 
-    void QueryLodMode(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const ImageResource& image) {
+    void QueryLodMode(const IrValue& instruction, const MemoryInfo& encodedMemory, const IrValue& address, const ImageResource& image) {
+        const auto memory = GuestImageMemory(encodedMemory, image);
         const auto& info = RdnaImageDimensionInfoFor(image.dimension);
         const auto& addressed = RdnaImageDimensionInfoFor(memory.imageDimension);
         if (image.resourceClass != ImageResourceClass::Sampled || info.multisampled != 0u) throw MslNotYet("LOD query of a storage or multisampled image");
@@ -3733,7 +3731,8 @@ static inline uint aps5_integer_half(uint value) {
         }
     }
 
-    void ReadImageMode(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const ImageResource& image) {
+    void ReadImageMode(const IrValue& instruction, const MemoryInfo& encodedMemory, const IrValue& address, const ImageResource& image) {
+        const auto memory = GuestImageMemory(encodedMemory, image);
         if (memory.imageByElements != 0u) return ReadImageElements(instruction, memory, address, image);
         const auto& info = RdnaImageDimensionInfoFor(image.dimension);
         const auto& addressed = RdnaImageDimensionInfoFor(memory.imageDimension);
@@ -3750,7 +3749,7 @@ static inline uint aps5_integer_half(uint value) {
         if (memory.imageHasMip) condition = "(" + condition + " && " + lod + " < " + texture + ".get_num_mip_levels())";
         if (memory.imageDimension == RdnaImageDimension::Dim3D && (image.dimension == RdnaImageDimension::Dim2D || image.dimension == RdnaImageDimension::Dim1D)) condition = "(" + condition + " && " + component(2u) + " == 0u)";
         const bool layered = memory.imageDimension == RdnaImageDimension::Dim1DArray || memory.imageDimension == RdnaImageDimension::Dim2DArray;
-        if (layered && !image.layerRows && (image.dimension == RdnaImageDimension::Dim2D || image.dimension == RdnaImageDimension::Dim1D)) condition = "(" + condition + " && " + component(addressed.coordinateComponents - 1u) + " == 0u)";
+        if (layered && !GcnGuestShaders() && !image.layerRows && (image.dimension == RdnaImageDimension::Dim2D || image.dimension == RdnaImageDimension::Dim1D)) condition = "(" + condition + " && " + component(addressed.coordinateComponents - 1u) + " == 0u)";
         if (memory.imageDimension == RdnaImageDimension::Dim2DArray && image.dimension == RdnaImageDimension::Dim3D) condition = "(" + condition + " && " + component(2u) + " < " + texture + ".get_depth(" + lod + "))";
         const auto encoded = std::min(info.coordinateComponents, addressed.coordinateComponents);
         if (memory.imageAddressComponents < encoded) throw std::runtime_error("MSL emitter: an image address has too few coordinate components");
@@ -4097,7 +4096,6 @@ static inline float aps5_quantize(float texel, uint4 words) {
     }
 
     void ImageWrite(const IrValue& instruction) {
-        if (GcnGuestShaders()) throw MslNotYet("GCN image access");
         const auto& memory = Memory(instruction);
         const auto& images = program.Info().images;
         if (memory.resource >= images.size()) throw std::runtime_error("MSL emitter: an image store names no image");
@@ -4129,7 +4127,6 @@ static inline float aps5_quantize(float texel, uint4 words) {
     }
 
     void ImageAtomic(const IrValue& instruction) {
-        if (GcnGuestShaders()) throw MslNotYet("GCN image access");
         const auto& memory = Memory(instruction);
         const auto& images = program.Info().images;
         if (memory.resource >= images.size()) throw std::runtime_error("MSL emitter: an image atomic names no image");
@@ -4160,7 +4157,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         Line("}");
     }
 
-    void AtomicImageMode(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const ImageResource& image) {
+    void AtomicImageMode(const IrValue& instruction, const MemoryInfo& encodedMemory, const IrValue& address, const ImageResource& image) {
+        const auto memory = GuestImageMemory(encodedMemory, image);
         if (image.resourceClass != ImageResourceClass::Storage || !image.atomic || image.numericClass != IrTextureNumericClass::Uint) throw std::runtime_error("MSL emitter: an image atomic on an image without an atomic view");
         const auto& info = RdnaImageDimensionInfoFor(image.dimension);
         const auto& addressed = RdnaImageDimensionInfoFor(memory.imageDimension);
@@ -4168,7 +4166,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto component = [&](std::uint32_t index) { return ImageAddressComponent(address, memory, index); };
         auto condition = Arg(instruction, instruction.ArgumentCount() - 1u);
         const bool layered = memory.imageDimension == RdnaImageDimension::Dim1DArray || memory.imageDimension == RdnaImageDimension::Dim2DArray;
-        if (layered && !image.layerRows && (image.dimension == RdnaImageDimension::Dim2D || image.dimension == RdnaImageDimension::Dim1D)) condition = "(" + condition + " && " + component(addressed.coordinateComponents - 1u) + " == 0u)";
+        if (layered && !GcnGuestShaders() && !image.layerRows && (image.dimension == RdnaImageDimension::Dim2D || image.dimension == RdnaImageDimension::Dim1D)) condition = "(" + condition + " && " + component(addressed.coordinateComponents - 1u) + " == 0u)";
         const auto encoded = std::min(info.coordinateComponents, addressed.coordinateComponents);
         if (memory.imageAddressComponents < encoded) throw std::runtime_error("MSL emitter: an image address has too few coordinate components");
         const auto coordinate = [&](std::uint32_t index) { return index < encoded ? component(index) : std::string("0u"); };
@@ -4375,7 +4373,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         Line("}");
     }
 
-    void WriteImageMode(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const ImageResource& image) {
+    void WriteImageMode(const IrValue& instruction, const MemoryInfo& encodedMemory, const IrValue& address, const ImageResource& image) {
+        const auto memory = GuestImageMemory(encodedMemory, image);
         if (memory.imagePacked && memory.imageByElements != 0u) return WriteImageElements(instruction, memory, address, image);
         if (image.resourceClass != ImageResourceClass::Storage) throw std::runtime_error("MSL emitter: an image store to a non-storage image");
         const auto& info = RdnaImageDimensionInfoFor(image.dimension);
@@ -4386,7 +4385,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         auto condition = Arg(instruction, 3);
         if ((memory.imageDimension == RdnaImageDimension::Dim2DArray && image.dimension == RdnaImageDimension::Dim1D) || (memory.imageDimension == RdnaImageDimension::Dim3D && image.dimension == RdnaImageDimension::Dim2D)) condition = "(" + condition + " && " + component(2u) + " == 0u)";
         const bool layered = memory.imageDimension == RdnaImageDimension::Dim1DArray || memory.imageDimension == RdnaImageDimension::Dim2DArray;
-        if (layered && !image.layerRows && (image.dimension == RdnaImageDimension::Dim2D || (image.dimension == RdnaImageDimension::Dim1D && memory.imageDimension == RdnaImageDimension::Dim1DArray))) condition = "(" + condition + " && " + component(addressed.coordinateComponents - 1u) + " == 0u)";
+        if (layered && !GcnGuestShaders() && !image.layerRows && (image.dimension == RdnaImageDimension::Dim2D || (image.dimension == RdnaImageDimension::Dim1D && memory.imageDimension == RdnaImageDimension::Dim1DArray))) condition = "(" + condition + " && " + component(addressed.coordinateComponents - 1u) + " == 0u)";
         const bool volumeSlice = memory.imageDimension == RdnaImageDimension::Dim2DArray && image.dimension == RdnaImageDimension::Dim3D;
         const bool arraySlice = memory.imageDimension == RdnaImageDimension::Dim3D && image.dimension == RdnaImageDimension::Dim2DArray;
         if (volumeSlice || arraySlice) {
@@ -4490,6 +4489,21 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return "APS5_IMAGE_0_" + binding + "(" + Spec(index) + ")";
     }
 
+    static MemoryInfo GuestImageMemory(const MemoryInfo& encoded, const ImageResource& image) {
+        auto memory = encoded;
+        if (!GcnGuestShaders()) return memory;
+        const bool line = image.dimension == RdnaImageDimension::Dim1D || image.dimension == RdnaImageDimension::Dim1DArray;
+        memory.imageDimension = encoded.imageDimension != RdnaImageDimension::Dim2DArray ? image.dimension : line ? RdnaImageDimension::Dim1DArray : encoded.imageDimension;
+        const auto& from = RdnaImageDimensionInfoFor(encoded.imageDimension);
+        const auto& to = RdnaImageDimensionInfoFor(memory.imageDimension);
+        const bool gradients = (encoded.imageSampleFlags & RdnaImageSampleFlagDerivative) != 0u;
+        const auto removed = from.coordinateComponents + (gradients ? 2u * from.spatialComponents : 0u);
+        const auto added = to.coordinateComponents + to.multisampled + (gradients ? 2u * to.spatialComponents : 0u);
+        if (encoded.imageAddressComponents < removed) throw std::runtime_error("MSL emitter: a GCN image address has fewer components than its coordinates");
+        memory.imageAddressComponents = encoded.imageAddressComponents - removed + added;
+        return memory;
+    }
+
     static ImageSampleLayout SampleLayout(const MemoryInfo& memory) {
         ImageSampleLayout layout;
         std::uint32_t cursor = 0;
@@ -4530,7 +4544,10 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
         if (components == 3u) {
             auto z = component(2u);
-            if (cube != nullptr) {
+            if (cube != nullptr && GcnGuestShaders()) {
+                const auto guest = "uint(" + z + ")";
+                z = "float(" + guest + " - ((" + guest + " >> 3u) << 1u))";
+            } else if (cube != nullptr) {
                 const auto guest = "int(" + z + ")";
                 const auto face = "min(" + guest + " & 7, 5)";
                 const auto last = "max(int(" + texture + ".get_array_size()) / 6 - 1, 0)";
@@ -4551,7 +4568,6 @@ static inline float aps5_quantize(float texel, uint4 words) {
     }
 
     void ImageSample(const IrValue& instruction) {
-        if (GcnGuestShaders()) throw MslNotYet("GCN image access");
         const auto& memory = Memory(instruction);
         const auto& images = program.Info().images;
         const auto& samplers = program.Info().samplers;
@@ -4826,7 +4842,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         Line(Name(instruction) + " = " + (plane ? name + "_raw < " + name + "_h ? " + result + " : uint4(0u)" : result) + ";");
     }
 
-    void SampleImageMode(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const ImageResource& image) {
+    void SampleImageMode(const IrValue& instruction, const MemoryInfo& encodedMemory, const IrValue& address, const ImageResource& image) {
+        const auto memory = GuestImageMemory(encodedMemory, image);
         const bool gather = instruction.Opcode() == IrOpcode::ImageGatherRaw;
         const auto name = Name(instruction) + "_m" + Decimal(sampleModes++);
         const auto has = [&](std::uint32_t flag) { return (memory.imageSampleFlags & flag) != 0u; };

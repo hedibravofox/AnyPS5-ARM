@@ -945,7 +945,7 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
     targetOptions.contractFloat = request.target.relaxedFloat && (stage == IrShaderStage::Pixel || stage == IrShaderStage::Compute);
     targetOptions.meshAsCompute = request.target.meshAsCompute && stage == IrShaderStage::Mesh;
     targetOptions.float16DenormPreserve = request.target.float16DenormPreserve;
-    targetOptions.spannedWaves = request.target.spannedWaves;
+    targetOptions.spannedWaves = request.target.spannedWaves && !program.Metadata().splitState;
     targetOptions.spannedAnySubgroup = request.target.spannedAnySubgroup;
     targetOptions.windowSelects = request.target.windowSelects;
     targetOptions.robustBufferAccess2 = request.target.robustBufferAccess2;

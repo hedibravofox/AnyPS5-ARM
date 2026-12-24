@@ -1999,8 +1999,7 @@ private:
         if (const char* given = std::getenv("APS5_LOOP_GUARD"); given != nullptr) {
             if (const auto limit = static_cast<std::uint32_t>(std::strtoul(given, nullptr, 0)); limit != 0u) loopLimit = limit;
         }
-        const bool spanned = target.spannedWaves && !requirements.computeDerivatives && workgroup[0] * workgroup[1] * workgroup[2] == 64u;
-        splitPairs = !singleLaneHost && program.WaveSize() == 64u && target.subgroupSize == 32u && !spanned;
+        splitPairs = !singleLaneHost && program.WaveSize() == 64u && target.subgroupSize == 32u;
     }
 
     std::string SplitStateStart() const {

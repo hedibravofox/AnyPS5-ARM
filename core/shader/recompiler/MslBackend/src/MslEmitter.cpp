@@ -6136,7 +6136,6 @@ static inline float aps5_quantize(float texel, uint4 words) {
             return;
         }
         if (halves == 1u && program.WaveSize() > target.subgroupSize) throw MslNotYet("lane-ordered LDS atomic on a wave wider than the host subgroup");
-        if (std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityGroupNonUniformArithmetic)) == target.supportedCapabilities.end()) throw MslNotYet("lane-ordered LDS atomic without subgroup arithmetic");
         if (half != 0u) return;
         usesLane = true;
         const auto base = "v" + Decimal(Number(instruction));

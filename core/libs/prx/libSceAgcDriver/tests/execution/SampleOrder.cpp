@@ -35,6 +35,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace AgcDriver {
@@ -431,6 +432,7 @@ void Draw(AgcDriver::VulkanDevice& device, const Context& context, const Pass& p
     };
     fragment.useCache = false;
     const auto pixelResult = ShaderRecompiler::Recompile(fragment);
+    Require(!target.mslModules || !pixelResult.msl.empty(), "the pixel program has no Metal text: " + pixelResult.mslRefusal);
     std::vector<AgcDriver::Graphics::CompiledShader> shaders{{ShaderStage::Vertex, &vertexResult, 0}};
     ShaderRecompiler::RecompileResult geometry;
     if (pixelResult.barycentricEmulation.active) {
@@ -650,6 +652,41 @@ void CoverageOrder(AgcDriver::VulkanDevice& device, const Context& context, std:
     Settle(device);
     CheckStored(samples, std::to_string(samples) + "x a quad sample mask exported through the sample order landed on the host's samples", covered);
     std::printf("%ux a quad sample mask reaches the pixel shader in the guest's order and exports coverage in the host's\n", samples);
+}
+
+alignas(256) constexpr std::array<std::uint32_t, 11> InterpolateCode{
+    0xc8080000, 0xc80c0100, 0xc8100200, 0xc8140300, 0xc8090001, 0xc80d0101, 0xc8110201, 0xc8150301,
+    0xf800180f, 0x05040302, 0xbf810000,
+};
+
+void ParameterQualifiers(const AgcDriver::VulkanDevice& device) {
+    const auto target = device.Target();
+    if (!target.mslModules) return;
+    for (const auto& [input, perSample, expected] : {std::tuple{PixelInput::PerspectiveSample, true, "sample_perspective"}, std::tuple{PixelInput::PerspectiveCenter, true, "center_perspective"},
+                                                     std::tuple{PixelInput::LinearSample, true, "sample_no_perspective"}, std::tuple{PixelInput::LinearCenter, true, "center_no_perspective"},
+                                                     std::tuple{PixelInput::PerspectiveCenter, false, "center_perspective"}}) {
+        AgcDriver::Graphics::State state{};
+        state.stages = {AgcDriver::Graphics::ShaderPath::Vertex, 0u, WaveSize, WaveSize, std::nullopt, std::nullopt};
+        state.samples = 4u;
+        state.perSampleShading = perSample;
+        const AgcDriver::Registers registers{{0x1b3, PixelInputBit(input)}, {0x1b4, PixelInputBit(input)}, {0x1b6, 1u}, {0x191, 0u}, {0x1c5, 9u}, {0x203, 0u}};
+        auto pixel = AgcDriver::Graphics::DecodePixelStageInfo(registers, AgcDriver::Graphics::ExportMappings(state));
+        pixel.iteratesSamples = perSample;
+        pixel.targetOutputMode[0] = 9u;
+        pixel.targetExportMapping.fill(0xe4u);
+        ShaderRecompiler::RecompileRequest request{};
+        request.shader = {ShaderStage::Fragment, reinterpret_cast<std::uintptr_t>(InterpolateCode.data()), InterpolateCode, 0, {}};
+        request.context.waveSize = WaveSize;
+        request.context.pixel = pixel;
+        request.target = target;
+        request.layout.pushConstantSizeBytes = 128;
+        request.useCache = false;
+        const auto result = ShaderRecompiler::Recompile(request);
+        Require(!result.msl.empty(), "the interpolating pixel program has no Metal text: " + result.mslRefusal);
+        const auto& words = result.msl.Words();
+        const std::string_view text(reinterpret_cast<const char*>(words.data()), words.size() * sizeof(std::uint32_t));
+        Require(text.find(std::string("[[user(locn0), ") + expected + "]]") != std::string_view::npos, std::string("a parameter was not interpolated as ") + expected);
+    }
 }
 
 std::uint32_t ShaderRemaps(AgcDriver::VulkanDevice& device, const Context& context) {
@@ -1024,6 +1061,7 @@ int main(int argc, char** argv) {
             std::printf("skipped, the device lacks sampleRateShading\n");
             return VulkanTestSkipped;
         }
+        ParameterQualifiers(*device);
         const auto remapped = ShaderRemaps(*device, context);
         const auto scenes = SceneChecks(*device, context);
         if (remapped == 0u && scenes == 0u) {

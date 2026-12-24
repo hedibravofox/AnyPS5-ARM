@@ -450,7 +450,7 @@ bool Before(VerifiedDraw& draw, VerifiedRecording& recording) {
     recording.Keep(copies->msl);
     if (auto* reference = InstalledReferenceRecorder()) {
         copies->number = reference->Next(ReferenceKind::Draw);
-        for (auto repeat = reference->Repeats(ReferenceKind::Draw, copies->number, total); repeat != 0u; --repeat) {
+        for (auto repeat = reference->Repeats(ReferenceKind::Draw, copies->number, draw.modules, total); repeat != 0u; --repeat) {
             copies->again.push_back(std::make_shared<Buffer>(draw.context, static_cast<std::size_t>(total), usage));
             recording.Keep(copies->again.back());
         }

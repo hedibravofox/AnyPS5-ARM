@@ -6009,9 +6009,10 @@ bool RecordMslVerifiedDispatch(const Graphics::Context& context, Graphics::Recor
         restore(before->Handle());
         Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, transferAccess, shaderAccess);
     };
+    pending.module = shader.ModuleHash().low;
     if (auto* reference = Metal::InstalledReferenceRecorder()) {
         pending.number = reference->Next(Metal::ReferenceKind::Dispatch);
-        for (auto repeat = reference->Repeats(Metal::ReferenceKind::Dispatch, pending.number, total); repeat != 0u; --repeat) {
+        for (auto repeat = reference->Repeats(Metal::ReferenceKind::Dispatch, pending.number, std::span(&pending.module, 1u), total); repeat != 0u; --repeat) {
             pending.again.push_back(std::make_shared<Graphics::Buffer>(context, static_cast<std::size_t>(total), usage));
             recorder.Keep(pending.again.back());
             rewind();
@@ -6020,7 +6021,6 @@ bool RecordMslVerifiedDispatch(const Graphics::Context& context, Graphics::Recor
             save(pending.again.back()->Handle());
         }
     }
-    pending.module = shader.ModuleHash().low;
     pending.before = before;
     if (checker == nullptr) rewind();
     context.BindComputePipeline(commands, mslPipeline);

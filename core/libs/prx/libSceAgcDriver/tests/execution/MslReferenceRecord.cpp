@@ -176,10 +176,12 @@ void CheckValues(const std::string& directory) {
     const auto record = [&](const std::string& name, const std::string& list, std::uint32_t repeats, std::span<const std::uint32_t> metal) {
         const auto path = directory + "/" + name;
         if (!list.empty()) std::ofstream(path + ".list") << list;
+        const std::array<std::uint64_t, 2> modules{7u, 0xabcdef0123456789u};
+        const std::array<std::uint64_t, 1> others{7u};
         ReferenceRecorder recorder(path, "test", ReferenceRecorder::KeptLimit, list.empty() ? "" : path + ".list");
-        Require(recorder.Repeats(ReferenceKind::Draw, 0u, 160u) == repeats, "draw 0 runs a wrong number of times");
-        Require(recorder.Repeats(ReferenceKind::Dispatch, 0u, 160u) == 1u, "a dispatch that is not in the list is repeated");
-        Require(recorder.Repeats(ReferenceKind::Draw, 0u, ReferenceRecorder::RepeatedBytesLimit) == 1u, "a draw is repeated beyond the memory limit");
+        Require(recorder.Repeats(ReferenceKind::Draw, 0u, modules, 160u) == repeats, "draw 0 runs a wrong number of times");
+        Require(recorder.Repeats(ReferenceKind::Dispatch, 0u, others, 160u) == 1u, "a dispatch that is not in the list is repeated");
+        Require(recorder.Repeats(ReferenceKind::Draw, 0u, modules, ReferenceRecorder::RepeatedBytesLimit) == 1u, "a draw is repeated beyond the memory limit");
         ReferenceRun run;
         run.kind = ReferenceKind::Draw;
         run.number = recorder.Next(ReferenceKind::Draw);
@@ -226,6 +228,8 @@ void CheckValues(const std::string& directory) {
     auto restored = before;
     for (const auto& copy : restore.copies) std::memcpy(reinterpret_cast<std::byte*>(restored.data()) + copy.destination, restore.bytes.data() + copy.source, copy.bytes);
     Require(restored == rare, "the kept result is not the one the recorded Metal run left");
+    expect(record("named", "modules 0000000000000007,abcdef0123456789\n", ReferenceRecorder::ListedRepeats, rare).second, "1 of them with every value listed");
+    expect(record("another", "draw 1\nmodules abcdef0123456789,0000000000000007\n", 1u, rare).second, "0 of them with every value listed");
     expect(record("outside", "draw 0\n", ReferenceRecorder::ListedRepeats, unseen).second, "Metal differs from SPIR-V in 1");
     const auto [unlisted, second] = record("unlisted", "", 1u, common);
     expect(second, "0 of them with every value listed");
@@ -453,6 +457,19 @@ int SampleChild(const std::string& mode, const std::string& path) {
     return 0;
 }
 
+std::string ModulesOf(const std::string& path, const std::string& start) {
+    std::ifstream lines(path);
+    for (std::string line; std::getline(lines, line);) {
+        if (!line.starts_with(start)) continue;
+        std::istringstream words(line.substr(line.find(" modules ")));
+        std::string word;
+        std::string modules;
+        words >> word >> modules;
+        return modules;
+    }
+    throw std::runtime_error("the record has no line " + start);
+}
+
 int Child(const std::string& mode, const std::string& path) {
     if (mode.starts_with("samples-")) return SampleChild(mode, path);
     const bool record = mode == "record" || mode == "repeat";
@@ -503,8 +520,11 @@ int main(int argc, char** argv) {
         Expect(shorter, "result: incomplete");
         const auto repeated = directory.path + "/repeated";
         std::ofstream(repeated + ".list") << "dispatch 0\ndispatch 2\ndraw 0\n";
-        static_cast<void>(Run(argv[0], "repeat", repeated));
+        Expect(Run(argv[0], "repeat", repeated), ", 3 run 32 times");
         Expect(Run(argv[0], "check", repeated), " 0 different, 0 after a difference, 0 from other memory, ");
+        const auto named = directory.path + "/named";
+        std::ofstream(named + ".list") << "modules " << ModulesOf(path, "dispatch 0 ") << '\n';
+        Expect(Run(argv[0], "repeat", named), ", 3 run 32 times");
         const auto samples = directory.path + "/samples";
         static_cast<void>(Run(argv[0], "samples-record", samples));
         const auto same = Run(argv[0], "samples-check", samples);

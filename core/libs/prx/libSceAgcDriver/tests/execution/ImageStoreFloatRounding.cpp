@@ -6,6 +6,7 @@
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
+#include "prx/libSceAgcDriver/tests/MslText.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -235,6 +236,34 @@ void ValidateModuleBindings(const ShaderRecompiler::RecompileResult& result) {
     Require(foundSampledFloat, "mixed shader: no sampled view with Float scalar found in SPIR-V");
 }
 
+std::vector<std::string> MslTextureTypes(const std::string& source, const std::string& access) {
+    const std::string name = "mixed shader";
+    constexpr std::string_view image = "APS5_IMAGE_0_";
+    std::vector<std::string> types;
+    for (const auto& line : MslLiveLines(source, name)) {
+        const auto at = line.find(image);
+        if (at == std::string::npos || line.find(access) == std::string::npos) continue;
+        const auto number = line.substr(at + image.size(), line.find('(', at) - at - image.size());
+        const auto structure = "struct aps5_image_0_" + number + " {\n    ";
+        const auto begin = source.find(structure);
+        Require(begin != std::string::npos, name + ": the Metal text does not declare texture " + number);
+        const auto type = begin + structure.size();
+        types.push_back(source.substr(type, source.find(" t [[id(0)]]", type) - type));
+    }
+    return types;
+}
+
+void ValidateMslTextures(const ShaderRecompiler::RecompileResult& result) {
+    const auto text = MslSource(result, "mixed shader");
+    const std::string stored = "texture2d<uint, access::read_write>";
+    const std::string sampled = "texture2d<float>";
+    const auto accepts = [&](const std::string& candidate) {
+        return MslTextureTypes(candidate, ".write(") == std::vector<std::string>(3, stored) && MslTextureTypes(candidate, ".read(") == std::vector<std::string>(1, sampled);
+    };
+    RequireMslText(text, ReplaceText(text, stored, "texture2d<float, access::read_write>"), "mixed shader: the Metal text does not store through uint textures", accepts);
+    RequireMslText(text, ReplaceText(text, sampled, "texture2d<uint>"), "mixed shader: the Metal text does not read through a float texture", accepts);
+}
+
 std::span<const std::uint32_t> ShaderCode(bool d16, bool mixed) {
     if (mixed) return d16 ? std::span<const std::uint32_t>(MixedD16Code) : std::span<const std::uint32_t>(MixedCode);
     return d16 ? std::span<const std::uint32_t>(StoreD16Code) : std::span<const std::uint32_t>(StoreCode);
@@ -256,6 +285,7 @@ ShaderRecompiler::SpirvTarget Target() {
     target.supportedCapabilities = capabilities;
     target.supportedExtensions = extensions;
     target.fragmentShaderBarycentricEnabled = false;
+    target.mslModules = true;
     target.maxWorkgroupSize = {1024, 1024, 64};
     target.maxWorkgroupInvocations = 1024;
     target.maxWorkgroupSharedMemoryBytes = 32768;
@@ -346,6 +376,7 @@ int main(int argc, char** argv) {
                     for (const auto& format : Formats) {
                         const auto result = Recompile(target, format, d16, true, block.Data());
                         ValidateModuleBindings(result);
+                        ValidateMslTextures(result);
                     }
                 }
                 std::puts("image store float rounding codegen tests passed");

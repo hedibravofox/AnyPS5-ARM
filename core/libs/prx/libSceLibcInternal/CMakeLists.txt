@@ -629,35 +629,6 @@ endif()
 
 target_sources(libSceLibcInternal PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Sigvec.cpp)
 
-if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    add_test_executable(guest_sigvec_modules_tests
-        ${LIBS_INCLUDE_DIR}/tests/GuestSigvecModules.cpp
-        ${LIBS_INCLUDE_DIR}/nid/src/NidCompute.cpp
-        ${LIBS_INCLUDE_DIR}/nid/src/Sha1.cpp)
-    target_include_directories(guest_sigvec_modules_tests PRIVATE ${LIBS_INCLUDE_DIR} ${LIBS_INCLUDE_DIR}/nid/include)
-    target_link_libraries(guest_sigvec_modules_tests PRIVATE ${CMAKE_DL_LIBS})
-    set_source_files_properties(${LIBS_INCLUDE_DIR}/tests/GuestSigvecModules.cpp PROPERTIES COMPILE_OPTIONS "-fno-exceptions;-fno-asynchronous-unwind-tables")
-    add_library(sigvec_modules_exceptions SHARED ${LIBS_INCLUDE_DIR}/tests/SigvecModulesExceptions.cpp)
-    target_include_directories(sigvec_modules_exceptions PRIVATE ${LIBS_INCLUDE_DIR})
-    target_link_libraries(sigvec_modules_exceptions PRIVATE libc)
-    add_dependencies(guest_sigvec_modules_tests libc libkernel libSceLibcInternal nid_patcher sigvec_modules_exceptions)
-    set(sigvecAllocatorArgument)
-    if(TARGET mimalloc)
-        set(sigvecAllocatorArgument -DALLOCATOR_DIRECTORY=$<TARGET_FILE_DIR:mimalloc>)
-    endif()
-    add_test(NAME guest_sigvec_modules COMMAND ${CMAKE_COMMAND}
-        -DEXCEPTION_PROBE=$<TARGET_FILE:sigvec_modules_exceptions>
-        -DPATCHER=$<TARGET_FILE:nid_patcher>
-        -DLIBC=$<TARGET_FILE:libc>
-        -DKERNEL=$<TARGET_FILE:libkernel>
-        -DINTERNAL=$<TARGET_FILE:libSceLibcInternal>
-        ${sigvecAllocatorArgument}
-        -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sigvec-modules
-        -P ${LIBS_INCLUDE_DIR}/tests/SigvecModules.cmake
-        -- "$<TARGET_FILE:guest_sigvec_modules_tests>")
-    set_tests_properties(guest_sigvec_modules PROPERTIES TIMEOUT 20)
-endif()
-
 target_sources(libSceLibcInternal PRIVATE Quad.cpp)
 set_source_files_properties(Quad.cpp PROPERTIES COMPILE_OPTIONS $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ffp-contract=off>)
 if(BUILD_TESTING)

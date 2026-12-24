@@ -1,15 +1,11 @@
-#include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
 #include <array>
-#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <iostream>
-#include <mutex>
 #include <cstdint>
 #include <cstdlib>
 #include <span>
@@ -27,10 +23,6 @@ constexpr std::uint32_t Width = 64;
 constexpr std::uint32_t Height = 16;
 constexpr std::uint32_t WaveSize = 64;
 alignas(256) std::array<std::byte, Width * Height * 4> Pixels{};
-constexpr std::uint32_t Samples = 4;
-alignas(4096) std::array<std::byte, 65536> RecordedPixels{};
-alignas(4096) std::array<std::byte, 65536> RecordedSecondPixels{};
-alignas(4096) std::array<std::byte, 65536> RecordedPairPixels{};
 
 alignas(256) constexpr std::array<std::uint32_t, 6> VertexCode{
     0xe0382000, 0x80000005, 0xbf8c3f70, 0xf80008cf, 0x03020100, 0xbf810000,
@@ -103,7 +95,7 @@ std::array<AgcDriver::Graphics::CompiledShader, 2> Stages(AgcDriver::VulkanDevic
     }};
 }
 
-AgcDriver::Graphics::State StateFor(VkColorComponentFlags mask, bool recorded, bool unwrittenTarget) {
+AgcDriver::Graphics::State StateFor(VkColorComponentFlags mask) {
     AgcDriver::Graphics::State state{};
     state.stages = {AgcDriver::Graphics::ShaderPath::Vertex, 0u, WaveSize, WaveSize, std::nullopt, std::nullopt};
     state.color = {reinterpret_cast<std::uintptr_t>(Pixels.data()), {Width, Height}, VK_FORMAT_R8G8B8A8_UNORM, Pixels.size(), 0xe4u};
@@ -119,40 +111,6 @@ AgcDriver::Graphics::State StateFor(VkColorComponentFlags mask, bool recorded, b
     state.blend.blendEnable = VK_FALSE;
     state.blend.colorWriteMask = mask;
     state.blends = {state.blend};
-    if (recorded) {
-        state.color = {reinterpret_cast<std::uintptr_t>(RecordedPixels.data()), {Width, Height}, VK_FORMAT_R8G8B8A8_UNORM, RecordedPixels.size(), 0xe4u};
-        state.color.surfaceAddress = state.color.address;
-        state.color.samples = Samples;
-        state.color.tileMode = AgcDriver::Graphics::ColorTileMode::RenderTarget;
-        state.colors = {state.color};
-        state.samples = Samples;
-    }
-    if (unwrittenTarget) {
-        auto second = state.color;
-        second.address = second.surfaceAddress = reinterpret_cast<std::uintptr_t>(RecordedSecondPixels.data());
-        second.exportIndex = 1;
-        state.colors.push_back(second);
-        state.blends.push_back(state.blend);
-    }
-    return state;
-}
-
-AgcDriver::Graphics::State SplitAlphaStateFor(VkColorComponentFlags mask) {
-    auto state = StateFor(mask, true, false);
-    state.color = {reinterpret_cast<std::uintptr_t>(RecordedPairPixels.data()), {Width, Height}, VK_FORMAT_R8G8_UNORM, RecordedPairPixels.size(), 0xecu};
-    state.color.elementBytes = 2;
-    state.color.surfaceAddress = state.color.address;
-    state.color.samples = Samples;
-    state.color.tileMode = AgcDriver::Graphics::ColorTileMode::RenderTarget;
-    state.colors = {state.color};
-    state.blend.blendEnable = VK_TRUE;
-    state.blend.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
-    state.blend.dstColorBlendFactor = VK_BLEND_FACTOR_ZERO;
-    state.blend.colorBlendOp = VK_BLEND_OP_ADD;
-    state.blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-    state.blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-    state.blend.alphaBlendOp = VK_BLEND_OP_ADD;
-    state.blends = {state.blend};
     return state;
 }
 
@@ -160,7 +118,7 @@ const AgcDriver::Pm4::DrawParameters FullScreen{0, static_cast<std::uint32_t>(Ve
 
 void Draw(AgcDriver::VulkanDevice& device, const Shaders& compiled, VkColorComponentFlags mask) {
     Pixels.fill(std::byte{0x5a});
-    device.Draw(StateFor(mask, false, false), FullScreen, Stages(device, compiled));
+    device.Draw(StateFor(mask), FullScreen, Stages(device, compiled));
     device.WaitIdle();
 }
 
@@ -176,112 +134,12 @@ void Check(VkColorComponentFlags mask, std::string_view what) {
     }
 }
 
-PFN_vkCmdSetColorWriteMaskEXT NativeSetMasks = nullptr;
-std::atomic<std::uint64_t> MaskSets{0u};
-std::mutex LastMasksMutex;
-std::vector<VkColorComponentFlags> LastMasks;
-
-VKAPI_ATTR void VKAPI_CALL CountMasks(VkCommandBuffer commands, std::uint32_t first, std::uint32_t count, const VkColorComponentFlags* masks) {
-    {
-        const std::lock_guard lock(LastMasksMutex);
-        LastMasks.assign(masks, masks + count);
-    }
-    ++MaskSets;
-    NativeSetMasks(commands, first, count, masks);
-}
-
-struct MaskTrace {
-    AgcDriver::Graphics::DeviceFunctions* functions;
-    explicit MaskTrace(const AgcDriver::Graphics::Context& context) {
-        functions = const_cast<AgcDriver::Graphics::DeviceFunctions*>(context.functions);
-        NativeSetMasks = context.dynamicColorWriteMask ? reinterpret_cast<PFN_vkCmdSetColorWriteMaskEXT>(context.deviceProc(context.device, "vkCmdSetColorWriteMaskEXT")) : nullptr;
-        Require(functions != nullptr && NativeSetMasks != nullptr, "vkCmdSetColorWriteMaskEXT is unavailable");
-        functions->cmdSetColorWriteMask = CountMasks;
-    }
-    ~MaskTrace() { functions->cmdSetColorWriteMask = NativeSetMasks; }
-};
-
-std::string Masks(const std::vector<VkColorComponentFlags>& masks) {
-    std::string text = "{";
-    for (std::size_t index = 0; index < masks.size(); ++index) text += (index != 0 ? ", " : "") + std::to_string(masks[index]);
-    return text + "}";
-}
-
-void ExpectSets(std::uint64_t before, std::uint64_t expected, std::string_view what) {
-    const auto sets = MaskSets.load() - before;
-    Require(sets == expected, std::string(what) + ": set the color write masks " + std::to_string(sets) + " times, expected " + std::to_string(expected));
-}
-
-void ExpectMasks(const std::vector<VkColorComponentFlags>& expected, std::string_view what) {
-    const std::lock_guard lock(LastMasksMutex);
-    Require(LastMasks == expected, std::string(what) + ": color write masks " + Masks(LastMasks) + ", expected " + Masks(expected));
-}
-
-std::string BreaksSince(const std::array<std::uint64_t, AgcDriver::Graphics::PassBreakCount>& before) {
-    using namespace AgcDriver::Graphics;
-    std::string reasons;
-    const auto after = DrawPassBreaks();
-    for (std::size_t index = 0; index < PassBreakCount; ++index) if (after[index] != before[index]) reasons += " " + std::string(PassBreakNames[index]) + " " + std::to_string(after[index] - before[index]);
-    const auto totals = DrawPassTotals();
-    return reasons + "; lean " + std::to_string(totals[0].draws) + "/" + std::to_string(totals[0].passesBegun) + "/" + std::to_string(totals[0].passesContinued) + ", address " + std::to_string(totals[1].draws) + "/" + std::to_string(totals[1].passesBegun) + "/" + std::to_string(totals[1].passesContinued);
-}
-
-void RecordedMasks(AgcDriver::VulkanDevice& device, const Shaders& compiled, VkColorComponentFlags all, VkColorComponentFlags redBlue) {
-    using namespace AgcDriver::Graphics;
-    const auto context = device.graphicsContext();
-    const auto shaders = Stages(device, compiled);
-    const std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
-    Recorder recorder(context);
-    recorder.Activate();
-    const MaskTrace trace(context);
-    const auto continued = [] { return DrawPassTotals()[0].passesContinued; };
-    auto before = MaskSets.load();
-    AgcDriver::Graphics::Draw(context, StateFor(all, true, false), FullScreen, shaders);
-    ExpectSets(before, 1u, "the recorded draw that begins the pass");
-    ExpectMasks({all}, "the recorded draw that begins the pass");
-    auto passes = continued();
-    auto breaks = DrawPassBreaks();
-    before = MaskSets.load();
-    AgcDriver::Graphics::Draw(context, StateFor(redBlue, true, false), FullScreen, shaders);
-    Require(continued() == passes + 1u, "the draw with another color write mask did not continue the open pass; breaks:" + BreaksSince(breaks));
-    ExpectSets(before, 1u, "a continued draw with another color write mask");
-    ExpectMasks({redBlue}, "a continued draw with another color write mask");
-    passes = continued();
-    breaks = DrawPassBreaks();
-    before = MaskSets.load();
-    AgcDriver::Graphics::Draw(context, StateFor(redBlue, true, false), FullScreen, shaders);
-    Require(continued() == passes + 1u, "the draw with the same color write mask did not continue the open pass; breaks:" + BreaksSince(breaks));
-    ExpectSets(before, std::getenv("APS5_NO_STATE_SUPPRESSION") == nullptr ? 0u : 1u, "a continued draw with the same color write mask");
-    ExpectMasks({redBlue}, "a continued draw with the same color write mask");
-    recorder.Commands();
-    before = MaskSets.load();
-    AgcDriver::Graphics::Draw(context, StateFor(all, true, true), FullScreen, shaders);
-    ExpectSets(before, 1u, "the draw with a color target the pixel shader does not write");
-    ExpectMasks({all, 0u}, "the draw with a color target the pixel shader does not write");
-    recorder.Commands();
-    before = MaskSets.load();
-    AgcDriver::Graphics::Draw(context, SplitAlphaStateFor(all), FullScreen, shaders);
-    ExpectSets(before, 2u, "the draw that blends alpha separately into an 8_8 target in two passes");
-    ExpectMasks({VK_COLOR_COMPONENT_G_BIT}, "the second pass of the split alpha draw");
-    passes = continued();
-    breaks = DrawPassBreaks();
-    before = MaskSets.load();
-    AgcDriver::Graphics::Draw(context, SplitAlphaStateFor(all), FullScreen, shaders);
-    Require(continued() == passes + 1u, "the draw after the split alpha draw did not continue the open pass; breaks:" + BreaksSince(breaks));
-    ExpectSets(before, 2u, "a continued draw after the split alpha draw left the green mask set");
-    recorder.Submit();
-    recorder.Sync();
-}
-
 }
 
 int main() {
     try {
-        setenv("APS5_PROFILE_DRAW", "1", 1);
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        const auto vkDevice = device->graphicsContext().device;
-        const bool dynamic = device->graphicsContext().dynamicColorWriteMask;
         constexpr VkColorComponentFlags all = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
         constexpr VkColorComponentFlags redBlue = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_B_BIT;
         constexpr VkColorComponentFlags greenAlpha = VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_A_BIT;
@@ -294,9 +152,7 @@ int main() {
         Check(greenAlpha, "green and alpha only");
         Draw(*device, compiled, all);
         Check(all, "all channels again");
-        const bool multisampled = (device->graphicsContext().limits.framebufferColorSampleCounts & Samples) != 0;
-        if (dynamic && multisampled) RecordedMasks(*device, compiled, all, redBlue);
-        std::printf("color write mask tests passed (%s, %s)\n", dynamic ? "dynamic write mask" : "write mask in the pipeline", !dynamic ? "no recorded draws" : multisampled ? "recorded draws" : "recorded draws skipped: no four-sample color");
+        std::puts("color write mask tests passed");
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

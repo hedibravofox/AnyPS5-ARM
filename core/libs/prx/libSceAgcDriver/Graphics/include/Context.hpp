@@ -118,7 +118,7 @@ public:
     consteval FunctionName(const char* name) : value(name) {
         constexpr std::array<std::string_view, 33> tracked{
             "vkCmdBindPipeline", "vkCmdSetViewport", "vkCmdSetViewportWithCount", "vkCmdSetViewportWithCountEXT",
-            "vkCmdSetScissor", "vkCmdSetScissorWithCount", "vkCmdSetScissorWithCountEXT", "vkCmdSetColorWriteMaskEXT", "vkCmdSetDepthBias",
+            "vkCmdSetScissor", "vkCmdSetScissorWithCount", "vkCmdSetScissorWithCountEXT", "vkCmdSetDepthBias",
             "vkCmdSetDepthBias2EXT", "vkCmdSetDepthBounds", "vkCmdSetCullMode", "vkCmdSetCullModeEXT",
             "vkCmdSetFrontFace", "vkCmdSetFrontFaceEXT", "vkCmdSetDepthTestEnable", "vkCmdSetDepthTestEnableEXT",
             "vkCmdSetDepthWriteEnable", "vkCmdSetDepthWriteEnableEXT", "vkCmdSetDepthCompareOp", "vkCmdSetDepthCompareOpEXT",
@@ -166,7 +166,6 @@ struct DeviceFunctions {
     PFN_vkCmdDispatchIndirect cmdDispatchIndirect = nullptr;
     TrackedFunction<PFN_vkCmdSetViewport> cmdSetViewport;
     TrackedFunction<PFN_vkCmdSetScissor> cmdSetScissor;
-    TrackedFunction<PFN_vkCmdSetColorWriteMaskEXT> cmdSetColorWriteMask;
     TrackedFunction<PFN_vkCmdSetDepthBounds> cmdSetDepthBounds;
     TrackedFunction<PFN_vkCmdSetDepthBias> cmdSetDepthBias;
     TrackedFunction<PFN_vkCmdSetCullModeEXT> cmdSetCullMode;
@@ -342,7 +341,6 @@ struct Context {
     bool maintenance8 = false;
     bool pushDescriptors = false;
     bool depthUploadImage = false;
-    bool dynamicColorWriteMask = false;
     std::uint32_t srgbDecodeFormats = 0;
     std::uint32_t srgbCopyFormats = 0;
     std::uint32_t scaledSampledFormats = 0;

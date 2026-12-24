@@ -50,7 +50,6 @@
     X(vkCmdResetQueryPool) \
     X(vkCmdResolveImage) \
     X(vkCmdSetCheckpointNV) \
-    X(vkCmdSetColorWriteMaskEXT) \
     X(vkCmdSetCullMode) \
     X(vkCmdSetCullModeEXT) \
     X(vkCmdSetDepthBias) \

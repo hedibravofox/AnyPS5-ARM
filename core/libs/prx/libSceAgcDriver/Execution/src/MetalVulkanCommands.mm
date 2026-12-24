@@ -3107,11 +3107,6 @@ void SetStencilOp(VkCommandBuffer commands, VkStencilFaceFlags faces, VkStencilO
     throw MetalUnsupported("Metal backend: vkCmdSetStencilOpEXT is not implemented");
 }
 
-void SetColorWriteMasks(VkCommandBuffer commands, std::uint32_t first, std::span<const VkColorComponentFlags> masks) {
-    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setColorWriteMasks != nullptr && hooks->setColorWriteMasks(commands, first, masks)) return;
-    throw MetalUnsupported("Metal backend: vkCmdSetColorWriteMaskEXT is not implemented");
-}
-
 void MemoryBarrier(VkCommandBuffer commands, VkPipelineStageFlags sourceStages, VkPipelineStageFlags destinationStages, VkAccessFlags sourceAccess, VkAccessFlags destinationAccess) {
     if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->memoryBarrier != nullptr && hooks->memoryBarrier(commands, sourceStages, destinationStages, sourceAccess, destinationAccess)) return;
     Barrier(commands);

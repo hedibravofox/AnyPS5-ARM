@@ -503,15 +503,6 @@ ColorWriteMasks channelWriteMasks(const State& state, std::span<const VkPipeline
     return masks;
 }
 
-VkPipelineColorBlendAttachmentState keyedBlend(bool dynamicColorWriteMask, VkPipelineColorBlendAttachmentState blend) {
-    if (dynamicColorWriteMask) blend.colorWriteMask = 0;
-    return blend;
-}
-
-bool AvoidsInterlockEpilog(const Context& context, std::span<const CompiledShader> shaders) {
-    return FragmentInterlock(shaders);
-}
-
 bool FallbackDepth16(const Context& context, const State& state) {
     return state.depth.has_value() && state.depth->format == VK_FORMAT_D16_UNORM_S8_UINT && HostDepthFormat(context, state.depth->format) != VK_FORMAT_D16_UNORM_S8_UINT;
 }
@@ -599,7 +590,7 @@ void RequireBarycentricText(const ShaderRecompiler::RecompileResult& vertex, con
 
 Pipeline::Pipeline(const Context& context, const State& state, const VertexInputLayout& vertexInput, const ShaderResources& resources, std::span<const CompiledShader> shaders) : Pipeline(context, state, vertexInput, resources.SetLayouts(), shaders) {}
 
-Pipeline::Pipeline(const Context& context, const State& state, const VertexInputLayout& vertexInput, const PipelineSetLayouts& resources, std::span<const CompiledShader> shaders) : context(context), _modules(shaders.size()), attachments(state.colors.size() + (state.depth ? 1u : 0u)), depthBounds(state.depth.has_value() && state.depthBoundsTest && context.depthBounds && !state.rasterizerDiscard), depthBias(state.depth.has_value() && state.depthBias), dynamicColorWriteMask(context.dynamicColorWriteMask && !AvoidsInterlockEpilog(context, shaders) && !state.rasterizerDiscard), staticDiscard(state.rasterizerDiscard) {
+Pipeline::Pipeline(const Context& context, const State& state, const VertexInputLayout& vertexInput, const PipelineSetLayouts& resources, std::span<const CompiledShader> shaders) : context(context), _modules(shaders.size()), attachments(state.colors.size() + (state.depth ? 1u : 0u)), depthBounds(state.depth.has_value() && state.depthBoundsTest && context.depthBounds && !state.rasterizerDiscard), depthBias(state.depth.has_value() && state.depthBias), staticDiscard(state.rasterizerDiscard) {
     PerformanceTimer timing("Vulkan.GraphicsPipeline");
     sampleLocationsEnabled = ValidateSampleLocations(context, state);
     const auto host = HostSampleLocationsFor(context, state);
@@ -761,7 +752,6 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         std::vector<VkDynamicState> dynamicStates{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
         if (depthBounds) dynamicStates.push_back(VK_DYNAMIC_STATE_DEPTH_BOUNDS);
         if (depthBias) dynamicStates.push_back(VK_DYNAMIC_STATE_DEPTH_BIAS);
-        if (dynamicColorWriteMask) dynamicStates.push_back(VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT);
         dynamicSlots = CommandState::DynamicSlots(dynamicStates);
         VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
         dynamic.dynamicStateCount = static_cast<std::uint32_t>(dynamicStates.size());
@@ -836,8 +826,8 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         const auto firstMasks = channelWriteMasks(state, state.blends, false);
         const auto secondMasks = channelWriteMasks(state, state.blends, true);
         for (std::size_t index = 0; index < firstChannels.size(); ++index) {
-            firstChannels[index].colorWriteMask = dynamicColorWriteMask ? 0u : firstMasks[index];
-            secondChannels[index].colorWriteMask = dynamicColorWriteMask ? 0u : secondMasks[index];
+            firstChannels[index].colorWriteMask = firstMasks[index];
+            secondChannels[index].colorWriteMask = secondMasks[index];
         }
         if (const auto logicOp = LogicOpFromRop(state.colorRop); logicOp != VK_LOGIC_OP_COPY) {
             blend.logicOpEnable = VK_TRUE;
@@ -949,7 +939,7 @@ std::vector<VkImageView> Pipeline::BoundViews(std::span<const VkImageView> targe
     return views;
 }
 
-void Pipeline::Begin(CommandState& recording, std::span<const VkImageView> targets, VkExtent2D extent, const State& state, const State* masked) const {
+void Pipeline::Begin(CommandState& recording, std::span<const VkImageView> targets, VkExtent2D extent, const State& state) const {
     CheckTargets(targets, extent, state.renderLayers);
     InlineList<Metal::PassTarget, 8> colors;
     for (std::size_t slot = 0; slot < colorSlots.size(); ++slot) {
@@ -958,7 +948,7 @@ void Pipeline::Begin(CommandState& recording, std::span<const VkImageView> targe
     Metal::PassTargets pass{.width = extent.width, .height = extent.height, .layers = state.renderLayers, .samples = passSamples, .colors = colors.Span()};
     if (depthFormat != VK_FORMAT_UNDEFINED) pass.depth = {targets.back(), depthFormat};
     RecordBeginPass(context, recording.Commands(), pass);
-    Continue(recording, state, masked);
+    Continue(recording, state);
 }
 
 void Pipeline::setViewports(CommandState& recording, const State& state) const {
@@ -974,32 +964,23 @@ void Pipeline::setViewports(CommandState& recording, const State& state) const {
     recording.SetViewports(context, std::span(viewports.data(), ViewportCount(state)), state.viewportScissors);
 }
 
-void Pipeline::Continue(CommandState& recording, const State& state, const State* masked) const {
+void Pipeline::Continue(CommandState& recording, const State& state) const {
     recording.BindPipeline(context, pipeline, dynamicSlots);
     setViewports(recording, state);
-    setColorWriteMasks(recording, state, masked, false);
     if (depthBias) recording.SetDepthBias(context, HostDepthBiasConstant(context, state.depth->format, state.depthBiasConstant), state.depthBiasClamp, state.depthBiasSlope);
     if (!depthBounds) return;
     const auto [minDepthBounds, maxDepthBounds] = HostDepthBounds(context, state);
     recording.SetDepthBounds(context, minDepthBounds, maxDepthBounds);
 }
 
-void Pipeline::ContinueSecondChannel(CommandState& recording, const State& state, const State* masked) const {
+void Pipeline::ContinueSecondChannel(CommandState& recording, const State& state) const {
     Require(secondChannel != VK_NULL_HANDLE, "the pipeline blends every channel in one pass");
     recording.BindPipeline(context, secondChannel, dynamicSlots);
-    setColorWriteMasks(recording, state, masked, true);
 }
 
-void Pipeline::setColorWriteMasks(CommandState& recording, const State& state, const State* masked, bool secondChannel) const {
-    if (!dynamicColorWriteMask || state.blends.empty()) return;
-    const auto masks = channelWriteMasks(state, masked != nullptr ? std::span(masked->blends) : std::span(state.blends), secondChannel);
-    recording.SetColorWriteMasks(context, std::span(masks).first(state.blends.size()));
-}
-
-void Pipeline::ContinueBackFaces(CommandState& recording, const State& state, const State* masked) const {
+void Pipeline::ContinueBackFaces(CommandState& recording, const State& state) const {
     Require(backFaces != VK_NULL_HANDLE, "the pipeline draws both faces in one pass");
     recording.BindPipeline(context, backFaces, dynamicSlots);
-    setColorWriteMasks(recording, state, masked, false);
     setViewports(recording, state);
     recording.SetDepthBias(context, HostDepthBiasConstant(context, state.depth->format, state.backDepthBiasConstant), state.depthBiasClamp, state.backDepthBiasSlope);
     if (depthBounds) {
@@ -1104,8 +1085,7 @@ std::size_t pipelineKey(std::vector<std::byte>& storage, const Context& context,
     append(key, state.depthClamp && context.depthClamp);
     append(key, state.conservativeRasterization);
     append(key, state.blends.size());
-    const bool dynamicColorWriteMask = context.dynamicColorWriteMask && !AvoidsInterlockEpilog(context, shaders);
-    for (const auto& blend : state.blends) append(key, keyedBlend(dynamicColorWriteMask, blend));
+    for (const auto& blend : state.blends) append(key, blend);
     key.Put(state.colorRop);
     key.PutBytes(state.blendConstants.data(), sizeof(state.blendConstants));
     append(key, state.samples);

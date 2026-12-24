@@ -14,30 +14,6 @@ if(BUILD_TESTING)
     endforeach()
 endif()
 
-function(ensure_agc_glslang)
-    if(TARGET glslang-standalone)
-        return()
-    endif()
-
-    set(BUILD_SHARED_LIBS OFF)
-    set(BUILD_EXTERNAL OFF)
-    set(GLSLANG_TESTS OFF)
-    set(GLSLANG_ENABLE_INSTALL OFF)
-    set(ENABLE_GLSLANG_BINARIES ON)
-    set(ENABLE_SPIRV ON)
-    set(ENABLE_SPVREMAPPER OFF)
-    set(ENABLE_OPT OFF)
-
-    add_subdirectory(
-            "${CMAKE_SOURCE_DIR}/3rdparty/glslang"
-            "${CMAKE_BINARY_DIR}/3rdparty/glslang"
-            EXCLUDE_FROM_ALL
-    )
-endfunction()
-
-ensure_agc_glslang()
-
-
 if(BUILD_TESTING)
     add_test_executable(agc_aspect_fit_tests tests/AspectFit.cpp Execution/src/AspectFit.cpp)
     target_include_directories(agc_aspect_fit_tests PRIVATE ${LIBS_INCLUDE_DIR})
@@ -130,7 +106,6 @@ agc_embed_msl(SampleDumps SAMPLE_DUMPS_MSL)
 agc_embed_msl(SplitSelect SPLIT_SELECT_MSL)
 agc_embed_msl(StagingCopyBack STAGING_COPY_BACK_MSL LIBRARY ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/StagingCopyCommon.metal)
 agc_embed_msl(StagingCopyBackBound STAGING_COPY_BACK_BOUND_MSL LIBRARY ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/StagingCopyCommon.metal)
-agc_embed_msl(StorePageGather STORE_PAGE_GATHER_MSL)
 agc_embed_msl(TextureRepack TEXTURE_REPACK_MSL)
 
 set(agcDriverSources
@@ -238,7 +213,6 @@ set(agcDriverSources
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/PipelineJournal.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/RuntimeSwitches.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/Resources.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/CommandCheckpoints.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/DeferredDestruction.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/MemoryAccounting.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/MemoryBudget.cpp
@@ -251,7 +225,6 @@ set(agcDriverSources
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/ShaderAddressResources.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/GuestBufferMemory.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/MapImportGate.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/ResidentMirror.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/ReferenceStorage.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/BdaResources.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/BufferAddress.cpp

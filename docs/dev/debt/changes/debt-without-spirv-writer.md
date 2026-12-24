@@ -50,7 +50,7 @@
 
 ## change Dynamic storage mip selection through an
 
-- Dynamic storage mip selection through an [image table](../../../core/shader/recompiler/MslBackend/src/MslEmitter.cpp) T# is refused as not written, so the whole program has no module. 32-bit and 64-bit image atomics through a table act on the table entry like the direct path; 8- and 16-bit ones are refused. Packed loads and stores, BY2/BY4 loads and measured PCK2/PCK4 loads use the direct-path format restrictions and numerics for the selected entry; null entries read zeros and drop stores, and unsupported entries fault only in active lanes. Packed gathers remain unsupported through tables.
+- Dynamic storage mip selection through an [image table](../../../core/shader/recompiler/MslBackend/src/MslEmitter.cpp) T# is a gap: the Metal writer does not have it yet, so a program with such a store has no module, even when no lane runs the store. 32-bit and 64-bit image atomics through a table act on the table entry like the direct path; 8- and 16-bit ones are refused. Packed loads and stores, BY2/BY4 loads and measured PCK2/PCK4 loads use the direct-path format restrictions and numerics for the selected entry; null entries read zeros and drop stores, and unsupported entries fault only in active lanes. Packed gathers remain unsupported through tables.
 
 ## change key with no key domain whose `key * stri
 

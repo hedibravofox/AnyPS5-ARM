@@ -94,12 +94,8 @@ void APS5_VABI CallVariant(Variant variant, int status, int code, const char* fo
     std::va_list args;
     va_start(args, format);
     if (variant == Variant::WarnxSkipping) (void)va_arg(args, int);
-#if defined(__aarch64__)
     VaList hostList = LibcDetail::HostArgumentList(args);
     auto* list = &hostList;
-#else
-    auto* list = reinterpret_cast<VaList*>(args);
-#endif
     switch (variant) {
     case Variant::Warn: vwarn_nid_postfix(format, list); break;
     case Variant::Warnc: vwarnc_nid_postfix(code, format, list); break;

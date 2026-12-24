@@ -67,7 +67,6 @@ int APS5_VABI sigismember_nid_postfix(const GuestSignalSet* set, int signal) {
     return (value.bits[WordIndex(signal)] & Bit(signal)) != 0 ? 1 : 0;
 }
 }
-#if defined(__aarch64__)
 namespace {
 constexpr std::size_t SignalMaskOffset = 72;
 constexpr std::size_t SignalMaskSavedOffset = 88;
@@ -107,66 +106,3 @@ void APS5_VABI siglongjmp_nid_postfix(std::uint64_t* buffer, int value) {
 }
 
 }
-#else
-#define APS5_SIGNAL_ASM_FUNCTION(name) APS5_ASM_FUNCTION(name)
-#define APS5_SIGNAL_ASM_CALL(name) "    call " APS5_ASM_SYMBOL(name) "\n"
-
-asm(".text\n"
-    APS5_SIGNAL_ASM_FUNCTION("sigsetjmp_nid_postfix")
-    "    movl %esi, 88(%rdi)\n"
-    "    testl %esi, %esi\n"
-    "    jz 2f\n"
-    "    pushq %rdi\n"
-    "    movq %rdi, %rcx\n"
-    "    movl $1, %edi\n"
-    "    xorl %esi, %esi\n"
-    "    leaq 72(%rcx), %rdx\n"
-    APS5_SIGNAL_ASM_CALL("_sigprocmask_nid_postfix")
-    "    popq %rdi\n"
-    "2:\n"
-    "    movq %rdi, %rcx\n"
-    "    movq 0(%rsp), %rdx\n"
-    "    movq %rdx, 0(%rcx)\n"
-    "    movq %rbx, 8(%rcx)\n"
-    "    movq %rsp, 16(%rcx)\n"
-    "    movq %rbp, 24(%rcx)\n"
-    "    movq %r12, 32(%rcx)\n"
-    "    movq %r13, 40(%rcx)\n"
-    "    movq %r14, 48(%rcx)\n"
-    "    movq %r15, 56(%rcx)\n"
-    "    fnstcw 64(%rcx)\n"
-    "    xorl %eax, %eax\n"
-    "    ret\n"
-    APS5_SIGNAL_ASM_FUNCTION("siglongjmp_nid_postfix")
-    "    cmpl $0, 88(%rdi)\n"
-    "    jz 2f\n"
-    "    movq %rdi, %rdx\n"
-    "    pushq %rdi\n"
-    "    pushq %rsi\n"
-    "    movl $3, %edi\n"
-    "    leaq 72(%rdx), %rsi\n"
-    "    xorl %edx, %edx\n"
-    "    subq $8, %rsp\n"
-    APS5_SIGNAL_ASM_CALL("_sigprocmask_nid_postfix")
-    "    addq $8, %rsp\n"
-    "    popq %rsi\n"
-    "    popq %rdi\n"
-    "2:\n"
-    "    movq %rdi, %rdx\n"
-    "    movl %esi, %eax\n"
-    "    movq 0(%rdx), %rcx\n"
-    "    movq 8(%rdx), %rbx\n"
-    "    movq 16(%rdx), %rsp\n"
-    "    movq 24(%rdx), %rbp\n"
-    "    movq 32(%rdx), %r12\n"
-    "    movq 40(%rdx), %r13\n"
-    "    movq 48(%rdx), %r14\n"
-    "    movq 56(%rdx), %r15\n"
-    "    fldcw 64(%rdx)\n"
-    "    testl %eax, %eax\n"
-    "    jnz 1f\n"
-    "    incl %eax\n"
-    "1:\n"
-    "    movq %rcx, 0(%rsp)\n"
-    "    ret\n");
-#endif

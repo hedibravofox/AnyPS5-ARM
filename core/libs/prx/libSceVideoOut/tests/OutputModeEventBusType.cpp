@@ -33,7 +33,7 @@ int runTests(int, char**) {
         overlayHandle = sceVideoOutOpen(SystemUser, OverlayBus, 0, nullptr);
     } catch (const std::runtime_error& error) {
         if (std::getenv("ANYPS5_REQUIRE_DISPLAY") != nullptr) throw;
-        std::printf("skipped, no display or Vulkan device: %s\n", error.what());
+        std::printf("skipped, no display or Metal device: %s\n", error.what());
         return 77;
     }
     Require(mainHandle > 0, "the main bus did not open");

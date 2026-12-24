@@ -1,8 +1,5 @@
 #include "prx/libkernel/System/include/HostCpu.hpp"
 #include "prx/libc/include/general/LogMacros.hpp"
-#if defined(__x86_64__) || defined(__i386__)
-#include <cpuid.h>
-#endif
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -109,53 +106,11 @@ std::string Join(const std::vector<std::string>& names) {
 
 HostCpuRegisters ReadHostCpuRegisters() {
     HostCpuRegisters registers;
-#if defined(__x86_64__) || defined(__i386__)
-    unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
-    const unsigned int basic = __get_cpuid_max(0, nullptr);
-    if (basic >= 1) {
-        __cpuid(1, eax, ebx, ecx, edx);
-        registers.Leaf1Ecx = ecx;
-        registers.Leaf1Edx = edx;
-    }
-    if (basic >= 7) {
-        __cpuid_count(7, 0, eax, ebx, ecx, edx);
-        registers.Leaf7Ebx = ebx;
-        registers.Leaf7Ecx = ecx;
-    }
-    if (basic >= 0xD) {
-        __cpuid_count(0xD, 1, eax, ebx, ecx, edx);
-        registers.LeafDSub1Eax = eax;
-    }
-    const unsigned int extended = __get_cpuid_max(0x80000000, nullptr);
-    if (extended >= 0x80000001) {
-        __cpuid(0x80000001, eax, ebx, ecx, edx);
-        registers.Leaf80000001Ecx = ecx;
-    }
-    if (extended >= 0x80000008) {
-        __cpuid(0x80000008, eax, ebx, ecx, edx);
-        registers.Leaf80000008Ebx = ebx;
-    }
-    if ((registers.Leaf1Ecx >> kOsxsaveBit & 1) != 0) {
-        std::uint32_t low = 0, high = 0;
-        __asm__ volatile("xgetbv" : "=a"(low), "=d"(high) : "c"(0));
-        registers.Xcr0 = static_cast<std::uint64_t>(high) << 32 | low;
-    }
-#endif
     return registers;
 }
 
 std::string HostCpuModel() {
-#if defined(__x86_64__) || defined(__i386__)
-    if (__get_cpuid_max(0x80000000, nullptr) < 0x80000004) return {};
-    unsigned int brand[12] = {};
-    for (unsigned int leaf = 0; leaf < 3; ++leaf)
-        __get_cpuid(0x80000002 + leaf, &brand[leaf * 4], &brand[leaf * 4 + 1], &brand[leaf * 4 + 2], &brand[leaf * 4 + 3]);
-    std::string model(reinterpret_cast<const char*>(brand), strnlen(reinterpret_cast<const char*>(brand), sizeof(brand)));
-    model.erase(0, model.find_first_not_of(' '));
-    return model;
-#else
     return {};
-#endif
 }
 
 std::vector<HostCpuFeature> HostCpuFeatures(const HostCpuRegisters& registers) {

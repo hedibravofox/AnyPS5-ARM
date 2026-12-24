@@ -229,36 +229,14 @@ static bool DisplayRequired() {
 }
 
 static bool SkipsWithoutDisplay(const std::string& reason, bool required) {
-    const bool missingVulkanLoader =
-        reason.starts_with("DisplayWindow: Failed loading ") &&
-        (reason.find("vulkan-1.dll") != std::string::npos ||
-         reason.find("libvulkan.1.dylib") != std::string::npos ||
-         reason.find("libvulkan.so.1") != std::string::npos);
-    return !required && (reason.find("Vulkan support") != std::string::npos ||
-                         reason.find("Metal support") != std::string::npos ||
-                         reason.find("doesn't implement the VK_KHR_surface extension") != std::string::npos ||
-                         missingVulkanLoader);
+    return !required && reason.find("Metal support") != std::string::npos;
 }
 
 static void SkipPolicyTest() {
-    const std::string noVulkan = "DisplayWindow: Vulkan support is either not configured in SDL or not available in current SDL video driver (offscreen) or platform";
-    Require(SkipsWithoutDisplay(noVulkan, false), "a missing Vulkan window did not skip");
-    Require(!SkipsWithoutDisplay(noVulkan, true), "a missing Vulkan window skipped although a display was required");
     const std::string noMetal = "DisplayWindow: Metal support is either not configured in SDL or not available in current SDL video driver (offscreen) or platform";
     Require(SkipsWithoutDisplay(noMetal, false), "a missing Metal window did not skip");
     Require(!SkipsWithoutDisplay(noMetal, true), "a missing Metal window skipped although a display was required");
-    const std::string noSurface = "DisplayWindow: Installed Vulkan doesn't implement the VK_KHR_surface extension";
-    Require(SkipsWithoutDisplay(noSurface, false), "a Vulkan driver without surface support did not skip");
-    Require(!SkipsWithoutDisplay(noSurface, true), "a Vulkan driver without surface support skipped although a display was required");
-
-    for (const char* missingLoader : {
-             "DisplayWindow: Failed loading vulkan-1.dll: The specified module could not be found.",
-             "DisplayWindow: Failed loading libvulkan.1.dylib: image not found",
-             "DisplayWindow: Failed loading libvulkan.so.1: cannot open shared object file"}) {
-        Require(SkipsWithoutDisplay(missingLoader, false), "a missing Vulkan loader did not skip");
-        Require(!SkipsWithoutDisplay(missingLoader, true), "a missing Vulkan loader skipped although a display was required");
-    }
-    for (const char* unexpected : {"DisplayWindow: failed to decode icon0.png", "DisplayWindow: initial window extent is smaller than the minimum", "SetWindowSubclass failed", "unrelated error mentioning vulkan-1.dll", ""}) {
+    for (const char* unexpected : {"DisplayWindow: failed to decode icon0.png", "DisplayWindow: initial window extent is smaller than the minimum", "DisplayWindow: Vulkan support is either not configured in SDL or not available in current SDL video driver (offscreen) or platform", "DisplayWindow: Failed loading libvulkan.1.dylib: image not found", "SetWindowSubclass failed", "unrelated error mentioning Metal", ""}) {
         Require(!SkipsWithoutDisplay(unexpected, false), (std::string("an unexpected failure was skipped: ") + unexpected).c_str());
     }
 }
@@ -296,7 +274,7 @@ private:
 static bool VideoAvailable() {
     if (SDL_InitSubSystem(SDL_INIT_VIDEO) == 0) return true;
     Require(!DisplayRequired(), (std::string("a display was required but SDL video failed: ") + SDL_GetError()).c_str());
-    std::printf("skipped, no display or Vulkan device: SDL video driver: %s\n", SDL_GetError());
+    std::printf("skipped, no display or Metal device: SDL video driver: %s\n", SDL_GetError());
     return false;
 }
 
@@ -305,7 +283,7 @@ static bool Open(DisplayWindow& window) {
         window.Ensure(640, 360);
     } catch (const std::exception& error) {
         Require(SkipsWithoutDisplay(error.what(), DisplayRequired()), (std::string("window creation failed: ") + error.what()).c_str());
-        std::printf("skipped, no display or Vulkan device: %s\n", error.what());
+        std::printf("skipped, no display or Metal device: %s\n", error.what());
         return false;
     }
     return true;
@@ -324,7 +302,7 @@ static int FailedCreateTest() {
             thrown = std::strstr(error.what(), "icon0.png") != nullptr;
             if (!thrown) {
                 Require(SkipsWithoutDisplay(error.what(), DisplayRequired()), (std::string("window creation failed: ") + error.what()).c_str());
-                std::printf("skipped, no display or Vulkan device: %s\n", error.what());
+                std::printf("skipped, no display or Metal device: %s\n", error.what());
                 SDL_QuitSubSystem(SDL_INIT_VIDEO);
                 return 77;
             }
@@ -361,6 +339,7 @@ static int WindowTest() {
             return 77;
         }
         Require(!Fullscreen(window), "windowed mode opened fullscreen");
+        Require((SDL_GetWindowFlags(window.Handle()) & (SDL_WINDOW_METAL | SDL_WINDOW_VULKAN)) == SDL_WINDOW_METAL, "the window was not created for Metal alone");
         SDL_GetWindowSize(window.Handle(), &windowed.width, &windowed.height);
         window.ToggleFullscreen();
         Require(Fullscreen(window), "F11 did not enter fullscreen");

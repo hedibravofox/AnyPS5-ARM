@@ -78,7 +78,6 @@ private:
                 args.overflow_arg_area = static_cast<char*>(args.overflow_arg_area) + 8;
             }
         } else if constexpr (std::is_same_v<T, X87LongDouble>) {
-#if defined(__aarch64__)
             if (IsHostArgumentList(args)) {
                 const auto aligned = (reinterpret_cast<std::uintptr_t>(args.overflow_arg_area) + 15) & ~std::uintptr_t(15);
                 X87LongDouble value;
@@ -86,7 +85,6 @@ private:
                 args.overflow_arg_area = reinterpret_cast<void*>(aligned + sizeof(value));
                 return value;
             }
-#endif
             const auto aligned = (reinterpret_cast<std::uintptr_t>(args.overflow_arg_area) + 15) & ~std::uintptr_t(15);
             address = reinterpret_cast<const void*>(aligned);
             args.overflow_arg_area = reinterpret_cast<void*>(aligned + 16);
@@ -840,11 +838,7 @@ inline int FormatWindows(char* buffer, size_t size, const char* format, const vo
                     const std::string text = conversion == 'a' || conversion == 'A' ? HexFloat(spec, conversion, value, remaining) : DecimalFloat(spec, conversion, value, remaining);
                     output.Append(text.data(), text.size());
                 } else {
-#if defined(__aarch64__)
                     output.Value(spec + conversion, static_cast<double>(value));
-#else
-                    output.Value(spec + "L" + conversion, value);
-#endif
                 }
             } else {
                 if (!length.empty() && length != "l") throw std::invalid_argument("Invalid floating length");

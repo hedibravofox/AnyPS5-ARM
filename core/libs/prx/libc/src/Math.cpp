@@ -468,10 +468,6 @@ T GuestFmax(T x, T y) {
     return x < y ? y : x;
 }
 
-float GuestBesselSecondKindZero() {
-    return -std::numeric_limits<float>::infinity();
-}
-
 float ScaledSine(float x, float y) {
     const float magnitude = X87Math::fabs(x);
     float result;
@@ -1166,11 +1162,7 @@ double APS5_VABI ldexp_nid_postfix(double x, int exponent) {
 extern "C++" {
 template<typename T>
 static T ScaleInX87(const T x, const int exponent) {
-#if defined(__aarch64__)
     return static_cast<T>(X87Math::scalbn(X87LongDouble(x), exponent));
-#else
-    return GuestCpu::X87Scale(x, exponent);
-#endif
 }
 }
 double APS5_VABI scalbn_nid_postfix(double x, int exponent) {
@@ -5428,7 +5420,6 @@ float APS5_VABI cbrtf_nid_postfix(float x) {
     T = T * (static_cast<double>(x) + x + r) / (x + r + r);
     return static_cast<float>(T);
 }
-#if defined(__aarch64__)
 static X87LongDouble PartialRemainder(X87LongDouble x, X87LongDouble y, std::uint16_t* status) {
     int quotient = 0;
     const X87LongDouble remainder = X87Math::remquo(x, y, &quotient);
@@ -5436,13 +5427,6 @@ static X87LongDouble PartialRemainder(X87LongDouble x, X87LongDouble y, std::uin
     *status = static_cast<std::uint16_t>(((low >> 2) & 1) << 8 | ((low >> 1) & 1) << 14 | (low & 1) << 9);
     return remainder;
 }
-#else
-static X87LongDouble PartialRemainder(X87LongDouble x, X87LongDouble y, std::uint16_t* status) {
-    X87LongDouble remainder;
-    asm("1:\n\tfprem1\n\tfnstsw %%ax\n\ttestw $0x400, %%ax\n\tjnz 1b" : "=t"(remainder), "=a"(*status) : "0"(x), "u"(y));
-    return remainder;
-}
-#endif
 
 static void SetRemainderDomainError(X87LongDouble x, X87LongDouble y) {
     if (!X87Math::isnan(x) && !X87Math::isnan(y) && (y == 0 || X87Math::isinf(x))) {

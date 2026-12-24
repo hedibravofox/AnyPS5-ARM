@@ -15,11 +15,7 @@
 
 using ErrExit = void (APS5_VABI*)(int);
 
-#if defined(__aarch64__)
 using HalfPrecisionResult = _Float16;
-#else
-using HalfPrecisionResult = std::uint16_t;
-#endif
 
 struct GuestOption {
     const char* name;

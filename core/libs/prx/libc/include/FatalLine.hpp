@@ -48,13 +48,7 @@ inline char* AppendDecimal(char* out, char* end, unsigned value) {
 
 inline std::uint64_t InstructionPointer(void* context) {
     if (context == nullptr) return 0;
-#if defined(__x86_64__)
-    return static_cast<ucontext_t*>(context)->uc_mcontext->__ss.__rip;
-#elif defined(__aarch64__)
     return static_cast<ucontext_t*>(context)->uc_mcontext->__ss.__pc;
-#else
-    return 0;
-#endif
 }
 
 inline char* AppendImage(char* out, char* end, std::uint64_t address) {

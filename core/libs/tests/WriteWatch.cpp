@@ -214,12 +214,8 @@ void CheckEmptyRanges() {
 
 void CheckNonWriteFaults(bool execute) {
     Region region(1);
-#if defined(__aarch64__)
     const std::uint32_t returnInstruction = 0xd65f03c0;
     std::memcpy(region.base, &returnInstruction, sizeof(returnInstruction));
-#elif defined(__x86_64__)
-    region.base[0] = 0xc3;
-#endif
     for (const bool armed : {false, true}) {
         for (const bool hostWrite : {false, true}) {
             const auto child = ::fork();
@@ -483,13 +479,8 @@ void CheckLastLine(int signal) {
         ::dup2(pipe[1], STDERR_FILENO);
         Region region(1);
         GuestWriteWatchRegister_nid_postfix(region.base, region.bytes);
-#if defined(__aarch64__)
         if (signal == SIGTRAP) __asm__ volatile("brk #1");
         else __asm__ volatile(".inst 0x00000000");
-#else
-        if (signal == SIGTRAP) __asm__ volatile("int3");
-        else __asm__ volatile("ud2");
-#endif
         ::_exit(0);
     }
     ::close(pipe[1]);

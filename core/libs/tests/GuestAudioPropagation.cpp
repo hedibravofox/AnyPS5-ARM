@@ -78,11 +78,7 @@ public:
 
     template<class T>
     T Next() {
-#if defined(__aarch64__)
         return LibcDetail::NextHostArgument<T>(list);
-#else
-        return va_arg(*reinterpret_cast<std::va_list*>(list), T);
-#endif
     }
 
 private:

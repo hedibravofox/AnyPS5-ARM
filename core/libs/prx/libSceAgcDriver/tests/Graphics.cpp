@@ -1,3 +1,4 @@
+#include "MslBackend/MslEmitter.hpp"
 #include "MetalBufferDouble.hpp"
 #include "prx/libc/include/Api.hpp"
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
@@ -10681,6 +10682,43 @@ void tessellationPipelineLibraryCacheTests() {
     }
 }
 
+void tessellationStaysOnSpirvTests() {
+    using namespace AgcDriver::Graphics;
+    constexpr std::uint32_t mslMagic = 0x314c534du;
+    constexpr std::uint32_t spirvMagic = 0x07230203u;
+    mock = MockVulkan{};
+    auto context = mockContext();
+    context.device = makeHandle<VkDevice>();
+    context.graphicsPipelineLibrary = true;
+    context.tessellationShader = true;
+    context.limits.maxTessellationPatchSize = 32;
+    context.limits.maxPushConstantsSize = 256;
+    context.limits.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+    State state{};
+    state.stages.path = ShaderPath::Tessellation;
+    state.stages.tessellation = ShaderRecompiler::TessellationConfiguration{3, 3, 1, 2, 2};
+    ShaderRecompiler::RecompileResult local, control, evaluation, fragment;
+    local.spirv = makeModule({});
+    control.spirv = makeModule({});
+    evaluation.spirv = makeModule({});
+    fragment.spirv = makeModule({.fragment = true});
+    local.msl = std::vector<std::uint32_t>{mslMagic, 1u};
+    control.msl = std::vector<std::uint32_t>{mslMagic, 2u};
+    evaluation.msl = std::vector<std::uint32_t>{mslMagic, 3u};
+    const std::array<CompiledShader, 4> shaders{{{ShaderRecompiler::ShaderStage::Local, &local, 0}, {ShaderRecompiler::ShaderStage::TessellationControl, &control, 0}, {ShaderRecompiler::ShaderStage::TessellationEvaluation, &evaluation, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
+    auto cache = std::make_unique<DescriptorCache>(context);
+    context.descriptorCache = cache.get();
+    const auto layouts = DescribeSetLayouts(context, shaders);
+    mock.moduleMagics.clear();
+    bool built = false;
+    Require(CachedPipeline(context, state, VertexInputLayout{}, layouts.View(), shaders, VK_IMAGE_LAYOUT_GENERAL, &built) != nullptr && built, "a tessellated pipeline whose stages all have Metal text was not built");
+    Require(mock.moduleMagics.size() == 4 && std::ranges::all_of(mock.moduleMagics, [](std::uint32_t magic) { return magic == spirvMagic; }), "a tessellated pipeline built without APS5_MSL_TESSELLATION=1 took the Metal text of a stage");
+    ClearCachedPipelines(context.device);
+    context.descriptorCache = nullptr;
+    cache.reset();
+    Require(mock.live == 0, "the tessellation route test leaked Vulkan objects");
+}
+
 void framebufferOwnerTests() {
     using namespace AgcDriver::Graphics;
     mock = MockVulkan{};
@@ -12292,10 +12330,12 @@ void LineStripTests() {
 
 std::uint32_t keyedGenerator = 0;
 std::size_t keyedWords = 0;
+std::vector<std::uint32_t> keyedCode;
 
 VKAPI_ATTR VkResult VKAPI_CALL keyedCreateShaderModule(VkDevice, const VkShaderModuleCreateInfo* info, const VkAllocationCallbacks*, VkShaderModule* module) {
     keyedWords = info->codeSize / sizeof(std::uint32_t);
     keyedGenerator = info->pCode[2];
+    keyedCode.assign(info->pCode, info->pCode + keyedWords);
     *module = makeHandle<VkShaderModule>();
     return VK_SUCCESS;
 }
@@ -12307,6 +12347,17 @@ void ShaderModuleKeyTests() {
     static_cast<void>(AgcDriver::Graphics::CreateShaderModule(keyedCreateShaderModule, VK_NULL_HANDLE, false, code.data(), sizeof(code), "keyed module"));
     Require(keyedWords == code.size() && keyedGenerator == (0x00080001u ^ 0x8000u), "a shader module without graphics pipeline libraries kept the generator word of the other mode");
     Require(code[2] == 0x00080001u, "keying a shader module changed its source words");
+    ShaderRecompiler::MslProgram program;
+    program.source = "void main0() {}";
+    program.entryPoint = "main0";
+    program.tessellationModes = ShaderRecompiler::MslModuleTessellationFlag | 1u | 3u << 8u | 3u << 16u;
+    const auto text = ShaderRecompiler::PackMslModuleWords(program);
+    for (const bool libraries : {true, false}) {
+        static_cast<void>(AgcDriver::Graphics::CreateShaderModule(keyedCreateShaderModule, VK_NULL_HANDLE, libraries, text.data(), text.size() * sizeof(std::uint32_t), "Metal text module"));
+        Require(keyedCode == text, "creating a Metal text module changed its words");
+        const auto modes = ShaderRecompiler::MslModuleTessellationModes(keyedCode);
+        Require(modes.has_value() && modes->outputControlPoints == 3u && modes->inputControlPoints == 3u, "a Metal text module lost its patch control points");
+    }
 }
 
 void ProvokingVertexTests() {
@@ -16512,6 +16563,7 @@ extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
 
 int main(int argc, char** argv) {
     setenv("APS5_PIN_WAIT_MS", "200", 1);
+    unsetenv("APS5_MSL_TESSELLATION");
     setenv("APS5_HEAP_MIRROR_MIB", "4", 1);
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--table-vram-summary") {
@@ -16945,6 +16997,7 @@ int main(int argc, char** argv) {
         staticDiscardPipelineTests();
         pipelineLibraryClearWaitsForBuildTests();
         tessellationPipelineLibraryCacheTests();
+        tessellationStaysOnSpirvTests();
         framebufferOwnerTests();
         hdrComponentSwapTests();
         depthMaintenanceTests();

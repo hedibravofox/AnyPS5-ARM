@@ -501,6 +501,7 @@ struct Encoding {
         if (render == nil) throw std::runtime_error("Metal backend: a draw outside a render pass");
         const auto& pipeline = *graphicsPipeline;
         if (pipeline.inputControlPoints == 0) throw std::runtime_error("Metal backend: a tessellation pipeline with no patch control points");
+        if (pipeline.tessellationText) throw MetalUnsupported("Metal backend: indirect tessellated draws with the stages' Metal text are not implemented");
         if ((offset & 3u) != 0) throw std::runtime_error("Metal backend: an indirect draw at an unaligned offset");
         const NSUInteger patches = IndirectTessellationPatches(pipeline.inputControlPoints);
         const NSUInteger records = IndirectTessellationRecordPatches(pipeline.inputControlPoints, pipeline.outputControlPoints, static_cast<std::uint32_t>(pipeline.controlGroup));
@@ -567,6 +568,7 @@ struct Encoding {
         id<MTLBuffer> patchOutput = nil;
         id<MTLBuffer> factors = nil;
         NSUInteger patches = 0;
+        std::uint32_t instancePatches = 0;
     };
 
     struct HoistedTessellation {
@@ -729,7 +731,7 @@ struct Encoding {
         id<MTLBuffer> factors = Transient(sizeof(MTLQuadTessellationFactorsHalf) * patches);
         if (sizes.patches == 0) return {};
         const NSUInteger instancePatches = sizes.instancePatches;
-        const std::array<std::uint32_t, 4> instanceParams{pipeline.inputControlPoints, static_cast<std::uint32_t>(instancePatches), 0, 0};
+        const std::array<std::uint32_t, 4> instanceParams{pipeline.inputControlPoints, static_cast<std::uint32_t>(instancePatches), static_cast<std::uint32_t>(instancePatches), 0};
         auto encoder = Compute();
         const std::size_t variant = !indexed ? 0 : indexType == MTLIndexTypeUInt16 ? 1 : 2;
         [encoder setComputePipelineState:pipeline.vertexKernels[variant]];
@@ -760,7 +762,7 @@ struct Encoding {
         End();
         computeBindings.dirty = true;
         computePushDirty = true;
-        return {vertexOutput, controlOutput, patchOutput, factors, patches};
+        return {vertexOutput, controlOutput, patchOutput, factors, patches, static_cast<std::uint32_t>(instancePatches)};
     }
 
     void DrawTessellated(std::uint32_t count, std::uint32_t instances, std::int64_t first, std::uint32_t firstInstance, bool indexed, std::uint32_t firstIndex, const void* record = nullptr) {
@@ -783,7 +785,7 @@ struct Encoding {
         id<MTLBuffer> factors = outputs.factors;
         const NSUInteger patches = outputs.patches;
         if (patches == 0) return;
-        const std::array<std::uint32_t, 4> params{pipeline.inputControlPoints, static_cast<std::uint32_t>(patches), 0, 0};
+        const std::array<std::uint32_t, 4> params{pipeline.inputControlPoints, static_cast<std::uint32_t>(patches), outputs.instancePatches, 0};
         PrepareDraw();
         [render setVertexBuffer:controlOutput offset:0 atIndex:TessellationInputBufferIndex];
         [render setVertexBuffer:patchOutput offset:0 atIndex:TessellationPatchInputBufferIndex];

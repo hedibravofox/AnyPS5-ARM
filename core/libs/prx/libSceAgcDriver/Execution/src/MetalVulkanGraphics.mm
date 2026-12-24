@@ -322,6 +322,17 @@ StageUse UseOf(std::span<const std::uint32_t> words) {
     return use;
 }
 
+TessellationModes MslTessellationModesOf(std::span<const std::uint32_t> words) {
+    const auto modes = ShaderRecompiler::MslModuleTessellationModes(words);
+    if (!modes) throw std::runtime_error("Metal backend: an MSL tessellation stage declares no tessellation modes");
+    TessellationModes result;
+    result.domain = modes->domain == 2u ? spv::ExecutionModeQuads : spv::ExecutionModeTriangles;
+    result.spacing = modes->partitioning == 0u ? spv::ExecutionModeSpacingEqual : modes->partitioning == 3u ? spv::ExecutionModeSpacingFractionalEven : spv::ExecutionModeSpacingFractionalOdd;
+    result.order = modes->outputTopology == 3u ? spv::ExecutionModeVertexOrderCcw : spv::ExecutionModeVertexOrderCw;
+    result.outputVertices = modes->outputControlPoints;
+    return result;
+}
+
 TessellationModes MergedModes(const TessellationModes& control, const TessellationModes& evaluation) {
     const auto pick = [](std::uint32_t first, std::uint32_t second, const char* what) {
         if (first != 0 && second != 0 && first != second) throw std::runtime_error(std::string("Metal backend: the tessellation stages declare different ") + what);
@@ -396,15 +407,22 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
         const auto vertexWords = As<ShaderModule>(vertexStage->module)->words;
         const auto controlWords = As<ShaderModule>(controlStage->module)->words;
         const auto evaluationWords = As<ShaderModule>(evaluationStage->module)->words;
-        if (IsMslModule(vertexWords) || IsMslModule(controlWords) || IsMslModule(evaluationWords)) throw MetalUnsupported("Metal backend: MSL modules in tessellation pipelines are not implemented");
-        const auto modes = MergedModes(StageTessellationModes(controlWords, controlStage->pName, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT), StageTessellationModes(evaluationWords, evaluationStage->pName, VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT));
-        const auto controlReads = StageInterface(controlWords, controlStage->pName, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, false);
-        auto vertexWrites = StageInterface(vertexWords, vertexStage->pName, VK_SHADER_STAGE_VERTEX_BIT, true);
-        std::erase_if(vertexWrites, [&](const InterfaceVariable& written) { return std::none_of(controlReads.begin(), controlReads.end(), [&](const InterfaceVariable& read) { return read.location == written.location; }); });
-        const auto vertexInterface = MergedInterface(controlReads, vertexWrites);
-        const auto controlBuiltins = StageBuiltins(controlWords, controlStage->pName, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, false);
-        const auto controlInterface = MergedInterface(StageInterface(controlWords, controlStage->pName, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, true), StageInterface(evaluationWords, evaluationStage->pName, VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT, false));
+        const bool text = IsMslModule(vertexWords) && IsMslModule(controlWords) && IsMslModule(evaluationWords);
+        if (!text && (IsMslModule(vertexWords) || IsMslModule(controlWords) || IsMslModule(evaluationWords))) throw MetalUnsupported("Metal backend: a tessellation pipeline with some stages as MSL modules and others as SPIR-V is not implemented");
+        const auto modes = text ? MergedModes(MslTessellationModesOf(controlWords), MslTessellationModesOf(evaluationWords)) : MergedModes(StageTessellationModes(controlWords, controlStage->pName, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT), StageTessellationModes(evaluationWords, evaluationStage->pName, VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT));
+        std::vector<InterfaceVariable> vertexInterface;
+        std::vector<InterfaceVariable> controlInterface;
+        std::vector<std::uint32_t> controlBuiltins;
+        if (!text) {
+            const auto controlReads = StageInterface(controlWords, controlStage->pName, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, false);
+            auto vertexWrites = StageInterface(vertexWords, vertexStage->pName, VK_SHADER_STAGE_VERTEX_BIT, true);
+            std::erase_if(vertexWrites, [&](const InterfaceVariable& written) { return std::none_of(controlReads.begin(), controlReads.end(), [&](const InterfaceVariable& read) { return read.location == written.location; }); });
+            vertexInterface = MergedInterface(controlReads, vertexWrites);
+            controlBuiltins = StageBuiltins(controlWords, controlStage->pName, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, false);
+            controlInterface = MergedInterface(StageInterface(controlWords, controlStage->pName, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, true), StageInterface(evaluationWords, evaluationStage->pName, VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT, false));
+        }
         pipeline->tessellation = true;
+        pipeline->tessellationText = text;
         pipeline->inputControlPoints = info.pTessellationState->patchControlPoints;
         pipeline->outputControlPoints = modes.outputVertices;
         constexpr std::array<std::uint32_t, 3> indexBytes{0, 2, 4};
@@ -453,6 +471,8 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
         evaluationRequest.modes = modes;
         evaluationRequest.points = false;
         descriptor.vertexFunction = TranslatedFunction(device, evaluationRequest, nullptr);
+        const auto patchPoints = descriptor.vertexFunction.patchControlPointCount;
+        if (patchPoints >= 0 && static_cast<std::uint64_t>(patchPoints) != pipeline->outputControlPoints) throw std::runtime_error("Metal backend: the tessellation evaluation function reads patches of " + std::to_string(patchPoints) + " control points, its pipeline declares " + std::to_string(pipeline->outputControlPoints));
         pipeline->stagesVertex = true;
         descriptor.tessellationPartitionMode = modes.spacing == spv::ExecutionModeSpacingFractionalEven ? MTLTessellationPartitionModeFractionalEven : modes.spacing == spv::ExecutionModeSpacingFractionalOdd ? MTLTessellationPartitionModeFractionalOdd : MTLTessellationPartitionModeInteger;
         descriptor.tessellationFactorFormat = MTLTessellationFactorFormatHalf;

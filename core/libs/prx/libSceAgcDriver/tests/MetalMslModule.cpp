@@ -238,7 +238,11 @@ void RequestsReachTheSource() {
     Expect(Refused([&] { MslModuleTranslation(renamed); }), "a pipeline naming another entry point is accepted");
     auto tessellated = request;
     tessellated.tessellation = TessellationRole::Control;
-    Expect(Refused([&] { MslModuleTranslation(tessellated); }), "an MSL module is accepted for a tessellation stage");
+    Expect(Refused([&] { MslModuleTranslation(tessellated); }), "an MSL module without tessellation modes is accepted for a tessellation stage");
+    auto modes = std::vector<std::uint32_t>(tessellated.spirv.begin(), tessellated.spirv.end());
+    modes[2] = ShaderRecompiler::MslModuleTessellationFlag | 3u << 8u | 3u << 16u;
+    tessellated.spirv = modes;
+    Expect(MslModuleTranslation(tessellated).source.ends_with(Source), "an MSL module with tessellation modes is refused for a tessellation stage");
     const std::uint32_t value = 1;
     const VkSpecializationMapEntry entry{0, 0, sizeof(value)};
     const VkSpecializationInfo constants{1, &entry, sizeof(value), &value};

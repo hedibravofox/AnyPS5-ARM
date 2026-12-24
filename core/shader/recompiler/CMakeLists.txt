@@ -151,6 +151,7 @@ function(add_shader_recompiler target runtimeTarget)
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/src/MslTargetMerge.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/src/MslWordAtomics.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/src/MslAtomics64.cpp
+            ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/src/MslTessellation.cpp
 
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/SpirvBackend/src/SpirvModule.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/SpirvBackend/src/SpirvAlu/SpirvAluEmitterMath.cpp
@@ -293,6 +294,7 @@ function(add_shader_recompiler target runtimeTarget)
             MslModulePullsVertexAttributes
             MslModuleReadsBarycentrics
             MslModuleStoresMemory
+            MslModuleTessellationModes
             MslSpecializationDefine
             MeshBarycentricLayoutOf
             NanSpeculation

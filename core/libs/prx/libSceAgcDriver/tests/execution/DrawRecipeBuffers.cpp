@@ -130,7 +130,6 @@ bool CheckBindings(AgcDriver::VulkanDevice& device, const Block& block, bool dat
         std::lock_guard lock(AgcDriver::GuestMemory::GpuMutex());
         Draw(context, state, triangle, shaders, {}, &recipe);
     }
-    WaitForOptimizedPipelines(context.device);
     Require(recipe != nullptr, "the initial draw did not produce a recipe");
     CheckPixels(state.color, {255, 0, 0, 255});
     if (!dataWords) {
@@ -140,7 +139,6 @@ bool CheckBindings(AgcDriver::VulkanDevice& device, const Block& block, bool dat
             std::lock_guard lock(AgcDriver::GuestMemory::GpuMutex());
             Draw(context, state, triangle, shaders, {}, &relocated);
         }
-        WaitForOptimizedPipelines(context.device);
         Require(relocated != nullptr, "a draw over relocated buffers did not produce a recipe");
         CheckPixels(state.color, {0, 255, 0, 255});
         select(false);
@@ -166,7 +164,6 @@ bool CheckBindings(AgcDriver::VulkanDevice& device, const Block& block, bool dat
         std::lock_guard lock(AgcDriver::GuestMemory::GpuMutex());
         Draw(context, state, triangle, shaders, {}, &replacement);
     }
-    WaitForOptimizedPipelines(context.device);
     Require(replacement != nullptr && !replacement->templateRef.expired(), "the replacement draw did not cache a reusable template");
     {
         std::lock_guard lock(AgcDriver::GuestMemory::GpuMutex());

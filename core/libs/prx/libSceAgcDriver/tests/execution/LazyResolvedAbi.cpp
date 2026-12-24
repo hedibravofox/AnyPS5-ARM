@@ -384,12 +384,6 @@ std::string Text(std::span<const std::array<std::uint64_t, 2>> hashes) {
     return text;
 }
 
-std::string Text(const std::array<std::uint64_t, 4>& libraries) {
-    std::string text;
-    for (const auto count : libraries) text += (text.empty() ? "" : " ") + std::to_string(count);
-    return text;
-}
-
 std::size_t Count(const std::string& text) {
     return static_cast<std::size_t>(std::stoull(text.substr(0, text.find(' '))));
 }
@@ -423,7 +417,6 @@ std::vector<std::string> EagerResolutionEntries(const Report& eager, std::uint32
 Report Scenario(const Layout& layout, std::vector<std::uint8_t>& first, std::array<AgcDriver::DriverDetail::Driver::DeferredAbiUseCounts, 3>* uses = nullptr) {
     auto& driver = AgcDriver::DriverDetail::Driver::Get();
     Report report;
-    report["libraries before"] = Text(driver.PrebuiltLibraries());
     ProgramArena arena(1u << 20u);
     std::vector<Synthetic> programs(Replacement + 1);
     const auto record = [&](const char* phase, std::uint32_t index) {
@@ -446,7 +439,6 @@ Report Scenario(const Layout& layout, std::vector<std::uint8_t>& first, std::arr
     Settle(resolved);
     while (AgcDriver::DriverDetail::RegistrationPreparationsPending() != std::optional<std::size_t>{0}) std::this_thread::yield();
     for (std::uint32_t index = 0; index <= Replaced; ++index) record("resolved", index);
-    report["libraries resolved"] = Text(driver.PrebuiltLibraries());
     RegisterHeader(programs[Replacement], programs[Replaced].code, programs[Replaced].header.shader.shader_size / sizeof(std::uint32_t));
     Settle(std::span(programs).subspan(Replacement, 1));
     record("registered", Replacement);
@@ -468,7 +460,6 @@ Report Scenario(const Layout& layout, std::vector<std::uint8_t>& first, std::arr
     AgcDriverRegisterShader_nid_postfix(&programs[Replaced].header.shader);
     draw(Replaced, programs[Replaced]);
     for (std::uint32_t index = 0; index <= Replacement; ++index) record("drawn", index);
-    report["libraries drawn"] = Text(driver.PrebuiltLibraries());
     return report;
 }
 
@@ -512,7 +503,7 @@ void LazyResolution(const Layout& layout, const std::filesystem::path& reference
             const auto split = line.find('=');
             if (split != std::string::npos) eager[line.substr(0, split)] = line.substr(split + 1);
         }
-        Require(eager.contains("libraries drawn"), "lazy resolved ABI: the eager report is missing or short");
+        Require(eager.contains("drawn " + std::to_string(Replacement)), "lazy resolved ABI: the eager report is missing or short");
     }
     std::vector<std::uint8_t> first;
     std::array<AgcDriver::DriverDetail::Driver::DeferredAbiUseCounts, 3> uses{};
@@ -521,7 +512,6 @@ void LazyResolution(const Layout& layout, const std::filesystem::path& reference
         const auto key = "resolved " + std::to_string(index);
         Require(Count(lazy.at(key)) == 0, "lazy resolved ABI: ResolveShaderAbi prepared " + std::to_string(Count(lazy.at(key))) + " entries for shader " + std::to_string(index) + " under APS5_LAZY_SHADER_PREPARE");
     }
-    Require(lazy.at("libraries resolved") == lazy.at("libraries before"), "lazy resolved ABI: ResolveShaderAbi built pipeline libraries under APS5_LAZY_SHADER_PREPARE (" + lazy.at("libraries before") + " before, " + lazy.at("libraries resolved") + " after)");
     for (std::uint32_t index = 0; index <= Replacement; ++index) Require(Count(lazy.at("registered " + std::to_string(index))) == 0, "lazy resolved ABI: registration prepared shader " + std::to_string(index) + " under APS5_LAZY_SHADER_PREPARE");
     for (const auto index : DrawnPrograms) {
         const auto expected = EagerResolutionEntries(eager, index);
@@ -540,14 +530,13 @@ void LazyResolution(const Layout& layout, const std::filesystem::path& reference
     for (const auto index : {Matching, Twice, Replaced}) Require(eager.at("drawn " + std::to_string(index)) == eager.at("resolved " + std::to_string(index)), "lazy resolved ABI: shader " + std::to_string(index) + ", drawn with its resolved ABI's state, did not find the ABI's entries with eager preparation");
     for (std::uint32_t index = 0; index < Drawn; ++index) Require(Count(eager.at("drawn " + std::to_string(index))) == Count(eager.at("resolved " + std::to_string(index))) + 1, "lazy resolved ABI: a draw whose state differs from its resolved ABI did not prepare its own entry with eager preparation");
     Require(Count(eager.at("drawn " + std::to_string(Replacement))) == Count(eager.at("registered " + std::to_string(Replacement))) + 1, "lazy resolved ABI: the header registered over a resolved one did not prepare its own entry at its draw with eager preparation");
-    Require(lazy.at("libraries drawn") == eager.at("libraries drawn"), "lazy resolved ABI: the pipeline libraries built differ from eager preparation (eager " + eager.at("libraries drawn") + "; lazy " + lazy.at("libraries drawn") + ")");
     Require(first == expected, "lazy resolved ABI: the shader prepared at its first draw drew other bytes than with eager preparation");
     AgcDriverWaitIdle_nid_postfix();
     const auto files = CacheFiles(cache);
     std::vector<std::string> added;
     std::ranges::set_difference(files, cached, std::back_inserter(added));
     Require(added.empty(), "lazy resolved ABI: preparation at first use wrote " + std::to_string(added.size()) + " shader cache files eager preparation had not, the first " + (added.empty() ? std::string() : added.front()));
-    std::printf("lazy resolved ABI: %u shaders drew, %u of them ABI-resolved; the %u resolved ones that never drew hold no prepared entries; the drawn ones hold the entries eager resolution and their draws made: drawn with their ABI's state they found them, with the ABI register arrays overwritten after resolution (one resolved with two ABIs, one whose header was registered over and again before its draw), drawn with another state they prepared their own; the pipeline libraries built match eager's (%s), a drawn one drew the same %zu bytes, and the lazy run wrote none of the %zu shader cache files eager wrote again\n", static_cast<unsigned>(DrawnPrograms.size()), static_cast<unsigned>(DrawnPrograms.size() - 1), Programs - Drawn, lazy.at("libraries drawn").c_str(), first.size(), cached.size());
+    std::printf("lazy resolved ABI: %u shaders drew, %u of them ABI-resolved; the %u resolved ones that never drew hold no prepared entries; the drawn ones hold the entries eager resolution and their draws made: drawn with their ABI's state they found them, with the ABI register arrays overwritten after resolution (one resolved with two ABIs, one whose header was registered over and again before its draw), drawn with another state they prepared their own; a drawn one drew the same %zu bytes, and the lazy run wrote none of the %zu shader cache files eager wrote again\n", static_cast<unsigned>(DrawnPrograms.size()), static_cast<unsigned>(DrawnPrograms.size() - 1), Programs - Drawn, first.size(), cached.size());
 }
 
 }

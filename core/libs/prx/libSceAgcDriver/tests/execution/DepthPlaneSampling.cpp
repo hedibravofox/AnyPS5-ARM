@@ -6,7 +6,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/RecordingPool.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
@@ -101,10 +100,10 @@ constexpr std::size_t StencilUnormDepthOffset = 0x7c0000;
 constexpr std::size_t StencilUnormOffset = 0x7e0000;
 constexpr std::size_t StencilCubeDepthOffset = 0x800000;
 constexpr std::size_t StencilCubeOffset = 0x820000;
-constexpr std::size_t ParallelAtlasOffset = 0x840000;
-constexpr std::size_t ParallelStencilOffset = 0x860000;
-constexpr std::size_t ParallelStencilPlaneOffset = 0x880000;
-constexpr std::size_t ParallelD16Offset = 0x8a0000;
+constexpr std::size_t RepeatedDepthOffset = 0x840000;
+constexpr std::size_t RepeatedStencilOffset = 0x860000;
+constexpr std::size_t RepeatedStencilPlaneOffset = 0x880000;
+constexpr std::size_t RepeatedD16Offset = 0x8a0000;
 constexpr std::size_t AliasOffset = 0x900000;
 constexpr float DrawnDepth = 0.25f;
 constexpr float DrawnD16Depth = 0.2f;
@@ -795,30 +794,24 @@ void RefusalCase(AgcDriver::VulkanDevice& device, GuestBlock& block) {
 }
 }
 
-void ParallelAtlasCase(AgcDriver::VulkanDevice& device, GuestBlock& block, std::span<std::uint32_t> output) {
-    const char* parallelAtlasSwitch = std::getenv("APS5_PARALLEL_ATLAS");
-    const bool parallel = parallelAtlasSwitch != nullptr && parallelAtlasSwitch[0] != '\0' && parallelAtlasSwitch[0] != '0' && std::getenv("APS5_PROFILE_GPU_DRAWS") == nullptr && std::getenv("APS5_GPU_CHECKPOINTS") == nullptr && AgcDriver::VulkanDeviceTestAccess::ContextOf(device).graphicsPipelineLibrary;
-    const auto recorded = AgcDriver::Graphics::RecordingPool::RecordedBuffers();
+void RepeatedDepthDrawsCase(AgcDriver::VulkanDevice& device, GuestBlock& block, std::span<std::uint32_t> output) {
     const Shape shape{Format32Float, 128, 128, Type2D, 0, Swizzle64KbZX};
-    auto* atlas = block.At(ParallelAtlasOffset);
+    auto* atlas = block.At(RepeatedDepthOffset);
     for (int draw = 0; draw < 3; ++draw) DrawDepth(device, reinterpret_cast<std::uintptr_t>(atlas), {128, 128}, VK_FORMAT_D32_SFLOAT, DrawnDepth, 0, 0, std::nullopt, true, false);
     DrawDepth(device, reinterpret_cast<std::uintptr_t>(atlas), {128, 128}, VK_FORMAT_D32_SFLOAT, DrawnDepth, 0, 0, std::nullopt, true, true);
     Load(device, atlas, shape, 0, output);
-    Expect(output, Bits(DrawnDepth), "parallel atlas depth");
-    auto* stenciled = block.At(ParallelStencilOffset);
-    const auto stencil = reinterpret_cast<std::uintptr_t>(block.At(ParallelStencilPlaneOffset));
+    Expect(output, Bits(DrawnDepth), "repeated depth");
+    auto* stenciled = block.At(RepeatedStencilOffset);
+    const auto stencil = reinterpret_cast<std::uintptr_t>(block.At(RepeatedStencilPlaneOffset));
     DrawDepth(device, reinterpret_cast<std::uintptr_t>(stenciled), {128, 128}, VK_FORMAT_D32_SFLOAT_S8_UINT, DrawnDepth, 0, stencil, std::nullopt, true, false);
     DrawDepth(device, reinterpret_cast<std::uintptr_t>(stenciled), {128, 128}, VK_FORMAT_D32_SFLOAT_S8_UINT, DrawnDepth, 0, stencil, std::nullopt, true, true);
     Load(device, stenciled, shape, 0, output);
-    Expect(output, Bits(DrawnDepth), "parallel atlas D32S8 depth");
-    auto* d16 = block.At(ParallelD16Offset);
+    Expect(output, Bits(DrawnDepth), "repeated D32S8 depth");
+    auto* d16 = block.At(RepeatedD16Offset);
     DrawDepth(device, reinterpret_cast<std::uintptr_t>(d16), {256, 128}, VK_FORMAT_D16_UNORM, DrawnD16Depth, 0, 0, std::nullopt, true, false);
     DrawDepth(device, reinterpret_cast<std::uintptr_t>(d16), {256, 128}, VK_FORMAT_D16_UNORM, DrawnD16Depth, 0, 0, std::nullopt, true, true);
     Load(device, d16, {Format16Uint, 256, 128, Type2D, 0, Swizzle64KbS}, 0, output);
-    Expect(output, DrawnD16Bits, "parallel atlas D16 depth");
-    const auto pooled = AgcDriver::Graphics::RecordingPool::RecordedBuffers() - recorded;
-    std::cout << "parallel atlas: " << pooled << " of 8 depth-only draws recorded on the recording pool\n";
-    Require(pooled == (parallel ? 8u : 0u), std::to_string(pooled) + " of the case's 8 depth-only draws were recorded on the recording pool, expected " + (parallel ? "all" : "none"));
+    Expect(output, DrawnD16Bits, "repeated D16 depth");
 }
 
 int main(int argc, char** argv) {
@@ -877,7 +870,7 @@ int main(int argc, char** argv) {
             Require(kept >= 1 && kept < 8, std::to_string(kept) + " depth plane copies were kept with a 1 MiB budget, expected at least the newest and fewer than the 8 an unbounded cache keeps");
             FrameCopiesCase(*device, block, output);
         }
-        ParallelAtlasCase(*device, block, output);
+        RepeatedDepthDrawsCase(*device, block, output);
         if (requireWriteWatch && !(guestWriteChecked && aliasedStoreChecked)) {
             std::puts("skipped, the host has no write watch over guest memory, which the guest write and aliased store cases after a draw need");
             return VulkanTestSkipped;

@@ -1070,8 +1070,6 @@ struct CommandBuffer {
     MTLRenderPassDescriptor* openPass = nil;
     bool openPassBare = false;
     std::uint32_t barePassSamples = 0;
-    bool continuesPass = false;
-    bool continuesBarePass = false;
     const Pipeline* graphicsPipeline = nullptr;
     QueryPool* activeQuery = nullptr;
 };
@@ -1324,8 +1322,6 @@ void ResetBuffer(CommandBuffer& buffer) {
     buffer.openPass = nil;
     buffer.openPassBare = false;
     buffer.barePassSamples = 0;
-    buffer.continuesPass = false;
-    buffer.continuesBarePass = false;
     buffer.graphicsPipeline = nullptr;
     buffer.activeQuery = nullptr;
 }
@@ -1353,19 +1349,9 @@ std::pair<id<MTLBuffer>, NSUInteger> Scratch(CommandBuffer& buffer, NSUInteger b
     return {buffer.chunks[buffer.chunk], offset};
 }
 
-void NoteBarePassSamples(CommandBuffer& recording, std::uint32_t samples) {
-    if (recording.barePassSamples != 0 && recording.barePassSamples != samples) throw MetalUnsupported("Metal backend: draws of different sample counts in a render pass without attachments are not implemented");
-    recording.barePassSamples = samples;
-    if (recording.openPass != nil) recording.openPass.defaultRasterSampleCount = samples;
-}
-
 void MatchBarePassSamples(VkCommandBuffer buffer) {
     auto& recording = *As<CommandBuffer>(buffer);
     if (recording.graphicsPipeline == nullptr) return;
-    if (recording.openPass == nil && recording.continuesBarePass) {
-        NoteBarePassSamples(recording, recording.graphicsPipeline->samples);
-        return;
-    }
     if (recording.openPass == nil || !recording.openPassBare) return;
     const auto samples = recording.graphicsPipeline->samples;
     if (recording.barePassSamples != 0 && recording.barePassSamples != samples) throw MetalUnsupported("Metal backend: draws of different sample counts in a render pass without attachments are not implemented");
@@ -1397,6 +1383,7 @@ VkResult VKAPI_CALL ResetCommandPool(VkDevice, VkCommandPool pool, VkCommandPool
 }
 
 VkResult VKAPI_CALL AllocateCommandBuffers(VkDevice device, const VkCommandBufferAllocateInfo* info, VkCommandBuffer* buffers) {
+    if (info->level != VK_COMMAND_BUFFER_LEVEL_PRIMARY) throw MetalUnsupported("Metal backend: secondary command buffers are not implemented");
     auto* pool = &PoolOf(info->commandPool, "vkAllocateCommandBuffers");
     for (std::uint32_t i = 0; i < info->commandBufferCount; ++i) {
         auto* buffer = new CommandBuffer;
@@ -1418,16 +1405,8 @@ void VKAPI_CALL FreeCommandBuffers(VkDevice, VkCommandPool pool, std::uint32_t c
     }
 }
 
-VkResult VKAPI_CALL BeginCommandBuffer(VkCommandBuffer buffer, const VkCommandBufferBeginInfo* info) {
-    auto& recording = *As<CommandBuffer>(buffer);
-    ResetBuffer(recording);
-    if (info == nullptr || (info->flags & VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT) == 0 || info->pInheritanceInfo == nullptr) return VK_SUCCESS;
-    recording.continuesPass = true;
-    if (info->pInheritanceInfo->renderPass != VK_NULL_HANDLE) throw std::runtime_error("Metal backend: a secondary command buffer names a render pass instead of target formats");
-    if (const auto* rendering = FindIn<VkCommandBufferInheritanceRenderingInfoKHR>(info->pInheritanceInfo->pNext, VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO_KHR)) {
-        const std::span<const VkFormat> colors(rendering->pColorAttachmentFormats, rendering->colorAttachmentCount);
-        recording.continuesBarePass = rendering->depthAttachmentFormat == VK_FORMAT_UNDEFINED && rendering->stencilAttachmentFormat == VK_FORMAT_UNDEFINED && std::ranges::all_of(colors, [](VkFormat format) { return format == VK_FORMAT_UNDEFINED; });
-    }
+VkResult VKAPI_CALL BeginCommandBuffer(VkCommandBuffer buffer, const VkCommandBufferBeginInfo*) {
+    ResetBuffer(*As<CommandBuffer>(buffer));
     return VK_SUCCESS;
 }
 
@@ -1833,7 +1812,6 @@ void VKAPI_CALL CmdBeginQuery(VkCommandBuffer buffer, VkQueryPool pool, std::uin
     As<CommandBuffer>(buffer)->pools.push_back(owned);
     auto& recording = *As<CommandBuffer>(buffer);
     if (recording.activeQuery != nullptr) throw MetalUnsupported("Metal backend: two active occlusion queries are not implemented");
-    if (recording.continuesPass) throw MetalUnsupported("Metal backend: occlusion queries in secondary command buffers are not implemented");
     if (query >= owned->count) throw std::runtime_error("Metal backend: a query index is out of range");
     recording.activeQuery = owned;
     if (recording.openPass != nil) AttachVisibility(recording.openPass, *owned);
@@ -1854,7 +1832,7 @@ void VKAPI_CALL CmdWriteTimestamp(VkCommandBuffer buffer, VkPipelineStageFlagBit
     auto& recording = *As<CommandBuffer>(buffer);
     if (owned->samples == nil) throw std::runtime_error("Metal backend: a timestamp written to a query pool of another type");
     if (query >= owned->count) throw std::runtime_error("Metal backend: a query index is out of range");
-    if (recording.openPass != nil || recording.continuesPass) throw MetalUnsupported("Metal backend: timestamps inside render passes are not implemented");
+    if (recording.openPass != nil) throw MetalUnsupported("Metal backend: timestamps inside render passes are not implemented");
     Record(buffer, [owned, query](Encoding& encoding) {
         encoding.End();
         MTLBlitPassDescriptor* pass = [MTLBlitPassDescriptor blitPassDescriptor];
@@ -2202,10 +2180,6 @@ void VKAPI_CALL CmdResolveImage(VkCommandBuffer buffer, VkImage source, VkImageL
     Record(buffer, [passes = std::move(passes)](Encoding& encoding) {
         for (MTLRenderPassDescriptor* pass : passes) encoding.Pass(pass);
     });
-}
-
-void VKAPI_CALL CmdExecuteCommands(VkCommandBuffer buffer, std::uint32_t count, const VkCommandBuffer* secondaries) {
-    ExecuteCommands(buffer, std::span(secondaries, count));
 }
 
 void WaitFor(id<MTLCommandBuffer> commands, const Semaphore& semaphore, std::uint64_t value) {
@@ -2577,7 +2551,6 @@ void RegisterCommandFunctions(const Register& use) {
     use("vkGetQueryPoolResults", reinterpret_cast<PFN_vkVoidFunction>(&GetQueryPoolResults));
     use("vkCmdBlitImage", reinterpret_cast<PFN_vkVoidFunction>(&CmdBlitImage));
     use("vkCmdResolveImage", reinterpret_cast<PFN_vkVoidFunction>(&CmdResolveImage));
-    use("vkCmdExecuteCommands", reinterpret_cast<PFN_vkVoidFunction>(&CmdExecuteCommands));
     use("vkQueueSubmit", reinterpret_cast<PFN_vkVoidFunction>(&QueueSubmit));
     use("vkQueueWaitIdle", reinterpret_cast<PFN_vkVoidFunction>(&QueueWaitIdle));
     use("vkDeviceWaitIdle", reinterpret_cast<PFN_vkVoidFunction>(&DeviceWaitIdle));
@@ -2825,9 +2798,8 @@ static MTLClearColor ClearColorOf(VkFormat format, const VkClearColorValue& valu
     return MTLClearColorMake(value.float32[0], value.float32[1], value.float32[2], value.float32[3]);
 }
 
-static void RecordPass(VkCommandBuffer buffer, const PassTargets& targets, VkSubpassContents contents) {
+static void RecordPass(VkCommandBuffer buffer, const PassTargets& targets) {
     const AutoreleaseScope released;
-    if (contents != VK_SUBPASS_CONTENTS_INLINE && contents != VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS) throw MetalUnsupported("Metal backend: render pass contents " + std::to_string(static_cast<int>(contents)) + " are not implemented");
     PassInfo info;
     if (targets.colors.size() > info.colors.size()) throw MetalUnsupported("Metal backend: a pass with " + std::to_string(targets.colors.size()) + " color targets");
     info.width = targets.width;
@@ -2879,9 +2851,9 @@ static void RecordPass(VkCommandBuffer buffer, const PassTargets& targets, VkSub
     Record(buffer, PassBeginRecord{descriptor, info});
 }
 
-void BeginPass(VkCommandBuffer buffer, const PassTargets& targets, VkSubpassContents contents) {
-    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->beginPass != nullptr && hooks->beginPass(buffer, targets, contents)) return;
-    RecordPass(buffer, targets, contents);
+void BeginPass(VkCommandBuffer buffer, const PassTargets& targets) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->beginPass != nullptr && hooks->beginPass(buffer, targets)) return;
+    RecordPass(buffer, targets);
 }
 
 void EndRenderPass(VkCommandBuffer buffer) {
@@ -3068,21 +3040,6 @@ void ClearAttachments(VkCommandBuffer buffer, std::span<const VkClearAttachment>
         encoding.graphicsBindings.dirty = true;
         encoding.vertexDirty = ~0u;
     });
-}
-
-void ExecuteCommands(VkCommandBuffer buffer, std::span<const VkCommandBuffer> secondaries) {
-    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->executeCommands != nullptr && hooks->executeCommands(buffer, secondaries)) return;
-    const auto count = static_cast<std::uint32_t>(secondaries.size());
-    for (std::uint32_t i = 0; i < count; ++i) {
-        auto& primary = *As<CommandBuffer>(buffer);
-        const auto& recorded = *As<CommandBuffer>(secondaries[i]);
-        if (recorded.continuesPass && primary.openPass == nil) throw std::runtime_error("Metal backend: a secondary command buffer that continues a render pass was executed outside one");
-        if (!recorded.continuesPass && primary.openPass != nil) throw std::runtime_error("Metal backend: a secondary command buffer outside a render pass was executed inside one");
-        if (recorded.barePassSamples != 0 && primary.openPassBare) NoteBarePassSamples(primary, recorded.barePassSamples);
-        primary.pools.insert(primary.pools.end(), recorded.pools.begin(), recorded.pools.end());
-        const std::shared_ptr<const std::vector<Command>> secondary = recorded.commands;
-        Record(buffer, [secondary](Encoding& encoding) { EncodeCommands(encoding, *secondary); });
-    }
 }
 
 void DrawMeshTasks(VkCommandBuffer commands, std::uint32_t x, std::uint32_t y, std::uint32_t z) {

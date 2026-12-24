@@ -12,12 +12,12 @@ if(BUILD_TESTING)
     set_tests_properties(agc_driver_draw_cache_relocation_recipe_verify_draw_pipeline PROPERTIES
         ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_VERIFY_DRAW_RECIPE=1;APS5_DRAW_PIPELINE=1;APS5_PIPELINED_DRAWS=32;APS5_PIPELINE_DISPATCH=1" SKIP_RETURN_CODE 77 TIMEOUT 60 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
     agc_add_draw_pipeline_test(agc_driver_draw_cache_relocation)
-    agc_test_without_pipeline_libraries(
+    set_tests_properties(
         agc_driver_draw_cache_relocation
         agc_driver_draw_cache_relocation_recipe_verify
         agc_driver_draw_cache_relocation_evicted
         agc_driver_draw_cache_relocation_kept
         agc_driver_draw_cache_relocation_recipe_verify_draw_pipeline
         agc_driver_draw_cache_relocation_draw_pipeline
-        agc_driver_draw_cache_relocation_plan_verify)
+        agc_driver_draw_cache_relocation_plan_verify PROPERTIES TIMEOUT 60)
 endif()

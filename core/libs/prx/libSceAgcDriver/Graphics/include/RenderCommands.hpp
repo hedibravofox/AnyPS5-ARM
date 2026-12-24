@@ -8,9 +8,9 @@
 
 namespace AgcDriver::Graphics {
 
-inline void RecordBeginPass(const Context& context, VkCommandBuffer commands, const Metal::PassTargets& targets, VkSubpassContents contents = VK_SUBPASS_CONTENTS_INLINE) {
+inline void RecordBeginPass(const Context& context, VkCommandBuffer commands, const Metal::PassTargets& targets) {
     static_cast<void>(context);
-    Metal::BeginPass(commands, targets, contents);
+    Metal::BeginPass(commands, targets);
 }
 
 inline void RecordEndRenderPass(const Context& context, VkCommandBuffer commands) {
@@ -86,11 +86,6 @@ inline void RecordSetDepthBounds(const Context& context, VkCommandBuffer command
 inline void RecordClearAttachments(const Context& context, VkCommandBuffer commands, std::uint32_t count, const VkClearAttachment* attachments, std::uint32_t rectCount, const VkClearRect* rects) {
     static_cast<void>(context);
     Metal::ClearAttachments(commands, std::span(attachments, count), std::span(rects, rectCount));
-}
-
-inline void RecordExecuteCommands(const Context& context, VkCommandBuffer commands, std::uint32_t count, const VkCommandBuffer* secondaries) {
-    static_cast<void>(context);
-    Metal::ExecuteCommands(commands, std::span(secondaries, count));
 }
 
 inline void RecordBindPipeline(const Context& context, VkCommandBuffer commands, VkPipelineBindPoint point, VkPipeline pipeline) {

@@ -3,7 +3,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/DepthSurface.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/PipelineLibrary.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestTextureResource.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
@@ -1077,7 +1076,6 @@ void RunMode(AgcDriver::VulkanDevice& device, const Context& base, const Shaders
         return;
     }
     AgcDriver::Graphics::ClearCachedPipelines(base.device);
-    AgcDriver::Graphics::ClearPipelineLibraries(base.device);
     ClearDepthSurfaces(base.device);
     Context context = base;
     context.physical = reinterpret_cast<VkPhysicalDevice>(static_cast<std::uintptr_t>(hiddenA ^ hiddenB ^ 0x44u));

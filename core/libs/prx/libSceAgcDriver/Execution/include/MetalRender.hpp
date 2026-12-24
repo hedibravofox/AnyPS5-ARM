@@ -28,7 +28,7 @@ struct PassTargets {
     VkAttachmentStoreOp stencilStore = VK_ATTACHMENT_STORE_OP_STORE;
 };
 
-void BeginPass(VkCommandBuffer commands, const PassTargets& targets, VkSubpassContents contents);
+void BeginPass(VkCommandBuffer commands, const PassTargets& targets);
 void EndRenderPass(VkCommandBuffer commands);
 void BindVertexBuffers(VkCommandBuffer commands, std::uint32_t first, std::span<const VkBuffer> buffers, std::span<const VkDeviceSize> offsets);
 void BindIndexBuffer(VkCommandBuffer commands, VkBuffer indices, std::uint64_t offset, VkIndexType type);
@@ -44,7 +44,6 @@ void SetStencilWriteMask(VkCommandBuffer commands, VkStencilFaceFlags faces, std
 void SetDepthBias(VkCommandBuffer commands, float constant, float clamp, float slope);
 void SetDepthBounds(VkCommandBuffer commands, float minimum, float maximum);
 void ClearAttachments(VkCommandBuffer commands, std::span<const VkClearAttachment> attachments, std::span<const VkClearRect> rects);
-void ExecuteCommands(VkCommandBuffer commands, std::span<const VkCommandBuffer> secondaries);
 void DrawMeshTasks(VkCommandBuffer commands, std::uint32_t x, std::uint32_t y, std::uint32_t z);
 void DrawMeshTasksIndirect(VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset, std::uint32_t count, std::uint32_t stride);
 void DrawIndirectCount(VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset, VkBuffer counts, std::uint64_t countOffset, std::uint32_t maximum, std::uint32_t stride);

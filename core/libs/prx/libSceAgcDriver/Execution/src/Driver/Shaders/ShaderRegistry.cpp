@@ -9,7 +9,6 @@
 #include "prx/libSceAgcDriver/Execution/include/Driver/Draw/DrawPipeline.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Shaders/ShaderRegistry.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Shaders/TableCallTrace.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/PipelineLibrary.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Diagnostics.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libc/include/HostThreadLocal.hpp"
@@ -1744,7 +1743,7 @@ std::shared_ptr<const ShaderRecompiler::SourceHandle> PrepareInBackground(const 
     }
     if (started) {
         const auto owned = OwnRecompileRequest(source, source.context.memory);
-        SubmitLibraryPrebuild([job, owned] {
+        SubmitPrebuild([job, owned] {
             std::shared_ptr<const ShaderRecompiler::SourceHandle> handle;
             std::exception_ptr failure;
             try {
@@ -1955,8 +1954,6 @@ struct RegisteredPreparation {
     std::array<ShaderRecompiler::MemoryRegion, 2> memory{};
     std::optional<ShaderRecompiler::RecompileRequest> request;
     std::vector<std::uint64_t> abiKey;
-    std::shared_ptr<VulkanDevice> prebuildDevice;
-    std::uint64_t program = 0;
 };
 
 bool RegistrationPrepareWithinMemoryBudget();
@@ -2003,7 +2000,6 @@ std::unique_ptr<RegisteredPreparation> PlanRegistered(const ShaderSnapshot& snap
     const auto code = std::span(snapshot.code).subspan(codeOffset);
     auto plan = std::make_unique<RegisteredPreparation>();
     plan->codeOffset = codeOffset;
-    plan->program = address;
     ShaderRecompiler::RdnaProgram decoded;
     plan->registration = registration;
     try {
@@ -2078,28 +2074,7 @@ std::unique_ptr<RegisteredPreparation> PlanRegistered(const ShaderSnapshot& snap
     auto& request = plan->request.emplace(ShaderRecompiler::RecompileRequest{{stage, address, code, snapshot.headerAddress, snapshot.header}, {wave, firstUser, plan->userData, compute, pixel, vertex, plan->memory, RegisteredFloatMode(snapshot)}, stage == Stage::Compute ? device.ComputeTarget(wave) : device.Target(), {0, 0, 0, 128}, graphics});
     if (graphics && graphics->mesh) request.layout.pushConstantSizeBytes = ShaderRecompiler::MeshDrawPushOffsetBytes;
     if (graphics && graphics->tessellation) request.layout.pushConstantSizeBytes = ShaderRecompiler::TessellationLevelPushOffsetBytes;
-    if (pixel && device.GraphicsPipelineLibraries()) request.layout.pushConstantOffsetBytes = Graphics::FixedPushOffset(Stage::Fragment);
     return plan;
-}
-
-bool LibraryPrebuildEnabled() {
-    static const bool enabled = [] {
-        const auto* value = std::getenv("APS5_LIBRARY_PREBUILD");
-        return value != nullptr && std::strcmp(value, "1") == 0;
-    }();
-    return enabled;
-}
-
-void PrebuildStageLibrary(const std::shared_ptr<VulkanDevice>& device, const Graphics::ShaderStages& stages, ShaderRecompiler::ShaderStage stage, std::shared_ptr<const ShaderRecompiler::RecompileResult> result, std::uint32_t pushOffset, std::uint64_t program) {
-    if (!LibraryPrebuildEnabled() || result == nullptr || (stage != ShaderRecompiler::ShaderStage::Vertex && stage != ShaderRecompiler::ShaderStage::Fragment)) return;
-    SubmitLibraryPrebuild([device, stages, stage, result = std::move(result), pushOffset] {
-        const std::array<Graphics::CompiledShader, 1> shaders{{{stage, result.get(), pushOffset}}};
-        try {
-            static_cast<void>(device->PrebuildGraphicsLibraries(stages, shaders));
-        } catch (const std::exception& error) {
-            APS5_LOG_OUT("shader library prebuild skipped: %s", error.what());
-        }
-    }, program);
 }
 
 std::vector<PreparedShaders::Entry> PrepareRegistered(RegisteredPreparation& plan) {
@@ -2111,13 +2086,6 @@ std::vector<PreparedShaders::Entry> PrepareRegistered(RegisteredPreparation& pla
         entries.push_back({plan.codeOffset, PrepareShaderWithDiagnostics(request, &preparation)});
     };
     append();
-    if (plan.prebuildDevice != nullptr && request.target.registrationModules && request.shader.stage == ShaderRecompiler::ShaderStage::Fragment && LibraryPrebuildEnabled()) {
-        try {
-            PrebuildStageLibrary(plan.prebuildDevice, {Graphics::ShaderPath::Vertex, 0u, 32u, request.context.waveSize, {}, {}}, request.shader.stage, ShaderRecompiler::RegistrationResult(request, *entries.front().handle), request.layout.pushConstantOffsetBytes, plan.program);
-        } catch (const std::exception& error) {
-            APS5_LOG_OUT("shader library prebuild skipped: %s", error.what());
-        }
-    }
     if (request.context.compute) {
         request.context.compute->partialThreads = {1, 1, 1};
         append();
@@ -2171,7 +2139,6 @@ PreparedAtUse PrepareDeferredAbis(const ShaderSnapshot& snapshot, std::unique_lo
         try {
             const auto plan = PlanRegistered(snapshot, *device, state, false);
             if (plan == nullptr) continue;
-            plan->prebuildDevice = device;
             auto made = PrepareRegistered(*plan);
             std::ranges::move(made, std::back_inserter(entries));
         } catch (const std::exception& error) {
@@ -2352,14 +2319,13 @@ private:
 
 public:
 
-    void Submit(std::function<void()> task, const PreparedShaders* prepared = nullptr, bool budgeted = false, std::uint64_t program = 0) {
+    void Submit(std::function<void()> task, const PreparedShaders* prepared = nullptr, bool budgeted = false) {
         {
             std::unique_lock lock(mutex);
             if (threads != 0 && !closed) {
                 const auto sequence = ++submitted;
-                if (prepared != nullptr && prepared->demanded.load()) tasks.push_front({std::move(task), prepared, sequence, budgeted, program});
-                else tasks.push_back({std::move(task), prepared, sequence, budgeted, program});
-                if (program != 0) waitingPrograms.fetch_add(1, std::memory_order_relaxed);
+                if (prepared != nullptr && prepared->demanded.load()) tasks.push_front({std::move(task), prepared, sequence, budgeted});
+                else tasks.push_back({std::move(task), prepared, sequence, budgeted});
                 unfinished.insert(sequence);
                 if (prepared != nullptr) owned.emplace(prepared, sequence);
                 lock.unlock();
@@ -2398,16 +2364,6 @@ public:
         idle.wait(lock, [&] { return std::ranges::none_of(sequences, [&](const auto sequence) { return unfinished.contains(sequence); }); });
     }
 
-    void Prioritize(std::span<const std::uint64_t> programs) {
-        const auto bound = [&](const Task& task) { return task.program != 0 && std::ranges::binary_search(programs, task.program); };
-        std::lock_guard lock(mutex);
-        if (std::ranges::any_of(tasks, bound)) std::stable_partition(tasks.begin(), tasks.end(), bound);
-    }
-
-    bool ProgramsWaiting() const {
-        return waitingPrograms.load(std::memory_order_relaxed) != 0;
-    }
-
     void AwaitSubmitted() {
         std::unique_lock lock(mutex);
         const auto ticket = submitted;
@@ -2422,7 +2378,6 @@ public:
             closed = true;
             if (dropQueued) {
                 dropped.swap(tasks);
-                waitingPrograms.store(0, std::memory_order_relaxed);
                 for (const auto& task : dropped) {
                     unfinished.erase(task.sequence);
                     disown(task.prepared, task.sequence);
@@ -2505,7 +2460,6 @@ private:
                     task = std::move(*next);
                     pool.tasks.erase(next);
                     if (!pool.background.empty()) ++pool.foregroundRun;
-                    if (task.program != 0) pool.waitingPrograms.fetch_sub(1, std::memory_order_relaxed);
                 }
                 ++pool.running;
                 if (task.budgeted) ++pool.budgetedRunning;
@@ -2538,14 +2492,12 @@ private:
         const PreparedShaders* prepared = nullptr;
         std::uint64_t sequence = 0;
         bool budgeted = false;
-        std::uint64_t program = 0;
     };
 
     std::mutex mutex;
     std::condition_variable ready;
     std::condition_variable idle;
     std::deque<Task> tasks;
-    std::atomic<std::size_t> waitingPrograms{0};
     std::deque<Task> background;
     unsigned foregroundRun = 0;
     std::vector<Worker> workers;
@@ -2667,24 +2619,15 @@ void AwaitReferencedPreparations(const ShaderRegistry& registry, std::span<const
     }
 }
 
-void SubmitLibraryPrebuild(std::function<void()> task, std::uint64_t program) {
-    RegistrationPreparePool::Prebuild().Submit(std::move(task), nullptr, false, program);
-}
-
-bool LibraryPrebuildsWaiting() {
-    auto* pool = RegistrationPreparePool::ExistingPrebuild();
-    return pool != nullptr && pool->ProgramsWaiting();
-}
-
-void PrioritizeLibraryPrebuilds(std::span<const std::uint64_t> programs) {
-    if (auto* pool = RegistrationPreparePool::ExistingPrebuild(); pool != nullptr && !programs.empty()) pool->Prioritize(programs);
+void SubmitPrebuild(std::function<void()> task) {
+    RegistrationPreparePool::Prebuild().Submit(std::move(task));
 }
 
 void SubmitComputePrebuild(std::function<void()> task) {
     RegistrationPreparePool::Prebuild().Submit(std::move(task), nullptr, true);
 }
 
-void AwaitLibraryPrebuilds() {
+void AwaitPrebuilds() {
     if (auto* pool = RegistrationPreparePool::ExistingPrebuild()) pool->AwaitSubmitted();
 }
 
@@ -2727,19 +2670,17 @@ std::vector<PreparedGraphicsStage> PrepareGraphicsStages(const DrawDecode& decod
     }
     std::vector<PreparedGraphicsStage> prepared;
     std::uint32_t pushOffset = 0;
-    const bool fixedSlots = target.fixedPushSlots;
     const bool hasFragment = !decoded.roles.empty() && decoded.roles.back() == ShaderRecompiler::ProgramRole::Fragment;
     for (std::size_t index = 0; index < decoded.programs.size(); ++index) {
         if (decoded.roles[index] == ShaderRecompiler::ProgramRole::GeometryBack) continue;
         const auto& program = decoded.programs[index];
         const bool fragment = program.binary.stage == ShaderRecompiler::ShaderStage::Fragment;
         const auto wave = Graphics::StageWaveSize(decoded.state.stages, program.binary.stage);
-        pushOffset = Graphics::StagePushOffset(pushOffset, program.binary.stage, fixedSlots);
         const auto offset = pushOffset;
-        require(pushOffset <= Graphics::PushBlockBytes(fixedSlots), "prepared stage push constant offset exceeds the pipeline push constant block");
-        const auto room = Graphics::StagePushBudget(Graphics::StagePushLimit(decoded.state.stages, pushOffset, decoded.state.depthRemap.mode != 0u), pushOffset, program.binary.stage, fixedSlots, hasFragment);
+        require(pushOffset <= Graphics::PipelinePushSlotBytes, "prepared stage push constant offset exceeds the pipeline push constant block");
+        const auto room = Graphics::StagePushBudget(Graphics::StagePushLimit(decoded.state.stages, pushOffset, decoded.state.depthRemap.mode != 0u), pushOffset, program.binary.stage, hasFragment);
         if (deferUnprepared && DeferFailedRegistration(*program.snapshot)) {
-            prepared.push_back({program.snapshot, {program.codeOffset, nullptr}, program.binary.stage, offset, nullptr});
+            prepared.push_back({program.snapshot, {program.codeOffset, nullptr}, program.binary.stage, offset});
             continue;
         }
         std::optional<ShaderRecompiler::ShaderVertexStageInfo> vertex;
@@ -2748,7 +2689,7 @@ std::vector<PreparedGraphicsStage> PrepareGraphicsStages(const DrawDecode& decod
         } catch (const std::exception& error) {
             if (!deferUnprepared) throw;
             DeferPipelineStage(transaction.Edit(*program.snapshot), *program.snapshot, error.what());
-            prepared.push_back({program.snapshot, {program.codeOffset, nullptr}, program.binary.stage, offset, nullptr});
+            prepared.push_back({program.snapshot, {program.codeOffset, nullptr}, program.binary.stage, offset});
             continue;
         }
         if (vertex) {
@@ -2773,21 +2714,13 @@ std::vector<PreparedGraphicsStage> PrepareGraphicsStages(const DrawDecode& decod
             } catch (const std::exception& error) {
                 if (!deferUnprepared) throw;
                 DeferPipelineStage(transaction.Edit(*program.snapshot), *program.snapshot, error.what());
-                prepared.push_back({program.snapshot, {program.codeOffset, nullptr}, program.binary.stage, offset, nullptr});
+                prepared.push_back({program.snapshot, {program.codeOffset, nullptr}, program.binary.stage, offset});
                 continue;
             }
         }
         const auto bytes = handle->artifact->bindings.pushConstantSizeBytes;
         require(bytes <= room, "prepared graphics stages exceed the push constant block");
-        std::shared_ptr<const ShaderRecompiler::RecompileResult> registration;
-        if (target.registrationModules && LibraryPrebuildEnabled()) {
-            try {
-                registration = ShaderRecompiler::RegistrationResult(request, *handle);
-            } catch (const std::exception& error) {
-                APS5_LOG_OUT("shader library prebuild skipped: %s", error.what());
-            }
-        }
-        prepared.push_back({program.snapshot, {program.codeOffset, handle}, program.binary.stage, offset, std::move(registration)});
+        prepared.push_back({program.snapshot, {program.codeOffset, handle}, program.binary.stage, offset});
         pushOffset += bytes;
     }
     transaction.Commit();
@@ -2879,11 +2812,6 @@ void Driver::ResolveGraphicsStagesAbi(std::span<const Shader* const> stages, std
         return;
     }
     auto prepared = PrepareGraphicsStages(decoded, localDevice->Target(), true);
-    if (decoded.state.stages.path == Graphics::ShaderPath::Vertex) {
-        for (const auto& stage : prepared) {
-            if (stage.registration != nullptr) PrebuildStageLibrary(localDevice, decoded.state.stages, stage.stage, stage.registration, stage.pushOffset, stage.snapshot->codeAddress + stage.entry.codeOffset * sizeof(std::uint32_t));
-        }
-    }
     for (auto& stage : prepared) {
         if (stage.entry.handle == nullptr) continue;
         const auto& entries = transaction.Read(*stage.snapshot).entries;
@@ -2942,25 +2870,6 @@ std::vector<std::array<std::uint64_t, 2>> Driver::PreparedEntryHashes(const Shad
     }
     std::ranges::sort(hashes);
     return hashes;
-}
-
-std::array<std::uint64_t, 4> Driver::PrebuiltLibraries() {
-    if (auto* pool = RegistrationPreparePool::ExistingPrebuild()) pool->AwaitSubmitted();
-    const auto localDevice = device.Load();
-    if (localDevice == nullptr) return {};
-    return Graphics::PipelineLibraryCountersOf(localDevice->Device()).built;
-}
-
-std::uint64_t Driver::SettledPipelineLibraryWork() {
-    AwaitRegistrationPreparation();
-    if (auto* pool = RegistrationPreparePool::ExistingPrebuild()) pool->AwaitSubmitted();
-    const auto localDevice = device.Load();
-    if (localDevice == nullptr) return 0;
-    Graphics::WaitForOptimizedPipelines(localDevice->Device());
-    const auto counters = Graphics::PipelineLibraryCountersOf(localDevice->Device());
-    std::uint64_t work = counters.linked + counters.optimized;
-    for (const auto parts : counters.built) work += parts;
-    return work;
 }
 
 void Driver::ResolveShaderAbi(const Shader* shader, std::span<const ShaderRegister> context, std::span<const ShaderRegister> primitive) {
@@ -3026,7 +2935,6 @@ void Driver::ResolveShaderAbi(const Shader* shader, std::span<const ShaderRegist
         if (invalid) return;
         if (!LazyShaderPreparation()) {
             if (plan == nullptr) return;
-            plan->prebuildDevice = localDevice;
             RegistrationPreparePool::Instance().SubmitBackground([resolving = std::make_shared<ResolvingAbi>(snapshot), plan = std::shared_ptr<RegisteredPreparation>(std::move(plan))] { PrepareResolvedAbi(*resolving, *plan); });
             return;
         }
@@ -3042,7 +2950,6 @@ void Driver::ResolveShaderAbi(const Shader* shader, std::span<const ShaderRegist
         try {
             const auto plan = PlanRegistered(*snapshot, *localDevice, state, false);
             if (plan == nullptr) return std::vector<PreparedShaders::Entry>{};
-            plan->prebuildDevice = localDevice;
             return PrepareRegistered(*plan);
         } catch (const std::exception& error) {
             deferral = error.what();
@@ -3320,7 +3227,6 @@ void Driver::RegisterShader(const Shader* shader) {
         snapshot.prepared->deferred = true;
     } else if (AsyncRegistrationPrepare()) {
         preparation = PlanRegistered(snapshot, *localDevice, registered, true, &snapshot.prepared->deferred);
-        if (preparation != nullptr) preparation->prebuildDevice = localDevice;
         if (preparation != nullptr && (snapshot.type == 0 || snapshot.type == 1)) BuildRegisteredAbiKey(registered, *localDevice, preparation->abiKey);
         snapshot.prepared->pending = preparation != nullptr;
     } else {

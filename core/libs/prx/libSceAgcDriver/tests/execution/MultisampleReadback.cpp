@@ -228,7 +228,7 @@ struct Surface {
             targets.stencilLoad = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
             targets.stencilStore = VK_ATTACHMENT_STORE_OP_DONT_CARE;
             const std::array<std::uint32_t, 5> push{layer, width, height, samples, elementBytes};
-            AgcDriver::Metal::BeginPass(batch.Handle(), targets, VK_SUBPASS_CONTENTS_INLINE);
+            AgcDriver::Metal::BeginPass(batch.Handle(), targets);
             CommandState state;
             state.Begin(batch.Handle(), false);
             state.BindPipeline(context, pipeline, 0);

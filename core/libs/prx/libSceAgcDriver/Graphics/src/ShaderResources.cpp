@@ -3036,7 +3036,7 @@ void ShaderResources::buildPrepare(std::span<const CompiledShader> shaders, cons
                 if (table.program == shader.program && table.images != nullptr) table.samplerCount = samplers.size() - table.firstSampler;
             }
         }
-        splitSets = SplitsSets(context, shaders);
+        splitSets = SplitsSets(shaders);
         std::array<VkShaderStageFlags, 2> tableFlags{};
         std::array<VkShaderStageFlags, 2> storageTableFlags{};
         for (auto& table : tableStages) {
@@ -3081,7 +3081,7 @@ void ShaderResources::buildPrepare(std::span<const CompiledShader> shaders, cons
         requireGuestBuffers();
         guestMemory.UploadPrepare(usesBda);
         timing.uploadMs = phase(BuildPhase::Upload);
-        splitSets = SplitsSets(context, shaders);
+        splitSets = SplitsSets(shaders);
         std::array<std::vector<VkDescriptorSetLayoutBinding>, 2> descriptions;
         bool tablesUpdateAfterBind = false;
         for (const auto& binding : bindings) {
@@ -3212,17 +3212,16 @@ void ShaderResources::buildPrepare(std::span<const CompiledShader> shaders, cons
     }
 }
 
-bool SplitsSets(const Context& context, std::span<const CompiledShader> shaders) {
+bool SplitsSets(std::span<const CompiledShader> shaders) {
     const auto fragmentSet = [](const CompiledShader& shader) { return shader.program != nullptr && std::any_of(shader.program->bindings.begin(), shader.program->bindings.end(), [](const auto& binding) { return binding.descriptorSet == ShaderRecompiler::RuntimeAbi::FragmentDescriptorSet; }); };
-    const auto fragmentStage = [](const CompiledShader& shader) { return shader.stage == ShaderRecompiler::ShaderStage::Fragment; };
-    return std::any_of(shaders.begin(), shaders.end(), fragmentSet) || (context.graphicsPipelineLibrary && std::any_of(shaders.begin(), shaders.end(), fragmentStage));
+    return std::any_of(shaders.begin(), shaders.end(), fragmentSet);
 }
 
 DescribedSetLayouts DescribeSetLayouts(const Context& context, std::span<const CompiledShader> shaders) {
     Require(context.descriptorCache != nullptr, "described set layouts need the descriptor cache");
     DescribedSetLayouts result;
     std::array<std::vector<VkDescriptorSetLayoutBinding>, 2> descriptions;
-    const bool split = SplitsSets(context, shaders);
+    const bool split = SplitsSets(shaders);
     std::array<std::vector<VkDescriptorBindingFlags>, 2> bindingFlags;
     std::array<VkShaderStageFlags, 2> tableFlags{};
     std::array<VkShaderStageFlags, 2> storageTableFlags{};

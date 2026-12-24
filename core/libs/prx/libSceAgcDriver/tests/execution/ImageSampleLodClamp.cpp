@@ -409,7 +409,7 @@ int main(int argc, char** argv) {
         }
         const bool shaderClamp = device->Target().shaderImageMinLod;
         if (shaderLane && !shaderClamp) {
-            std::puts("skipped, the device does not apply T# minimum LODs in the shader under APS5_NO_IMAGE_VIEW_MIN_LOD and APS5_NO_GPL");
+            std::puts("skipped, the device does not apply T# minimum LODs in the shader under APS5_NO_IMAGE_VIEW_MIN_LOD");
             return VulkanTestSkipped;
         }
         if (!shaderClamp && !AgcDriver::VulkanDeviceTestAccess::ImageViewMinLod(*device)) {

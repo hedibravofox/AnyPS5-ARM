@@ -157,7 +157,7 @@ public:
         targets.colors = colors;
         targets.depth = Described(pass.depth);
         targets.stencilLoad = pass.stencilLoad;
-        AgcDriver::Metal::BeginPass(commands, targets, VK_SUBPASS_CONTENTS_INLINE);
+        AgcDriver::Metal::BeginPass(commands, targets);
     }
 
     void DrawLeftHalf(VkCommandBuffer commands, const Pass& pass, const char* source, const char* entryPoint, std::uint32_t samples) {
@@ -344,7 +344,7 @@ void Refusals(const Context& context) {
     CommandBatch batch(context);
     bool refused = false;
     try {
-        AgcDriver::Metal::BeginPass(batch.Handle(), targets, VK_SUBPASS_CONTENTS_INLINE);
+        AgcDriver::Metal::BeginPass(batch.Handle(), targets);
     } catch (const std::runtime_error&) {
         refused = true;
     }

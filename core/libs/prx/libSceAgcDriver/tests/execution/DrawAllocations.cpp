@@ -347,14 +347,12 @@ double ReportAllocations(const Shape& shape, std::size_t draws) {
     draws = submits * MeasuredDrawsPerSubmit;
     auto empty = shape.build(LeadingDrawsPerSubmit);
     auto repeated = shape.build(LeadingDrawsPerSubmit + MeasuredDrawsPerSubmit);
-    auto& driver = AgcDriver::DriverDetail::Driver::Get();
     Submit(repeated);
-    (void)driver.SettledPipelineLibraryWork();
+    AgcDriver::DriverDetail::AwaitRegistrationPreparation();
     for (int warm = 0; warm < 3; ++warm) Submit(repeated);
-    const auto libraryWork = driver.SettledPipelineLibraryWork();
+    AgcDriver::DriverDetail::AwaitRegistrationPreparation();
     const auto base = Measure(empty, submits);
     const auto many = Measure(repeated, submits);
-    Require(driver.SettledPipelineLibraryWork() == libraryWork, std::string("draw allocations [") + shape.name + "]: pipeline library work ran inside the measured windows, so they do not measure warmed draws alone");
     Require(many.count > 0 && base.count > 0, std::string("draw allocations [") + shape.name + "]: the probe observed no allocations");
     const auto perDraw = PerDraw(many.count, base.count, draws);
     std::printf("draw allocations [%s]: %zu draws: %llu allocations %llu bytes, without them: %llu allocations %llu bytes, busiest thread %llu allocations\n", shape.name, draws, static_cast<unsigned long long>(many.count), static_cast<unsigned long long>(many.bytes), static_cast<unsigned long long>(base.count), static_cast<unsigned long long>(base.bytes), static_cast<unsigned long long>(many.busiestCount));

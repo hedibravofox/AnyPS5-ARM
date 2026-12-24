@@ -38,7 +38,6 @@
     X(vkCmdDrawMeshTasksEXT) \
     X(vkCmdDrawMeshTasksIndirectEXT) \
     X(vkCmdEndQuery) \
-    X(vkCmdExecuteCommands) \
     X(vkCmdFillBuffer) \
     X(vkCmdPipelineBarrier) \
     X(vkCmdPipelineBarrier2) \

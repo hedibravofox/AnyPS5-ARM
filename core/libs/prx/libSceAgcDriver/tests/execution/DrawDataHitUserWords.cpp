@@ -306,13 +306,10 @@ void TablesAreKeptOnlyWithTheSwitch(bool expectKept) {
 
 int main() {
     try {
-        bool libraries = false;
         {
             const auto device = OpenVulkanTestDevice();
             if (!device) return VulkanTestSkipped;
-            libraries = device->GraphicsPipelineLibraries();
         }
-        if (!libraries && std::getenv("APS5_NO_GPL") == nullptr) return VulkanTestSkipped;
         const bool verify = std::getenv("APS5_VERIFY_DRAW_DATA_HITS") != nullptr;
         UnreadUserWordsKeepTheStage(verify);
         ReadUserWordsChangeTheOutput();

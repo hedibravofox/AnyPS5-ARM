@@ -1,10 +1,10 @@
 #pragma once
 
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/PipelineLibrary.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -15,6 +15,24 @@
 namespace CommandStateLog {
 
 using namespace AgcDriver::Graphics;
+
+inline constexpr std::array<VkDynamicState, 15> trackedDynamicStates{
+    VK_DYNAMIC_STATE_VIEWPORT,
+    VK_DYNAMIC_STATE_SCISSOR,
+    VK_DYNAMIC_STATE_DEPTH_BIAS,
+    VK_DYNAMIC_STATE_DEPTH_BOUNDS,
+    VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
+    VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
+    VK_DYNAMIC_STATE_STENCIL_REFERENCE,
+    VK_DYNAMIC_STATE_CULL_MODE_EXT,
+    VK_DYNAMIC_STATE_FRONT_FACE_EXT,
+    VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE_EXT,
+    VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE_EXT,
+    VK_DYNAMIC_STATE_DEPTH_COMPARE_OP_EXT,
+    VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE_EXT,
+    VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE_EXT,
+    VK_DYNAMIC_STATE_STENCIL_OP_EXT,
+};
 
 inline std::vector<std::string> stateLog;
 inline std::vector<VkPipeline> statePipelines;
@@ -44,7 +62,6 @@ void stateNote(const char* name, TArguments... arguments) {
 }
 
 inline VKAPI_ATTR void VKAPI_CALL stateBind(VkCommandBuffer, VkPipelineBindPoint point, VkPipeline pipeline) { stateNote("bind", static_cast<std::uint32_t>(point), pipeline); }
-inline VKAPI_ATTR void VKAPI_CALL stateExecuteCommands(VkCommandBuffer, std::uint32_t count, const VkCommandBuffer*) { stateNote("execute", count); }
 inline VKAPI_ATTR void VKAPI_CALL stateViewport(VkCommandBuffer, std::uint32_t, std::uint32_t, const VkViewport* viewport) { stateNote("viewport", viewport->x, viewport->y, viewport->width, viewport->height, viewport->minDepth, viewport->maxDepth); }
 inline VKAPI_ATTR void VKAPI_CALL stateScissor(VkCommandBuffer, std::uint32_t, std::uint32_t, const VkRect2D* scissor) { stateNote("scissor", scissor->offset.x, scissor->offset.y, scissor->extent.width, scissor->extent.height); }
 inline VKAPI_ATTR void VKAPI_CALL stateDepthBounds(VkCommandBuffer, float minimum, float maximum) { stateNote("bounds", minimum, maximum); }
@@ -88,7 +105,6 @@ inline VkPipeline stateFakePipeline(std::size_t index) {
 inline DeviceFunctions stateFunctions() {
     DeviceFunctions functions;
     functions.cmdBindPipeline = stateBind;
-    functions.cmdExecuteCommands = stateExecuteCommands;
     functions.cmdSetViewport = stateViewport;
     functions.cmdSetScissor = stateScissor;
     functions.cmdSetDepthBounds = stateDepthBounds;
@@ -110,7 +126,7 @@ inline DeviceFunctions stateFunctions() {
 }
 
 inline void stateTrackedDraw(CommandState& recording, const Context& context, VkPipeline pipeline) {
-    recording.BindPipeline(context, pipeline, CommandState::DynamicSlots(PipelineLibraryDynamicStates()));
+    recording.BindPipeline(context, pipeline, CommandState::DynamicSlots(trackedDynamicStates));
     recording.SetViewport(context, VkViewport{0.0f, 0.0f, 64.0f, 32.0f, 0.0f, 1.0f});
     recording.SetScissor(context, VkRect2D{{1, 2}, {30, 20}});
     recording.SetDepthBias(context, 2.0f, 0.0f, 1.0f);

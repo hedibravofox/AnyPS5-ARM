@@ -2,7 +2,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/DepthSurface.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/PipelineLibrary.hpp"
 #include "DepthFastClearHarness.hpp"
 #include "VulkanTestDevice.hpp"
 #include <algorithm>
@@ -30,14 +29,12 @@ namespace {
 
 using AgcDriver::Graphics::ClearCachedPipelines;
 using AgcDriver::Graphics::ClearDepthSurfaces;
-using AgcDriver::Graphics::ClearPipelineLibraries;
 using AgcDriver::Graphics::CompiledShader;
 using AgcDriver::Graphics::Context;
 using AgcDriver::Graphics::DepthTarget;
 using AgcDriver::Graphics::HostDepthFormat;
 using AgcDriver::Graphics::Require;
 using AgcDriver::Graphics::State;
-using AgcDriver::Graphics::WaitForOptimizedPipelines;
 using DepthFastClearHarness::BufferDescriptor;
 using DepthFastClearHarness::Covered;
 using DepthFastClearHarness::Height;
@@ -1032,9 +1029,7 @@ struct ModeResult {
 
 ModeResult RunMode(AgcDriver::VulkanDevice& device, const Context& context, std::string_view modeName, VkFormat expectedHostFormat, const Shaders& baseShaders, std::span<const FragExportShader> fragShaders, std::span<const CaseSpec> cases) {
     device.WaitIdle();
-    WaitForOptimizedPipelines(context.device);
     ClearCachedPipelines(context.device);
-    ClearPipelineLibraries(context.device);
     ClearDepthSurfaces(context.device);
 
     const VkFormat hostFormat = HostDepthFormat(context, VK_FORMAT_D16_UNORM_S8_UINT);
@@ -1148,9 +1143,7 @@ int main() {
         }
 
         device->WaitIdle();
-        WaitForOptimizedPipelines(baseContext.device);
         ClearCachedPipelines(baseContext.device);
-        ClearPipelineLibraries(baseContext.device);
         ClearDepthSurfaces(baseContext.device);
 
         Require(totalFailed == 0u, "D16_UNORM_S8_UINT depth precision mismatches detected");

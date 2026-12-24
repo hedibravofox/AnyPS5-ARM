@@ -128,7 +128,7 @@ std::shared_ptr<const ShaderRecompiler::RecompileResult> MaterializeInBackground
     if (started) {
         const auto owned = OwnRecompileRequest(invocation.Request(), memory);
         const auto rebound = std::make_shared<const ShaderRecompiler::PreparedShaderInvocation>(invocation.Rebound(owned->request));
-        SubmitLibraryPrebuild([job, owned, rebound, capture, address] {
+        SubmitPrebuild([job, owned, rebound, capture, address] {
             std::shared_ptr<const ShaderRecompiler::RecompileResult> result;
             std::exception_ptr failure;
             const auto started = std::chrono::steady_clock::now();
@@ -170,10 +170,9 @@ std::shared_ptr<const ShaderRecompiler::RecompileResult> Driver::materializeDraw
     phaseTiming.Phase(DrawRowVectors);
     const auto& program = programs[i];
     const auto waveSize = Graphics::StageWaveSize(graphics.stages, program.binary.stage);
-    const bool fixedSlots = localDevice->GraphicsPipelineLibraries();
-    require(pushOffset <= Graphics::PushBlockBytes(fixedSlots), "stage push constant offset exceeds the pipeline push constant block");
+    require(pushOffset <= Graphics::PipelinePushSlotBytes, "stage push constant offset exceeds the pipeline push constant block");
     const bool hasFragment = std::ranges::any_of(programs, [](const DrawProgram& value) { return value.binary.stage == Stage::Fragment; });
-    const auto pushBytes = Graphics::StagePushBudget(Graphics::StagePushLimit(graphics.stages, pushOffset, graphics.depthRemap.mode != 0u), pushOffset, program.binary.stage, fixedSlots, hasFragment);
+    const auto pushBytes = Graphics::StagePushBudget(Graphics::StagePushLimit(graphics.stages, pushOffset, graphics.depthRemap.mode != 0u), pushOffset, program.binary.stage, hasFragment);
     ShaderRecompiler::RecompileRequest request{
         program.binary,
         {waveSize, program.firstUserSgpr, program.userData, std::nullopt, program.binary.stage == Stage::Fragment ? std::optional(pixel) : std::nullopt, vertexInfos[i], memory, RegisteredFloatMode(*program.snapshot)},

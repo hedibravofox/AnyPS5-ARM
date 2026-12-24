@@ -20,7 +20,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/VertexInput.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PipelineCache.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/PipelineLibrary.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RuntimeSwitches.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
@@ -361,25 +360,6 @@ public:
                 extensionsEnabled.push_back(VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);
                 dynamicState3.pNext = address.pNext;
                 address.pNext = &dynamicState3;
-            }
-            VkPhysicalDeviceDynamicRenderingFeaturesKHR rendering{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR};
-            VkPhysicalDeviceExtendedDynamicStateFeaturesEXT dynamicState{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT, &rendering};
-            VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT library{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT, &dynamicState};
-            const std::array<const char*, 6> libraryExtensions{VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME, VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME};
-            if (std::getenv("APS5_NO_GPL") == nullptr && std::all_of(libraryExtensions.begin(), libraryExtensions.end(), hasExtension)) {
-                VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &library};
-                function<PFN_vkGetPhysicalDeviceFeatures2>("vkGetPhysicalDeviceFeatures2")(context.physical, &features);
-                VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT libraryProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_PROPERTIES_EXT};
-                VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &libraryProperties};
-                function<PFN_vkGetPhysicalDeviceProperties2>("vkGetPhysicalDeviceProperties2")(context.physical, &properties);
-                context.graphicsPipelineLibrary = library.graphicsPipelineLibrary == VK_TRUE && dynamicState.extendedDynamicState == VK_TRUE && rendering.dynamicRendering == VK_TRUE && libraryProperties.graphicsPipelineLibraryFastLinking == VK_TRUE && properties.properties.limits.maxPushConstantsSize >= PipelinePushConstantBytes;
-            }
-            rendering = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR, address.pNext, VK_TRUE};
-            library = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT, &dynamicState, VK_TRUE};
-            dynamicState = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT, &rendering, VK_TRUE};
-            if (context.graphicsPipelineLibrary) {
-                extensionsEnabled.insert(extensionsEnabled.end(), libraryExtensions.begin(), libraryExtensions.end());
-                address.pNext = &library;
             }
             VkPhysicalDeviceDescriptorIndexingFeaturesEXT indexing{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES_EXT};
             if (hasExtension(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME)) {
@@ -12308,13 +12288,6 @@ public:
         return continued;
     }
 
-    auto DrawSecondary(Recorder& recorder) const {
-        const auto start = recorder.StartDrawPass(PassKey, false, false, PassAccess{}, true);
-        if (!start.continued) begin(start.commands, true);
-        recorder.LeaveRenderPassOpen(PassKey, Recorder::NoTiming, false, PassAccess{}, {}, true);
-        return start;
-    }
-
     void Record(CommandState& recording) const {
         const auto commands = recording.Commands();
         begin(commands);
@@ -12327,13 +12300,13 @@ public:
 
 private:
     static constexpr std::uint64_t PassKey = 0xc0de;
-    void begin(VkCommandBuffer commands, bool secondaryContents = false) const {
+    void begin(VkCommandBuffer commands) const {
         const AgcDriver::Metal::PassTarget color{target.View(), VK_FORMAT_R8G8B8A8_UNORM, VK_ATTACHMENT_LOAD_OP_DONT_CARE};
         AgcDriver::Metal::PassTargets targets;
         targets.width = 8;
         targets.height = 8;
         targets.colors = {&color, 1};
-        AgcDriver::Metal::BeginPass(commands, targets, secondaryContents ? VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS : VK_SUBPASS_CONTENTS_INLINE);
+        AgcDriver::Metal::BeginPass(commands, targets);
     }
     void release() noexcept {
         const auto device = context.device;
@@ -13055,14 +13028,14 @@ void graphicsStateTests(const Device& device) {
         drawn(recorder, first);
         expectStateLog(full, "the same draw after a static pipeline invalidated the dynamic state");
         recorder.RecordUncounted([&](CommandState& recording) {
-            recording.BindPipeline(context, second, CommandState::DynamicSlots(PipelineLibraryDynamicStates()));
+            recording.BindPipeline(context, second, CommandState::DynamicSlots(trackedDynamicStates));
             recording.SetViewport(context, moved);
         });
         expectStateLog({stateLine("bind", 0u, second), stateLine("viewport", 0.0f, 0.0f, 8.0f, 8.0f, 0.0f, 1.0f)}, "a dynamic pipeline and a moved viewport in an uncounted recording");
         drawn(recorder, first);
         expectStateLog(suppressing ? std::vector<std::string>{stateLine("bind", 0u, first), stateLine("viewport", 0.0f, 0.0f, 64.0f, 32.0f, 0.0f, 1.0f)} : full, "the same draw after an uncounted recording moved only the viewport");
         recorder.RecordUncounted([&](CommandState& recording) {
-            recording.BindPipeline(context, second, CommandState::DynamicSlots(PipelineLibraryDynamicStates()));
+            recording.BindPipeline(context, second, CommandState::DynamicSlots(trackedDynamicStates));
         });
         expectStateLog({stateLine("bind", 0u, second)}, "a dynamic pipeline in an uncounted recording");
         drawn(recorder, first);
@@ -13079,7 +13052,7 @@ void graphicsStateTests(const Device& device) {
         expectStateLog(none(first), "the same draw after an empty uncounted recording");
         try {
             recorder.RecordUncounted([&](CommandState& recording) {
-                recording.BindPipeline(context, second, CommandState::DynamicSlots(PipelineLibraryDynamicStates()));
+                recording.BindPipeline(context, second, CommandState::DynamicSlots(trackedDynamicStates));
                 throw std::runtime_error("uncounted recording failed");
             });
         } catch (const std::runtime_error&) {
@@ -13093,21 +13066,6 @@ void graphicsStateTests(const Device& device) {
     statePipelines.clear();
     stateLog.clear();
     std::cout << "graphics state through the recorder passed (" << (suppressing ? "suppressing" : "unsuppressed") << ")\n";
-}
-
-void passContentsTests(const Device& device) {
-    auto context = device.GetContext();
-    Recorder recorder(context);
-    CoverPass cover(context);
-    Require(!cover.Draw(recorder), "the first inline draw continued a pass");
-    Require(cover.Draw(recorder), "an inline draw did not continue the inline pass of its key");
-    const auto secondary = cover.DrawSecondary(recorder);
-    Require(!secondary.continued && secondary.reason == PassBreak::Forced, "a draw recorded into secondary command buffers continued an inline pass");
-    Require(cover.DrawSecondary(recorder).continued, "a draw recorded into secondary command buffers did not continue the pass begun for them");
-    Require(!cover.Draw(recorder), "an inline draw continued a pass begun for secondary command buffers");
-    Require(cover.Draw(recorder), "an inline draw did not continue the inline pass begun after a secondary one");
-    recorder.Submit();
-    recorder.Sync();
 }
 
 void cmaskPassTests(const Device& device, Recorder& recorder) {
@@ -15713,7 +15671,6 @@ bool vertexTargetRangeTests(const Device& device, Recorder& recorder, bool impor
         void* block;
         ~Cleanup() {
             recorder.Sync();
-            WaitForOptimizedPipelines(context.device);
             SharedResourceCache().Clear();
             ClearCachedTextures(context.device);
             recorder.Sync();
@@ -15752,7 +15709,6 @@ bool vertexTargetRangeTests(const Device& device, Recorder& recorder, bool impor
     const AgcDriver::Pm4::DrawParameters triangle{0, 3, 0, 1, 0, false};
     const auto produce = [&] {
         Draw(context, producer, triangle, producerShaders);
-        WaitForOptimizedPipelines(context.device);
         const std::array range{std::pair{address + unit, address + 2 * unit}};
         Require(StorageTexture::AnyPendingOverlaps(range), "the color producer did not leave GPU results pending");
     };
@@ -15786,7 +15742,6 @@ bool vertexTargetRangeTests(const Device& device, Recorder& recorder, bool impor
         produce();
         std::shared_ptr<const AgcDriver::DrawRecipe> recipe;
         Draw(context, consumer, draw, shaders, {}, &recipe);
-        WaitForOptimizedPipelines(context.device);
         const auto read = recorder.DescribePendingRead(address + unit, 16);
         Require(read.has_value() == imported && (!read || read->kind == Recorder::ReadKind::DrawInput || read->kind == Recorder::ReadKind::StorageUpload), "the vertex regression used the wrong copied/imported path");
         check(16);
@@ -15800,12 +15755,10 @@ bool vertexTargetRangeTests(const Device& device, Recorder& recorder, bool impor
         producerPixel = TestShader(brighter, 105, TestFragmentFacts({}));
         produce();
         const auto hit = DrawWithRecipe(context, consumer, draw, shaders, {}, *recipe);
-        WaitForOptimizedPipelines(context.device);
         Require(hit.recorded, "the vertex range regression did not reuse its draw recipe");
         check(24);
         vertex.vertexAttributes = {attributeFor(address + unit, 16, fetchIndex)};
         Draw(context, consumer, triangle, shaders);
-        WaitForOptimizedPipelines(context.device);
         check(24);
         vertex.vertexAttributes = {attributeFor(address, 16, fetchIndex)};
         auto indirect = draw;
@@ -15820,7 +15773,6 @@ bool vertexTargetRangeTests(const Device& device, Recorder& recorder, bool impor
             indexed.indexAddress = address + 2 * unit;
             produce();
             Draw(context, consumer, indexed, shaders);
-            WaitForOptimizedPipelines(context.device);
             check(24);
             indexed.indexAddress = address;
             reject([&] { Draw(context, consumer, indexed, shaders); }, "index buffer aliases the render target");
@@ -15831,13 +15783,11 @@ bool vertexTargetRangeTests(const Device& device, Recorder& recorder, bool impor
     }
     vertex.vertexAttributes = {attributeFor(address, 0, 0)};
     Draw(context, consumer, triangle, shaders);
-    WaitForOptimizedPipelines(context.device);
     recorder.Sync();
     recorder.FlushDeferredReleases();
     std::shared_ptr<const AgcDriver::DrawRecipe> retained;
     Draw(context, consumer, triangle, shaders, {}, &retained);
     Require(retained != nullptr && retained->targets.size() == 1, "target retention draw did not produce a recipe");
-    WaitForOptimizedPipelines(context.device);
     SharedResourceCache().Clear();
     ClearCachedTextures(context.device);
     Require(!retained->targets.front().expired(), "recorded target expired after cache eviction before completion");
@@ -15928,7 +15878,6 @@ int pipelineStoreMemoryBench(const Device& device, std::uint32_t count) {
         std::optional<Device::HeapUsage> heaps;
     };
     const auto sample = [&] {
-        WaitForOptimizedPipelines(context.device);
         return Sample{AgcDriver::ReadProcessPrivateBytes().value_or(0), device.MemoryUsage()};
     };
     build(count);
@@ -15944,9 +15893,8 @@ int pipelineStoreMemoryBench(const Device& device, std::uint32_t count) {
     const auto cleared = sample();
     const auto mib = [](std::uint64_t later, std::uint64_t earlier) { return (static_cast<double>(later) - static_cast<double>(earlier)) / (1024.0 * 1024.0); };
     const auto perPipeline = [&](std::uint64_t later, std::uint64_t earlier) { return (static_cast<double>(later) - static_cast<double>(earlier)) / 1024.0 / count; };
-    const char* linking = !context.graphicsPipelineLibrary ? "whole pipelines" : context.pipelineLinkTimeOptimization ? "libraries and optimized relinks" : "libraries, fast links only";
     std::cout << std::fixed << std::setprecision(1);
-    std::cout << "Pipeline store memory: " << count << " graphics pipelines (one fragment module each, " << linking << "), " << totals.cached << " in the store, built in "
+    std::cout << "Pipeline store memory: " << count << " graphics pipelines (one fragment module each), " << totals.cached << " in the store, built in "
               << std::chrono::duration<double>(built - started).count() << " s, relinked in " << std::chrono::duration<double>(linked - built).count() << " s\n";
     std::cout << "  process private bytes: +" << mib(after.privateBytes, before.privateBytes) << " MiB = " << perPipeline(after.privateBytes, before.privateBytes) << " KiB per pipeline; after clearing the store " << mib(cleared.privateBytes, before.privateBytes) << " MiB above the start\n";
     if (before.heaps && after.heaps && cleared.heaps) {
@@ -17007,247 +16955,6 @@ bool denormalClearTests(const Device& device, Recorder& recorder) {
     return true;
 }
 
-class LibraryCreateFlags {
-public:
-    explicit LibraryCreateFlags(const Context& context) : resolver(context.deviceProc), device(context.device) {
-        create = function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines");
-        active = this;
-    }
-    ~LibraryCreateFlags() { active = nullptr; }
-    LibraryCreateFlags(const LibraryCreateFlags&) = delete;
-    LibraryCreateFlags& operator=(const LibraryCreateFlags&) = delete;
-    PFN_vkGetDeviceProcAddr Resolver() const { return resolve; }
-    std::uint32_t Libraries() const { return libraries.load(); }
-    std::uint32_t Retaining() const { return retaining.load(); }
-
-private:
-    template<typename TFunction>
-    TFunction function(const char* name) const { return reinterpret_cast<TFunction>(resolver(device, name)); }
-    static VKAPI_ATTR VkResult VKAPI_CALL createPipelines(VkDevice device, VkPipelineCache cache, std::uint32_t count, const VkGraphicsPipelineCreateInfo* infos, const VkAllocationCallbacks* callbacks, VkPipeline* pipelines) {
-        const auto result = active->create(device, cache, count, infos, callbacks, pipelines);
-        for (std::uint32_t index = 0; index < count; ++index) {
-            if (pipelines[index] == VK_NULL_HANDLE || (infos[index].flags & VK_PIPELINE_CREATE_LIBRARY_BIT_KHR) == 0) continue;
-            active->libraries.fetch_add(1);
-            if ((infos[index].flags & VK_PIPELINE_CREATE_RETAIN_LINK_TIME_OPTIMIZATION_INFO_BIT_EXT) != 0) active->retaining.fetch_add(1);
-        }
-        return result;
-    }
-    static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL resolve(VkDevice device, const char* name) {
-        if (std::strcmp(name, "vkCreateGraphicsPipelines") == 0) return reinterpret_cast<PFN_vkVoidFunction>(createPipelines);
-        return active->resolver(device, name);
-    }
-    PFN_vkGetDeviceProcAddr resolver;
-    VkDevice device;
-    PFN_vkCreateGraphicsPipelines create = nullptr;
-    std::atomic<std::uint32_t> libraries{0};
-    std::atomic<std::uint32_t> retaining{0};
-    static inline LibraryCreateFlags* active = nullptr;
-};
-
-void pipelineLibraryLtoInfoTests(const Device& device) {
-    std::lock_guard gpu(GpuMutex());
-    const auto& context = device.GetContext();
-    LibraryCreateFlags created(context);
-    struct Cleanup {
-        VkDevice device;
-        ~Cleanup() { ClearCachedPipelines(device); }
-    } cleanup{context.device};
-    ClearCachedPipelines(context.device);
-    if (!context.graphicsPipelineLibrary) {
-        std::cout << "graphics pipeline libraries unavailable or disabled: no library retains link-time optimization info\n";
-        return;
-    }
-    ShaderRecompiler::RecompileResult vertex, fragment;
-    vertex.variantId = 41;
-    fragment.variantId = 42;
-    vertex.msl = TestShaderText(TRIANGLE_VERT_MSL);
-    vertex.facts = TestVertexFacts({}, {0u});
-    fragment.msl = TestShaderText(TRIANGLE_FRAG_MSL);
-    fragment.facts = TestFragmentFacts({0u});
-    const std::array shaders{CompiledShader{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, CompiledShader{ShaderRecompiler::ShaderStage::Fragment, &fragment, 0}};
-    State state{};
-    state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    state.hasColorTarget = true;
-    state.color.format = VK_FORMAT_R8G8B8A8_UNORM;
-    state.colors.push_back(state.color);
-    state.blend.colorWriteMask = 15;
-    state.blends.push_back(state.blend);
-    ShaderResources resources(context, shaders, state.color, static_cast<std::uint32_t>(state.colors.size()), 0, 0);
-    VertexInputLayout input;
-    auto fast = context;
-    fast.deviceProc = created.Resolver();
-    fast.pipelineLinkTimeOptimization = false;
-    auto optimizing = fast;
-    optimizing.pipelineLinkTimeOptimization = true;
-    const bool lto = std::getenv("APS5_NO_PIPELINE_LTO") == nullptr;
-    const auto fastPipeline = CachedPipeline(fast, state, input, resources, shaders, VK_IMAGE_LAYOUT_GENERAL);
-    const auto fastLibraries = created.Libraries();
-    Require(fastLibraries != 0, "the pipeline was not linked from libraries created through the traced device");
-    Require(created.Retaining() == 0, std::to_string(created.Retaining()) + " of the " + std::to_string(fastLibraries) + " libraries made for a context without optimized links were created to retain link-time optimization info");
-    WaitForOptimizedPipelines(context.device);
-    Require(!fastPipeline->Optimized(), "a pipeline of a context without optimized links was optimized in the background");
-    const auto optimizedPipeline = CachedPipeline(optimizing, state, input, resources, shaders, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    Require(optimizedPipeline != fastPipeline, "the two attachment layouts shared one cached pipeline");
-    const auto libraries = created.Libraries() - fastLibraries;
-    if (lto) {
-        Require(libraries == fastLibraries, "a link that will be optimized made " + std::to_string(libraries) + " libraries, expected " + std::to_string(fastLibraries) + ": it reused libraries made without link-time optimization info");
-        Require(created.Retaining() == libraries, std::to_string(created.Retaining()) + " of the " + std::to_string(libraries) + " libraries of a link that will be optimized were created to retain link-time optimization info");
-    } else {
-        Require(libraries == 0 && created.Retaining() == 0, "with APS5_NO_PIPELINE_LTO set, forcing pipelineLinkTimeOptimization changed the libraries or their create flags");
-    }
-    WaitForOptimizedPipelines(context.device);
-    Require(optimizedPipeline->Optimized() == lto, lto ? "the pipeline linked from libraries that retain link-time optimization info was not optimized in the background" : "a pipeline was optimized with APS5_NO_PIPELINE_LTO set");
-    std::cout << "Pipeline library link-time optimization info tests passed: " << fastLibraries << " libraries without the info, " << created.Retaining() << " with it\n";
-}
-
-void pipelineLibraryTests(const Device& device) {
-    std::lock_guard gpu(GpuMutex());
-    const auto& context = device.GetContext();
-    struct Cleanup {
-        VkDevice device;
-        ~Cleanup() { ClearCachedPipelines(device); }
-    } cleanup{context.device};
-    ClearCachedPipelines(context.device);
-    ShaderRecompiler::RecompileResult vertex, fragment;
-    vertex.variantId = 11;
-    fragment.variantId = 12;
-    vertex.msl = TestShaderText(TRIANGLE_VERT_MSL);
-    vertex.facts = TestVertexFacts({}, {0u});
-    fragment.msl = TestShaderText(TRIANGLE_FRAG_MSL);
-    fragment.facts = TestFragmentFacts({0u});
-    const std::array shaders{CompiledShader{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, CompiledShader{ShaderRecompiler::ShaderStage::Fragment, &fragment, 0}};
-    State state{};
-    state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    state.hasColorTarget = true;
-    state.color.format = VK_FORMAT_R8G8B8A8_UNORM;
-    state.colors.push_back(state.color);
-    state.blend.colorWriteMask = 15;
-    state.blends.push_back(state.blend);
-    ShaderResources resources(context, shaders, state.color, static_cast<std::uint32_t>(state.colors.size()), 0, 0);
-    VertexInputLayout input;
-    const auto lookup = [&] { return CachedPipeline(context, state, input, resources, shaders, VK_IMAGE_LAYOUT_GENERAL); };
-    const auto counters = [&] { return PipelineLibraryCountersOf(context.device); };
-    const auto first = lookup();
-    if (!context.graphicsPipelineLibrary) {
-        Require(counters().linked == 0, "a pipeline was linked from libraries without VK_EXT_graphics_pipeline_library");
-        std::cout << "graphics pipeline libraries unavailable or disabled: pipelines are created whole\n";
-        return;
-    }
-    const auto built = counters();
-    Require(built.linked == 1 && built.built == std::array<std::uint64_t, 4>{1, 1, 1, 1}, "the first pipeline was not linked from four new libraries");
-    state.blends.front().blendEnable = VK_TRUE;
-    state.blends.front().srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-    state.blends.front().dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-    const auto blended = lookup();
-    Require(blended != first && counters().built == std::array<std::uint64_t, 4>{1, 1, 1, 2}, "a blend change rebuilt more than the fragment output library");
-    state.cullMode = VK_CULL_MODE_BACK_BIT;
-    state.frontFace = VK_FRONT_FACE_CLOCKWISE;
-    const auto culled = lookup();
-    Require(culled != blended && counters().built == std::array<std::uint64_t, 4>{1, 1, 1, 2}, "a cull mode change rebuilt a library instead of setting dynamic state");
-    input.bindings.push_back({0, 16, VK_VERTEX_INPUT_RATE_VERTEX});
-    input.attributes.push_back({0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0});
-    static_cast<void>(lookup());
-    Require(counters().built == std::array<std::uint64_t, 4>{2, 1, 1, 2} && counters().linked == 4, "a vertex input change rebuilt more than the vertex input library");
-    Require(StagePushOffset(88, ShaderRecompiler::ShaderStage::Fragment, true) == PipelinePushSlotBytes && StagePushOffset(88, ShaderRecompiler::ShaderStage::Fragment, false) == 88 && StagePushOffset(40, ShaderRecompiler::ShaderStage::TessellationEvaluation, true) == 40, "a stage got the wrong push offset");
-    const auto beforeSlots = counters().built;
-    ShaderRecompiler::RecompileResult otherVertex = vertex;
-    otherVertex.msl = TestShaderText(TRIANGLE_VERT_MSL, 1);
-    ShaderRecompiler::RecompileResult slottedFragment = fragment;
-    slottedFragment.msl = TestShaderText(TRIANGLE_FRAG_MSL, 2);
-    std::array slotted{CompiledShader{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, CompiledShader{ShaderRecompiler::ShaderStage::Fragment, &slottedFragment, PipelinePushSlotBytes}};
-    static_cast<void>(CachedPipeline(context, state, input, resources, slotted, VK_IMAGE_LAYOUT_GENERAL));
-    slotted.front().program = &otherVertex;
-    static_cast<void>(CachedPipeline(context, state, input, resources, slotted, VK_IMAGE_LAYOUT_GENERAL));
-    Require(counters().built[2] == beforeSlots[2] + 1u && counters().built[1] == beforeSlots[1] + 1u, "a pixel shader in its fixed slot built its library again for another vertex shader");
-    const auto afterSlots = counters().built;
-    slotted.back().program = &fragment;
-    static_cast<void>(CachedPipeline(context, state, input, resources, slotted, VK_IMAGE_LAYOUT_GENERAL));
-    Require(counters().built == afterSlots, "a pixel shader without push constants built its libraries again at its fixed slot");
-    fragment.msl = TestShaderText(TRIANGLE_FRAG_MSL, 1);
-    static_cast<void>(lookup());
-    Require(counters().built == std::array<std::uint64_t, 4>{2, 2, 3, 2}, "a new pixel shader rebuilt more than the fragment shader library");
-    state.colors.front().format = VK_FORMAT_R16G16B16A16_SFLOAT;
-    static_cast<void>(lookup());
-    Require(counters().built == std::array<std::uint64_t, 4>{2, 2, 3, 3}, "another target format rebuilt more than the fragment output library");
-    const bool narrow = first->NarrowLibraryKeys();
-    const std::uint64_t wide = narrow ? 0u : 1u;
-    state.samples = 4;
-    state.colors.front().samples = 4;
-    const auto multisampled = lookup();
-    Require(counters().built == std::array<std::uint64_t, 4>{2, 2, 3 + wide, 4}, narrow ? "a 4x pipeline did not share the 1x fragment shader library, or shared its fragment output library" : "a 4x pipeline shared the 1x fragment shader or fragment output library");
-    state.samples = 1;
-    state.colors.front().samples = 1;
-    Require(lookup() != multisampled && counters().built == std::array<std::uint64_t, 4>{2, 2, 3 + wide, 4}, "the 1x pipeline after a 4x one built its libraries again");
-    state.depth = DepthTarget{0, 0, {64, 64}, VK_FORMAT_D32_SFLOAT, 1.0f, 0};
-    state.depthTest = true;
-    state.depthCompare = VK_COMPARE_OP_LESS;
-    static_cast<void>(lookup());
-    Require(counters().built == std::array<std::uint64_t, 4>{2, 2 + wide, 3 + 2 * wide, 5}, narrow ? "a depth target rebuilt a shader library, or shared the fragment output library built with no depth format" : "a depth target shared the shader libraries built with no depth format");
-    state.depth.reset();
-    state.depthTest = false;
-    if ((context.sampleLocationSampleCounts & VK_SAMPLE_COUNT_4_BIT) != 0) {
-        state.samples = 4;
-        state.colors.front().samples = 4;
-        state.customSampleLocations = true;
-        state.sampleLocations = {0x10, 0x21, 0x32, 0x43};
-        const auto pattern = lookup();
-        const auto beforePatternChange = counters().built;
-        state.sampleLocations[0] = 0x20;
-        const auto otherPattern = lookup();
-        Require(otherPattern != pattern && counters().built[2] == beforePatternChange[2] + wide && counters().built[3] == beforePatternChange[3] + 1u && counters().built[0] == beforePatternChange[0] && counters().built[1] == beforePatternChange[1], narrow ? "a custom sample pattern did not rebuild exactly the fragment output library" : "a custom sample pattern did not rebuild exactly the fragment shader and fragment output libraries");
-        state.sampleLocations[0] = 0x10;
-        Require(lookup() == pattern && counters().built[2] == beforePatternChange[2] + wide && counters().built[3] == beforePatternChange[3] + 1u, "a cached custom sample pattern was not reused");
-        if ((context.sampleLocationGridSampleCounts & VK_SAMPLE_COUNT_4_BIT) != 0) {
-            state.sampleLocationGrid = true;
-            state.sampleLocations[3u * 8u] = 0x20;
-            const auto gridPattern = lookup();
-            Require(gridPattern != pattern && counters().built[2] == beforePatternChange[2] + 2 * wide && counters().built[3] == beforePatternChange[3] + 2u, narrow ? "a pattern varying between pixels shared a uniform pattern's fragment output library, or rebuilt the fragment shader library" : "a pattern varying between pixels shared a uniform pattern's fragment libraries");
-            state.sampleLocationGrid = false;
-            state.sampleLocations[3u * 8u] = 0;
-            Require(lookup() == pattern, "the uniform pattern was not reused after a grid pattern");
-        }
-
-        std::optional<VkFormat> compatibleDepth, incompatibleDepth;
-        state.customSampleLocations = false;
-        for (const auto format : {VK_FORMAT_D32_SFLOAT, VK_FORMAT_D16_UNORM, VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT}) {
-            state.depth = DepthTarget{};
-            state.depth->format = format;
-            state.depth->samples = state.samples;
-            (ValidateSampleLocations(context, state) ? compatibleDepth : incompatibleDepth) = format;
-        }
-        if (compatibleDepth && incompatibleDepth) {
-            state.depth->format = *compatibleDepth;
-            const auto compatible = lookup();
-            const auto beforeDepthChange = counters().built;
-            state.depth->format = *incompatibleDepth;
-            const auto incompatible = lookup();
-            Require(incompatible != compatible && counters().built[2] == beforeDepthChange[2] + wide && counters().built[3] == beforeDepthChange[3] + 1u, narrow ? "depth-format sample-location enablement did not rebuild exactly the fragment output library" : "depth-format sample-location enablement did not rebuild both fragment libraries");
-        }
-        state.customSampleLocations = true;
-    }
-    if (context.sampleRateShading) {
-        state.depth.reset();
-        state.customSampleLocations = false;
-        state.perSampleShading = true;
-        state.samples = 1;
-        state.colors.front().samples = 1;
-        static_cast<void>(lookup());
-        const auto beforePerSample = counters().built;
-        state.samples = 4;
-        state.colors.front().samples = 4;
-        static_cast<void>(lookup());
-        Require(counters().built[2] == beforePerSample[2] + 1u && counters().built[3] == beforePerSample[3] + 1u, "a 4x pipeline that shades per sample shared the 1x per-sample fragment shader or fragment output library");
-    }
-    WaitForOptimizedPipelines(context.device);
-    const auto lto = std::getenv("APS5_NO_PIPELINE_LTO") == nullptr && context.pipelineLinkTimeOptimization;
-    Require(counters().optimized == (lto ? counters().linked : 0u), "a linked pipeline was not optimized in the background");
-    Require(first->Optimized() == lto && culled->Optimized() == lto, "a pipeline did not switch to its optimized link");
-    ClearCachedPipelines(context.device);
-    Require(counters().linked == 0, "clearing the pipelines kept the device's libraries");
-    std::cout << "Pipeline library reuse tests passed\n";
-}
-
-
 namespace UnwatchScopeTest {
 constexpr std::size_t Unit = 65536;
 constexpr std::size_t Bytes = 4 * Unit;
@@ -17831,14 +17538,6 @@ int main(int argc, char** argv) {
             }
             return sparseRunImportTests(device, true) ? 0 : 77;
         }
-        if (argc == 2 && std::string_view(argv[1]) == "--pipeline-library-lto-info-only") {
-            pipelineLibraryLtoInfoTests(device);
-            return 0;
-        }
-        if (argc == 2 && std::string_view(argv[1]) == "--pipeline-library-only") {
-            pipelineLibraryTests(device);
-            return 0;
-        }
         if ((argc == 2 || argc == 3) && std::string_view(argv[1]) == "--benchmark-pipeline-store-memory") return pipelineStoreMemoryBench(device, argc == 3 ? static_cast<std::uint32_t>(std::stoul(argv[2])) : 4096u);
         if (argc == 2 && (std::string_view(argv[1]) == "--benchmark-pipeline-cache" || std::string_view(argv[1]) == "--pipeline-cache-only")) {
             pipelineCacheTests(device, std::string_view(argv[1]) == "--benchmark-pipeline-cache");
@@ -18255,15 +17954,6 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--snapshot-read-into-staging-only") {
             if (!snapshotReadIntoStagingTests(device, recorder)) return 77;
             std::cout << "Snapshot read into staging tests passed\n";
-            return 0;
-        }
-        if (argc == 2 && std::string_view(argv[1]) == "--pass-contents-only") {
-            if (!device.Graphics()) {
-                std::cout << "skipped, the test queue has no graphics\n";
-                return 77;
-            }
-            passContentsTests(device);
-            std::cout << "Pass contents tests passed\n";
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--uncounted-passes-only") {

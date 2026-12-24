@@ -509,7 +509,6 @@ int main(int argc, char** argv) {
             std::puts("skipped, mesh execution requires a supported 32- or 64-lane host subgroup layout");
             return VulkanTestSkipped;
         }
-        std::printf("graphics pipeline libraries: %s\n", device->GraphicsPipelineLibraries() ? "enabled" : "disabled");
         BuildBands();
         const GuestVolume volume((VolumeTarget(nullptr).bytes + 65535u) & ~std::size_t{65535u});
         const auto color = VolumeTarget(volume.Data());

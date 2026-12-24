@@ -2028,7 +2028,7 @@ void DispatchAheadPrewarm() {
     Require(sceAgcDriverSubmitAcb(0x20, &packet) == 0, "dispatch ahead prewarm submit failed");
     ExpectFailure([] { AgcDriverWaitIdle_nid_postfix(); }, "s_code_end");
     AgcDriver::DriverDetail::AwaitRegistrationPreparation();
-    AgcDriver::DriverDetail::AwaitLibraryPrebuilds();
+    AgcDriver::DriverDetail::AwaitPrebuilds();
     Require(pendingSnapshot->prepared->demanded.load(std::memory_order_acquire), "dispatch ahead did not prioritize the pending shader");
     {
         std::lock_guard lock(lazySnapshot->prepared->mutex);

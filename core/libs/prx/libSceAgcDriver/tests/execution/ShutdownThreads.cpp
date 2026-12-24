@@ -41,7 +41,7 @@ void ClosingStartsNoPreparation() {
     const auto caller = std::this_thread::get_id();
     bool ranHere = false;
     SubmitRegistrationPreparation([&] { ranHere = std::this_thread::get_id() == caller; });
-    SubmitLibraryPrebuild([&] { ranHere = ranHere && std::this_thread::get_id() == caller; });
+    SubmitPrebuild([&] { ranHere = ranHere && std::this_thread::get_id() == caller; });
     Require(ranHere, "a preparation submitted after closing ran on another thread");
     Require(RegistrationPreparationThreads() == 0, "a preparation submitted after closing started preparation threads");
 }
@@ -55,7 +55,7 @@ void ClosingJoinsPreparation() {
     std::promise<void> gate;
     auto opened = gate.get_future().share();
     SubmitRegistrationPreparation([&] { prepared.set_value(std::this_thread::get_id()); opened.wait(); });
-    SubmitLibraryPrebuild([&] { prebuilt.set_value(std::this_thread::get_id()); opened.wait(); });
+    SubmitPrebuild([&] { prebuilt.set_value(std::this_thread::get_id()); opened.wait(); });
     const auto caller = std::this_thread::get_id();
     const bool offCaller = preparedOn.get() != caller && prebuiltOn.get() != caller;
     auto closing = std::async(std::launch::async, [] { CloseRegistrationPreparation(); });
@@ -68,7 +68,7 @@ void ClosingJoinsPreparation() {
     CloseRegistrationPreparation();
     bool ranHere = false;
     SubmitRegistrationPreparation([&] { ranHere = std::this_thread::get_id() == caller; });
-    SubmitLibraryPrebuild([&] { ranHere = ranHere && std::this_thread::get_id() == caller; });
+    SubmitPrebuild([&] { ranHere = ranHere && std::this_thread::get_id() == caller; });
     Require(ranHere && RegistrationPreparationThreads() == 0, "a closed preparation pool restarted after being joined");
 }
 
@@ -79,8 +79,8 @@ void ClosingDropsQueuedPrebuilds() {
     std::promise<void> gate;
     auto opened = gate.get_future().share();
     bool queuedRan = false;
-    SubmitLibraryPrebuild([&] { started.set_value(); opened.wait(); });
-    for (int index = 0; index < 3; ++index) SubmitLibraryPrebuild([&] { queuedRan = true; });
+    SubmitPrebuild([&] { started.set_value(); opened.wait(); });
+    for (int index = 0; index < 3; ++index) SubmitPrebuild([&] { queuedRan = true; });
     running.wait();
     auto entering = std::make_shared<std::promise<void>>();
     auto entered = entering->get_future();
@@ -88,7 +88,7 @@ void ClosingDropsQueuedPrebuilds() {
     auto woken = awaited->get_future();
     std::thread([entering, awaited] {
         entering->set_value();
-        AwaitLibraryPrebuilds();
+        AwaitPrebuilds();
         awaited->set_value();
     }).detach();
     entered.wait();

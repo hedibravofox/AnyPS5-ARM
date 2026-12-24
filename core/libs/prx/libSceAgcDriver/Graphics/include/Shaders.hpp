@@ -17,10 +17,6 @@ inline constexpr std::uint32_t PipelinePushConstantBytes = 256;
 inline constexpr std::uint32_t PipelinePushSlotBytes = 128;
 inline constexpr std::uint32_t ComputePushConstantBytes = 128;
 
-inline std::uint32_t PushBlockBytes(bool libraries) {
-    return libraries ? PipelinePushConstantBytes : PipelinePushSlotBytes;
-}
-
 inline VkShaderStageFlags PreRasterizationPushStages(bool meshShader, bool tessellation, bool geometry) {
     VkShaderStageFlags stages = VK_SHADER_STAGE_VERTEX_BIT;
     if (tessellation) stages |= VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT | VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT;
@@ -29,22 +25,10 @@ inline VkShaderStageFlags PreRasterizationPushStages(bool meshShader, bool tesse
     return stages;
 }
 
-inline std::uint32_t FixedPushOffset(ShaderRecompiler::ShaderStage stage) {
-    return stage == ShaderRecompiler::ShaderStage::Fragment ? PipelinePushSlotBytes : 0u;
-}
-
-inline std::uint32_t StagePushOffset(std::uint32_t cursor, ShaderRecompiler::ShaderStage stage, bool fixedSlots) {
-    return fixedSlots && stage == ShaderRecompiler::ShaderStage::Fragment ? PipelinePushSlotBytes : cursor;
-}
-
-inline std::uint32_t StagePushBudget(std::uint32_t limit, std::uint32_t offset, ShaderRecompiler::ShaderStage stage, bool fixedSlots, bool hasFragment) {
-    const bool fragment = stage == ShaderRecompiler::ShaderStage::Fragment;
-    const auto base = fixedSlots && fragment ? PipelinePushSlotBytes : 0u;
-    if (offset < base) return 0u;
-    const auto capacity = fixedSlots && fragment ? PipelinePushSlotBytes : std::min(limit, PipelinePushSlotBytes);
-    const auto used = offset - base;
-    const auto reserved = !fixedSlots && hasFragment && !fragment ? 4u : 0u;
-    return used <= capacity && reserved <= capacity - used ? capacity - used - reserved : 0u;
+inline std::uint32_t StagePushBudget(std::uint32_t limit, std::uint32_t offset, ShaderRecompiler::ShaderStage stage, bool hasFragment) {
+    const auto capacity = std::min(limit, PipelinePushSlotBytes);
+    const auto reserved = hasFragment && stage != ShaderRecompiler::ShaderStage::Fragment ? 4u : 0u;
+    return offset <= capacity && reserved <= capacity - offset ? capacity - offset - reserved : 0u;
 }
 
 struct CompiledShader {

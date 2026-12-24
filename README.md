@@ -22,7 +22,7 @@ Five steps, in this order. When two of them compete, the earlier one comes first
 |---|---|---|---|
 | 1 | **Remove SPIR-V** | A shader that needs an operation the direct route cannot write yet still goes through SPIR-V | No shader goes through SPIR-V, and its code and libraries are gone |
 | 2 | **Direct Metal** | Our driver still works in Vulkan's terms, on a small Vulkan layer we wrote over Metal | The driver calls Metal itself, and no Vulkan is left |
-| 3 | **The app on this engine** | The launcher can make native apps; so far only small test programs have gone through it | A game goes from install to play in the launcher, without Rosetta |
+| 3 | **The app on this engine** | The launcher can make native apps; a first game has gone from install to play and back into its save | Games go from install to play in the launcher, and its Rosetta route is gone |
 | 4 | **Remove Linux and Windows code** | The engine builds only for the Mac; leftovers for other systems are still in the source | Only code the Mac uses is left |
 | 5 | **Performance** | Waits for the steps before it | No fixed end: it builds on the simpler engine that steps 1 to 4 leave |
 

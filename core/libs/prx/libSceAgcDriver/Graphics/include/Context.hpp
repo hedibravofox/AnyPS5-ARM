@@ -66,16 +66,6 @@ inline void Require(bool condition, const std::string& reason) {
     if (!condition) throw std::runtime_error("AGC graphics: " + reason);
 }
 
-inline std::function<void()>& DeviceLostHook() {
-    static std::function<void()> hook;
-    return hook;
-}
-
-inline const void*& DeviceLostOwner() {
-    static const void* owner = nullptr;
-    return owner;
-}
-
 // Records a uniform GPU fill of guest memory in order with the recorded work (the current device's
 // FillBuffer; false when it could not): for metadata the graphics layer rewrites while a GPU fill of
 // it is still pending, where a CPU store would land before the fill and be overwritten by it.
@@ -89,13 +79,7 @@ inline const void*& MetadataFillOwner() {
     return owner;
 }
 
-inline void ReportDeviceLost() {
-    static std::atomic<bool> reported{false};
-    if (DeviceLostHook() && !reported.exchange(true)) DeviceLostHook()();
-}
-
 inline void Check(VkResult result, const char* operation) {
-    if (result == VK_ERROR_DEVICE_LOST) ReportDeviceLost();
     if (result != VK_SUCCESS) throw std::runtime_error(std::string("AGC graphics: ") + operation + ": Vulkan result " + std::to_string(result));
 }
 
@@ -265,15 +249,7 @@ struct Context {
     bool hostPointerImport = true;
     bool readTrapsOverHostPointerImports = false;
     std::uint32_t timestampPoolLimit = 0;
-    bool sparseBinding = false;
-    bool sparseResidencyBuffer = false;
-    bool sparseResidencyAliased = false;
-    bool sparseResidencyImage2D = false;
-    PFN_vkGetPhysicalDeviceSparseImageFormatProperties sparseImageFormatProperties = nullptr;
     std::uint32_t queueFamily = 0;
-    std::uint32_t sparseFamily = VK_QUEUE_FAMILY_IGNORED;
-    VkQueue sparseQueue = VK_NULL_HANDLE;
-    std::mutex* sparseQueueMutex = nullptr;
     PFN_vkGetPhysicalDeviceMemoryProperties2 memoryProperties2 = nullptr;
     VkDeviceSize (*cacheReclaim)(VkDeviceSize bytes, bool newImage) = nullptr;
     RenderCache* renderCache = nullptr;
@@ -301,13 +277,10 @@ struct Context {
     bool nonSeamlessCubeMap = false;
     bool borderColorSwizzle = false;
     bool borderColorSwizzleFromImage = false;
-    VkSampleCountFlags mergedCoverageSampleCounts = 0;
     bool customBorderColor = false;
     std::uint32_t maxCustomBorderColorSamplers = 0;
     std::atomic<std::uint32_t>* customBorderColorSamplers = nullptr;
     std::optional<std::uint64_t> borderColorTable;
-    VkSampleCountFlags truncatedCoverageSampleCounts = 0;
-    bool mixedAttachmentSamples = false;
     bool conservativeRasterization = false;
     bool meshWave32 = false;
     bool pushDescriptor = false;

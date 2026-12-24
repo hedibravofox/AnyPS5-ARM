@@ -339,16 +339,6 @@ BdaResources::BdaResources(const Context& context, const GuestBufferMemory& memo
             pages = std::make_unique<Buffer>(context, Abi::StorePagePoolBytes(pageSlots), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
             std::memset(pages->Bytes().data(), 0, Abi::StorePagePoolBytes(pageSlots));
         }
-        std::vector<std::uint64_t> words;
-        for (const auto& span : spans) {
-            if (!span.resident) continue;
-            words.insert(words.end(), {span.begin, span.end, span.device, 0});
-            ++targetCount;
-        }
-        if (targetCount != 0) {
-            targets = std::make_unique<Buffer>(context, words.size() * sizeof(std::uint64_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
-            std::memcpy(targets->Bytes().data(), words.data(), words.size() * sizeof(std::uint64_t));
-        }
         attachStorePages();
     }
     const auto cached = memory.CachedAddressTable();
@@ -480,11 +470,6 @@ void BdaResources::attachStorePages() const {
     words[Abi::StorePageOverflowWord] = 0;
 }
 
-void BdaResources::RecordStorePageGather(Recorder& recorder) const {
-    if (pages == nullptr || targetCount == 0) return;
-    recorder.RecordStorePageGather(recorder.Commands(), {faultChunk->buffer->DeviceAddress() + faultOffset, pages->DeviceAddress(), targets->DeviceAddress(), pageBase, targetCount, pageSlots});
-}
-
 std::vector<GuestBufferMemory::StorePage> BdaResources::TakeStorePages() const {
     return std::exchange(storePages, {});
 }
@@ -570,7 +555,7 @@ void BdaResources::checkFault(const BdaResources& record) const {
     std::memcpy(&report, record.faultBytes().data(), sizeof(report));
     if (report.state == ShaderRecompiler::BdaAbi::FaultState::Empty) {
         Require(static_cast<std::uint32_t>(report.reason) == 0 && report.address == 0 && report.bytes == 0 && report.stage == 0 && report.instruction == 0 && report.claim == 0, "BDA fault record has data without publication");
-        if (record.pagesOverflowed) Require(false, "the GPU stored to more pages of resident heap mirrors in one use than the " + std::to_string(record.pageSlots) + " store pages hold (APS5_BDA_STORE_PAGES)");
+        if (record.pagesOverflowed) Require(false, "the GPU stored to more pages of heap mirrors in one use than the " + std::to_string(record.pageSlots) + " store pages hold (APS5_BDA_STORE_PAGES)");
         if (!reportOnly) checkSrtGuard(record);
         return;
     }

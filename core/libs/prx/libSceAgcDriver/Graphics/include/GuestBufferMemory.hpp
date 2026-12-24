@@ -187,13 +187,6 @@ struct ImageMirror;
 class Recorder;
 class StorageTexture;
 
-struct MirrorPublishEntry {
-    std::shared_ptr<StorageTexture> image;
-    std::uint64_t base = 0;
-    std::uint64_t serial = 0;
-    std::uint64_t since = 0;
-};
-
 template<typename TRange>
 void OverlappedRanges(std::span<const TRange> sorted, std::size_t first, std::span<const std::pair<std::uint64_t, std::uint64_t>> writes, std::vector<std::size_t>& indices) {
     indices.clear();
@@ -318,14 +311,13 @@ struct MirrorStats {
     std::uint64_t rangeMirrors = 0;
 };
 MirrorStats MirrorCounters();
+void SetHeapMirrorBudget(std::uint64_t bytes);
+std::shared_ptr<void> HoldHeapMirror(std::uint64_t address);
 struct AddressStoreStats {
     std::uint64_t spanBytes = 0;
     std::uint64_t comparedBytes = 0;
     std::uint64_t copiedReferenceBytes = 0;
     std::uint64_t readReferenceBytes = 0;
-    std::uint64_t gatheredBytes = 0;
-    std::uint64_t spilledBytes = 0;
-    std::uint64_t readbackBytes = 0;
     std::uint64_t maskedBytes = 0;
 };
 AddressStoreStats AddressStoreCounters();
@@ -333,7 +325,6 @@ std::uint64_t SnapshotMismatches();
 struct HeapMirrorHold {
     std::uint64_t mirrors = 0;
     std::uint64_t bytes = 0;
-    std::uint64_t resident = 0;
 };
 HeapMirrorHold HeapMirrorsWithin(std::uint64_t begin, std::uint64_t end);
 void ClearSnapshotCopies(VkDevice device);
@@ -423,8 +414,6 @@ public:
     struct StoreSpan {
         std::uint64_t begin = 0;
         std::uint64_t end = 0;
-        VkDeviceAddress device = 0;
-        bool resident = false;
     };
     struct StorePage {
         std::uint64_t address = 0;
@@ -463,7 +452,6 @@ public:
         const std::vector<ShaderRecompiler::BdaAbi::Range>* ranges;
     };
     std::optional<CachedTable> CachedAddressTable() const;
-    static std::optional<std::pair<std::uint64_t, std::shared_ptr<const std::vector<ShaderRecompiler::BdaAbi::Range>>>> TrySnapshotAddressSpace() noexcept;
     // The registered memory an address-based build maps, shared by consecutive builds (see
     // GuestBufferMemory.cpp): its lease and the sorted, immutable regions of the ranges served in
     // place by imports and mirrors. Opaque outside GuestBufferMemory.cpp.
@@ -680,8 +668,6 @@ private:
     void recordHeapReferences();
     std::span<const std::byte> heapReference(std::uint64_t begin);
     void releaseHeapReferences() noexcept;
-    void publishIntoMirrors();
-    std::vector<MirrorPublishEntry> mirrorPublishes;
     Context context;
     bool stagingAllowed = false;
     bool passStaging = false;
@@ -718,7 +704,6 @@ private:
     std::vector<std::pair<std::uint64_t, std::vector<std::byte>>> heapReferences;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> pendingReferenceCopies;
     std::vector<std::pair<std::uint64_t, std::shared_ptr<Buffer>>> heapReferenceCopies;
-    std::vector<std::pair<std::uint64_t, std::shared_ptr<Buffer>>> heapReadbacks;
     std::vector<std::uint64_t> evictedRanges;
     // UploadPrepare ran (regions are frozen); `uploaded` once UploadFinish ran.
     bool prepared = false;

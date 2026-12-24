@@ -797,7 +797,7 @@ void RefusalCase(AgcDriver::VulkanDevice& device, GuestBlock& block) {
 
 void ParallelAtlasCase(AgcDriver::VulkanDevice& device, GuestBlock& block, std::span<std::uint32_t> output) {
     const char* parallelAtlasSwitch = std::getenv("APS5_PARALLEL_ATLAS");
-    const bool parallel = parallelAtlasSwitch != nullptr && parallelAtlasSwitch[0] != '\0' && parallelAtlasSwitch[0] != '0' && std::getenv("APS5_PROFILE_GPU_DRAWS") == nullptr && std::getenv("APS5_GPU_CHECKPOINTS") == nullptr && AgcDriver::VulkanDeviceTestAccess::ContextOf(device).graphicsPipelineLibrary;
+    const bool parallel = parallelAtlasSwitch != nullptr && parallelAtlasSwitch[0] != '\0' && parallelAtlasSwitch[0] != '0' && std::getenv("APS5_PROFILE_GPU_DRAWS") == nullptr && AgcDriver::VulkanDeviceTestAccess::ContextOf(device).graphicsPipelineLibrary;
     const auto recorded = AgcDriver::Graphics::RecordingPool::RecordedBuffers();
     const Shape shape{Format32Float, 128, 128, Type2D, 0, Swizzle64KbZX};
     auto* atlas = block.At(ParallelAtlasOffset);

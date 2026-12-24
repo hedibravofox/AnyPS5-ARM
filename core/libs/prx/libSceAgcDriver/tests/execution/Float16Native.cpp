@@ -2,6 +2,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
+#include "prx/libSceAgcDriver/tests/MslText.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -159,6 +160,18 @@ F16x2Math FindF16x2Math(std::span<const std::uint32_t> spirv) {
     return math;
 }
 
+void CheckMslMath(const ShaderRecompiler::RecompileResult& result, bool native, const std::string& name) {
+    const auto text = MslMain(MslSource(result, name), name);
+    constexpr std::string_view add = " = as_type<uint>(spvFAdd(as_type<half2>(";
+    constexpr std::string_view fma = " = as_type<uint>(fma(as_type<half2>(";
+    const auto accepts = [&](const std::string& candidate) {
+        return (CountText(candidate, add) != 0u) == native && (CountText(candidate, fma) != 0u) == native;
+    };
+    for (const auto operation : {add, fma}) {
+        RequireMslText(text, native ? ReplaceText(text, operation, " = as_type<uint>(float2(") : text + std::string(operation), name + (native ? " does not use" : " uses") + " half2 add and fma in the Metal text", accepts);
+    }
+}
+
 }
 
 int main() {
@@ -195,6 +208,7 @@ int main() {
                 {0, 0, 0, 128}
             };
             request.useCache = false;
+            request.target.mslModules = true;
             request.context.floatMode = mode.floatMode;
             return ShaderRecompiler::Recompile(request);
         };
@@ -217,6 +231,8 @@ int main() {
             Require(nativeMath.fma == (mode.native && target.fusedExactArithmetic), std::string("f16 native: ") + mode.name + (nativeMath.fma ? " uses an f16vec2 Fma, which Vulkan does not require to be fused" : " does not use a fused f16vec2 Fma"));
             Require(nativeMath.fusedFma == (fused && mode.native), std::string("f16 native: ") + mode.name + (fused && mode.native ? " does not use" : " uses") + " OpFmaKHR for the fma forms");
             Require(!emulatedMath.add && !emulatedMath.mul && !emulatedMath.fma && !emulatedMath.fusedFma, std::string("f16 native: ") + mode.name + " uses f16vec2 math without Float16");
+            CheckMslMath(native, mode.native, std::string("f16 native: ") + mode.name);
+            CheckMslMath(emulated, false, std::string("f16 native: ") + mode.name + " without Float16");
             for (std::uint32_t batch = 0; batch < Batches; ++batch) {
                 for (auto& word : Input) word = Half() | (Half() << 16u);
                 const auto nativeOutput = run(native);

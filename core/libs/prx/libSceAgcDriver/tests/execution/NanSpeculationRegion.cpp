@@ -4,6 +4,7 @@
 #include "Optimization/ResourceProgram.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
+#include "prx/libSceAgcDriver/tests/MslText.hpp"
 #include "F16LaneModel.hpp"
 #include <algorithm>
 #include <array>
@@ -130,6 +131,27 @@ std::size_t SelectionMerges(std::span<const std::uint32_t> words) {
     return merges;
 }
 
+std::string MslProgram(const ShaderRecompiler::RecompileResult& result) {
+    const std::string name = "nan speculation region";
+    return MslMain(MslSource(result, name), name);
+}
+
+constexpr std::string_view MslPackedNanTest = " + 0x3ff03ffu);";
+constexpr std::string_view MslWordNanTest = " = aps5_nan_bits(";
+constexpr std::string_view MslRegion = "\n    if (v";
+
+void CheckMslRegion(const ShaderRecompiler::RecompileResult& result, std::string_view nanTest) {
+    const auto text = MslProgram(result);
+    const auto accepts = [&](const std::string& candidate) { return CountText(candidate, nanTest) != 0u && CountText(candidate, MslRegion) != 0u; };
+    for (const auto part : {nanTest, MslRegion}) RequireMslText(text, ReplaceText(text, part, " "), "nan speculation region: the Metal text has no speculated region", accepts);
+}
+
+void CheckMslNanTests(const ShaderRecompiler::RecompileResult& result, std::string_view nanTest) {
+    const auto text = MslProgram(result);
+    const auto accepts = [&](const std::string& candidate) { return CountText(candidate, nanTest) == 1u; };
+    RequireMslText(text, text + std::string(nanTest), "nan flag pruning: the Metal text has " + std::to_string(CountText(text, nanTest)) + " NaN tests, expected 1", accepts);
+}
+
 std::size_t Run(AgcDriver::VulkanDevice& device, bool ieee) {
     Outputs.fill(0xdeadbeefu);
     std::vector<std::uint32_t> userData(8, 0u);
@@ -148,6 +170,7 @@ std::size_t Run(AgcDriver::VulkanDevice& device, bool ieee) {
     };
     request.context.floatMode = ShaderRecompiler::ShaderFloatMode{0xc0u, true, ieee, false};
     request.useCache = false;
+    request.target.mslModules = true;
     const auto address = request.shader.codeAddress;
     const bool wasSuppressed = ShaderRecompiler::NanSpeculationSuppressed(address);
     if (!wasSuppressed) static_cast<void>(ShaderRecompiler::SuppressNanSpeculation(address));
@@ -159,6 +182,9 @@ std::size_t Run(AgcDriver::VulkanDevice& device, bool ieee) {
     if (!wasSuppressed) ShaderRecompiler::RestoreNanSpeculation(address);
     const auto result = ShaderRecompiler::Recompile(request);
     Require(SelectionMerges(result.spirv.Words()) >= 2u && result.spirv.Words().size() > exact.spirv.Words().size(), "nan speculation region: the recompiled shader has no speculated region");
+    CheckMslRegion(result, MslPackedNanTest);
+    const auto exactText = MslProgram(exact);
+    Require(CountText(exactText, MslPackedNanTest) == 0u && CountText(exactText, MslRegion) == 0u, "nan speculation region: the Metal text without speculation has a speculated region");
     device.Dispatch(result, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));
     device.WaitIdle();
     std::size_t failures = 0;
@@ -408,12 +434,15 @@ std::size_t RunPruneCase(AgcDriver::VulkanDevice& device, const PruneCase& test,
     };
     request.context.floatMode = ShaderRecompiler::ShaderFloatMode{0xc0u, true, ieee, false};
     request.useCache = false;
+    request.target.mslModules = true;
     const auto result = ShaderRecompiler::Recompile(request);
     std::size_t failures = 0;
     if ((std::string(test.name) == "copy" || test.partialExec) && PackedNanTests(result.spirv.Words()) != 1u) {
         std::cerr << "nan flag pruning: a packed product read only by a checked packed sum kept its own NaN test (" << PackedNanTests(result.spirv.Words()) << " tests)\n";
         ++failures;
     }
+    if (std::string(test.name) == "copy" || test.partialExec) CheckMslNanTests(result, MslPackedNanTest);
+    if (std::string(test.name) == "word copy") CheckMslNanTests(result, MslWordNanTest);
     if (std::string(test.name) == "word copy" && WordNanTests(result.spirv.Words()) != 1u) {
         std::cerr << "nan flag pruning: an f32 product read only by a checked f32 sum kept its own NaN test (" << WordNanTests(result.spirv.Words(), true) << " tests)\n";
         ++failures;
@@ -476,6 +505,7 @@ void RunSelectWeb(AgcDriver::VulkanDevice& device, std::uint32_t mode) {
     request.context.memory = regions;
     const auto result = ShaderRecompiler::Recompile(request, *capture);
     Require(SelectionMerges(result->spirv.Words()) >= 2u, "nan speculation region: the descriptor select shader has no speculated region");
+    CheckMslRegion(*result, MslWordNanTest);
     device.Dispatch(*result, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));
     device.WaitIdle();
     const float texel = std::bit_cast<float>(WebOutput[0]);

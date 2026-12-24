@@ -9275,7 +9275,7 @@ void RequireMetalText(IrShaderStage stage, std::uint64_t program, std::uint64_t 
         std::snprintf(name, sizeof(name), " at 0x%llx", static_cast<unsigned long long>(address));
         text += name;
     }
-    throw std::runtime_error(text + " cannot run on Metal: " + std::string(refusal));
+    throw std::runtime_error("AnyPS5 cannot run one of the game's graphics programs yet: " + text + " cannot run on Metal: " + std::string(refusal));
 }
 
 std::string ShaderRouteSummary() {

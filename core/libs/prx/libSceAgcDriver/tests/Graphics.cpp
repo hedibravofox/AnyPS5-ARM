@@ -10770,7 +10770,7 @@ void refusedBeforeSpirvTests() {
     const auto refused = [&](const std::string& error, std::string_view stage, const RecompileResult& program, const std::string& reason, const std::string& address = {}) {
         char name[32];
         std::snprintf(name, sizeof(name), "%016llx", static_cast<unsigned long long>(program.ModuleHash().low));
-        const auto expected = std::string(stage) + " program " + name + address + " cannot run on Metal: " + reason;
+        const auto expected = "AnyPS5 cannot run one of the game's graphics programs yet: " + std::string(stage) + " program " + name + address + " cannot run on Metal: " + reason;
         Require(error == expected, "expected \"" + expected + "\", got \"" + error + "\"");
     };
     ShaderRecompiler::SpirvTarget target{};

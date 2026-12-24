@@ -58,12 +58,18 @@ RecompileResult CompileScratch(std::uint32_t waveSize, std::uint32_t scratchDwor
     return Recompile(request);
 }
 
+constexpr std::string_view PlayerSentence = "AnyPS5 cannot run one of the game's graphics programs yet: ";
+constexpr std::size_t LauncherMessageLimit = 200u;
+
 void CheckMessage() {
+    const std::string_view longestSource = "draw at submission 4294967295 offset 1048576 (finished on the draw finisher): ";
+    const auto longest = std::string(longestSource) + ErrorOf(IrShaderStage::TessellationEvaluation, 0x1234abcdu, 0u, "stage not written as MSL");
+    Require(longest.substr(0u, LauncherMessageLimit).find("tessellation evaluation program 000000001234abcd") != std::string::npos, "the launcher cuts the program name off: " + longest.substr(0u, LauncherMessageLimit));
     Require(ErrorOf(IrShaderStage::Compute, 1u, 2u, {}).empty(), "a program with Metal text is refused");
     const std::array<std::string_view, 4> reasons{"opcode ShaderClock", "stage not written as MSL", "emitter error, a value has no type", "in a tessellated pipeline"};
     for (const auto reason : reasons) {
-        Require(ErrorOf(IrShaderStage::Compute, 0x1234abcdu, 0x710000u, reason) == "compute program 000000001234abcd at 0x710000 cannot run on Metal: " + std::string(reason), "the error for \"" + std::string(reason) + "\" does not name the program, its address and the reason");
-        Require(ErrorOf(IrShaderStage::Pixel, 0x1234abcdu, 0u, reason) == "pixel program 000000001234abcd cannot run on Metal: " + std::string(reason), "the error for \"" + std::string(reason) + "\" does not name the program and the reason");
+        Require(ErrorOf(IrShaderStage::Compute, 0x1234abcdu, 0x710000u, reason) == std::string(PlayerSentence) + "compute program 000000001234abcd at 0x710000 cannot run on Metal: " + std::string(reason), "the error for \"" + std::string(reason) + "\" does not name the program, its address and the reason");
+        Require(ErrorOf(IrShaderStage::Pixel, 0x1234abcdu, 0u, reason) == std::string(PlayerSentence) + "pixel program 000000001234abcd cannot run on Metal: " + std::string(reason), "the error for \"" + std::string(reason) + "\" does not name the program and the reason");
     }
 }
 

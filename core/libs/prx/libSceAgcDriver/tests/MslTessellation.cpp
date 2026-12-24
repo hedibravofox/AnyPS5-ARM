@@ -184,7 +184,7 @@ void MergedHullTest() {
     } catch (const std::runtime_error& failure) {
         error = failure.what();
     }
-    Require(error.starts_with("tessellation control program ") && error.ends_with(" at 0x30000 cannot run on Metal: merged hull program"), "a merged hull program does not stop with its name and the reason: " + error);
+    Require(error.find(": tessellation control program ") != std::string::npos && error.ends_with(" at 0x30000 cannot run on Metal: merged hull program"), "a merged hull program does not stop with its name and the reason: " + error);
 }
 
 int main() {

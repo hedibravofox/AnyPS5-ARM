@@ -571,6 +571,34 @@ void CheckWave64MetalText() {
     }
 }
 
+void CheckMetalTextWithoutArithmetic() {
+    constexpr std::array<std::uint32_t, 16> opcodes{0x20u, 0x21u, 0x22u, 0x23u, 0x24u, 0x25u, 0x26u, 0x27u, 0x28u, 0x29u, 0x2au, 0x2bu, 0x2cu, 0x2du, 0x30u, 0x34u};
+    for (const std::uint32_t opcode : opcodes) {
+        for (const std::uint32_t waveSize : {32u, 64u}) {
+            for (const std::uint32_t threads : {32u, 64u, 128u, 256u}) {
+                for (const std::uint32_t ldsDwords : {64u, DeviceMemoryLdsDwords}) {
+                    for (const bool masked : {false, true}) {
+                        std::vector<std::uint32_t> body;
+                        if (masked) body = {MoveExecLo, EvenLanes};
+                        body.insert(body.end(), {0xd8000000u | (opcode << 18u), CompareOperands, WaitLds, DsWriteB32, WriteReturn});
+                        Options options;
+                        options.waveSize = waveSize;
+                        options.threads = threads;
+                        options.ldsDwords = ldsDwords;
+                        options.moltenVk = true;
+                        const auto with = Compile(body, options);
+                        options.arithmetic = false;
+                        const auto without = Compile(body, options);
+                        const auto label = "LDS opcode " + std::to_string(opcode) + ", wave" + std::to_string(waveSize) + ", " + std::to_string(threads) + " threads, " + std::to_string(ldsDwords) + " LDS dwords" + (masked ? ", masked" : "");
+                        Require(!with.metal.empty(), label + ": no Metal text");
+                        Require(with.metal == without.metal, label + ": the Metal text depends on the target's subgroup arithmetic");
+                    }
+                }
+            }
+        }
+    }
+}
+
 void CheckWithoutArithmetic() {
     const auto ordered = Compile({DsAddRtnU32, ReturnOperands, WaitLds, DsWriteB32, WriteReturn}, {64u, true, false});
     Require(Count(ordered, spv::OpAtomicIAdd) == 2u && GroupArithmetic(ordered) == 0u && !ordered.arithmeticCapability, "without subgroup arithmetic, a lane-ordered ds_add_rtn_u32 does not take the serialized path");
@@ -588,6 +616,7 @@ int main() {
         CheckSplitSubgroups();
         CheckWithoutArithmetic();
         CheckWave64MetalText();
+        CheckMetalTextWithoutArithmetic();
         CheckSwapRoundsAreOrdered();
         CheckOtherRoundsAreOrdered();
         CheckUnscopedWavesTakeThePlainPath();

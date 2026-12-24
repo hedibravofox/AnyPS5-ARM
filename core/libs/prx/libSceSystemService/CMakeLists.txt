@@ -28,7 +28,6 @@ if(BUILD_TESTING)
             $<TARGET_FILE:relinker> $<TARGET_FILE:guest_loadexec_host>
             ${loadexecLibraries})
         set_tests_properties(loadexec_arguments PROPERTIES TIMEOUT 30)
-        add_asan_test_options(loadexec_arguments verify_asan_link_order=0)
         set(relinkerTestTemp ${CMAKE_BINARY_DIR}/core/relinker/test-temp)
         file(MAKE_DIRECTORY ${relinkerTestTemp})
         set_property(TEST loadexec_arguments APPEND PROPERTY ENVIRONMENT_MODIFICATION

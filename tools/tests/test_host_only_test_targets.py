@@ -1,41 +1,16 @@
-import contextlib
-import io
 import json
 import os
-import subprocess
 from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest import mock
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import build_mingw_host_only_tests
+import host_only_tests
 
 
 class HostOnlyTargets(unittest.TestCase):
-    def test_large_host_target_set_is_built_in_bounded_batches(self):
-        selected = [f"host_test_{i:05d}_" + "x" * 40 for i in range(1000)]
-        with mock.patch.object(build_mingw_host_only_tests, "read_reply", return_value=(Path("."), {})), \
-                mock.patch.object(build_mingw_host_only_tests, "host_only_test_targets", return_value=selected), \
-                mock.patch.object(build_mingw_host_only_tests.subprocess, "run") as run, \
-                contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(build_mingw_host_only_tests.main(["build"]), 0)
-        batches = [call.args[0][6:] for call in run.call_args_list]
-        self.assertGreater(len(batches), 1)
-        self.assertEqual([target for batch in batches for target in batch], selected)
-        self.assertTrue(all(len(subprocess.list2cmdline(call.args[0])) < 30000 for call in run.call_args_list))
-
-    def test_failed_host_target_batch_stops_later_builds(self):
-        selected = [f"host_test_{i:05d}_" + "x" * 40 for i in range(1000)]
-        with mock.patch.object(build_mingw_host_only_tests, "read_reply", return_value=(Path("."), {})), \
-                mock.patch.object(build_mingw_host_only_tests, "host_only_test_targets", return_value=selected), \
-                mock.patch.object(build_mingw_host_only_tests.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "cmake")) as run, \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(build_mingw_host_only_tests.main(["build"]), 1)
-        self.assertEqual(run.call_count, 1)
-
     def target(self, name, target_type="EXECUTABLE", source="core/libs/tests/HostOnly.cpp", dependencies=(), fragment=""):
         return {
             "artifacts": [{"path": f"tests/{name}.exe"}],
@@ -76,18 +51,18 @@ class HostOnlyTargets(unittest.TestCase):
         stale.write_text("{}", encoding="utf-8")
         os.utime(reply / "index-0001.json", (10, 10))
         os.utime(stale, (20, 20))
-        _, targets = build_mingw_host_only_tests.read_reply(build)
+        _, targets = host_only_tests.read_reply(build)
         self.assertIn("host_tests", targets)
 
     def test_newer_error_index_prevents_using_previous_configuration(self):
         build = self.fixture([self.target("host_tests")])
         reply = build / ".cmake/api/v1/reply"
         (reply / "error-0000.json").write_text("{}", encoding="utf-8")
-        _, targets = build_mingw_host_only_tests.read_reply(build)
+        _, targets = host_only_tests.read_reply(build)
         self.assertIn("host_tests", targets)
         (reply / "error-0002.json").write_text("{}", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "error-0002.json"):
-            build_mingw_host_only_tests.read_reply(build)
+            host_only_tests.read_reply(build)
 
     def test_selects_core_libs_test_executables_without_guest_libc(self):
         host = self.target("host_tests")
@@ -98,27 +73,27 @@ class HostOnlyTargets(unittest.TestCase):
         other = self.target("outside_tests", source="core/relinker/tests/Outside.cpp")
         utility = self.target("not_a_test", source="core/libs/nid/src/main.cpp")
         build_dir = self.fixture([host, guest, libc, other, utility])
-        source_root, targets = build_mingw_host_only_tests.read_reply(build_dir)
-        self.assertEqual(build_mingw_host_only_tests.host_only_test_targets(source_root, targets), ["host_tests"])
+        source_root, targets = host_only_tests.read_reply(build_dir)
+        self.assertEqual(host_only_tests.host_only_test_targets(source_root, targets), ["host_tests"])
 
     def test_excludes_mingw_libc_import_library_from_host_only_targets(self):
         guest = self.target("guest_mktime_tests", source="core/libs/tests/GuestMktime.cpp",
                             fragment="C:/build/core/libs/libs/implib/liblibc.dll.a")
         source_root = Path(self.temporary.name).resolve()
-        self.assertEqual(build_mingw_host_only_tests.host_only_test_targets(source_root, {guest["id"]: guest}), [])
+        self.assertEqual(host_only_tests.host_only_test_targets(source_root, {guest["id"]: guest}), [])
 
     def test_tests_folder_above_the_checkout_does_not_select_a_non_test_executable(self):
         source_root = (Path(self.temporary.name) / "tests" / "repo").resolve()
         utility = self.target("not_a_test", source="core/libs/nid/src/main.cpp")
         host = self.target("host_tests")
         targets = {item["id"]: item for item in (utility, host)}
-        self.assertEqual(build_mingw_host_only_tests.host_only_test_targets(source_root, targets), ["host_tests"])
+        self.assertEqual(host_only_tests.host_only_test_targets(source_root, targets), ["host_tests"])
 
     def test_libc_link_does_not_accept_similarly_named_libraries(self):
         for fragment in ("/build/notliblibc.dll.a", "/build/liblibc.dll.a.extra", "/build/liblibc.prx"):
             with self.subTest(fragment=fragment):
                 target = self.target("host_tests", fragment=fragment)
-                self.assertFalse(build_mingw_host_only_tests.links_guest_libc(target))
+                self.assertFalse(host_only_tests.links_guest_libc(target))
 
     def test_excludes_a_transitive_guest_libc_dependency(self):
         helper = self.target("guest_helper", target_type="STATIC_LIBRARY", source="core/libs/tests/GuestHelper.cpp",
@@ -129,8 +104,8 @@ class HostOnlyTargets(unittest.TestCase):
         helper["id"] = "helper-id"
         libc["id"] = "libc-id"
         build_dir = self.fixture([guest, helper, libc])
-        source_root, targets = build_mingw_host_only_tests.read_reply(build_dir)
-        self.assertEqual(build_mingw_host_only_tests.host_only_test_targets(source_root, targets), [])
+        source_root, targets = host_only_tests.read_reply(build_dir)
+        self.assertEqual(host_only_tests.host_only_test_targets(source_root, targets), [])
 
     def test_excludes_a_direct_libc_link_but_ignores_the_full_libraries_build_target(self):
         direct_file = self.target("direct_file_tests", fragment="/build/libs/libc.prx")
@@ -138,8 +113,8 @@ class HostOnlyTargets(unittest.TestCase):
         libraries = self.target("libs", target_type="UTILITY")
         libraries["id"] = "libs-id"
         build_dir = self.fixture([direct_file, all_libraries, libraries])
-        source_root, targets = build_mingw_host_only_tests.read_reply(build_dir)
-        self.assertEqual(build_mingw_host_only_tests.host_only_test_targets(source_root, targets), ["all_libraries_tests"])
+        source_root, targets = host_only_tests.read_reply(build_dir)
+        self.assertEqual(host_only_tests.host_only_test_targets(source_root, targets), ["all_libraries_tests"])
 
     def test_selects_host_test_linking_root_declared_native_helper(self):
         helper = self.target("host_thread_local_test_library", target_type="SHARED_LIBRARY",
@@ -150,9 +125,9 @@ class HostOnlyTargets(unittest.TestCase):
                            source="core/libs/tests/HostThreadLocal.cpp",
                            fragment="/build/core/libs/libhost_thread_local_test_library.dll.a")
         build_dir = self.fixture([helper, host])
-        source_root, targets = build_mingw_host_only_tests.read_reply(build_dir)
+        source_root, targets = host_only_tests.read_reply(build_dir)
         self.assertEqual(
-            build_mingw_host_only_tests.host_only_test_targets(source_root, targets),
+            host_only_tests.host_only_test_targets(source_root, targets),
             ["host_thread_local_tests"],
         )
 
@@ -166,9 +141,9 @@ class HostOnlyTargets(unittest.TestCase):
                            source="core/libs/tests/NestedTests.cpp",
                            fragment="/build/core/libs/prx/custom/libnested_helper.a")
         build_dir = self.fixture([helper, host])
-        source_root, targets = build_mingw_host_only_tests.read_reply(build_dir)
+        source_root, targets = host_only_tests.read_reply(build_dir)
         self.assertEqual(
-            build_mingw_host_only_tests.host_only_test_targets(source_root, targets),
+            host_only_tests.host_only_test_targets(source_root, targets),
             ["nested_helper_tests"],
         )
 
@@ -182,9 +157,9 @@ class HostOnlyTargets(unittest.TestCase):
                            source="core/libs/tests/HostOnly.cpp",
                            fragment="/build/core/libs/libmixed_lib.a")
         build_dir = self.fixture([mixed, host])
-        source_root, targets = build_mingw_host_only_tests.read_reply(build_dir)
+        source_root, targets = host_only_tests.read_reply(build_dir)
         self.assertEqual(
-            build_mingw_host_only_tests.host_only_test_targets(source_root, targets),
+            host_only_tests.host_only_test_targets(source_root, targets),
             [],
         )
 
@@ -203,9 +178,9 @@ class HostOnlyTargets(unittest.TestCase):
                            source="core/libs/tests/HostOnly.cpp",
                            fragment="/build/core/libs/tests/libtest_helper.dll.a")
         build_dir = self.fixture([product, helper, host])
-        source_root, targets = build_mingw_host_only_tests.read_reply(build_dir)
+        source_root, targets = host_only_tests.read_reply(build_dir)
         self.assertEqual(
-            build_mingw_host_only_tests.host_only_test_targets(source_root, targets),
+            host_only_tests.host_only_test_targets(source_root, targets),
             [],
         )
 
@@ -219,9 +194,9 @@ class HostOnlyTargets(unittest.TestCase):
                            source="core/libs/tests/HostOnly.cpp",
                            fragment="/build/core/libs/tests/libtest_helper.dll.a")
         build_dir = self.fixture([helper, host])
-        source_root, targets = build_mingw_host_only_tests.read_reply(build_dir)
+        source_root, targets = host_only_tests.read_reply(build_dir)
         self.assertEqual(
-            build_mingw_host_only_tests.host_only_test_targets(source_root, targets),
+            host_only_tests.host_only_test_targets(source_root, targets),
             [],
         )
 
@@ -240,9 +215,9 @@ class HostOnlyTargets(unittest.TestCase):
                            source="core/libs/tests/HostOnly.cpp",
                            fragment="/build/core/libs/tests/libtest_helper.dll.a")
         build_dir = self.fixture([product, helper, host])
-        source_root, targets = build_mingw_host_only_tests.read_reply(build_dir)
+        source_root, targets = host_only_tests.read_reply(build_dir)
         self.assertEqual(
-            build_mingw_host_only_tests.host_only_test_targets(source_root, targets),
+            host_only_tests.host_only_test_targets(source_root, targets),
             ["host_tests"],
         )
 
@@ -261,9 +236,9 @@ class HostOnlyTargets(unittest.TestCase):
                            source="core/libs/tests/HostOnly.cpp",
                            fragment="/build/core/libs/tests/libhelper_a.dll.a")
         build_dir = self.fixture([helper_a, helper_b, host])
-        source_root, targets = build_mingw_host_only_tests.read_reply(build_dir)
+        source_root, targets = host_only_tests.read_reply(build_dir)
         self.assertEqual(
-            build_mingw_host_only_tests.host_only_test_targets(source_root, targets),
+            host_only_tests.host_only_test_targets(source_root, targets),
             ["cycle_tests"],
         )
 
@@ -285,9 +260,9 @@ class HostOnlyTargets(unittest.TestCase):
                                     source="core/libs/tests/HostOnly.cpp",
                                     fragment="/build/core/libs/libparent_dir_lib.a")
         build_dir = self.fixture([test_dir_lib, parent_dir_lib, host_ok, host_excluded])
-        source_root, targets = build_mingw_host_only_tests.read_reply(build_dir)
+        source_root, targets = host_only_tests.read_reply(build_dir)
         self.assertEqual(
-            build_mingw_host_only_tests.host_only_test_targets(source_root, targets),
+            host_only_tests.host_only_test_targets(source_root, targets),
             ["host_ok"],
         )
 
@@ -306,8 +281,8 @@ class HostOnlyTargets(unittest.TestCase):
         external["id"] = "external-id"
         external_dependent = self.target("external_dependent", dependencies=("external-id",))
         build_dir = self.fixture([product, production_dependent, helper, helper_dependent, external, external_dependent])
-        source_root, targets = build_mingw_host_only_tests.read_reply(build_dir)
-        self.assertEqual(build_mingw_host_only_tests.host_only_test_targets(source_root, targets), ["external_dependent", "helper_dependent"])
+        source_root, targets = host_only_tests.read_reply(build_dir)
+        self.assertEqual(host_only_tests.host_only_test_targets(source_root, targets), ["external_dependent", "helper_dependent"])
 
     def test_ignores_build_order_dependencies_that_are_not_linked(self):
         host = self.target(
@@ -320,9 +295,9 @@ class HostOnlyTargets(unittest.TestCase):
         patcher = self.target("nid_patcher", target_type="STATIC_LIBRARY", source="core/libs/nid_patcher/src/patcher.cpp")
         libc["id"], kernel["id"], internal["id"], patcher["id"] = "libc-id", "kernel-id", "internal-id", "patcher-id"
         build_dir = self.fixture([host, libc, kernel, internal, patcher])
-        source_root, targets = build_mingw_host_only_tests.read_reply(build_dir)
+        source_root, targets = host_only_tests.read_reply(build_dir)
         self.assertEqual(
-            build_mingw_host_only_tests.host_only_test_targets(source_root, targets),
+            host_only_tests.host_only_test_targets(source_root, targets),
             ["guest_sigvec_modules_tests"],
         )
 
@@ -355,21 +330,21 @@ class HostOnlyTargets(unittest.TestCase):
         )
         unrelated_helper["paths"]["source"] = "core/libs/tests"
         build_dir = self.fixture([host_a, host_b, unrelated, static_helper, helper_order, object_helper, unrelated_helper])
-        source_root, targets = build_mingw_host_only_tests.read_reply(build_dir)
+        source_root, targets = host_only_tests.read_reply(build_dir)
         self.assertEqual(
-            build_mingw_host_only_tests.host_only_test_targets(
+            host_only_tests.host_only_test_targets(
                 source_root, targets, ["core/libs/src/Helper.cpp"]
             ),
             ["host_a", "host_b"],
         )
         self.assertEqual(
-            build_mingw_host_only_tests.host_only_test_targets(
+            host_only_tests.host_only_test_targets(
                 source_root, targets, ["core/libs/tests/StaticHelper.cpp"]
             ),
             ["host_a", "host_b"],
         )
         self.assertEqual(
-            build_mingw_host_only_tests.host_only_test_targets(
+            host_only_tests.host_only_test_targets(
                 source_root, targets, ["core/libs/tests/UnrelatedHelper.cpp"]
             ),
             ["unrelated"],
@@ -385,8 +360,8 @@ class HostOnlyTargets(unittest.TestCase):
                 root = Path(self.temporary.name).resolve()
                 targets = {item["id"]: item for item in (host, order, hidden)}
                 for changed in ("core/libs/prx/libkernel/Source.cpp", "core/libs/src/Hidden.cpp"):
-                    self.assertEqual(build_mingw_host_only_tests.host_only_test_targets(root, targets, [changed]), [])
-                self.assertEqual(build_mingw_host_only_tests.host_only_test_targets(
+                    self.assertEqual(host_only_tests.host_only_test_targets(root, targets, [changed]), [])
+                self.assertEqual(host_only_tests.host_only_test_targets(
                     root, targets, ["core/libs/tests/HostOnly.cpp"]), ["host_tests"])
 
     def test_interface_sources_are_reached_and_invalid_source_paths_are_controlled(self):
@@ -395,13 +370,13 @@ class HostOnlyTargets(unittest.TestCase):
         helper["paths"]["source"] = "core/libs/tests"
         root = Path(self.temporary.name).resolve()
         targets = {item["id"]: item for item in (host, helper)}
-        self.assertEqual(build_mingw_host_only_tests.host_only_test_targets(
+        self.assertEqual(host_only_tests.host_only_test_targets(
             root, targets, ["core/libs/tests/Interface.cpp"]), ["host_tests"])
         for entry in ({}, {"path": None}, {"path": []}, {"path": ""}, None):
             with self.subTest(entry=entry):
                 helper["sources"] = [entry]
                 with self.assertRaisesRegex(ValueError, "source"):
-                    build_mingw_host_only_tests.host_only_test_targets(root, targets, ["core/libs/tests/Interface.cpp"])
+                    host_only_tests.host_only_test_targets(root, targets, ["core/libs/tests/Interface.cpp"])
 
     def test_dependency_cycle_terminates(self):
         host = self.target("cyclic_tests", dependencies=("cycle_a",))
@@ -419,9 +394,9 @@ class HostOnlyTargets(unittest.TestCase):
             dependencies=("cycle_a",),
         )
         build_dir = self.fixture([host, cycle_a, cycle_b])
-        source_root, targets = build_mingw_host_only_tests.read_reply(build_dir)
+        source_root, targets = host_only_tests.read_reply(build_dir)
         self.assertEqual(
-            build_mingw_host_only_tests.host_only_test_targets(
+            host_only_tests.host_only_test_targets(
                 source_root, targets, ["core/libs/src/CycleB.cpp"]
             ),
             ["cyclic_tests"],
@@ -430,9 +405,9 @@ class HostOnlyTargets(unittest.TestCase):
     def test_fails_when_target_dependency_is_missing(self):
         host = self.target("host_tests", dependencies=("missing_id",))
         build_dir = self.fixture([host])
-        source_root, targets = build_mingw_host_only_tests.read_reply(build_dir)
+        source_root, targets = host_only_tests.read_reply(build_dir)
         with self.assertRaisesRegex(ValueError, "missing_id"):
-            build_mingw_host_only_tests.host_only_test_targets(
+            host_only_tests.host_only_test_targets(
                 source_root, targets, ["core/libs/tests/HostOnly.cpp"]
             )
 
@@ -443,7 +418,7 @@ class HostOnlyTargets(unittest.TestCase):
                 host = self.target("host_tests")
                 host["dependencies"] = dependencies
                 with self.assertRaisesRegex(ValueError, "dependency"):
-                    build_mingw_host_only_tests.host_only_test_targets(
+                    host_only_tests.host_only_test_targets(
                         source_root, {"host_tests": host}, ["core/libs/tests/HostOnly.cpp"]
                     )
 
@@ -451,44 +426,40 @@ class HostOnlyTargets(unittest.TestCase):
         first = self.target("first_tests")
         second = self.target("second_tests", source="core/libs/tests/Second.cpp")
         build_dir = self.fixture([first, second])
-        source_root, targets = build_mingw_host_only_tests.read_reply(build_dir)
-        selected = build_mingw_host_only_tests.host_only_test_targets(
+        source_root, targets = host_only_tests.read_reply(build_dir)
+        selected = host_only_tests.host_only_test_targets(
             source_root, targets, ["core/libs/tests/Second.cpp"]
         )
         self.assertEqual(selected, ["second_tests"])
 
-    def test_list_only_reads_git_nul_delimited_paths(self):
+    def test_reads_git_nul_delimited_paths(self):
         source = "core/libs/tests/Café.cpp"
         build = self.fixture([self.target("host_tests", source=source)])
         changed = Path(self.temporary.name) / "changed.txt"
         changed.write_bytes(("docs/file.md\0" + source + "\0").encode("utf-8"))
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            self.assertEqual(build_mingw_host_only_tests.main([str(build), str(changed), "--list-only"]), 0)
-        self.assertIn("host_tests", output.getvalue().splitlines())
+        source_root, targets = host_only_tests.read_reply(build.resolve())
+        self.assertEqual(host_only_tests.host_only_test_targets(source_root, targets, host_only_tests.read_changed_paths(changed)), ["host_tests"])
 
-    def test_list_only_reads_the_first_changed_path_after_a_bom(self):
+    def test_reads_the_first_changed_path_after_a_bom(self):
         build = self.fixture([self.target("host_tests")])
         changed = Path(self.temporary.name) / "changed.txt"
         changed.write_bytes(b"\xef\xbb\xbfcore/libs/tests/HostOnly.cpp\r\n")
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            self.assertEqual(build_mingw_host_only_tests.main([str(build), str(changed), "--list-only"]), 0)
-        self.assertIn("host_tests", output.getvalue().splitlines())
+        source_root, targets = host_only_tests.read_reply(build.resolve())
+        self.assertEqual(host_only_tests.host_only_test_targets(source_root, targets, host_only_tests.read_changed_paths(changed)), ["host_tests"])
 
     def test_cmake_or_header_changes_check_all_host_targets(self):
         first = self.target("first_tests")
         second = self.target("second_tests", source="core/libs/tests/Second.cpp")
         build_dir = self.fixture([first, second])
-        source_root, targets = build_mingw_host_only_tests.read_reply(build_dir)
+        source_root, targets = host_only_tests.read_reply(build_dir)
         self.assertEqual(
-            build_mingw_host_only_tests.host_only_test_targets(
+            host_only_tests.host_only_test_targets(
                 source_root, targets, ["core/libs/CMakeLists.txt"]
             ),
             ["first_tests", "second_tests"],
         )
         self.assertEqual(
-            build_mingw_host_only_tests.host_only_test_targets(
+            host_only_tests.host_only_test_targets(
                 source_root, targets, ["core/libs/tests/HostOnly.hpp"]
             ),
             ["first_tests", "second_tests"],
@@ -498,10 +469,10 @@ class HostOnlyTargets(unittest.TestCase):
         first = self.target("first_tests")
         second = self.target("second_tests", source="core/libs/tests/Second.cpp")
         build_dir = self.fixture([first, second])
-        source_root, targets = build_mingw_host_only_tests.read_reply(build_dir)
+        source_root, targets = host_only_tests.read_reply(build_dir)
         fragment = "core/libs/prx/libSceAgcDriver/tests/cmake/agc_frame_limit_tests.cmake"
         self.assertEqual(
-            build_mingw_host_only_tests.host_only_test_targets(source_root, targets, [fragment]),
+            host_only_tests.host_only_test_targets(source_root, targets, [fragment]),
             ["first_tests", "second_tests"],
         )
 
@@ -509,11 +480,11 @@ class HostOnlyTargets(unittest.TestCase):
         first = self.target("first_tests")
         second = self.target("second_tests", source="core/libs/tests/Second.cpp")
         build_dir = self.fixture([first, second])
-        source_root, targets = build_mingw_host_only_tests.read_reply(build_dir)
+        source_root, targets = host_only_tests.read_reply(build_dir)
         for path in ("3rdparty/ZArchive", "cmake/Opus.cmake", ".gitmodules"):
             with self.subTest(path=path):
                 self.assertEqual(
-                    build_mingw_host_only_tests.host_only_test_targets(source_root, targets, [path]),
+                    host_only_tests.host_only_test_targets(source_root, targets, [path]),
                     ["first_tests", "second_tests"],
                 )
 
@@ -522,9 +493,9 @@ class HostOnlyTargets(unittest.TestCase):
         second = self.target("second_tests", source="core/libs/tests/Second.cpp")
         second["sources"].append({"path": "core/libs/tests/Shared.hpp"})
         build_dir = self.fixture([first, second])
-        source_root, targets = build_mingw_host_only_tests.read_reply(build_dir)
+        source_root, targets = host_only_tests.read_reply(build_dir)
         self.assertEqual(
-            build_mingw_host_only_tests.host_only_test_targets(
+            host_only_tests.host_only_test_targets(
                 source_root, targets, ["core/libs/tests/Shared.hpp"]
             ),
             ["first_tests", "second_tests"],
@@ -533,21 +504,7 @@ class HostOnlyTargets(unittest.TestCase):
     def test_fails_when_cmake_did_not_write_a_file_api_index(self):
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaisesRegex(ValueError, "no CMake File API index"):
-                build_mingw_host_only_tests.read_reply(Path(directory))
-
-    def test_symbolic_link_loop_build_directory_is_reported_cleanly(self):
-        root = Path(self.temporary.name)
-        loop = root / "build"
-        try:
-            loop.symlink_to(root / "other")
-            (root / "other").symlink_to(loop)
-        except (NotImplementedError, OSError) as error:
-            self.skipTest(f"symbolic links are unavailable: {error}")
-        errors = io.StringIO()
-        with contextlib.redirect_stderr(errors):
-            self.assertEqual(build_mingw_host_only_tests.main([str(loop), "--list-only"]), 1)
-        self.assertIn("no CMake File API index", errors.getvalue())
-        self.assertNotIn("Traceback", errors.getvalue())
+                host_only_tests.read_reply(Path(directory))
 
     def test_wrong_shaped_file_api_documents_are_reported_cleanly(self):
         cases = (
@@ -576,12 +533,7 @@ class HostOnlyTargets(unittest.TestCase):
                         "target": reply / target_name}[location]
                 path.write_text(json.dumps(document), encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, expected):
-                    build_mingw_host_only_tests.read_reply(root / "build")
-                errors = io.StringIO()
-                with contextlib.redirect_stderr(errors):
-                    self.assertEqual(build_mingw_host_only_tests.main([str(root / "build"), "--list-only"]), 1)
-                self.assertIn(expected, errors.getvalue())
-                self.assertNotIn("Traceback", errors.getvalue())
+                    host_only_tests.read_reply(root / "build")
 
     def test_wrong_shaped_target_members_are_reported_cleanly(self):
         cases = (
@@ -604,27 +556,23 @@ class HostOnlyTargets(unittest.TestCase):
                 (reply / "codemodel.json").write_text(json.dumps(model), encoding="utf-8")
                 index = {"reply": {"codemodel-v2": {"jsonFile": "codemodel.json"}}}
                 (reply / "index-0001.json").write_text(json.dumps(index), encoding="utf-8")
-                errors = io.StringIO()
-                with contextlib.redirect_stderr(errors):
-                    self.assertEqual(build_mingw_host_only_tests.main([str(root / "build"), "--list-only"]), 1)
-                self.assertIn(expected, errors.getvalue())
-                self.assertNotIn("Traceback", errors.getvalue())
-
+                with self.assertRaisesRegex(ValueError, expected):
+                    host_only_tests.read_reply(root / "build")
 
     def test_library_filename_substring_does_not_exclude_a_host_test(self):
         product = self.target("product_lib", target_type="STATIC_LIBRARY", source="core/libs/utility/src/Utility.cpp")
         product["artifacts"] = [{"path": "core/libs/utility/libproduct_lib.a"}]
         host = self.target("host_tests", fragment="C:/build/external/libprefix_libproduct_lib.a")
         guest = self.target("product_tests", fragment='"C:/build/core/libs/utility/libproduct_lib.a"')
-        source_root, targets = build_mingw_host_only_tests.read_reply(self.fixture([product, host, guest]))
-        self.assertEqual(build_mingw_host_only_tests.host_only_test_targets(source_root, targets), ["host_tests"])
+        source_root, targets = host_only_tests.read_reply(self.fixture([product, host, guest]))
+        self.assertEqual(host_only_tests.host_only_test_targets(source_root, targets), ["host_tests"])
 
     def assert_exact_file_argument_links_product(self, fragment):
         product = self.target("product_lib", target_type="STATIC_LIBRARY", source="core/libs/utility/src/Utility.cpp")
         product["artifacts"] = [{"path": "core/libs/utility/libproduct_lib.a"}]
         guest = self.target("product_tests", fragment=fragment)
-        source_root, targets = build_mingw_host_only_tests.read_reply(self.fixture([product, guest]))
-        self.assertEqual(build_mingw_host_only_tests.host_only_test_targets(source_root, targets), [])
+        source_root, targets = host_only_tests.read_reply(self.fixture([product, guest]))
+        self.assertEqual(host_only_tests.host_only_test_targets(source_root, targets), [])
 
     def test_gnu_exact_file_linker_argument_links_a_product_library(self):
         self.assert_exact_file_argument_links_product("-l:libproduct_lib.a")

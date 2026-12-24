@@ -1,11 +1,7 @@
-import argparse
 import json
-import os
 from pathlib import Path
 import re
 import stat
-import subprocess
-import sys
 
 from performance_compare import unique_json_object
 
@@ -235,7 +231,7 @@ def host_only_test_targets(source_root, targets, changed_paths=None):
         return selected
     changed = {Path(path).as_posix() for path in changed_paths if path}
     broad_change = any(
-        path in {"CMakeLists.txt", ".github/workflows/anytogether-ci.yml", "tools/build_mingw_host_only_tests.py"}
+        path in {"CMakeLists.txt", ".github/workflows/anytogether-ci.yml", "tools/host_only_tests.py"}
         or path.startswith(BUILD_WIDE_PREFIXES)
         or path.startswith("core/libs/") and (
             path.endswith((".h", ".hpp", ".hh", ".inl", ".cmake")) or Path(path).name == "CMakeLists.txt"
@@ -257,32 +253,3 @@ def read_changed_paths(path):
     if b"\0" in data:
         return [name for name in data.decode("utf-8").split("\0") if name]
     return data.decode("utf-8-sig").splitlines()
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description="build core/libs test executables that do not link guest libc")
-    parser.add_argument("build_dir", type=Path)
-    parser.add_argument("changed_paths", nargs="?", type=Path)
-    parser.add_argument("--list-only", action="store_true")
-    args = parser.parse_args(argv)
-    try:
-        source_root, targets = read_reply(Path(os.path.realpath(args.build_dir)))
-        changed_paths = read_changed_paths(args.changed_paths) if args.changed_paths else None
-        selected = host_only_test_targets(source_root, targets, changed_paths)
-        if not selected:
-            print("No changed host-only core/libs test executables require a link check")
-            return 0
-        print("Host-only core/libs test executables:")
-        print("\n".join(selected))
-        if not args.list_only:
-            from select_tests import chunks
-            for batch in chunks(selected):
-                subprocess.run(["cmake", "--build", str(args.build_dir), "--parallel", "3", "--target", *batch], check=True)
-    except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError, subprocess.CalledProcessError) as error:
-        print(f"{parser.prog}: {error}", file=sys.stderr)
-        return 1
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

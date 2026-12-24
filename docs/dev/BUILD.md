@@ -117,8 +117,6 @@ Project switches accept `ON` or `OFF`:
 | `-DBUILD_TESTING=ON`             | `OFF`   | Build and register tests.                        |
 | `-DANYPS5_RELINKER_ONLY=ON`      | `OFF`   | Build only the relinker and its tests, without third-party dependencies. |
 | `-DANYPS5_ENABLE_SPIRV_TOOLS=ON` | `OFF`   | Enable SPIR-V validation and optimization.       |
-| `-DANYPS5_ENABLE_ASAN=ON`       | `OFF`   | Build with AddressSanitizer. Linux only, so it applies to the relinker-only build. |
-| `-DANYPS5_ENABLE_TSAN=ON`       | `OFF`   | Build with ThreadSanitizer. Linux only, so it applies to the relinker-only build. Cannot be combined with `-DANYPS5_ENABLE_ASAN=ON` or `-DANYPS5_BUILD_FUZZERS=ON`. |
 | `-DANYPS5_USE_SYSTEM_DEPS=ON`    | `OFF`   | Resolve SDL2, freetype, Vulkan-Headers, SPIRV-Headers, glslang and SPIRV-Tools from the system instead of the submodules. |
 | `-DANYPS5_RELINKER_CLI=OFF`     | `ON`    | Skip the native relinker command line. |
 | `-DAPS5_ENABLE_TIMING_LOG=ON`    | `OFF`   | Compile frame timing logging: each flip appends a `[FrameTiming]` line to `frame-timing.log` in the game's working directory. `python3 tools/frame_timing_report.py frame-timing.log --from S --to S` ranks its stages by milliseconds per frame, with inclusive bounds in seconds after the first logged flip. |
@@ -533,7 +531,7 @@ They are x86-64 programs, so Apple silicon runs them through Rosetta. They cover
 
 ## Test selection tools
 
-Changed-test selection uses the configured CMake target sources. The Sanitizers workflow replaces AGC execution fixtures outside `ANYPS5_AGC_EXECUTION_TESTS` with stub sources, so a change to an omitted `.cpp` can pass the changed-test job without running that fixture. To run it locally, configure a full build with `-DBUILD_TESTING=ON`. Set `-DANYPS5_AGC_EXECUTION_TESTS=` to build every AGC execution fixture, or set it to the fixture's source file stem. Build the test target and run the matching CTest.
+Changed-test selection uses the configured CMake target sources. A build with `ANYPS5_AGC_EXECUTION_TESTS` set replaces the AGC execution fixtures it does not name with stub sources, so a change to an omitted `.cpp` can pass the changed-test job without running that fixture. To run it locally, configure a full build with `-DBUILD_TESTING=ON`. Set `-DANYPS5_AGC_EXECUTION_TESTS=` to build every AGC execution fixture, or set it to the fixture's source file stem. Build the test target and run the matching CTest.
 
 `ANYPS5_AGC_EXECUTION_TESTS` accepts source file stems from [tests/execution](../../core/libs/prx/libSceAgcDriver/tests/execution), not CMake target or CTest names. For example, select `BufferDescriptorRuntime`, build `agc_driver_buffer_descriptor_runtime_tests`, then run `ctest --test-dir build -R "^agc_driver_buffer_descriptor_runtime$" -V`. The filter does not select standalone fixtures such as `agc_driver_graphics_tests`, whose source is [tests/Graphics.cpp](../../core/libs/prx/libSceAgcDriver/tests/Graphics.cpp). Supplying `Graphics` as an execution source fails configuration.
 
@@ -574,9 +572,6 @@ fingerprint comparisons are null when the case was observed on only one side.
 - `tools/compare_configure_checks.py <baseline> <candidate>` compares the recognized configure checks in two CMake caches without writing anything. It prints a JSON object with `added`, `removed` and `changed` lists. Exit status 0 means the recognized checks match, 1 means they differ, and 2 means the command could not read or compare the inputs.
   Each record includes the check value and its CMake help text. A help-text-only difference also appears in `changed`,
   with both the `before` and `after` records.
-- `tools/sanitizer_report.py <junit> --json` writes structured sanitizer triage to stdout. If you also pass
-  `--summary FILE`, it appends Markdown to that file. Exit status 0 means there were no unexpected failures,
-  1 means at least one unexpected failure, and 2 means the input or output could not be processed.
 
 ## Public-header archives
 

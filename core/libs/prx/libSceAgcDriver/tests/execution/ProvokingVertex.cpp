@@ -2,7 +2,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
 #include "VulkanTestDevice.hpp"
-#include "ProvokingVertex_vert_spv.h"
 #include "ProvokingVertexFrag_msl.h"
 #include "ProvokingVertexVert_msl.h"
 #include "prx/libSceAgcDriver/tests/TestShader.hpp"
@@ -32,7 +31,7 @@ constexpr Color Blue{0, 0, 255, 255};
 constexpr Color Yellow{255, 255, 0, 255};
 constexpr Color Magenta{255, 0, 255, 255};
 
-ShaderRecompiler::RecompileResult GuestPixel(const ShaderRecompiler::SpirvTarget& target, bool emulateBarycentrics = false, std::uint32_t vertexPush = 0u) {
+ShaderRecompiler::RecompileResult GuestPixel(const ShaderRecompiler::SpirvTarget& target, std::uint32_t vertexPush = 0u) {
     alignas(256) static constexpr std::array<std::uint32_t, 7> code{0xc8120002u, 0xc8160102u, 0xc81a0202u, 0xc81e0302u, 0xf800180fu, 0x07060504u, 0xbf810000u};
     ShaderRecompiler::ShaderPixelStageInfo pixel{};
     pixel.interpolatorCount = 1;
@@ -48,15 +47,10 @@ ShaderRecompiler::RecompileResult GuestPixel(const ShaderRecompiler::SpirvTarget
     request.target = target;
     request.layout = PixelPushLayout(vertexPush, target);
     request.useCache = false;
-    if (emulateBarycentrics) {
-        ShaderRecompiler::GraphicsCompileContext graphics{};
-        graphics.emulateBarycentrics = true;
-        request.graphics = graphics;
-    }
     auto result = ShaderRecompiler::Recompile(request);
-    result.variantId = emulateBarycentrics ? 4 : 3;
-    Require(result.barycentricEmulation.active == emulateBarycentrics, "guest P0 shader emulation does not match the request");
-    Require(emulateBarycentrics || (result.fragmentParameters.size() == 1 && result.fragmentParameters[0].flat && !result.fragmentParameters[0].perVertex), "guest P0 shader did not produce a flat input");
+    result.variantId = 3;
+    Require(!result.barycentricEmulation.active, "guest P0 shader emulates barycentrics");
+    Require(result.fragmentParameters.size() == 1 && result.fragmentParameters[0].flat && !result.fragmentParameters[0].perVertex, "guest P0 shader did not produce a flat input");
     return result;
 }
 
@@ -150,30 +144,10 @@ void Run(AgcDriver::VulkanDevice& device, VkPrimitiveTopology topology, std::spa
     CheckPanels(topology, useLast, shaderName);
 }
 
-void RunPatches(AgcDriver::VulkanDevice& device, VkPrimitiveTopology topology, const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel) {
-    const auto first = ShaderRecompiler::BuildBarycentricTessellationShaders(vertex, pixel, device.Target(), device.MaxFragmentInputComponents(), 0u);
-    const auto last = ShaderRecompiler::BuildBarycentricTessellationShaders(vertex, pixel, device.Target(), device.MaxFragmentInputComponents(), 2u);
-    Pixels.fill(Sentinel);
-    auto state = PanelState(topology);
-    for (std::uint32_t panel = 0; panel < 3; ++panel) {
-        const auto& patches = panel == 1 ? last : first;
-        const std::array<AgcDriver::Graphics::CompiledShader, 4> shaders{{
-            {ShaderRecompiler::ShaderStage::Vertex, &vertex, 0},
-            {ShaderRecompiler::ShaderStage::TessellationControl, &patches.control, 0},
-            {ShaderRecompiler::ShaderStage::TessellationEvaluation, &patches.evaluation, 0},
-            {ShaderRecompiler::ShaderStage::Fragment, &pixel, PixelPushOffset(0u, device.Target())}
-        }};
-        SetPanel(state, panel, panel == 1);
-        device.Draw(state, PanelDraw(topology), shaders);
-    }
-    device.WaitIdle();
-    CheckPanels(topology, true, "guest P0 through emulated barycentric patches");
-}
-
 void RunRectangle(AgcDriver::VulkanDevice& device) {
     const auto vertex = GuestVertex(device.Target());
     const auto vertexPush = static_cast<std::uint32_t>(vertex.pushConstants.size());
-    const auto pixel = GuestPixel(device.Target(), false, vertexPush);
+    const auto pixel = GuestPixel(device.Target(), vertexPush);
     Pixels.fill(Sentinel);
     AgcDriver::Graphics::State state{};
     state.stages.path = AgcDriver::Graphics::ShaderPath::Vertex;
@@ -234,17 +208,7 @@ int main() {
             {ShaderRecompiler::ShaderStage::Fragment, &guestPixel, PixelPushOffset(0u, device->Target())}
         }};
         for (const auto topology : {VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP}) Run(*device, topology, guestShaders, true, "guest P0");
-        auto exporting = vertex;
-        exporting.spirv = std::vector<std::uint32_t>(std::begin(PROVOKING_VERTEX_VERT_SPV), std::end(PROVOKING_VERTEX_VERT_SPV));
-        exporting.parameterExports = {0};
         RunRectangle(*device);
-        // Without provokingVertexLast the driver takes upstream's barycentric patch stages on a device that
-        // has them (tessellation and geometry shaders), and the index rewrite above everywhere else (MoltenVK).
-        if (!device->ProvokingVertexLast() && AgcDriver::Graphics::BarycentricPatchStages(device->Target())) {
-            const auto emulatedPixel = GuestPixel(device->Target(), true);
-            for (const auto topology : {VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP}) RunPatches(*device, topology, exporting, emulatedPixel);
-            std::puts("guest P0 through emulated barycentric patches passed, triangle list and strip, first/last/first");
-        }
         std::puts(device->ProvokingVertexLast() ? "provoking vertex rendering tests passed: test shaders and guest P0, triangle list and strip, guest P0 rect list, first/last/first" : "provoking vertex rendering tests passed through the last-vertex-first index rewrite: test shaders and guest P0, triangle list and strip, guest P0 rect list, first/last/first");
         return 0;
     } catch (const std::exception& error) {

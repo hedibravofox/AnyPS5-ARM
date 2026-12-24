@@ -202,6 +202,8 @@ bool RewritesLastVertex(const State& state, std::span<const CompiledShader> shad
 std::optional<ShaderRecompiler::RecompileResult> LastVertexFirstPixel(const State& state, const ShaderRecompiler::RecompileResult& pixel);
 bool RectListCorners(const State& state, std::span<const CompiledShader> shaders);
 std::string_view RectListRefusal(const State& state, const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, const ShaderRecompiler::SpirvTarget& target);
+void RequireRectListText(const State& state, const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, const ShaderRecompiler::SpirvTarget& target, std::uint64_t vertexAddress, std::uint64_t pixelAddress);
+void RequireBarycentricText(const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, const ShaderRecompiler::SpirvTarget& target, std::uint64_t vertexAddress, std::uint64_t pixelAddress);
 bool ExpandsRectList(const State& state, const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, const ShaderRecompiler::SpirvTarget& target);
 std::uint64_t ExpandedRectListDraws();
 ShaderRecompiler::RecompileResult RectListVertex(const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, bool lastVertex);

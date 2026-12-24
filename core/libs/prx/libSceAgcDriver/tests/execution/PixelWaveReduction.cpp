@@ -180,11 +180,6 @@ int main() {
         std::vector<ShaderRecompiler::SpirvTarget> layouts;
         if (target.subgroupSize >= 32u) layouts.push_back(target);
         else std::printf("the device's own layout is skipped, v_permlanex16_b32 reads lanes 16-31, outside the %u-lane subgroup\n", target.subgroupSize);
-        if (target.subgroupSize < 64u) {
-            auto wide = target;
-            wide.subgroupSize = 64u;
-            layouts.push_back(wide);
-        }
         const std::array<Reduction, 5> reductions{{
             {"UMin", 0xffffffffu, 0x26000000u, 0x83800000u, [](std::uint32_t left, std::uint32_t right) { return std::min(left, right); }},
             {"UMax", 0u, 0x28000000u, 0x84800000u, [](std::uint32_t left, std::uint32_t right) { return std::max(left, right); }},

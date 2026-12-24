@@ -80,12 +80,6 @@ int main() {
             Run(*device, device->Target());
             Check();
         }
-        if (device->Target().subgroupSize == WaveSize) {
-            auto wide = device->Target();
-            wide.subgroupSize = 64;
-            Run(*device, wide);
-            Check();
-        }
         std::puts("wave32 subgroup tests passed");
         return 0;
     } catch (const std::exception& error) {

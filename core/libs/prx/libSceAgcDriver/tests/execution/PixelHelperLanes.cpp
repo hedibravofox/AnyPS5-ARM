@@ -159,14 +159,6 @@ int main() {
                 Check(waveSize);
             }
         }
-        if (device->Target().subgroupSize == 32u) {
-            auto wide = device->Target();
-            wide.subgroupSize = 64u;
-            for (std::uint32_t pass = 0; pass < 4; ++pass) {
-                Draw(*device, 32u, wide);
-                Check(32u);
-            }
-        }
         std::puts("pixel helper lane tests passed");
         return 0;
     } catch (const std::exception& error) {

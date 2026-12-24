@@ -1,8 +1,10 @@
 #include "../PortabilitySubset.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include "VulkanTestDevice.hpp"
+#include "SumLastBuffers_msl.h"
 #include "FixtureDeviceSelection.hpp"
 #include "FixtureVulkanLoader.hpp"
 #include <SDL_loadso.h>
@@ -11,7 +13,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <initializer_list>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -117,49 +118,6 @@ private:
     Context context{};
 };
 
-void Emit(std::vector<std::uint32_t>& words, std::uint32_t opcode, std::initializer_list<std::uint32_t> operands) {
-    words.push_back(static_cast<std::uint32_t>((operands.size() + 1u) << 16u) | opcode);
-    words.insert(words.end(), operands);
-}
-
-std::vector<std::uint32_t> SumLastTwoModule() {
-    enum : std::uint32_t { Void = 1, FunctionType, Uint, Block, Length, Array, ArrayPointer, Variable, UintPointer, Zero, Last, BeforeLast, Main, Label, LastPointer, LastValue, BeforeLastPointer, BeforeLastValue, Sum, Destination, Bound };
-    constexpr std::uint32_t storageBuffer = 12;
-    std::vector<std::uint32_t> words{0x07230203u, 0x00010300u, 0u, Bound, 0u};
-    Emit(words, 17, {1});
-    Emit(words, 14, {0, 1});
-    Emit(words, 15, {5, Main, 0x6e69616du, 0u});
-    Emit(words, 16, {Main, 17, 1, 1, 1});
-    Emit(words, 71, {Block, 2});
-    Emit(words, 72, {Block, 0, 35, 0});
-    Emit(words, 71, {Variable, 34, 0});
-    Emit(words, 71, {Variable, 33, 0});
-    Emit(words, 19, {Void});
-    Emit(words, 33, {FunctionType, Void});
-    Emit(words, 21, {Uint, 32, 0});
-    Emit(words, 30, {Block, Uint});
-    Emit(words, 43, {Uint, Length, Buffers});
-    Emit(words, 28, {Array, Block, Length});
-    Emit(words, 32, {ArrayPointer, storageBuffer, Array});
-    Emit(words, 59, {ArrayPointer, Variable, storageBuffer});
-    Emit(words, 32, {UintPointer, storageBuffer, Uint});
-    Emit(words, 43, {Uint, Zero, 0});
-    Emit(words, 43, {Uint, Last, Buffers - 1u});
-    Emit(words, 43, {Uint, BeforeLast, Buffers - 2u});
-    Emit(words, 54, {Void, Main, 0, FunctionType});
-    Emit(words, 248, {Label});
-    Emit(words, 65, {UintPointer, LastPointer, Variable, Last, Zero});
-    Emit(words, 61, {Uint, LastValue, LastPointer});
-    Emit(words, 65, {UintPointer, BeforeLastPointer, Variable, BeforeLast, Zero});
-    Emit(words, 61, {Uint, BeforeLastValue, BeforeLastPointer});
-    Emit(words, 128, {Uint, Sum, LastValue, BeforeLastValue});
-    Emit(words, 65, {UintPointer, Destination, Variable, Zero, Zero});
-    Emit(words, 62, {Destination, Sum});
-    Emit(words, 253, {});
-    Emit(words, 56, {});
-    return words;
-}
-
 std::uint32_t Input(std::uint32_t buffer) {
     return buffer * 3u + 1u;
 }
@@ -187,12 +145,7 @@ void Run(const Context& context) {
     write.pBufferInfo = infos.data();
     context.Function<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets")(context.device, 1, &write, 0, nullptr);
 
-    const auto module = SumLastTwoModule();
-    VkShaderModuleCreateInfo moduleInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    moduleInfo.codeSize = module.size() * sizeof(std::uint32_t);
-    moduleInfo.pCode = module.data();
-    VkShaderModule shader = VK_NULL_HANDLE;
-    Check(context.Function<PFN_vkCreateShaderModule>("vkCreateShaderModule")(context.device, &moduleInfo, nullptr, &shader), "vkCreateShaderModule");
+    const auto shader = CreateInternalShader(context, "#define BUFFERS " + std::to_string(Buffers) + "u\n" + SUM_LAST_BUFFERS_MSL, {1u, 1u, 1u}, "oversized descriptor set sum");
     VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     layoutInfo.setLayoutCount = 1;
     layoutInfo.pSetLayouts = &setLayout;

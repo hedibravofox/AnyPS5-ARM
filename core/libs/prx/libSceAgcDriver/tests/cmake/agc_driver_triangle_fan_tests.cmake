@@ -1,0 +1,2 @@
+target_sources(agc_driver_triangle_fan_tests PRIVATE ${agcTestMslHeaders})
+target_include_directories(agc_driver_triangle_fan_tests PRIVATE ${agcTestShaderGeneratedRoot})

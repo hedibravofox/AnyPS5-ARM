@@ -22,6 +22,7 @@
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #ifdef __APPLE__
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalLoopGuard.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalDriver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MslDrawVerifier.hpp"
@@ -6397,6 +6398,15 @@ void WatchMemory(std::uint64_t programAddress) {
     std::fprintf(stderr, "[watch] loop guard tripped: %zu contents written (watch_*.bin, oldest first)\n", history.size());
 }
 
+void SyncDispatch(Graphics::Recorder& recorder, std::uint64_t programAddress) {
+    try {
+        recorder.Sync();
+    } catch (const Graphics::LoopGuardExceeded&) {
+        WatchMemory(programAddress);
+        throw;
+    }
+}
+
 // The [dispatch] phases for indirect dispatches alone, every 10 s on an [indirect] line: what the
 // 'indirect' GpuMutex hold ([lock] line) spends its time on inside the device call (the label
 // record before it is timed in the driver, [labels] line), with the longest hold seen and the
@@ -7494,6 +7504,9 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
 // its bindings describe): what a dispatch or its preparation builds at the first use of a module,
 // and what the journal replay builds on its own threads before that use.
 std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(const Graphics::Context& context, const ShaderRecompiler::RecompileResult& shader, VkDescriptorSetLayout setLayout, std::span<const std::uint32_t> layoutKey, VkShaderStageFlags pushStages, std::uint64_t programAddress, ComputeBuildOrigin origin) {
+#ifdef __APPLE__
+    const Metal::ProgramAddressScope named(programAddress);
+#endif
     PerformanceTimer timing("Vulkan.ComputePipeline");
     static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
     const auto start = std::chrono::steady_clock::now();
@@ -7573,6 +7586,9 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
 }
 
 VkPipeline VulkanDevice::specializedComputePipeline(const Graphics::Context& context, const ShaderRecompiler::RecompileResult& shader, ComputePipelineObjects& objects, const std::array<std::uint32_t, 3>& base, bool storePages, std::uint64_t programAddress, bool spirv) {
+#ifdef __APPLE__
+    const Metal::ProgramAddressScope named(programAddress);
+#endif
     std::lock_guard lock(objects.splitMutex);
     const std::array<std::uint32_t, 4> key{base[0], base[1], base[2], (storePages ? 1u : 0u) | (spirv ? 2u : 0u)};
     if (const auto found = objects.splitPipelines.find(key); found != objects.splitPipelines.end()) return found->second;
@@ -7939,7 +7955,7 @@ VulkanDevice::IndirectOutcome VulkanDevice::recordCompletedDispatch(const Shader
     if (SyncEachDispatch() || (resources->HoldsLease() && Graphics::SyncLeaseWork())) {
         Graphics::Recorder::CountSync(3);
         const auto syncStart = std::chrono::steady_clock::now();
-        recorder.Sync();
+        SyncDispatch(recorder, programAddress);
         FinishMslVerify();
         timer.phase(PhaseSync);
         if (resources->HoldsLease()) Graphics::CountLeaseOutcome(true, 0, !resources->BdaReadOnly());
@@ -8110,7 +8126,7 @@ RecipeOutcome VulkanDevice::DispatchRecipe(const ShaderRecompiler::RecompileResu
     APS5_LOG_OUT_DEBUG("Dispatch recorded from recipe groups=%s", groupsText);
     if (SyncEachDispatch()) {
         Graphics::Recorder::CountSync(3);
-        state->recorder->Sync();
+        SyncDispatch(*state->recorder, programAddress);
         FinishMslVerify();
         timer.phase(PhaseSync);
     }

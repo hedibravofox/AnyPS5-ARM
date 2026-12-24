@@ -1200,6 +1200,7 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
         try {
             phaseTiming.Phase(DrawRowVectors);
             require(programs.size() == 2 && programResults[0] != nullptr && programResults[1] != nullptr, "rect-list requires vertex and fragment programs");
+            Graphics::RequireRectListText(graphics, *programResults[0], *programResults[1], localDevice->Target(), programs[0].binary.codeAddress, programs[1].binary.codeAddress);
             auto rectangle = DrawRectangle(*programs[0].snapshot, programs[1].snapshot, programResults[0]->variantId, programResults[1]->variantId, localDevice->Target());
             auto& control = graphics.provokingVertexMode == VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT ? rectangle.lastVertexControl : rectangle.control;
             if (rectListBuilt) {
@@ -1244,6 +1245,7 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
         stages.insert(std::next(evaluation), Graphics::CompiledShader{Stage::Geometry, &results.back(), 0});
     }
     const bool lastVertexPatches = programs.size() == 2u && programResults[0] != nullptr && programResults[1] != nullptr && Graphics::LastVertexPatches(graphics, stages, localDevice->ProvokingVertexLast(), Graphics::BarycentricPatchStages(localDevice->Target()), localDevice->PrimitiveListRestart(), drawParameters.indexed);
+    if (lastVertexPatches) Graphics::RequireBarycentricText(*programResults[0], *programResults[1], localDevice->Target(), programs[0].binary.codeAddress, programs[1].binary.codeAddress);
     if (lastVertexPatches && !programResults[1]->barycentricEmulation.active) {
         forcedBarycentrics = true;
         const auto pushBytes = programResults[1]->pushConstants.size();
@@ -1272,6 +1274,7 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
         require(programResults[0]->meshBarycentrics == meshBarycentrics, "the mesh program was compiled for a different barycentric layout than its pixel shader");
     } else if (!graphics.rectList && !programs.empty() && programResults.back() != nullptr && programResults.back()->barycentricEmulation.active) {
         require(graphics.stages.path == Graphics::ShaderPath::Vertex && programs.size() == 2 && programResults[0] != nullptr && stages.size() == 2, "a pixel shader that reads barycentrics without VK_KHR_fragment_shader_barycentric needs a vertex shader before it");
+        Graphics::RequireBarycentricText(*programResults[0], *programResults[1], localDevice->Target(), programs[0].binary.codeAddress, programs[1].binary.codeAddress);
         const auto geometryLimits = localDevice->GeometryLimits();
         results.reserve(programs.size() + 2u);
         if (!lastVertexPatches && (geometryLimits || !localDevice->Target().tessellation)) {

@@ -41,10 +41,24 @@ alignas(256) constexpr std::array<std::uint32_t, 39> DomainPatchRead{
     0x7e260280, 0x7e2802f2, 0xf80008cf, 0x14131110, 0xf800020f, 0x14151214, 0xbf810000,
 };
 
+alignas(256) constexpr std::array<std::uint32_t, 87> MergedHullCode{
+    0xbefe04c1, 0xd7650000, 0x000100c1, 0xd7660000, 0x000200c1, 0x7da206f9, 0x80060000, 0xbf88001c,
+    0xd5480004, 0x02090502, 0xd5480005, 0x02090102, 0xd5480006, 0x02110902, 0xd5480007, 0x02111102,
+    0x7e080d04, 0x7e0a0d05, 0x7e0c0d06, 0x7e0e0d07, 0x10100cff, 0x3f19999a, 0x061010ff, 0xbf666666,
+    0x3e1008ff, 0x3e800000, 0xd54b0009, 0x03c5e105, 0x161406a0, 0xd9340000, 0x0000080a, 0xd8340008,
+    0x0000070a, 0xd8340010, 0x0000070a, 0xbf8cc07f, 0xbefe04c1, 0xbf8cc07f, 0xd7650000, 0x000100c1,
+    0xd7660000, 0x000200c1, 0xbf8a0000, 0x7da206f9, 0x81060000, 0xd5480014, 0x02151101, 0x362402ff,
+    0x000000ff, 0x160028a0, 0xd5430015, 0x040224ff, 0x00000060, 0xdbfc0000, 0x02000015, 0x162c2890,
+    0xd5430016, 0x045a24ff, 0x00000030, 0xbf8cc07f, 0xe0781000, 0x02020216, 0x7da82881, 0xbe94047e,
+    0xb06a0060, 0x162602f9, 0x0086066a, 0xd8d80048, 0x06000013, 0xd8dc1008, 0x07000013, 0xbf8cc07f,
+    0x7e300306, 0x7e320306, 0x7e340306, 0x7e360306, 0x34142484, 0xbefe0414, 0xe0781000, 0x0403180a,
+    0x4a162481, 0x16161690, 0x4c1616ff, 0x00008000, 0xe0741000, 0x0202070b, 0xbf810000,
+};
+
 alignas(256) constexpr std::array<std::uint16_t, 9> Indices{};
 constexpr std::array<std::uint32_t, 5> Capabilities{spv::CapabilityTessellation, spv::CapabilityDrawParameters, spv::CapabilityClipDistance, spv::CapabilityInt64, spv::CapabilityStorageImageWriteWithoutFormat};
 
-ShaderRecompiler::RecompileResult Compile(ShaderStage stage, std::span<const std::uint32_t> code, std::uint32_t instances) {
+ShaderRecompiler::RecompileResult Compile(ShaderStage stage, std::span<const std::uint32_t> code, std::uint32_t instances, bool mergedHull = false) {
     alignas(256) static std::array<std::uint32_t, 64> plainBuffer{};
     static const auto plainAddress = reinterpret_cast<std::uintptr_t>(plainBuffer.data());
     static const std::array<std::uint32_t, 16> hullData{0x1000u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, static_cast<std::uint32_t>(plainAddress), static_cast<std::uint32_t>(plainAddress >> 32u) & 0xffffu, static_cast<std::uint32_t>(sizeof(plainBuffer)), 0x00014facu};
@@ -67,6 +81,7 @@ ShaderRecompiler::RecompileResult Compile(ShaderStage stage, std::span<const std
     request.target.mslModules = true;
     request.layout.pushConstantSizeBytes = ShaderRecompiler::TessellationLevelPushOffsetBytes;
     request.graphics = ShaderRecompiler::GraphicsCompileContext{hull ? 0u : 8u, {}, std::nullopt, ShaderRecompiler::TessellationConfiguration{3u, 3u, 1u, 2u, 2u, 4u, 8u}, {reinterpret_cast<std::uintptr_t>(Indices.data()), static_cast<std::uint32_t>(Indices.size()), 2, instances}};
+    request.graphics->tessellation->mergedHull = mergedHull;
     request.useCache = false;
     return ShaderRecompiler::Recompile(request);
 }
@@ -160,6 +175,18 @@ void ControlPointLimitTest() {
 
 }
 
+void MergedHullTest() {
+    const auto hull = Compile(ShaderStage::TessellationControl, MergedHullCode, 1u, true);
+    Require(hull.msl.empty() && hull.mslRefusal == "merged hull program", "a merged hull program is not refused by name: " + hull.mslRefusal);
+    std::string error;
+    try {
+        ShaderRecompiler::RequireMetalText(ShaderRecompiler::IrShaderStage::TessellationControl, hull.ModuleHash().low, 0x30000u, hull.mslRefusal);
+    } catch (const std::runtime_error& failure) {
+        error = failure.what();
+    }
+    Require(error.starts_with("tessellation control program ") && error.ends_with(" at 0x30000 cannot run on Metal: merged hull program"), "a merged hull program does not stop with its name and the reason: " + error);
+}
+
 int main() {
     try {
         InstancedPatchIndexTest();
@@ -167,6 +194,7 @@ int main() {
         SilentOperationTest();
         BeforeBarrierTest();
         ControlPointLimitTest();
+        MergedHullTest();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

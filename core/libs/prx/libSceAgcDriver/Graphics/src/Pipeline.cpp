@@ -1172,6 +1172,66 @@ void CheckModuleFacts(const CompiledShader& shader) {
     Require(differences.empty(), "the module facts of variant " + std::to_string(scanned.variantId) + " (stage " + std::to_string(static_cast<unsigned>(shader.stage)) + ") disagree with its SPIR-V: " + differences);
 }
 
+static bool StagesOnText(const State& state, std::span<const CompiledShader> shaders) {
+    return !DrawsCompareSpirv() && (!state.rectList || RectListCorners(state, shaders)) && !BarycentricPatches(state, shaders);
+}
+
+static bool TessellationStage(const CompiledShader& shader) {
+    return shader.stage == ShaderRecompiler::ShaderStage::Local || shader.stage == ShaderRecompiler::ShaderStage::TessellationControl || shader.stage == ShaderRecompiler::ShaderStage::TessellationEvaluation;
+}
+
+static bool TessellationOnText() {
+    static const bool onText = [] { const char* value = std::getenv("APS5_MSL_TESSELLATION"); return value == nullptr || std::string_view(value) != "0"; }();
+    return onText;
+}
+
+static bool StageOnText(const State& state, std::span<const CompiledShader> shaders, const CompiledShader& shader) {
+    if (!StagesOnText(state, shaders) || shader.program->msl.empty()) return false;
+    if (shader.stage == ShaderRecompiler::ShaderStage::Fragment || EmulatedMesh(shader)) return true;
+    if (shader.stage == ShaderRecompiler::ShaderStage::Vertex) return !state.stages.tessellation;
+    return TessellationStage(shader) && state.stages.tessellation && TessellationOnText() && std::ranges::all_of(shaders, [](const CompiledShader& other) { return !TessellationStage(other) || !other.program->msl.empty(); });
+}
+
+static std::string PipelineTextRefusal(const State& state, std::span<const CompiledShader> shaders, const CompiledShader& shader) {
+    if (state.stages.tessellation && shader.stage != ShaderRecompiler::ShaderStage::Fragment) return TessellationOnText() ? "in a tessellated pipeline whose other tessellation stages have no Metal text" : "in a tessellated pipeline with APS5_MSL_TESSELLATION=0";
+    if (state.rectList && !RectListCorners(state, shaders)) {
+        const auto vertex = std::ranges::find_if(shaders, [](const CompiledShader& other) { return other.stage == ShaderRecompiler::ShaderStage::Vertex; });
+        const auto pixel = std::ranges::find_if(shaders, [](const CompiledShader& other) { return other.stage == ShaderRecompiler::ShaderStage::Fragment; });
+        if (vertex == shaders.end() || pixel == shaders.end() || vertex->program == nullptr || pixel->program == nullptr) return "in a rect-list pipeline";
+        const auto reason = RectListProgramRefusal(state, *vertex->program, *pixel->program);
+        return "in a rect-list pipeline: " + (reason.empty() ? std::string("drawn through tessellation stages") : std::string(reason));
+    }
+    if (BarycentricPatches(state, shaders)) return "with emulated barycentrics";
+    return DrawsCompareSpirv() ? "kept for the draw checker" : "stage not written as MSL";
+}
+
+static void SettleStageRoutes(const State& state, std::span<const CompiledShader> shaders) {
+    for (const auto& stage : shaders) {
+        if (stage.program == nullptr) continue;
+        const auto& shader = *stage.program;
+        if (shader.msl.empty() && shader.mslRefusal.empty()) continue;
+        const auto refusal = StageOnText(state, shaders, stage) ? std::string() : !shader.mslRefusal.empty() ? shader.mslRefusal : PipelineTextRefusal(state, shaders, stage);
+        ShaderRecompiler::NoteShaderRoute(RouteStage(stage.stage), shader.ModuleHash().low, refusal);
+        if (!DrawsCompareSpirv()) ShaderRecompiler::RequireMetalText(RouteStage(stage.stage), shader.ModuleHash().low, 0u, refusal);
+    }
+}
+
+void RequireRectListText(const State& state, const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, const ShaderRecompiler::SpirvTarget& target, std::uint64_t vertexAddress, std::uint64_t pixelAddress) {
+    if (!target.mslModules || DrawsCompareSpirv()) return;
+    ShaderRecompiler::RequireMetalText(ShaderRecompiler::IrShaderStage::Vertex, vertex.ModuleHash().low, vertexAddress, vertex.mslRefusal);
+    ShaderRecompiler::RequireMetalText(ShaderRecompiler::IrShaderStage::Pixel, pixel.ModuleHash().low, pixelAddress, pixel.mslRefusal);
+    const auto reason = RectListProgramRefusal(state, vertex, pixel);
+    if (reason.empty()) return;
+    const bool ofPixel = reason.starts_with("its pixel program");
+    ShaderRecompiler::RequireMetalText(ofPixel ? ShaderRecompiler::IrShaderStage::Pixel : ShaderRecompiler::IrShaderStage::Vertex, (ofPixel ? pixel : vertex).ModuleHash().low, ofPixel ? pixelAddress : vertexAddress, "in a rect-list pipeline: " + std::string(reason));
+}
+
+void RequireBarycentricText(const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, const ShaderRecompiler::SpirvTarget& target, std::uint64_t vertexAddress, std::uint64_t pixelAddress) {
+    if (!target.mslModules || DrawsCompareSpirv()) return;
+    ShaderRecompiler::RequireMetalText(ShaderRecompiler::IrShaderStage::Vertex, vertex.ModuleHash().low, vertexAddress, vertex.mslRefusal);
+    ShaderRecompiler::RequireMetalText(ShaderRecompiler::IrShaderStage::Pixel, pixel.ModuleHash().low, pixelAddress, !pixel.mslRefusal.empty() ? std::string_view(pixel.mslRefusal) : "with emulated barycentrics");
+}
+
 Pipeline::Pipeline(const Context& context, const State& state, const VertexInputLayout& vertexInput, const ShaderResources& resources, std::span<const CompiledShader> shaders, VkImageLayout attachmentLayout) : Pipeline(context, state, vertexInput, resources.SetLayouts(), shaders, attachmentLayout) {}
 
 Pipeline::Pipeline(const Context& context, const State& state, const VertexInputLayout& vertexInput, const PipelineSetLayouts& resources, std::span<const CompiledShader> shaders, VkImageLayout attachmentLayout) : context(context), _modules(shaders.size()), attachments(state.colors.size() + (state.depth ? 1u : 0u)), colorAttachments(state.colors.size()), depthBounds(state.depth.has_value() && state.depthBoundsTest && context.depthBounds && !state.rasterizerDiscard), depthBias(state.depth.has_value() && state.depthBias), dynamicColorWriteMask(context.dynamicColorWriteMask && !AvoidsInterlockEpilog(context, shaders) && !state.rasterizerDiscard), staticDiscard(state.rasterizerDiscard), dynamicRendering(context.graphicsPipelineLibrary) {
@@ -1207,6 +1267,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
     Require(!(state.vertexPoints || (state.stages.mesh.has_value() && state.stages.mesh->outputPrimitiveSize == 1u)) || context.largePoints || (state.pointSize == 1.0f && ((state.paClVsOutCntl & (1u << 16u)) == 0 || (state.pointSizeMin == 1.0f && state.pointSizeMax == 1.0f))), "points of a size other than one pixel require the largePoints device feature");
     Require(!state.truncatedCoverage || (context.truncatedCoverageSampleCounts & state.samples) != 0, "one-sample color targets beside a multisampled depth target require VK_AMD_mixed_attachment_samples or VK_NV_framebuffer_mixed_samples with truncated coverage reduction");
     Require(state.conservativeRasterization == VK_CONSERVATIVE_RASTERIZATION_MODE_DISABLED_EXT || context.conservativeRasterization, "conservative rasterization requires VK_EXT_conservative_rasterization with at most 1/256 pixel of overestimation and degenerate triangles rasterized");
+    SettleStageRoutes(state, shaders);
     ValidateProvokingVertex(context, state, shaders);
     const bool rectCorners = RectListCorners(state, shaders);
     if (state.rectList && !rectCorners) Require(context.tessellationShader && context.limits.maxTessellationPatchSize >= 4, "rect-list requires tessellation with four output control points");
@@ -1243,22 +1304,10 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         const bool quantizeDepth16 = QuantizesDepth16(context, state);
         const bool maskAfterEarlyTests = SampleMaskAfterEarlyTests(context, state, shaders);
         Require(!quantizeDepth16 || !maskAfterEarlyTests, "a sample mask applied in the pixel shader, from a pixel program with early depth or stencil tests that writes memory, is not implemented on a 16-bit depth target with stencil that the device stores in another depth format");
-        const bool mslStages = !DrawsCompareSpirv() && (!state.rectList || rectCorners) && !barycentricPatches;
+        const bool mslStages = StagesOnText(state, shaders);
         if (DrawsCompareSpirv()) {
             for (const auto& shader : shaders) CheckModuleFacts(shader);
         }
-        std::string rectListRefusal = "in a rect-list pipeline";
-        if (state.rectList && !rectCorners) {
-            const auto vertex = std::ranges::find_if(shaders, [](const CompiledShader& shader) { return shader.stage == ShaderRecompiler::ShaderStage::Vertex; });
-            const auto pixel = std::ranges::find_if(shaders, [](const CompiledShader& shader) { return shader.stage == ShaderRecompiler::ShaderStage::Fragment; });
-            if (vertex != shaders.end() && pixel != shaders.end() && vertex->program != nullptr && pixel->program != nullptr) {
-                const auto reason = RectListProgramRefusal(state, *vertex->program, *pixel->program);
-                rectListRefusal += ": " + (reason.empty() ? std::string("drawn through tessellation stages") : std::string(reason));
-            }
-        }
-        const auto tessellationStage = [](const CompiledShader& shader) { return shader.stage == ShaderRecompiler::ShaderStage::Local || shader.stage == ShaderRecompiler::ShaderStage::TessellationControl || shader.stage == ShaderRecompiler::ShaderStage::TessellationEvaluation; };
-        static const bool tessellationOnText = [] { const char* value = std::getenv("APS5_MSL_TESSELLATION"); return value == nullptr || std::string_view(value) != "0"; }();
-        const bool tessellationText = state.stages.tessellation && tessellationOnText && std::ranges::all_of(shaders, [&](const CompiledShader& shader) { return !tessellationStage(shader) || !shader.program->msl.empty(); });
         VkShaderStageFlags patchedStages = 0;
         for (std::uint32_t i = 0; i < shaders.size(); ++i) {
             const auto& shader = *shaders[i].program;
@@ -1266,14 +1315,8 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
             const bool mslSettings = mslStages && fragment && !shader.msl.empty() && (quantizeDepth16 || maskAfterEarlyTests);
             if (mslSettings && quantizeDepth16) Require(!DeclaresEarlyFragmentTests(shader) || !ShadersWriteMemory(std::span(&shaders[i], 1)), "early fragment tests with memory writes on a 16-bit depth target with stencil that the device stores in another depth format are not implemented");
             const auto patched = mslSettings ? std::vector<std::uint32_t>{} : ((barycentricPatches || (state.rectList && !rectCorners)) && shaders[i].stage == ShaderRecompiler::ShaderStage::Vertex ? DemoteVertexLayerOutput(shader.spirv.Words()) : quantizeDepth16 && fragment ? QuantizeFragmentDepth16(shaders[i]) : maskAfterEarlyTests && fragment && !DeclaresEarlyFragmentTests(shader) ? WithEarlyFragmentTests(shader.spirv.Words()) : std::vector<std::uint32_t>{});
-            const bool written = mslStages && patched.empty() && !shader.msl.empty() && (fragment || EmulatedMesh(shaders[i]) || (shaders[i].stage == ShaderRecompiler::ShaderStage::Vertex && !state.stages.tessellation) || (tessellationStage(shaders[i]) && tessellationText));
+            const bool written = patched.empty() && StageOnText(state, shaders, shaders[i]);
             Require(!rectCorners || shaders[i].stage != ShaderRecompiler::ShaderStage::Vertex || written, "a rect list drawn as two triangles per rectangle needs its MSL vertex function");
-            if (!shader.msl.empty() || !shader.mslRefusal.empty()) {
-                const char* pipelineRefusal = state.stages.tessellation && !fragment ? (tessellationOnText ? "in a tessellated pipeline whose other tessellation stages have no Metal text" : "in a tessellated pipeline with APS5_MSL_TESSELLATION=0") : state.rectList && !rectCorners ? rectListRefusal.c_str() : barycentricPatches ? "with emulated barycentrics" : !patched.empty() ? "patched for this pipeline" : DrawsCompareSpirv() ? "kept for the draw checker" : "stage not written as MSL";
-                const auto refusal = written ? std::string_view{} : !shader.mslRefusal.empty() ? std::string_view(shader.mslRefusal) : std::string_view(pipelineRefusal);
-                ShaderRecompiler::NoteShaderRoute(RouteStage(shaders[i].stage), shader.ModuleHash().low, refusal);
-                if (!DrawsCompareSpirv()) ShaderRecompiler::RequireMetalText(RouteStage(shaders[i].stage), shader.ModuleHash().low, 0u, refusal);
-            }
             const auto settled = written && mslSettings ? PixelMslWithSettings(shader.msl, maskAfterEarlyTests && !quantizeDepth16, quantizeDepth16) : shader.msl;
             const auto words = written ? settled.Words() : patched.empty() ? shader.spirv.Words() : std::span<const std::uint32_t>(patched);
             Require(!words.empty(), "stage " + std::to_string(static_cast<unsigned>(shaders[i].stage)) + " of this pipeline is drawn from SPIR-V, but program variant " + std::to_string(shader.variantId) + " has only Metal text");

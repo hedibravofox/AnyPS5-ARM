@@ -1346,6 +1346,12 @@ void RequireMergedHullWithoutSubgroups(const ShaderRecompiler::SpirvTarget& targ
     }
 }
 
+void RequireMergedHullRefused(const ShaderRecompiler::SpirvTarget& target, std::span<const std::uint32_t> code, const std::string& program, const PatchDraw& patches) {
+    std::uint32_t cursor = 0;
+    const auto hull = Compile(target, ShaderStage::TessellationControl, code, cursor, patches);
+    Require(hull.msl.empty() && hull.mslRefusal == "merged hull program", program + " is not refused as a merged hull: " + hull.mslRefusal);
+}
+
 void RequireMergedHullConstantIndices(const ShaderRecompiler::SpirvTarget& target) {
     std::uint32_t cursor = 0;
     const auto hull = Compile(target, ShaderStage::TessellationControl, MergedHullCode, cursor, MergedTriangles);
@@ -1472,12 +1478,12 @@ int main(int argc, char** argv) {
         ExpectRefusal(target, ShaderStage::TessellationControl, MergedHullReadLane, "another lane's register", MergedTriangles);
         RequireMergedHullWithoutSubgroups(target);
         RequireMergedHullConstantIndices(target);
-        RequirePatches(*device, target, MergedHullCode, "merged hull program", MergedTriangles, MergedHullCode);
-        RequirePatches(*device, target, MergedHullRegisters, "merged hull program storing its local part's registers", MergedTriangles, MergedHullRegisters);
-        RequirePatches(*device, target, MergedHullHalfWords, "merged hull program passing a value through 16-bit LDS writes and reads", MergedTriangles, MergedHullHalfWords);
-        RequirePatches(*device, target, MergedHullHalfRecord, "merged hull program writing its own record's position in 16-bit halves", MergedTriangles, MergedHullHalfRecord);
+        RequireMergedHullRefused(target, MergedHullCode, "merged hull program", MergedTriangles);
+        RequireMergedHullRefused(target, MergedHullRegisters, "merged hull program storing its local part's registers", MergedTriangles);
+        RequireMergedHullRefused(target, MergedHullHalfWords, "merged hull program passing a value through 16-bit LDS writes and reads", MergedTriangles);
+        RequireMergedHullRefused(target, MergedHullHalfRecord, "merged hull program writing its own record's position in 16-bit halves", MergedTriangles);
         RequireBarrierBeforeRingReadBack(target);
-        RequirePatches(*device, target, MergedHullRingReadBack, "merged hull program reading control point 2's level back from the off-chip ring", MergedLastPointLevels, MergedHullRingReadBack);
+        RequireMergedHullRefused(target, MergedHullRingReadBack, "merged hull program reading control point 2's level back from the off-chip ring", MergedLastPointLevels);
         RequireCompareBranches(target);
         device.reset();
         RequireRegisteredMergedStages();

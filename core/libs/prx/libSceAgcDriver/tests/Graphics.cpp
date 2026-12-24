@@ -10737,6 +10737,83 @@ void tessellationTextTests(bool onText) {
     Require(mock.live == 0, "the tessellation route test leaked Vulkan objects");
 }
 
+void refusedBeforeSpirvTests() {
+    using namespace AgcDriver::Graphics;
+    using ShaderRecompiler::RecompileResult;
+    using ShaderRecompiler::ShaderStage;
+    mock = MockVulkan{};
+    auto context = mockContext();
+    context.device = makeHandle<VkDevice>();
+    context.tessellationShader = true;
+    context.limits.maxTessellationPatchSize = 32;
+    context.limits.maxPushConstantsSize = 256;
+    context.limits.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+    const auto text = [](const char* name, bool barycentrics = false, ShaderRecompiler::MslRectListRefusal rectList = ShaderRecompiler::MslRectListRefusal::Unrecorded) {
+        ShaderRecompiler::MslProgram program;
+        program.source = name;
+        program.entryPoint = name;
+        program.storesMemory = false;
+        program.readsBarycentrics = barycentrics;
+        program.rectListRefusal = rectList;
+        RecompileResult result;
+        result.msl = ShaderRecompiler::PackMslModuleWords(program);
+        return result;
+    };
+    const auto errorOf = [](const auto& action) {
+        try {
+            action();
+        } catch (const std::exception& error) {
+            return std::string(error.what());
+        }
+        return std::string();
+    };
+    const auto refused = [&](const std::string& error, std::string_view stage, const RecompileResult& program, const std::string& reason, const std::string& address = {}) {
+        char name[32];
+        std::snprintf(name, sizeof(name), "%016llx", static_cast<unsigned long long>(program.ModuleHash().low));
+        const auto expected = std::string(stage) + " program " + name + address + " cannot run on Metal: " + reason;
+        Require(error == expected, "expected \"" + expected + "\", got \"" + error + "\"");
+    };
+    ShaderRecompiler::SpirvTarget target{};
+    target.mslModules = true;
+    State state{};
+    state.stages.path = ShaderPath::Vertex;
+    state.rectList = true;
+    state.topology = VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;
+    const auto layered = text("layered", false, ShaderRecompiler::MslRectListRefusal::Layer);
+    const auto plain = text("plain");
+    const auto barycentric = text("barycentric", true);
+    RecompileResult untranslated;
+    untranslated.mslRefusal = "opcode ShaderClock";
+    const auto rectList = [&](const RecompileResult& vertex, const RecompileResult& pixel) { return errorOf([&] { RequireRectListText(state, vertex, pixel, target, 0x1000u, 0x2000u); }); };
+    refused(rectList(layered, plain), "vertex", layered, "in a rect-list pipeline: its vertex function writes the layer", " at 0x1000");
+    refused(rectList(layered, barycentric), "pixel", barycentric, "in a rect-list pipeline: its pixel program reads barycentrics", " at 0x2000");
+    refused(rectList(untranslated, plain), "vertex", untranslated, "opcode ShaderClock", " at 0x1000");
+    refused(rectList(layered, untranslated), "pixel", untranslated, "opcode ShaderClock", " at 0x2000");
+    const auto patches = [&](const RecompileResult& vertex, const RecompileResult& pixel) { return errorOf([&] { RequireBarycentricText(vertex, pixel, target, 0x1000u, 0x2000u); }); };
+    refused(patches(plain, barycentric), "pixel", barycentric, "with emulated barycentrics", " at 0x2000");
+    refused(patches(untranslated, barycentric), "vertex", untranslated, "opcode ShaderClock", " at 0x1000");
+    target.mslModules = false;
+    Require(rectList(layered, plain).empty() && patches(plain, barycentric).empty(), "a device without Metal text stops a program for having none");
+
+    auto cache = std::make_unique<DescriptorCache>(context);
+    context.descriptorCache = cache.get();
+    const RecompileResult helper;
+    const auto pipeline = [&](const RecompileResult& vertex, const RecompileResult& pixel) {
+        const std::array<CompiledShader, 4> shaders{{{ShaderStage::Vertex, &vertex, 0}, {ShaderStage::TessellationControl, &helper, 0}, {ShaderStage::TessellationEvaluation, &helper, 0}, {ShaderStage::Fragment, &pixel, 0}}};
+        const auto layouts = DescribeSetLayouts(context, shaders);
+        return errorOf([&] { static_cast<void>(CachedPipeline(context, state, VertexInputLayout{}, layouts.View(), shaders, VK_IMAGE_LAYOUT_GENERAL)); });
+    };
+    refused(pipeline(layered, plain), "vertex", layered, "in a rect-list pipeline: its vertex function writes the layer");
+    refused(pipeline(untranslated, plain), "vertex", untranslated, "opcode ShaderClock");
+    state.rectList = false;
+    state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    refused(pipeline(plain, barycentric), "vertex", plain, "with emulated barycentrics");
+    ClearCachedPipelines(context.device);
+    context.descriptorCache = nullptr;
+    cache.reset();
+    Require(mock.live == 0, "the refused pipelines leaked Vulkan objects");
+}
+
 void framebufferOwnerTests() {
     using namespace AgcDriver::Graphics;
     mock = MockVulkan{};
@@ -17028,6 +17105,7 @@ int main(int argc, char** argv) {
         pipelineLibraryClearWaitsForBuildTests();
         tessellationPipelineLibraryCacheTests();
         tessellationTextTests(true);
+        refusedBeforeSpirvTests();
         framebufferOwnerTests();
         hdrComponentSwapTests();
         depthMaintenanceTests();

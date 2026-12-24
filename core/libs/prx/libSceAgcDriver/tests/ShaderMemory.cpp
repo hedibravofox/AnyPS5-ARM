@@ -2,6 +2,7 @@
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Dispatch/DispatchCache.hpp"
+#include "prx/libSceAgcDriver/tests/MslText.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "ControlFlow/RequestSerializer.hpp"
@@ -113,6 +114,14 @@ ShaderRecompiler::SpirvTarget BufferTarget() {
 
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
+}
+
+std::string MetalMain(const ShaderRecompiler::RecompileResult& result, const std::string& name) {
+    return MslMain(MslSource(result, name), name);
+}
+
+bool UsesSimdGroup(const std::string& text) {
+    return text.find("simd_") != std::string::npos || text.find("quad_") != std::string::npos;
 }
 
 template<typename TAction>
@@ -7220,6 +7229,7 @@ void verifyDescriptorPhis() {
         request.target.supportedExtensions = extensions;
         request.target.bdaAbiVersion = BdaAbi::Version;
         request.target.fragmentShaderBarycentricEnabled = false;
+        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         return request;
     };
@@ -7234,6 +7244,12 @@ void verifyDescriptorPhis() {
         return count;
     };
     constexpr std::uint32_t OpImageSampleExplicitLod = 88;
+    const auto requireSamples = [](const RecompileResult& result) {
+        const auto text = MslSource(result, "descriptor Phi");
+        const auto samples = MslLiveSamples(text, "descriptor Phi");
+        require(!samples.empty(), "descriptor Phi: the Metal text does not sample");
+        RequireMslText(text, ReplaceText(text, samples.front(), samples.front() + "\n" + samples.front()), "descriptor Phi: the Metal text does not sample once per edge", [](const std::string& source) { return MslLiveSamples(source, "descriptor Phi").size() == 2u; });
+    };
 
     const std::vector<std::uint32_t> samplerCode{0xf40c0200u, 0xfa000000u, 0xf4000400u, 0xfa000050u, 0xbf8cc07fu, 0xbf068010u, 0xbf850003u, 0xf4080500u, 0xfa000020u, 0xbf820002u, 0xf4080500u, 0xfa000030u, 0xf4080600u, 0xfa000040u, 0xbf8cc07fu, 0xf09c0f08u, 0x00a20000u, 0xbf8c3f70u, 0xe0700000u, 0x80060000u, 0xbf810000u};
     const std::vector<std::uint32_t> imageCode{0xf4000400u, 0xfa000050u, 0xf4080500u, 0xfa000020u, 0xbf8cc07fu, 0xbf068010u, 0xbf850003u, 0xf40c0200u, 0xfa000000u, 0xbf820002u, 0xf40c0200u, 0xfa000060u, 0xf4080600u, 0xfa000040u, 0xbf8cc07fu, 0xf09c0f08u, 0x00a20000u, 0xbf8c3f70u, 0xe0700000u, 0x80060000u, 0xbf810000u};
@@ -7248,6 +7264,7 @@ void verifyDescriptorPhis() {
         const auto memoryRegions = memory.Regions();
         request.context.memory = memoryRegions;
         const auto compiled = Recompile(request, *capture);
+        requireSamples(*compiled);
         require(countOps(compiled->spirv, OpImageSampleExplicitLod) == 2u, "descriptor Phi: the specialized SPIR-V does not sample once per edge");
 #if ANYPS5_ENABLE_SPIRV_TOOLS
         static_cast<void>(ValidateAndOptimizeSpirv(compiled->spirv, request.target.vulkanVersion, request.target.spirvVersion));
@@ -7279,7 +7296,9 @@ void verifyDescriptorPhis() {
     const auto twoLaneCapture = twoLaneMemory.Capture(twoLane);
     const auto twoLaneRegions = twoLaneMemory.Regions();
     twoLane.context.memory = twoLaneRegions;
-    require(countOps(Recompile(twoLane, *twoLaneCapture)->spirv, OpImageSampleExplicitLod) == 4u, "descriptor Phi: the specialized two-lane SPIR-V does not sample once per edge and half");
+    const auto twoLaneResult = Recompile(twoLane, *twoLaneCapture);
+    requireSamples(*twoLaneResult);
+    require(countOps(twoLaneResult->spirv, OpImageSampleExplicitLod) == 4u, "descriptor Phi: the specialized two-lane SPIR-V does not sample once per edge and half");
 
     auto dynamic = makeRequest(dynamicCode);
     const auto dynamicPlan = GetResourcePlan(dynamic);
@@ -7823,9 +7842,10 @@ void verifyFusedExactArithmetic() {
         request.target.spirvVersion = 0x00010300u;
         request.target.subgroupSize = 64;
         request.target.fusedExactArithmetic = fused;
+        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = false;
-        return Recompile(request).spirv;
+        return Recompile(request);
     };
     struct Counts {
         std::uint32_t exactArithmetic = 0;
@@ -7849,11 +7869,33 @@ void verifyFusedExactArithmetic() {
         result.exactArithmetic = static_cast<std::uint32_t>(std::count_if(arithmetic.begin(), arithmetic.end(), [&](std::uint32_t id) { return exact.contains(id); }));
         return result;
     };
-    const auto plain = count(pixel(false));
-    const auto fused = count(pixel(true));
+    const auto plain = count(pixel(false).spirv);
+    const auto fused = count(pixel(true).spirv);
     require(plain.exactArithmetic >= 3u, "fused exact arithmetic: the f32 multiply, add and subtract were not exact operations without the flag");
     require(fused.exactArithmetic == 0u && fused.fmas >= plain.fmas + 3u, "fused exact arithmetic: the f32 multiply, add and subtract did not become fused multiply-adds with the flag");
     require(plain.looseFmas == 0u && fused.looseFmas == 0u, "fused exact arithmetic: a fused multiply-add is not marked NoContraction, so a driver may rewrite it as an inexact multiply or add and reassociate it");
+    const auto plainSource = MslSource(pixel(false), "exact arithmetic");
+    const auto fusedSource = MslSource(pixel(true), "fused exact arithmetic");
+    const auto plainFmas = CountText(MslMain(plainSource, "exact arithmetic"), "aps5_fma(");
+    const auto exact = [](const std::string& source) {
+        return std::ranges::all_of(std::array{"= spvFMul(", "= spvFAdd(", "= spvFSub("}, [&](const char* operation) { return source.find(operation) != std::string::npos; });
+    };
+    const auto fusedOnly = [&](const std::string& source) {
+        const bool forms = source.find(", -0.0f);") != std::string::npos && source.find("= aps5_fma(1.0f, ") != std::string::npos && source.find("= aps5_fma(-1.0f, ") != std::string::npos;
+        return forms && source.find("spvF") == std::string::npos && CountText(source, "aps5_fma(") >= plainFmas + 3u;
+    };
+    const auto plainMain = MslMain(plainSource, "exact arithmetic");
+    const auto fusedMain = MslMain(fusedSource, "fused exact arithmetic");
+    RequireMslText(plainMain, fusedMain, "fused exact arithmetic: the Metal text of the f32 multiply, add and subtract is not exact without the flag", exact);
+    RequireMslText(fusedMain, plainMain, "fused exact arithmetic: the Metal text of the f32 multiply, add and subtract does not use fused multiply-adds with the flag", fusedOnly);
+    for (const auto& [source, helper] : {std::pair{&plainSource, " spvFMul("}, std::pair{&plainSource, " spvFAdd("}, std::pair{&plainSource, " spvFSub("}, std::pair{&plainSource, " aps5_fma("}, std::pair{&fusedSource, " aps5_fma("}}) {
+        const auto at = source->find(helper);
+        require(at != std::string::npos, "fused exact arithmetic: the Metal text does not define its arithmetic functions");
+        const auto body = source->substr(at, source->find("\n}", at) - at);
+        RequireMslText(body, ReplaceText(body, "contract(off)", "contract(fast)"), std::string("fused exact arithmetic: the Metal compiler may rewrite") + helper, [](const std::string& text) {
+            return text.find("#pragma metal fp math_mode(safe)") != std::string::npos && text.find("#pragma metal fp contract(off)") != std::string::npos;
+        });
+    }
 }
 
 void verifyHalfWaveReduction() {
@@ -8251,9 +8293,10 @@ void verifySingleLaneCrossLaneReads() {
         request.target.subgroupSize = 32u;
         request.target.supportedCapabilities = capabilities;
         request.target.vertexSubgroups = vertexSubgroups;
+        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = false;
-        return Recompile(request).spirv.Copy();
+        return Recompile(request);
     };
     const auto usesSubgroups = [](std::span<const std::uint32_t> spirv) {
         for (std::size_t cursor = 5; cursor < spirv.size() && (spirv[cursor] >> 16u) != 0u; cursor += spirv[cursor] >> 16u) {
@@ -8281,7 +8324,12 @@ void verifySingleLaneCrossLaneReads() {
         {"image_sample_cd, whose derivatives come from the quad's first active lane", {0x7e020280u, 0x7e040280u, 0x7e060280u, 0x7e080280u, 0x7e0c0280u, 0xf1a00108u, 0x00820801u, 0xbf8c3f70u, 0xf80008cfu, 0x08080808u, 0xbf810000u}},
     }};
     for (const auto& [name, code] : accepted) {
-        const auto spirv = compiled(code, false);
+        const auto result = compiled(code, false);
+        const auto& spirv = result.spirv;
+        if (!std::string_view(name).starts_with("image_sample_cd")) {
+            const auto text = MslSource(result, name);
+            RequireMslText(text, ReplaceText(text, " main0(", " simd_shuffle main0("), std::string("single-lane cross-lane reads: the Metal text of ") + name + " uses SIMD-group operations", [](const std::string& source) { return !UsesSimdGroup(source); });
+        }
         require(!spirv.empty() && !usesSubgroups(spirv), (std::string("single-lane cross-lane reads: ") + name + " did not build without subgroup operations").c_str());
     }
     const std::array<std::tuple<const char*, std::vector<std::uint32_t>, const char*>, 17> rejected{{
@@ -8305,7 +8353,7 @@ void verifySingleLaneCrossLaneReads() {
     }};
     for (const auto& [name, code, reason] : rejected) {
         expectFailure([&] { static_cast<void>(compiled(code, false)); }, (std::string(reason) + "is outside the 1-lane host subgroup").c_str(), (std::string("single-lane cross-lane reads: ") + name + " built without vertex subgroups").c_str());
-        require(!compiled(code, true).empty(), (std::string("single-lane cross-lane reads: ") + name + " did not build on a 32-lane vertex subgroup").c_str());
+        require(!compiled(code, true).spirv.empty(), (std::string("single-lane cross-lane reads: ") + name + " did not build on a 32-lane vertex subgroup").c_str());
     }
     enum class FirstActiveAddress { Translated, ShiftedBy3, NextQuad };
     const auto emitted = [](FirstActiveAddress shape) {
@@ -8367,6 +8415,7 @@ void verifySingleLaneVertexWave() {
         request.target.subgroupSize = subgroupSize;
         request.target.supportedCapabilities = capabilities;
         request.target.vertexSubgroups = vertexSubgroups;
+        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = false;
         return request;
@@ -8483,6 +8532,18 @@ void verifySingleLaneVertexWave() {
     request.target.vertexSubgroups = true;
     RecompileCacheKey::Build(request, withKey);
     require(withoutKey != withKey, "single-lane vertex wave: vertex subgroup support did not change the cache key");
+    const auto source = [&](std::span<const std::uint32_t> code, std::uint32_t subgroupSize, bool vertexSubgroups) {
+        return MslSource(Recompile(vertex(code, subgroupSize, vertexSubgroups)), "single-lane vertex wave");
+    };
+    const auto singleText = source(waveInfo, 32u, false);
+    const auto wideText = source(waveInfo, 64u, true);
+    const auto oneVertex = [](const std::string& text) { return text.find("0x101u") != std::string::npos && text.find("0x4040u") == std::string::npos && text.find("0x2020u") == std::string::npos; };
+    const auto fullWave = [](const std::string& text) { return text.find("0x4040u") != std::string::npos && text.find("0x101u") == std::string::npos; };
+    RequireMslText(singleText, wideText, "single-lane vertex wave: s3 in the Metal text without vertex subgroups is not one vertex and one primitive", oneVertex);
+    RequireMslText(wideText, singleText, "single-lane vertex wave: s3 in the Metal text with vertex subgroups on 64 lanes changed", fullWave);
+    RequireMslText(source(waveInfo, 4u, false), wideText, "single-lane vertex wave: the Metal text without vertex subgroups depends on the device subgroup size", [&singleText](const std::string& text) { return text == singleText; });
+    const auto laneText = source(laneOps, 32u, false);
+    RequireMslText(laneText, wideText, "single-lane vertex wave: the Metal text without vertex subgroups uses SIMD-group operations", [](const std::string& text) { return !UsesSimdGroup(text); });
 }
 
 void verifySingleLaneElectedAtomicMax() {
@@ -9452,6 +9513,17 @@ void verifyDepthExportClamp() {
     request.layout.pushConstantSizeBytes = 128;
     request.useCache = false;
     const auto result = Recompile(request);
+    {
+        auto metal = request;
+        metal.target.mslModules = true;
+        const auto text = MetalMain(Recompile(metal), "depth export");
+        const auto clamped = [](const std::string& source) {
+            const auto at = source.find("APS5_STORE_DEPTH(precise::fmin(precise::fmax(");
+            constexpr std::string_view bounds = ", as_type<float>(0x3e800000u)), as_type<float>(0x3f400000u)));";
+            return CountText(source, "APS5_STORE_DEPTH(") == 1u && at != std::string::npos && source.substr(at, source.find('\n', at) - at).ends_with(bounds);
+        };
+        RequireMslText(text, ReplaceText(text, "0x3e800000u", "0x3f400000u"), "depth export: the Metal text does not clamp the exported depth to [ZMIN, ZMAX]", clamped);
+    }
     const auto& words = result.spirv.Words();
     std::map<std::uint32_t, std::uint32_t> floats;
     std::vector<std::array<std::uint32_t, 3>> clamps;
@@ -9573,6 +9645,14 @@ void verifyDepthExportClamp() {
     auto unclamped = request;
     unclamped.context.pixel = open;
     const auto unclampedResult = Recompile(unclamped);
+    {
+        auto metal = unclamped;
+        metal.target.mslModules = true;
+        const auto text = MetalMain(Recompile(metal), "unclamped depth export");
+        RequireMslText(text, ReplaceText(text, "APS5_STORE_DEPTH(", "APS5_STORE_DEPTH(precise::fmin("), "depth export: the Metal text clamps an unclamped export or does not store it", [](const std::string& source) {
+            return CountText(source, "APS5_STORE_DEPTH(") == 1u && source.find("precise::fm") == std::string::npos;
+        });
+    }
     const auto& openWords = unclampedResult.spirv.Words();
     bool openClamp = false;
     bool openStore = false;
@@ -10346,6 +10426,12 @@ void verifyHostInterpolationFirst() {
     };
     replayFixture({0x3u, 0x3u}, shared);
     replayFixture({0x0u, 0x400u, 0x22u, 0x320u}, mixed);
+    auto plain = slotRequest({0x3u, 0x3u}, shared, true);
+    plain.target.mslModules = true;
+    const auto text = MslSource(Recompile(plain), "host interpolation first");
+    RequireMslText(text, ReplaceText(text, "float4 p3 [[user(locn3), center_perspective]];", "vertex_value<float4> p3 [[user(locn3)]];"), "host interpolation first: the Metal text does not let the host interpolate a plain v_interp input", [](const std::string& source) {
+        return source.find("    float4 p3 [[user(locn3), center_perspective]];") != std::string::npos && source.find("aps5_in.p3.x") != std::string::npos && source.find("aps5_in.p3.y") != std::string::npos;
+    });
 }
 
 void verifyF16PixelParameterSlots() {
@@ -10397,13 +10483,14 @@ void verifyComputedTexelOffsets() {
         request.target.subgroupSize = 32;
         request.target.fragmentShaderBarycentricEnabled = false;
         request.target.nonConstantImageOffsets = offsets;
+        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = false;
         AgcDriver::ShaderMemory memory({});
         static_cast<void>(memory.Capture(request));
         const auto memoryRegions = memory.Regions();
         request.context.memory = memoryRegions;
-        return Recompile(request).spirv;
+        return Recompile(request);
     };
     const auto sampleOperands = [](std::span<const std::uint32_t> words) {
         std::uint32_t mask = 0;
@@ -10419,11 +10506,36 @@ void verifyComputedTexelOffsets() {
         return std::pair{mask, gatherExtended};
     };
     expectFailure([&] { static_cast<void>(recompile(computed, false)); }, "texel offset that is not a constant", "texel offsets: a computed offset compiled without maintenance8");
-    const auto [computedMask, computedGather] = sampleOperands(recompile(computed, true));
+    const auto [computedMask, computedGather] = sampleOperands(recompile(computed, true).spirv);
     require((computedMask & spv::ImageOperandsOffsetMask) != 0u && (computedMask & spv::ImageOperandsConstOffsetMask) == 0u && computedGather, "texel offsets: a computed offset is not an Offset operand");
     for (const bool offsets : {false, true}) {
-        const auto [constantMask, constantGather] = sampleOperands(recompile(constant, offsets));
+        const auto [constantMask, constantGather] = sampleOperands(recompile(constant, offsets).spirv);
         require((constantMask & spv::ImageOperandsConstOffsetMask) != 0u && (constantMask & spv::ImageOperandsOffsetMask) == 0u && !constantGather, "texel offsets: a constant offset is not a ConstOffset operand");
+    }
+    const auto offsetsOf = [](const std::string& source) {
+        std::vector<std::string> offsets;
+        for (const auto& line : MslLiveSamples(source, "texel offsets")) {
+            const auto at = line.find(", int2(");
+            offsets.push_back(at == std::string::npos ? std::string{} : line.substr(at + 2u));
+        }
+        return offsets;
+    };
+    const auto computedText = MslSource(recompile(computed, true), "computed texel offset");
+    RequireMslText(computedText, ReplaceText(computedText, ", 8u, 6u)", ", 6u, 6u)"), "texel offsets: the Metal text does not take a computed offset from bits 5:0 and 13:8", [&](const std::string& source) {
+        const auto offsets = offsetsOf(source);
+        return !offsets.empty() && std::ranges::all_of(offsets, [](const std::string& offset) {
+            constexpr std::string_view first = "int2(extract_bits(";
+            if (!offset.starts_with(first)) return false;
+            const auto name = offset.substr(first.size(), offset.find(',') - first.size());
+            return offset == std::string(first) + name + ", 0u, 6u), extract_bits(" + name + ", 8u, 6u)));";
+        });
+    });
+    for (const bool offsets : {false, true}) {
+        const auto constantText = MslSource(recompile(constant, offsets), "constant texel offset");
+        RequireMslText(constantText, ReplaceText(constantText, "int2(-1, 1)", "int2(1, -1)"), "texel offsets: the Metal text does not sample at the constant offset", [&](const std::string& source) {
+            const auto found = offsetsOf(source);
+            return !found.empty() && std::ranges::all_of(found, [](const std::string& offset) { return offset == "int2(-1, 1));"; });
+        });
     }
 }
 
@@ -10515,6 +10627,7 @@ void verifyInt64AtomicCapabilities() {
         request.target.supportedCapabilities = capabilities;
         request.target.supportedExtensions = extensions;
         request.target.fragmentShaderBarycentricEnabled = false;
+        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = false;
         return Recompile(request);
@@ -10571,6 +10684,8 @@ void verifyInt64AtomicCapabilities() {
         const auto lockedGlobal = compile(*code, spv::CapabilityShader);
         require(!declares(lockedGlobal.spirv, spv::CapabilityInt64Atomics), "64-bit atomics: a global_atomic_swap_x2 compiled without shaderBufferInt64Atomics declares Int64Atomics");
         require(asksForLockTable(lockedGlobal), "64-bit atomics: a global_atomic_swap_x2 compiled without shaderBufferInt64Atomics does not ask for the atomic lock table");
+        const auto globalText = MetalMain(lockedGlobal, "64-bit atomics");
+        RequireMslText(globalText, ReplaceText(globalText, "aps5_atomic_lock_take(", "aps5_atomic_lock_skip("), "64-bit atomics: the Metal text of a global_atomic_swap_x2 does not take its lock", [](const std::string& source) { return source.find("aps5_atomic_lock_take(") != std::string::npos; });
         const auto nativeGlobal = compile(*code, spv::CapabilityInt64Atomics);
         require(declares(nativeGlobal.spirv, spv::CapabilityInt64Atomics), "64-bit atomics: a global_atomic_swap_x2 does not declare Int64Atomics");
         require(!asksForLockTable(nativeGlobal), "64-bit atomics: a global_atomic_swap_x2 compiled with shaderBufferInt64Atomics asks for the atomic lock table");
@@ -10585,6 +10700,17 @@ void verifyInt64AtomicCapabilities() {
         require(!declares(split.spirv, spv::CapabilityInt64Atomics), "64-bit atomics: an unused-result bitwise buffer atomic declares Int64Atomics on a device without it");
         require(!asksForLockTable(split), "64-bit atomics: an unused-result bitwise buffer atomic asks for the atomic lock table on a device without Int64Atomics");
         verifySplit(split.spirv, atomic);
+        const auto text = MetalMain(split, "64-bit atomics");
+        const auto operation = std::string("atomic_fetch_") + (atomic == spv::OpAtomicOr ? "or" : atomic == spv::OpAtomicAnd ? "and" : "xor") + "_explicit(";
+        const auto splits = [&](const std::string& source) {
+            const auto low = source.find(operation);
+            const auto high = source.find(operation, low + 1u);
+            if (CountText(source, "atomic_fetch_") != 2u || low == std::string::npos || high == std::string::npos || source.find("aps5_atomic_lock_take(") != std::string::npos) return false;
+            const auto lowLine = source.substr(low, source.find('\n', low) - low);
+            const auto highLine = source.substr(high, source.find('\n', high) - high);
+            return lowLine.find("_lo, ") != std::string::npos && lowLine.find(".x, ") != std::string::npos && ReplaceText(ReplaceText(lowLine, "_lo, ", "_hi, "), ".x, ", ".y, ") == highLine;
+        };
+        RequireMslText(text, ReplaceText(text, "_hi, ", "_lo, "), "64-bit atomics: the Metal text of an unused-result bitwise buffer atomic is not two 32-bit atomics on the low and high dwords", splits);
         require(declares(compile(*code, spv::CapabilityInt64Atomics).spirv, spv::CapabilityInt64Atomics), "64-bit atomics: an unused-result bitwise buffer atomic does not use the 64-bit atomic where the device has it");
     }
     require(!declares(compile(bufferOrTwice, spv::CapabilityShader).spirv, spv::CapabilityInt64Atomics), "64-bit atomics: two buffer_atomic_or_x2 of one program declare Int64Atomics on a device without it");
@@ -10595,6 +10721,10 @@ void verifyInt64AtomicCapabilities() {
     require(!declares(locked.spirv, spv::CapabilityInt64ImageEXT) && !declares(locked.spirv, spv::CapabilityInt64Atomics), "64-bit atomics: an image_atomic_swap on a 32_32 image compiled without shaderImageInt64Atomics declares 64-bit atomics");
     require(asksForLockTable(locked), "64-bit atomics: an image_atomic_swap on a 32_32 image compiled without shaderImageInt64Atomics does not ask for the atomic lock table");
     require(declares(locked.spirv, spv::CapabilityStorageImageExtendedFormats) && !declares(locked.spirv, spv::CapabilityStorageImageReadWithoutFormat) && !declares(locked.spirv, spv::CapabilityStorageImageWriteWithoutFormat), "64-bit atomics: an image_atomic_swap on a 32_32 image compiled without shaderImageInt64Atomics does not declare its image as Rg32ui");
+    for (const auto* program : {&lockedBuffer, &lockedPair, &locked}) {
+        const auto text = MetalMain(*program, "64-bit atomics");
+        RequireMslText(text, ReplaceText(text, "aps5_atomic_lock_take(", "aps5_atomic_lock_skip("), "64-bit atomics: the Metal text of a 64-bit atomic does not take its lock", [](const std::string& source) { return source.find("aps5_atomic_lock_take(") != std::string::npos; });
+    }
     const auto native = compile(imageAtomic, spv::CapabilityInt64ImageEXT);
     require(declares(native.spirv, spv::CapabilityInt64ImageEXT), "64-bit atomics: an image_atomic_swap on a 32_32 image does not declare Int64ImageEXT");
     require(!asksForLockTable(native), "64-bit atomics: an image_atomic_swap on a 32_32 image compiled with shaderImageInt64Atomics asks for the atomic lock table");
@@ -10644,6 +10774,7 @@ void verifySpecializedBufferAtomicBindings(bool finalAbiOnly = false) {
         request.target.supportedCapabilities = supported;
         request.target.supportedExtensions = extensions;
         request.target.fragmentShaderBarycentricEnabled = false;
+        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = false;
         return Recompile(request);
@@ -10691,6 +10822,11 @@ void verifySpecializedBufferAtomicBindings(bool finalAbiOnly = false) {
     require(faultCalls == 0, "specialized buffer atomic: a 32-bit atomic records an unaligned fault instead of acting on its dword");
     const std::array<std::uint32_t, 1> shaderOnly{spv::CapabilityShader};
     expectFailure([&] { static_cast<void>(compile(shaderOnly)); }, "buffer atomic fault addresses require shaderInt64", "specialized buffer atomic: the program compiled without shaderInt64");
+    const auto text = MetalMain(result, "specialized buffer atomic");
+    const auto direct = [](const std::string& source) {
+        return CountText(source, "aps5_word_update<aps5_word_inc>(") == 1u && source.find("aps5_bda_") == std::string::npos;
+    };
+    RequireMslText(text, ReplaceText(text, "aps5_word_update<aps5_word_inc>(", "aps5_bda_lookup("), "specialized buffer atomic: the Metal text looks up an address or records a fault for a 32-bit atomic", direct);
 }
 
 void verifyCoherentGds() {
@@ -10710,9 +10846,11 @@ void verifyCoherentGds() {
     request.target.supportedCapabilities = capabilities;
     request.target.supportedExtensions = extensions;
     request.target.fragmentShaderBarycentricEnabled = false;
+    request.target.mslModules = true;
     request.layout.pushConstantSizeBytes = 128;
     request.useCache = false;
-    const auto words = Recompile(request).spirv;
+    const auto result = Recompile(request);
+    const auto& words = result.spirv;
     std::uint32_t gds = 0u;
     std::map<std::uint32_t, std::vector<std::uint32_t>> decorations;
     for (std::size_t cursor = 5; cursor < words.size();) {
@@ -10725,6 +10863,11 @@ void verifyCoherentGds() {
     }
     require(gds != 0u, "coherent GDS: a ds_read_b32 and ds_write_b32 on GDS declare no gds buffer");
     require(std::ranges::find(decorations[gds], static_cast<std::uint32_t>(spv::DecorationCoherent)) != decorations[gds].end(), "coherent GDS: the gds buffer is not Coherent");
+    const auto text = MetalMain(result, "coherent GDS");
+    RequireMslText(text, ReplaceText(text, "APS5_COHERENT device uint* const", "device uint* const"), "coherent GDS: the Metal text reads or writes GDS through a pointer that is not coherent", [](const std::string& source) {
+        const auto coherent = CountText(source, "APS5_COHERENT device uint* const ");
+        return coherent == 2u && CountText(source, "_g = APS5_BUFFER_0_58(0);") == coherent;
+    });
 }
 
 void verifyCoherentBufferAccesses() {
@@ -10867,6 +11010,7 @@ void verifyUnnormalizedSamplers() {
         request.target.supportedCapabilities = capabilities;
         request.target.fragmentShaderBarycentricEnabled = false;
         request.target.nonConstantImageOffsets = offsets;
+        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         AgcDriver::ShaderMemory memory({});
         static_cast<void>(memory.Capture(request));
@@ -10969,6 +11113,18 @@ void verifyUnnormalizedSamplers() {
         }
         return !coordinates.empty() && std::ranges::all_of(coordinates, [&](std::uint32_t id) { return std::ranges::count(sums, id) != 0 && std::ranges::count(exact, id) != 0; });
     };
+    const auto addsOffset = [](const std::string& source) {
+        const auto samples = MslLiveSamples(source, "unnormalized texel offsets");
+        return !samples.empty() && std::ranges::all_of(samples, [](const std::string& line) { return line.find("_fc") != std::string::npos && line.find("int2(") == std::string::npos && line.find("level(") != std::string::npos; });
+    };
+    const auto keepsOffset = [](const std::string& source) {
+        const auto samples = MslLiveSamples(source, "unnormalized texel offsets");
+        return !samples.empty() && std::ranges::all_of(samples, [](const std::string& line) { return line.find("_fc") == std::string::npos && line.find(", int2(") != std::string::npos; });
+    };
+    const auto requireAdded = [&](const RecompileResult& result, const char* message) {
+        const auto text = MslSource(result, "unnormalized texel offsets");
+        RequireMslText(text, ReplaceText(text, "_fc", "_c"), message, addsOffset);
+    };
     const auto sampleMasks = [](std::span<const std::uint32_t> words) {
         std::vector<std::uint32_t> masks;
         for (std::size_t cursor = 5; cursor < words.size();) {
@@ -10983,6 +11139,7 @@ void verifyUnnormalizedSamplers() {
         const auto oneD = recompile(offsetProgram(0xf0dc0f00u, source, 0x3du), imageData(unnormalized, Type1D, Format8888UNorm, 0u));
         require(proven(oneD, true), "unnormalized texel offsets: a 1D image_sample_lz_o through an unnormalized S# was not flagged");
         auditSpirv(oneD.spirv.Words());
+        requireAdded(oneD, "unnormalized texel offsets: the Metal text does not add a 1D offset to the coordinate");
         require(foldedSamples(oneD.spirv.Words()), "unnormalized texel offsets: a 1D offset was not added to the coordinate");
     }
     const auto constantLz = offsetProgram(0xf0dc0f08u, 0xffu, 0x3du | (2u << 8u));
@@ -10992,6 +11149,8 @@ void verifyUnnormalizedSamplers() {
     require(foldedSamples(foldedLz.spirv.Words()), "unnormalized texel offsets: a constant offset was not added to the coordinates");
     const auto operandLz = recompile(constantLz, userData(normalized), 0x48000u);
     require(proven(operandLz, false) && operandLz.variantId == foldedLz.variantId && operandLz.PipelineVariantId() != foldedLz.PipelineVariantId(), "unnormalized texel offsets: a normalized S# did not get its own specialization of the shared artifact");
+    RequireMslText(MslSource(foldedLz, "unnormalized constant offset"), MslSource(operandLz, "normalized constant offset"), "unnormalized texel offsets: the Metal text does not add a constant offset to the coordinates", addsOffset);
+    RequireMslText(MslSource(operandLz, "normalized constant offset"), MslSource(foldedLz, "unnormalized constant offset"), "unnormalized texel offsets: the Metal text of a normalized image_sample_lz_o lost its offset", keepsOffset);
     require(sampleMasks(operandLz.spirv.Words()) == std::vector<std::uint32_t>{spv::ImageOperandsLodMask | spv::ImageOperandsConstOffsetMask} && !foldedSamples(operandLz.spirv.Words()), "unnormalized texel offsets: a normalized image_sample_lz_o lost its ConstOffset operand");
     require(recompile(constantLz, userData(unnormalized), 0x48000u).PipelineVariantId() == foldedLz.PipelineVariantId(), "unnormalized texel offsets: the unnormalized S# did not reuse its specialization");
     for (const std::uint32_t mimg : {0xf0dc0f08u, 0xf0d00f08u, 0xf0c00f08u, 0xf0d40f08u, 0xf0c40f08u}) {
@@ -11000,11 +11159,15 @@ void verifyUnnormalizedSamplers() {
             const auto result = recompile(computed, userData(unnormalized), 0u, offsets);
             require(proven(result, true), "unnormalized texel offsets: a compute image_sample_lz_o, _l_o, _o, _b_o or _cl_o with a computed offset was not flagged");
             auditSpirv(result.spirv.Words());
+            requireAdded(result, "unnormalized texel offsets: the Metal text does not add a computed offset to the coordinates");
             require(foldedSamples(result.spirv.Words()), "unnormalized texel offsets: a computed offset was not added to the coordinates");
         }
         expectFailure([&] { static_cast<void>(recompile(computed, userData(normalized))); }, "normalized guest sampler is used with a texel offset that is not a constant", "unnormalized texel offsets: a normalized computed offset was accepted without maintenance8");
         expectFailure([&] { static_cast<void>(recompile(computed, imageData(unnormalized, Type2D, Format11_11_10UInt, 0u))); }, "takes only images an unnormalized S# can sample", "unnormalized texel offsets: a computed offset sampled a converted image without maintenance8");
-        const auto masks = sampleMasks(recompile(computed, userData(normalized), 0u, true).spirv.Words());
+        const auto operandResult = recompile(computed, userData(normalized), 0u, true);
+        const auto operandText = MslSource(operandResult, "normalized computed offset");
+        RequireMslText(operandText, ReplaceText(operandText, ", int2(", ", uint2("), "unnormalized texel offsets: the Metal text of a normalized computed offset lost its offset", keepsOffset);
+        const auto masks = sampleMasks(operandResult.spirv.Words());
         require(!masks.empty() && std::ranges::all_of(masks, [](std::uint32_t mask) { return (mask & spv::ImageOperandsOffsetMask) != 0u; }), "unnormalized texel offsets: a normalized computed offset lost its Offset operand");
     }
 
@@ -11013,6 +11176,20 @@ void verifyUnnormalizedSamplers() {
     const auto gradientUnnormalized = recompile(gradient, userData(unnormalized), gradientAddress);
     const auto gradientNormalized = recompile(gradient, userData(normalized), gradientAddress);
     require(proven(gradientNormalized, false) && gradientNormalized.variantId == gradientUnnormalized.variantId && gradientNormalized.PipelineVariantId() != gradientUnnormalized.PipelineVariantId(), "unnormalized samplers: a normalized image_sample_d did not get its own specialization of the shared artifact");
+    const auto samplesWith = [](std::string_view option) {
+        return [option](const std::string& source) {
+            const auto samples = MslLiveSamples(source, "unnormalized samplers");
+            return !samples.empty() && std::ranges::all_of(samples, [&](const std::string& line) {
+                const bool level = line.find("level(") != std::string::npos;
+                const bool gradient = line.find("gradient2d(") != std::string::npos;
+                return option == "level(" ? level && !gradient : option == "gradient2d(" ? gradient && !level : !level && !gradient;
+            });
+        };
+    };
+    const auto gradientText = MslSource(gradientNormalized, "normalized gradient");
+    const auto levelText = MslSource(gradientUnnormalized, "unnormalized gradient");
+    RequireMslText(gradientText, levelText, "unnormalized samplers: the Metal text of a normalized image_sample_d lost its derivatives", samplesWith("gradient2d("));
+    RequireMslText(levelText, gradientText, "unnormalized samplers: the Metal text of an unnormalized image_sample_d kept its derivatives", samplesWith("level("));
     require(sampleMasks(gradientNormalized.spirv.Words()) == std::vector<std::uint32_t>{spv::ImageOperandsGradMask}, "unnormalized samplers: a normalized image_sample_d lost its derivatives");
     require(sampleMasks(gradientUnnormalized.spirv.Words()) == std::vector<std::uint32_t>{spv::ImageOperandsLodMask}, "unnormalized samplers: an unnormalized image_sample_d kept its derivatives");
 
@@ -11027,6 +11204,7 @@ void verifyUnnormalizedSamplers() {
     pixel.target.vulkanVersion = 0x00401000u;
     pixel.target.spirvVersion = 0x00010300u;
     pixel.target.subgroupSize = 64;
+    pixel.target.mslModules = true;
     pixel.layout.pushConstantSizeBytes = 128;
     pixel.useCache = false;
     const auto implicitSamples = [](std::span<const std::uint32_t> words) {
@@ -11046,6 +11224,10 @@ void verifyUnnormalizedSamplers() {
     pixel.context.userData = normalizedPixelData;
     const auto pixelNormalized = Recompile(pixel);
     require(proven(pixelNormalized, false) && implicitSamples(pixelNormalized.spirv.Words()) == 1u, "unnormalized samplers: a pixel image_sample through a normalized S# is not an implicit-LOD sample");
+    const auto pixelLevel = MslSource(pixelUnnormalized, "unnormalized pixel sample");
+    const auto pixelImplicit = MslSource(pixelNormalized, "normalized pixel sample");
+    RequireMslText(pixelLevel, pixelImplicit, "unnormalized samplers: the Metal text of a pixel image_sample through an unnormalized S# has no explicit level", samplesWith("level("));
+    RequireMslText(pixelImplicit, pixelLevel, "unnormalized samplers: the Metal text of a pixel image_sample through a normalized S# does not choose its level from the derivatives", samplesWith(""));
     const std::array<std::uint32_t, 7> pixelOffsetCode{0x7e0202ffu, 0x00000201u, 0xf0c00f08u, 0x00400801u, 0xf800180fu, 0x0b0a0908u, 0xbf810000u};
     pixel.shader = {ShaderStage::Fragment, 0x50000u, pixelOffsetCode, 0, {}};
     pixel.context.userData = pixelData;
@@ -11057,6 +11239,10 @@ void verifyUnnormalizedSamplers() {
     require(foldedSamples(pixelOffsetUnnormalized.spirv.Words()), "unnormalized texel offsets: a pixel image_sample_o offset was not added to the base-level coordinates");
     pixel.context.userData = normalizedPixelData;
     const auto pixelOffsetNormalized = Recompile(pixel);
+    const auto pixelAdded = MslSource(pixelOffsetUnnormalized, "unnormalized pixel offset");
+    const auto pixelKept = MslSource(pixelOffsetNormalized, "normalized pixel offset");
+    RequireMslText(pixelAdded, pixelKept, "unnormalized texel offsets: the Metal text of a pixel image_sample_o does not add its offset to the base-level coordinates", addsOffset);
+    RequireMslText(pixelKept, pixelAdded, "unnormalized texel offsets: the Metal text of a normalized pixel image_sample_o lost its offset or its implicit level", [&](const std::string& source) { return keepsOffset(source) && samplesWith("")(source); });
     std::vector<std::uint32_t> implicitMasks;
     const auto offsetWords = pixelOffsetNormalized.spirv.Words();
     for (std::size_t cursor = 5; cursor < offsetWords.size();) {
@@ -11241,9 +11427,10 @@ void verifyDsSwizzleFftMode() {
         request.target.supportedCapabilities = capabilities;
         request.target.supportedExtensions = extensions;
         request.target.bdaAbiVersion = BdaAbi::Version;
+        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = false;
-        return Recompile(request).spirv.Copy();
+        return Recompile(request);
     };
     const auto reversesLanes = [](std::span<const std::uint32_t> spirv) {
         for (std::size_t cursor = 5; cursor < spirv.size() && (spirv[cursor] >> 16u) != 0u; cursor += spirv[cursor] >> 16u) {
@@ -11251,9 +11438,23 @@ void verifyDsSwizzleFftMode() {
         }
         return false;
     };
-    for (const auto offset : {0xe000u, 0xe010u, 0xe018u, 0xe001u}) require(reversesLanes(compiled(offset)), "ds_swizzle FFT mode: an offset with a mask below 0x1f did not reverse the lane bits");
-    for (const auto offset : {0xe01fu, 0xc000u, 0xc021u, 0xdfffu}) require(!reversesLanes(compiled(offset)), "ds_swizzle FFT mode: mask 0x1f or a rotate offset reversed the lane bits");
-    require(compiled(0xffe0u) == compiled(0xe000u) && compiled(0xf550u) == compiled(0xe010u), "ds_swizzle FFT mode: offset bits 12:5 changed the swizzle");
+    for (const auto offset : {0xe000u, 0xe010u, 0xe018u, 0xe001u}) require(reversesLanes(compiled(offset).spirv), "ds_swizzle FFT mode: an offset with a mask below 0x1f did not reverse the lane bits");
+    for (const auto offset : {0xe01fu, 0xc000u, 0xc021u, 0xdfffu}) require(!reversesLanes(compiled(offset).spirv), "ds_swizzle FFT mode: mask 0x1f or a rotate offset reversed the lane bits");
+    require(compiled(0xffe0u).spirv == compiled(0xe000u).spirv && compiled(0xf550u).spirv == compiled(0xe010u).spirv, "ds_swizzle FFT mode: offset bits 12:5 changed the swizzle");
+    const auto text = [&](std::uint32_t offset) { return MetalMain(compiled(offset), "ds_swizzle FFT mode"); };
+    const auto reverses = [](const std::string& source) { return source.find("reverse_bits(") != std::string::npos; };
+    const auto keeps = [&](const std::string& source) { return !reverses(source); };
+    for (const auto offset : {0xe000u, 0xe010u, 0xe018u, 0xe001u}) {
+        const auto source = text(offset);
+        RequireMslText(source, ReplaceText(source, "reverse_bits(", "uint("), "ds_swizzle FFT mode: the Metal text of an offset with a mask below 0x1f does not reverse the lane bits", reverses);
+    }
+    for (const auto offset : {0xe01fu, 0xc000u, 0xc021u, 0xdfffu}) {
+        RequireMslText(text(offset), text(0xe000u), "ds_swizzle FFT mode: the Metal text of mask 0x1f or a rotate offset reverses the lane bits", keeps);
+    }
+    for (const auto& [offset, same, other] : {std::array{0xffe0u, 0xe000u, 0xe010u}, std::array{0xf550u, 0xe010u, 0xe000u}}) {
+        const auto expected = text(same);
+        RequireMslText(text(offset), text(other), "ds_swizzle FFT mode: offset bits 12:5 changed the Metal text", [&](const std::string& source) { return source == expected; });
+    }
 }
 
 void verifyWaveUniformValues() {
@@ -11340,12 +11541,24 @@ void verifyTwoLaneUniformValues() {
         request.target.spirvVersion = 0x00010300u;
         request.target.subgroupSize = subgroupSize;
         request.target.fragmentShaderBarycentricEnabled = false;
+        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         AgcDriver::ShaderMemory memory({});
         const auto capture = memory.Capture(request);
         const auto memoryRegions = memory.Regions();
         request.context.memory = memoryRegions;
-        const auto words = Recompile(request, *capture)->spirv;
+        const auto result = Recompile(request, *capture);
+        const auto text = MetalMain(*result, "two-lane uniform values");
+        const auto product = text.find(" * ");
+        if (multiply) {
+            require(product != std::string::npos, "two-lane uniform values: the Metal text has no multiply");
+            const auto begin = text.rfind('\n', product) + 1u;
+            const auto line = text.substr(begin, text.find('\n', product) + 1u - begin);
+            RequireMslText(text, ReplaceText(text, line, line + line), "two-lane uniform values: the Metal text must multiply once per thread", [](const std::string& source) { return CountText(source, " * ") == 1u; });
+        } else {
+            require(product == std::string::npos, "two-lane uniform values: the Metal text multiplies in the program without a multiply");
+        }
+        const auto& words = result->spirv;
         std::size_t count = 0;
         for (std::size_t cursor = 5; cursor < words.size();) {
             const auto length = words[cursor] >> 16u;
@@ -11367,7 +11580,7 @@ void verifyBdaReadFallbackFunctions() {
     alignas(256) static std::array<std::uint32_t, 32> output{};
     const auto outputAddress = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(output.data()));
     const std::array<std::uint32_t, 8> userData{0x10000000u, 0u, 0u, 0u, static_cast<std::uint32_t>(outputAddress), static_cast<std::uint32_t>((outputAddress >> 32u) & 0xffffu), 128u, 0x01016facu};
-    const auto compile = [&](std::uint32_t loads, bool barrier, bool coherent, std::uint32_t stride) {
+    const auto compile = [&](std::uint32_t loads, bool barrier, bool coherent, std::uint32_t stride, std::string* text = nullptr) {
         std::vector<std::uint32_t> code{0x7e020200u, 0x7e040201u};
         for (std::uint32_t load = 0; load < loads; ++load) {
             code.push_back(0xdc308000u | (coherent ? 0x10000u : 0u) | (stride * load + 4u));
@@ -11390,14 +11603,27 @@ void verifyBdaReadFallbackFunctions() {
         request.target.supportedCapabilities = capabilities;
         request.target.supportedExtensions = extensions;
         request.target.fragmentShaderBarycentricEnabled = false;
+        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = false;
-        return Recompile(request).spirv;
+        const auto result = Recompile(request);
+        if (text != nullptr) *text = MetalMain(result, "BDA read functions");
+        return result.spirv.Copy();
     };
     for (const bool barrier : {false, true}) {
         for (const bool coherent : {false, true}) {
             const auto one = compile(1u, barrier, coherent, 32u);
-            const auto five = compile(5u, barrier, coherent, 32u);
+            std::string text;
+            const auto five = compile(5u, barrier, coherent, 32u, &text);
+            const auto keepsCoherence = [&](const std::string& source) {
+                std::size_t reads = 0;
+                for (auto at = source.find("aps5_bda_read("); at != std::string::npos; at = source.find("aps5_bda_read(", at + 1u)) {
+                    if (source.substr(at, source.find('\n', at) - at).find(coherent ? "u, true, true, aps5_stop)" : "u, false, true, aps5_stop)") == std::string::npos) return false;
+                    ++reads;
+                }
+                return reads == 5u;
+            };
+            RequireMslText(text, ReplaceText(text, coherent ? "u, true, true, aps5_stop)" : "u, false, true, aps5_stop)", coherent ? "u, false, true, aps5_stop)" : "u, true, true, aps5_stop)"), "BDA read functions: the Metal text does not read each address once with the access's coherence", keepsCoherence);
             const auto adjacent = compile(5u, barrier, coherent, 4u);
             std::map<std::uint32_t, std::string> names;
             std::map<std::string, std::uint32_t> definitions;
@@ -11904,6 +12130,7 @@ struct NestedRequest {
         request.target.spirvVersion = 0x00010300u;
         request.target.subgroupSize = 32;
         request.target.fragmentShaderBarycentricEnabled = false;
+        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
     }
 };
@@ -12120,7 +12347,26 @@ void verifyGuardedNullPointers() {
         return std::any_of(result.bindings.begin(), result.bindings.end(), [](const DescriptorBinding& binding) { return binding.role == DescriptorRole::FaultBuffer; });
     };
     const auto samePipeline = [](const RecompileResult& left, const RecompileResult& right) {
-        return left.variantId == right.variantId && left.specializationId == right.specializationId && left.PipelineVariantId() == right.PipelineVariantId() && left.spirv == right.spirv;
+        return left.variantId == right.variantId && left.specializationId == right.specializationId && left.PipelineVariantId() == right.PipelineVariantId() && left.spirv == right.spirv && left.msl == right.msl;
+    };
+    const auto requireGuards = [](const RecompileResult& result, std::size_t guards) {
+        const auto text = MetalMain(result, "guarded pointer");
+        const auto word = "aps5_word(aps5_fault, 0x" + [] {
+            std::array<char, 8> digits{};
+            return std::string(digits.data(), std::to_chars(digits.data(), digits.data() + digits.size(), BdaAbi::SrtGuardWord, 16).ptr);
+        }() + "u)";
+        const auto stops = [&](const std::string& source) {
+            std::size_t found = 0;
+            for (auto at = source.find(word); at != std::string::npos; at = source.find(word, at + 1u)) {
+                const auto stop = source.find("aps5_stop = true;", at);
+                const auto leave = source.find("if (aps5_stop) return;", at);
+                const auto next = source.find(word, at + 1u);
+                if (stop == std::string::npos || leave == std::string::npos || leave < stop || leave > next) return false;
+                ++found;
+            }
+            return found == guards;
+        };
+        RequireMslText(text, ReplaceText(text, "if (aps5_stop) return;", ""), "guarded pointer: a guarded read in the Metal text does not report its fault and stop the thread", stops);
     };
     const auto guardSites = [](const RecompileResult& result) {
         const auto words = result.spirv.Words();
@@ -12160,6 +12406,7 @@ void verifyGuardedNullPointers() {
     branch.request.context.memory = validRegions;
     const auto validResult = Recompile(branch.request, *valid);
     require(validResult->poisonedSrtReads == 0u && faultBinding(*validResult) && validResult->bdaAbiVersion == BdaAbi::Version, "guarded pointer: a guarded program has no fault buffer");
+    requireGuards(*validResult, 1u);
     const auto [branchCalls, branchStores, branchLatches] = guardSites(*validResult);
     require(branchCalls == 0u && branchStores == 0u && branchLatches == 1u, "guarded pointer: a continuing guarded read must latch its first fault without overwriting the guard word or calling record_bda_fault");
 
@@ -12247,6 +12494,7 @@ void verifyGuardedNullPointers() {
     chain.request.context.memory = mappedChainRegions;
     const auto mappedChainResult = Recompile(chain.request, *mappedChain);
     require(chainResult->poisonedSrtReads == 3u && nullChainResult->poisonedSrtReads == 1u && mappedChainResult->poisonedSrtReads == 0u, "guarded pointer: a chain result does not count its poisoned reads");
+    requireGuards(*mappedChainResult, mappedChain->plan->guardedSrtSlots.size());
     const auto [chainCalls, chainStores, chainLatches] = guardSites(*mappedChainResult);
     require(chainCalls == 0u && chainStores == 0u && chainLatches == mappedChain->plan->guardedSrtSlots.size(), "guarded pointer: a continuing chain must latch once per guard without overwriting the guard word or calling record_bda_fault");
     require(samePipeline(*chainResult, *mappedChainResult) && samePipeline(*nullChainResult, *mappedChainResult), "guarded pointer: a chain's poison changed the variant, the specialization or the module");
@@ -12359,6 +12607,7 @@ void verifyQuadMaskNeighbourReads() {
         request.target.subgroupSize = 32u;
         request.target.supportedCapabilities = demote ? std::span<const std::uint32_t>(demoteCapabilities) : std::span<const std::uint32_t>(capabilities);
         if (demote) request.target.supportedExtensions = demoteExtensions;
+        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128u;
         request.useCache = false;
         return Recompile(request);
@@ -12460,6 +12709,27 @@ void verifyQuadMaskNeighbourReads() {
     expectFailure([&] { static_cast<void>(compile(comparisonBallot, true, false)); }, "shaderDemoteToHelperInvocation", "a quad mask killed helper lanes before a ballot with EXEC enabled for those lanes");
     const auto maskedBallot = compile(comparisonBallot, true, true);
     require(declares(maskedBallot, spv::OpDemoteToHelperInvocation) && declares(maskedBallot, spv::OpGroupNonUniformBallot), "a quad mask with demote did not preserve its ballot path");
+    constexpr std::string_view discard = "    if (aps5_uncovered) discard_fragment();\n";
+    const auto masks = [&](const std::string& source) { return CountText(source, discard) == 1u && CountText(source, "discard_fragment()") == 1u; };
+    const auto text = [&](std::span<const std::uint32_t> code, bool masked) { return MetalMain(compile(code, masked, true), "quad mask"); };
+    const auto constantText = text(constant, true);
+    RequireMslText(constantText, ReplaceText(constantText, discard, ""), "a quad mask without neighbour reads does not discard its uncovered pixels in the Metal text", masks);
+    for (const auto& [code, read] : {
+             std::pair{std::span<const std::uint32_t>(livePermute), "aps5_permute("}, std::pair{std::span<const std::uint32_t>(explicitExec), "simd_shuffle("}, std::pair{std::span<const std::uint32_t>(constantWqm), "simd_shuffle("},
+             std::pair{std::span<const std::uint32_t>(permute), "aps5_permute("}, std::pair{std::span<const std::uint32_t>(comparisonBallot), "aps5_ballot("}}) {
+        const auto readsAll = [&](const std::string& source) {
+            const auto at = source.find(read);
+            if (at == std::string::npos || CountText(source, read) != 1u) return false;
+            const auto line = std::string_view(source).substr(source.rfind('\n', at) + 1u);
+            return line.starts_with("    ") && !line.starts_with("     ") && !line.starts_with("    if") && std::string_view(source).substr(0, at).find("return") == std::string_view::npos;
+        };
+        const auto open = text(code, false);
+        const auto masked = text(code, true);
+        RequireMslText(open, masked, "the Metal text discards pixels without a quad mask", [](const std::string& source) { return source.find("discard_fragment()") == std::string::npos; });
+        RequireMslText(open, ReplaceText(open, "\n    ", "\n        "), "a cross-lane read in the Metal text is not reached by every lane", readsAll);
+        RequireMslText(masked, ReplaceText(masked, discard, ""), "a quad mask with a cross-lane read does not discard its uncovered pixels in the Metal text", masks);
+        RequireMslText(masked, ReplaceText(masked, "discard_fragment();", "{ discard_fragment(); return aps5_out; }"), "a quad mask in the Metal text ends helper lanes before a cross-lane read", readsAll);
+    }
 }
 
 void verifyFmaskImageMode() {
@@ -13116,6 +13386,7 @@ void verifyNarrowWave32ReadFirstLaneExchange() {
         request.target.maxWorkgroupInvocations = 1024u;
         request.target.maxWorkgroupSharedMemoryBytes = 32768u;
         request.target.supportedCapabilities = capabilities;
+        request.target.mslModules = subgroupSize == 32u;
         request.layout.pushConstantSizeBytes = 128u;
         request.useCache = false;
         return Recompile(request);
@@ -13150,6 +13421,10 @@ void verifyNarrowWave32ReadFirstLaneExchange() {
     const auto native = compile(32u);
     const auto nativeCounts = count(native.spirv);
     require(nativeCounts.atomicMins == 0u && nativeCounts.workgroupVariables == 0u && nativeCounts.shuffles >= 2u, "narrow readfirstlane: a Wave32 program that fits its host subgroup stopped using native subgroup shuffles");
+    const auto text = MetalMain(native, "readfirstlane");
+    RequireMslText(text, ReplaceText(text, "simd_shuffle(", "aps5_exchange("), "readfirstlane: the Metal text of a Wave32 program does not use one SIMD-group shuffle per read", [](const std::string& source) {
+        return CountText(source, "simd_shuffle(") == 2u && source.find("threadgroup ") == std::string::npos && source.find("threadgroup_barrier(") == std::string::npos && source.find("atomic_") == std::string::npos;
+    });
 }
 
 void verifyPixelQuadPermReads() {
@@ -13173,6 +13448,7 @@ void verifyPixelQuadPermReads() {
         request.target.spirvVersion = 0x00010300u;
         request.target.subgroupSize = 32u;
         request.target.supportedCapabilities = quad ? std::span<const std::uint32_t>(quadCapabilities) : std::span<const std::uint32_t>(shuffleCapabilities);
+        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128u;
         request.useCache = false;
         return Recompile(request);
@@ -13238,6 +13514,37 @@ void verifyPixelQuadPermReads() {
             cursor += count;
         }
     }
+    const auto text = [&](std::span<const std::uint32_t> code, bool quad) { return MetalMain(compile(code, quad), "quad perm"); };
+    const auto readsQuad = [](std::initializer_list<char> order) {
+        return [lanes = std::string(order)](const std::string& source) {
+            std::string found;
+            for (std::size_t begin = 0; begin < source.size();) {
+                const auto end = std::min(source.find('\n', begin), source.size());
+                const auto line = std::string_view(source).substr(begin, end - begin);
+                begin = end + 1u;
+                const auto at = line.find("quad_broadcast(");
+                if (at == std::string_view::npos) continue;
+                const auto lane = line.rfind(", ushort(");
+                if (!line.starts_with("    const uint ") || line.substr(0, at).find('?') != std::string_view::npos || lane == std::string_view::npos || !line.substr(lane + 10u).starts_with("));")) return false;
+                found.push_back(line[lane + 9u]);
+            }
+            if (found.empty() || found.size() % lanes.size() != 0u || source.find("simd_shuffle(") != std::string::npos) return false;
+            for (std::size_t index = 0; index < found.size(); ++index) {
+                if (found[index] != lanes[index % lanes.size()]) return false;
+            }
+            return true;
+        };
+    };
+    const auto shuffles = [](const std::string& source) { return source.find("simd_shuffle(") != std::string::npos && source.find("quad_broadcast(") == std::string::npos; };
+    for (const auto code : {std::span<const std::uint32_t>(quadPerm), std::span<const std::uint32_t>(quadPermRowMask)}) {
+        const auto quad = text(code, true);
+        const auto shuffle = text(code, false);
+        RequireMslText(quad, shuffle, "a pixel quad_perm read in the Metal text did not broadcast every lane of the quad in order", readsQuad({'0', '1', '2', '3'}));
+        RequireMslText(quad, ReplaceText(quad, "    const uint ", "        const uint "), "a pixel quad_perm read in the Metal text is not unconditional", readsQuad({'0', '1', '2', '3'}));
+        RequireMslText(shuffle, quad, "a pixel quad_perm read without quad operations did not keep its shuffle in the Metal text", shuffles);
+    }
+    RequireMslText(text(rowShift, true), text(quadPerm, true), "a pixel row shift read in the Metal text went through quad operations", shuffles);
+    RequireMslText(text(uniformQuadPerm, true), text(quadPerm, true), "a quad_perm whose four lanes read lane 1 did not broadcast only lane 1 in the Metal text", readsQuad({'1'}));
 }
 
 void verifyCubeDepthCompareMode() {

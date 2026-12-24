@@ -6981,6 +6981,10 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::WriteSharedU32x3: return SharedStore(instruction, 3u);
         case IrOpcode::WriteSharedU32x4: return SharedStore(instruction, 4u);
         case IrOpcode::Barrier:
+            if (vertexStage) {
+                if (!VertexBarrierOrdersNothing(program, instruction)) throw MslNotYet("s_barrier in a vertex function that accesses LDS or GDS or writes memory");
+                return;
+            }
             if (half == 0u) Line("threadgroup_barrier(mem_flags::mem_threadgroup);");
             return;
         case IrOpcode::LoadAddressU8: return AddressLoad(instruction, 8u, 1u);

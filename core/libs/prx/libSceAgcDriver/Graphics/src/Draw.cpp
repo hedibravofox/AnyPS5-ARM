@@ -3512,7 +3512,7 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
     const auto* drawVerifier = InstalledDrawVerifier();
     const char* verifySkip = nullptr;
     if (drawVerifier != nullptr) {
-        verifySkip = parallelThis ? "parallel" : DrawVerifySkip(state, shaders, record.indirect != nullptr, inputs.emulatedMesh != nullptr || !inputs.restartTable.empty() || captured, record.depthLocations || !record.multisampleImages.empty(), capture);
+        verifySkip = parallelThis ? "parallel" : DrawVerifySkip(state, shaders, record.indirect != nullptr, inputs.emulatedMesh != nullptr || !inputs.restartTable.empty() || captured, record.depthLocations.has_value(), capture);
         if (verifySkip != nullptr && drawVerifier->skipped != nullptr) drawVerifier->skipped(verifySkip);
     }
     const bool verifyThis = drawVerifier != nullptr && verifySkip == nullptr;

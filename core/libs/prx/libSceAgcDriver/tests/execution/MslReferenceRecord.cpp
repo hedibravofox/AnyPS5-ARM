@@ -33,6 +33,9 @@ constexpr std::size_t SurfaceBytes = 65536u;
 alignas(256) std::array<std::uint32_t, Threads> Stored{};
 alignas(256) std::array<std::uint32_t, Threads * Groups + 1u> Claimed{};
 std::array<std::byte, SurfaceBytes * 2u> Pixels{};
+constexpr std::uint32_t Samples = 4u;
+std::array<std::byte, SurfaceBytes * 2u> SampledPixels{};
+std::array<std::byte, SurfaceBytes * 2u> SampledDepth{};
 
 alignas(256) constexpr std::array<std::uint32_t, 6> StoreCode{
     0x34020082u, 0x7e0402ffu, 0x12345678u, 0xe0701000u, 0x80000201u, 0xbf810000u
@@ -216,12 +219,17 @@ void Dispatch(VulkanDevice& device, std::span<const std::uint32_t> code, std::sp
     device.WaitIdle();
 }
 
-void Draw(VulkanDevice& device, const DepthFastClearHarness::Shaders& compiled, std::uint32_t height) {
-    using namespace DepthFastClearHarness;
-    void* pointer = ::Pixels.data();
-    std::size_t space = ::Pixels.size();
+std::uintptr_t AlignedSurface(std::span<std::byte> storage) {
+    void* pointer = storage.data();
+    std::size_t space = storage.size();
     const auto surface = reinterpret_cast<std::uintptr_t>(std::align(SurfaceBytes, SurfaceBytes, pointer, space));
     Require(surface != 0u, "the draw's surface cannot be aligned");
+    return surface;
+}
+
+void Draw(VulkanDevice& device, const DepthFastClearHarness::Shaders& compiled, std::uint32_t height) {
+    using namespace DepthFastClearHarness;
+    const auto surface = AlignedSurface(::Pixels);
     const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{
         {ShaderStage::Vertex, &compiled.vertex, 0},
         {ShaderStage::Fragment, &compiled.pixel, PixelPushOffset(compiled.vertexPush, device.Target())}
@@ -247,6 +255,48 @@ void Draw(VulkanDevice& device, const DepthFastClearHarness::Shaders& compiled, 
     device.WaitIdle();
 }
 
+void DrawSamples(VulkanDevice& device, const DepthFastClearHarness::Shaders& compiled, std::uint16_t samples) {
+    using namespace DepthFastClearHarness;
+    const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{
+        {ShaderStage::Vertex, &compiled.vertex, 0},
+        {ShaderStage::Fragment, &compiled.pixel, PixelPushOffset(compiled.vertexPush, device.Target())}
+    }};
+    AgcDriver::Graphics::State state{};
+    state.stages = {AgcDriver::Graphics::ShaderPath::Vertex, 0u, 32u, 32u, std::nullopt, std::nullopt};
+    state.color = {AlignedSurface(SampledPixels), {Width, Height}, VK_FORMAT_R16G16B16A16_SFLOAT, SurfaceBytes, 0xe4u};
+    state.color.tileMode = AgcDriver::Graphics::ColorTileMode::RenderTarget;
+    state.color.elementBytes = 8u;
+    state.color.surfaceAddress = state.color.address;
+    state.color.surfaceExtent = state.color.extent;
+    state.color.samples = Samples;
+    state.colors = {state.color};
+    state.hasColorTarget = true;
+    state.depth = AgcDriver::Graphics::DepthTarget{AlignedSurface(SampledDepth), 0, {Width, Height}, VK_FORMAT_D32_SFLOAT, 1.0f, 0, 0, false, Samples};
+    state.depthTest = true;
+    state.depthWrite = true;
+    state.depthCompare = VK_COMPARE_OP_LESS_OR_EQUAL;
+    state.samples = Samples;
+    state.quadSampleMask.fill(samples);
+    state.renderExtent = {Width, Height};
+    state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    state.viewport = {0, static_cast<float>(Height), static_cast<float>(Width), -static_cast<float>(Height), 0, 1};
+    state.negativeOneToOne = false;
+    state.scissor = {{0, 0}, {Width, Height}};
+    state.cullMode = VK_CULL_MODE_NONE;
+    state.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    state.blend.blendEnable = VK_TRUE;
+    state.blend.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    state.blend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    state.blend.colorBlendOp = VK_BLEND_OP_ADD;
+    state.blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    state.blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    state.blend.alphaBlendOp = VK_BLEND_OP_ADD;
+    state.blend.colorWriteMask = 15;
+    state.blends = {state.blend};
+    device.Draw(state, {0, static_cast<std::uint32_t>(Triangles().size()), 0, 1, 0, false}, shaders);
+    device.WaitIdle();
+}
+
 std::array<std::uint32_t, Threads * Groups + 1u> KeptClaims() {
     std::array<std::uint32_t, Threads * Groups + 1u> claims{};
     claims[0] = Threads * Groups;
@@ -254,7 +304,19 @@ std::array<std::uint32_t, Threads * Groups + 1u> KeptClaims() {
     return claims;
 }
 
+int SampleChild(const std::string& mode, const std::string& path) {
+    setenv("APS5_SYNC_DISPATCH", "1", 1);
+    setenv("APS5_CHECK_REFERENCE", path.c_str(), 1);
+    const auto device = OpenVulkanTestDevice();
+    if (!device) return VulkanTestSkipped;
+    const auto shaders = DepthFastClearHarness::Compile(*device);
+    DrawSamples(*device, shaders, 0xffffu);
+    DrawSamples(*device, shaders, mode == "samples-last" ? 0x7777u : 0xffffu);
+    return 0;
+}
+
 int Child(const std::string& mode, const std::string& path) {
+    if (mode.starts_with("samples-")) return SampleChild(mode, path);
     setenv("APS5_SYNC_DISPATCH", "1", 1);
     setenv("APS5_CHECK_REFERENCE", path.c_str(), 1);
     const auto device = OpenVulkanTestDevice();
@@ -309,6 +371,23 @@ void WriteRecord(const char* self, const std::string& path, const std::string& g
     ReferenceRuns::Write(path, gpu, entries, kept);
 }
 
+void WriteSampleRecord(const char* self, const std::string& path, const std::string& gpu) {
+    using namespace DepthFastClearHarness;
+    ReferenceRuns::Entries entries;
+    for (const auto* name : {"draw 0", "draw 1"}) entries[name] = {};
+    ReferenceRuns::Write(path, gpu, entries);
+    const auto learned = Run(self, "samples-learn", path);
+    for (const auto* name : {"draw 0", "draw 1"}) {
+        const auto& entry = entries[name] = ReferenceRuns::Read(learned, name);
+        Require(entry.results.size() == 2u && entry.results[0].bytes == std::uint64_t{Width} * Height * Samples * 8u && entry.results[1].bytes == std::uint64_t{Width} * Height * Samples * 4u, std::string("the check does not take every sample of the color and depth targets of ") + name);
+    }
+    const auto& first = entries["draw 0"];
+    const auto& second = entries["draw 1"];
+    Require(first.before != second.before && first.results[0].hash != second.results[0].hash, "the second draw did not add to the first one's samples");
+    Require(first.results[1].hash == second.results[1].hash, "the second draw changed the depth samples");
+    ReferenceRuns::Write(path, gpu, entries);
+}
+
 }
 
 int main(int argc, char** argv) {
@@ -340,6 +419,12 @@ int main(int argc, char** argv) {
         Expect(shorter, "check: 1 equal");
         Expect(shorter, " 4 of the record not reached, ");
         Expect(shorter, "result: incomplete");
+        const auto samples = directory.path + "/samples";
+        WriteSampleRecord(argv[0], samples, gpu);
+        const auto same = Run(argv[0], "samples-check", samples);
+        Expect(same, "check: 2 equal");
+        Expect(same, "result: clean");
+        Expect(Run(argv[0], "samples-last", samples), "result: fault, first at draw 1");
         std::puts("every checked dispatch and draw is compared with the record, and a kept result takes the place of the run's own");
         return 0;
     } catch (const std::exception& error) {

@@ -1,5 +1,6 @@
 #include "IntermediateRepresentation/IrProgram.hpp"
 #include "Optimization/DenormalFlushEliminator.hpp"
+#include "MslText.hpp"
 #include "Recompiler.hpp"
 #include <array>
 #include <cstddef>
@@ -89,7 +90,7 @@ bool run(const char* name, const std::function<bool()>& test) {
     }
 }
 
-std::vector<std::uint32_t> Recompiled(std::span<const std::uint32_t> code) {
+RecompileResult Recompiled(std::span<const std::uint32_t> code) {
     const std::array<std::uint32_t, 4> userData{0x10000000u, 0x00100000u, 0x40u, 0x00027facu};
     const std::array<std::uint32_t, 2> capabilities{1u, 61u};
     const std::array<std::string_view, 1> extensions{"SPV_KHR_storage_buffer_storage_class"};
@@ -110,9 +111,17 @@ std::vector<std::uint32_t> Recompiled(std::span<const std::uint32_t> code) {
     request.target.maxWorkgroupSharedMemoryBytes = 49152;
     request.layout = {0, 0, 0, 128};
     request.useCache = false;
-    const auto result = Recompile(request);
-    const auto& words = result.spirv.Words();
-    return {words.begin(), words.end()};
+    request.target.mslModules = true;
+    return Recompile(request);
+}
+
+bool KeepsOneMslFlush(const RecompileResult& result) {
+    const std::string name = "denormal flush elimination";
+    constexpr std::string_view flush = " & 0x7f800000u);\n";
+    const auto text = MslMain(MslSource(result, name), name);
+    const auto accepts = [&](const std::string& candidate) { return CountText(candidate, flush) == 1u; };
+    RequireMslText(text, text + "    v999 = (v998" + std::string(flush), name + ": the Metal text has " + std::to_string(CountText(text, flush)) + " f32 exponent masks, expected 1", accepts);
+    return true;
 }
 
 std::size_t ExponentMasks(std::span<const std::uint32_t> words) {
@@ -440,9 +449,10 @@ int main() {
             0xe0700000u, 0x80000200u,
             0xbf810000u,
         };
-        const auto masks = ExponentMasks(Recompiled(code));
+        const auto result = Recompiled(code);
+        const auto masks = ExponentMasks(result.spirv.Words());
         if (masks != 1u) std::fprintf(stderr, "  %zu f32 exponent masks, expected 1\n", masks);
-        return masks == 1u;
+        return masks == 1u && KeepsOneMslFlush(result);
     });
 
     passed &= run("a v_fract_f32 keeps only the flush of its source", [] {
@@ -451,9 +461,10 @@ int main() {
             0xe0700000u, 0x80000100u,
             0xbf810000u,
         };
-        const auto masks = ExponentMasks(Recompiled(code));
+        const auto result = Recompiled(code);
+        const auto masks = ExponentMasks(result.spirv.Words());
         if (masks != 1u) std::fprintf(stderr, "  %zu f32 exponent masks, expected 1\n", masks);
-        return masks == 1u;
+        return masks == 1u && KeepsOneMslFlush(result);
     });
 
     return passed ? 0 : 1;

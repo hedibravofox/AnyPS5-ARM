@@ -12,7 +12,7 @@ The [compatibility list](COMPATIBILITY.md) has the games tested on this fork's n
 
 <sub>* System libraries: the share of the functions the project knows so far (declared in [core/libs/prx](../../core/libs/prx)) that are implemented, not of every PS5 system function. GPU shader instructions: the share of the RDNA instructions the shader recompiler translates. The pictures come from the [progress page](https://hedibravofox.github.io/AnyPS5-ARM-native/progress.html), which every push to `main` updates.</sub>
 
-The tests that fail on macOS are in [ctest-known-failures.txt](../../.github/anytogether-ci/ctest-known-failures.txt).
+The tests that fail on macOS are in [ctest-known-failures.txt](../../.github/mac-ci/ctest-known-failures.txt).
 
 ## The AnyPS5 app
 

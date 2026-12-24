@@ -16,7 +16,7 @@ REGISTRATION_SPEC = importlib.util.spec_from_file_location("check_test_registrat
 REGISTRATION = importlib.util.module_from_spec(REGISTRATION_SPEC)
 REGISTRATION_SPEC.loader.exec_module(REGISTRATION)
 
-FULL = re.compile(r"^CMakeLists\.txt$|^core/libs/CMakeLists\.txt$|^\.github/workflows/anytogether-ci\.yml$|^\.github/anytogether-ci/"
+FULL = re.compile(r"^CMakeLists\.txt$|^core/libs/CMakeLists\.txt$|^\.github/workflows/mac-ci\.yml$|^\.github/mac-ci/"
                   r"|^3rdparty/|^cmake/|^\.gitmodules$|^tools/select_tests\.py$")
 ENGINE = re.compile(r"^core/(?!.*\.md$)")
 LOCAL = re.compile(r"(^|/)CMakeLists\.txt$|\.cmake$")

@@ -4,6 +4,7 @@
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
 #include "BdaTests.hpp"
 #include "GraphicsTests.hpp"
+#include "MslText.hpp"
 #include "CommandStateLog.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Memory/DrawWriteRanges.hpp"
@@ -1564,7 +1565,7 @@ void NggVertexWorkgroupTests() {
 
 constexpr std::array<std::uint8_t, 8> IdentityExports{0xe4u, 0xe4u, 0xe4u, 0xe4u, 0xe4u, 0xe4u, 0xe4u, 0xe4u};
 
-std::vector<spv::BuiltIn> pixelBuiltinsRead(std::uint32_t ena, std::uint32_t addr, std::uint32_t source) {
+std::string pixelMain(std::uint32_t ena, std::uint32_t addr, std::uint32_t source) {
     auto queue = makeState();
     queue.context[0x1b3] = ena;
     queue.context[0x1b4] = addr;
@@ -1579,19 +1580,21 @@ std::vector<spv::BuiltIn> pixelBuiltinsRead(std::uint32_t ena, std::uint32_t add
     request.target.subgroupSize = 64;
     request.target.fragmentShaderBarycentricEnabled = true;
     request.layout.pushConstantSizeBytes = 128;
+    request.target.mslModules = true;
     request.useCache = false;
-    const auto result = ShaderRecompiler::Recompile(request);
-    const auto& words = result.spirv.Words();
-    std::map<std::uint32_t, spv::BuiltIn> builtins;
-    std::vector<spv::BuiltIn> read;
-    for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-        const auto op = static_cast<spv::Op>(words[at] & 0xffffu);
-        if (op == spv::OpDecorate && words[at + 2] == spv::DecorationBuiltIn) builtins[words[at + 1]] = static_cast<spv::BuiltIn>(words[at + 3]);
-        if (op != spv::OpLoad && op != spv::OpAccessChain && op != spv::OpInBoundsAccessChain) continue;
-        const auto found = builtins.find(words[at + 3]);
-        if (found != builtins.end() && std::find(read.begin(), read.end(), found->second) == read.end()) read.push_back(found->second);
-    }
-    return read;
+    return MslMain(MslSource(ShaderRecompiler::Recompile(request), "the pixel input program"), "the pixel input program");
+}
+
+bool readsPosition(std::string_view text) {
+    return CountText(text, " = as_type<uint>(aps5_position.") != 0;
+}
+
+bool readsBarycentrics(std::string_view text) {
+    return CountText(text, " = as_type<uint>(aps5_barycentric.") != 0 && CountText(text, "float3 aps5_barycentric [[barycentric_coord, center_perspective]]") == 1;
+}
+
+bool readsLinearBarycentrics(std::string_view text) {
+    return CountText(text, " = as_type<uint>(aps5_linear_barycentric.") != 0 && CountText(text, "float3 aps5_linear_barycentric [[barycentric_coord, center_no_perspective]]") == 1;
 }
 
 std::size_t sampleMaskInputs(std::uint32_t inputs, std::uint16_t quadMask) {
@@ -1611,24 +1614,13 @@ std::size_t sampleMaskInputs(std::uint32_t inputs, std::uint16_t quadMask) {
     request.target.subgroupSize = 64;
     request.target.fragmentShaderBarycentricEnabled = true;
     request.layout.pushConstantSizeBytes = 128;
+    request.target.mslModules = true;
     request.useCache = false;
-    const auto result = ShaderRecompiler::Recompile(request);
-    const auto& words = result.spirv.Words();
-    std::map<std::uint32_t, std::uint32_t> storage;
-    std::vector<std::uint32_t> sampleMasks;
-    for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-        const auto op = static_cast<spv::Op>(words[at] & 0xffffu);
-        if (op == spv::OpVariable) storage[words[at + 2]] = words[at + 3];
-        if (op == spv::OpDecorate && words[at + 2] == spv::DecorationBuiltIn && words[at + 3] == spv::BuiltInSampleMask) sampleMasks.push_back(words[at + 1]);
-    }
-    return static_cast<std::size_t>(std::ranges::count_if(sampleMasks, [&](std::uint32_t id) { return storage[id] == spv::StorageClassInput; }));
+    const auto text = MslMain(MslSource(ShaderRecompiler::Recompile(request), "the sample coverage program"), "the sample coverage program");
+    return CountText(text.substr(0, text.find('{')), "uint aps5_coverage [[sample_mask]]");
 }
 
-bool readsBuiltin(const std::vector<spv::BuiltIn>& read, spv::BuiltIn builtin) {
-    return std::find(read.begin(), read.end(), builtin) != read.end();
-}
-
-std::vector<std::uint32_t> pixelNoPerspectiveLocations(bool barycentricEnabled, std::uint32_t inputs = 0x22u) {
+ShaderRecompiler::RecompileRequest pixelParametersRequest(bool barycentricEnabled, std::uint32_t inputs) {
     auto queue = makeState();
     queue.context[0x1b3] = inputs;
     queue.context[0x1b4] = inputs;
@@ -1636,7 +1628,7 @@ std::vector<std::uint32_t> pixelNoPerspectiveLocations(bool barycentricEnabled, 
     queue.context[0x191] = 0u;
     queue.context[0x192] = 1u;
     const auto pixel = AgcDriver::Graphics::DecodePixelStageInfo(queue.context, IdentityExports);
-    const std::array<std::uint32_t, 8> code{0xc8100000u, 0xc8110001u, 0xc8140402u, 0xc8150403u, 0xf800180fu, 0x05040504u, 0xbf810000u, 0xbf810000u};
+    static constexpr std::array<std::uint32_t, 8> code{0xc8100000u, 0xc8110001u, 0xc8140402u, 0xc8150403u, 0xf800180fu, 0x05040504u, 0xbf810000u, 0xbf810000u};
     ShaderRecompiler::RecompileRequest request{};
     request.shader = {ShaderRecompiler::ShaderStage::Fragment, 0x30000u, code, 0, {}};
     request.context.waveSize = 64;
@@ -1647,28 +1639,64 @@ std::vector<std::uint32_t> pixelNoPerspectiveLocations(bool barycentricEnabled, 
     request.target.fragmentShaderBarycentricEnabled = barycentricEnabled;
     request.layout.pushConstantSizeBytes = 128;
     request.useCache = false;
+    return request;
+}
+
+struct LocatedInput {
+    std::uint32_t location = 0;
+    std::string interpolation;
+};
+
+std::vector<LocatedInput> metalInputs(const ShaderRecompiler::RecompileResult& pixel) {
+    const auto source = MslSource(pixel, "the pixel program");
+    std::vector<LocatedInput> inputs;
+    const auto begin = source.find("struct aps5_pixel_in {\n");
+    if (begin == std::string::npos) return inputs;
+    std::istringstream lines(source.substr(begin, source.find("};", begin) - begin));
+    std::string line;
+    std::getline(lines, line);
+    constexpr std::string_view attribute = " [[user(locn";
+    while (std::getline(lines, line)) {
+        const auto at = line.find(attribute);
+        const auto close = line.find("), ", at);
+        Require(line.starts_with("    float4 p") && at != std::string::npos && close != std::string::npos && line.ends_with("]];"), "unexpected pixel input in the Metal text: " + line);
+        const auto location = line.substr(at + attribute.size(), close - at - attribute.size());
+        Require(line.substr(0, at) == "    float4 p" + location, "a pixel input is named after another location: " + line);
+        inputs.push_back({static_cast<std::uint32_t>(std::stoul(location)), line.substr(close + 3u, line.size() - close - 6u)});
+    }
+    return inputs;
+}
+
+void hostInterpolationTests(std::uint32_t inputs) {
+    auto request = pixelParametersRequest(false, inputs);
+    request.target.mslModules = true;
     const auto result = ShaderRecompiler::Recompile(request);
+    const auto declared = metalInputs(result);
+    const auto name = "inputs " + std::to_string(inputs);
+    Require(!result.barycentricEmulation.active, "v_interp_p1/p2 of their own I/J pairs did not keep host interpolation: " + name);
+    Require(declared.size() == 2 && declared[0].location == 0u && declared[0].interpolation == "center_perspective" && declared[1].location == 1u && declared[1].interpolation == "center_no_perspective", "only the parameter interpolated through the linear pair must be interpolated without perspective: " + name);
+    const auto text = MslMain(MslSource(result, name), name);
+    Require(CountText(text, "aps5_in.p0.x") == 1u && CountText(text, "aps5_in.p1.x") == 1u && !readsBarycentrics(text) && !readsLinearBarycentrics(text), "host interpolation did not read each parameter once: " + name);
+}
+
+void explicitInterpolationTests(std::uint32_t inputs) {
+    const auto result = ShaderRecompiler::Recompile(pixelParametersRequest(true, inputs));
     const auto& words = result.spirv.Words();
-    std::map<std::uint32_t, std::uint32_t> locations;
-    std::vector<std::uint32_t> noPerspective;
     std::uint32_t perVertex = 0;
+    bool noPerspective = false;
     bool perspectiveBarycentrics = false;
     bool linearBarycentrics = false;
     for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
         if (static_cast<spv::Op>(words[at] & 0xffffu) != spv::OpDecorate) continue;
-        if (words[at + 2] == spv::DecorationLocation) locations[words[at + 1]] = words[at + 3];
-        if (words[at + 2] == spv::DecorationNoPerspective) noPerspective.push_back(words[at + 1]);
-        if (words[at + 2] == spv::DecorationPerVertexKHR) perVertex++;
+        noPerspective |= words[at + 2] == spv::DecorationNoPerspective;
+        perVertex += words[at + 2] == spv::DecorationPerVertexKHR ? 1u : 0u;
         if (words[at + 2] == spv::DecorationBuiltIn) {
             perspectiveBarycentrics |= words[at + 3] == spv::BuiltInBaryCoordKHR;
             linearBarycentrics |= words[at + 3] == spv::BuiltInBaryCoordNoPerspKHR;
         }
     }
-    if (barycentricEnabled) Require(perVertex == 2u && perspectiveBarycentrics && linearBarycentrics, "explicit interpolation must preserve both parameter vertices and both barycentric inputs");
-    if (!barycentricEnabled) Require(!result.barycentricEmulation.active, "v_interp_p1/p2 of their own I/J pairs did not keep host interpolation");
-    std::vector<std::uint32_t> result2;
-    for (const auto id : noPerspective) result2.push_back(locations.count(id) != 0 ? locations.at(id) : 0xffffffffu);
-    return result2;
+    Require(perVertex == 2u && perspectiveBarycentrics && linearBarycentrics, "explicit interpolation must preserve both parameter vertices and both barycentric inputs: inputs " + std::to_string(inputs));
+    Require(!noPerspective, "explicit interpolation must not interpolate parameter arrays a second time: inputs " + std::to_string(inputs));
 }
 
 void ComputeScratchTests() {
@@ -1936,14 +1964,14 @@ void PixelInputLayoutTests() {
     expectFailure([&] { static_cast<void>(decode(0xau, 0xau)); }, "unsupported SPI_PS_INPUT_ENA/ADDR");
     pixel = decode(0x4002u, 0x4002u);
     Require(pixel.inputAddr == 0x4002u && PixelInputVgpr(pixel.inputAddr, PixelInput::SampleCoverage) == 2u, "SAMPLE_COVERAGE did not take its VGPR after the perspective center");
-    Require(readsBuiltin(pixelBuiltinsRead(0x4002u, 0x4002u, 2u), spv::BuiltInSampleMask), "SAMPLE_COVERAGE is not read from gl_SampleMaskIn");
-    Require(sampleMaskInputs(0x4002u, 0xffffu) == 1u && sampleMaskInputs(0x4002u, 0x0003u) == 1u, "SAMPLE_COVERAGE beside a partial quad sample mask declared gl_SampleMaskIn more than once");
+    Require(CountText(pixelMain(0x4002u, 0x4002u, 2u), " = (aps5_coverage & APS5_MSL_SAMPLE_MASK);") == 1u, "SAMPLE_COVERAGE is not read from the sample mask input");
+    Require(sampleMaskInputs(0x4002u, 0xffffu) == 1u && sampleMaskInputs(0x4002u, 0x0003u) == 1u, "SAMPLE_COVERAGE beside a partial quad sample mask declared the sample mask input more than once");
     pixel = decode(0x80u, 0x80u);
     Require(pixel.inputAddr == 0x80u && PixelInputVgpr(pixel.inputAddr, PixelInput::LineStipple) == 0u, "a pixel shader with only LINE_STIPPLE_TEX enabled was rejected");
     pixel = decode(0x8082u, 0x8082u);
     Require(PixelInputVgpr(pixel.inputAddr, PixelInput::LineStipple) == 2u && PixelInputVgpr(pixel.inputAddr, PixelInput::PositionFixedPoint) == 3u, "LINE_STIPPLE_TEX and POS_FIXED_PT did not take their VGPRs after the perspective center");
-    Require(readsBuiltin(pixelBuiltinsRead(0x8082u, 0x8082u, 3u), spv::BuiltInFragCoord), "POS_FIXED_PT is not read from the fragment coordinate");
-    Require(!readsBuiltin(pixelBuiltinsRead(0x82u, 0x82u, 2u), spv::BuiltInFragCoord), "LINE_STIPPLE_TEX read the fragment coordinate");
+    Require(readsPosition(pixelMain(0x8082u, 0x8082u, 3u)), "POS_FIXED_PT is not read from the fragment coordinate");
+    Require(!readsPosition(pixelMain(0x82u, 0x82u, 2u)), "LINE_STIPPLE_TEX read the fragment coordinate");
     pixel = decode(0x546u, 0x7c7u);
     {
         ShaderRecompiler::RecompileRequest request{};
@@ -1957,35 +1985,31 @@ void PixelInputLayoutTests() {
         Require(p.inputAddr == 0x7c7u && p.hasPerspectiveCenterVgpr && p.perspectiveCentroid && p.linearCentroid && !p.noPerspective && p.posX && !p.posY && p.posZ, "the pixel input layout did not survive serialization");
     }
     for (const auto source : {0u, 2u, 3u}) {
-        const auto read = pixelBuiltinsRead(0x106u, 0x106u, source);
-        Require(readsBuiltin(read, spv::BuiltInBaryCoordKHR) && !readsBuiltin(read, spv::BuiltInFragCoord), "a centroid-layout I/J VGPR does not hold the barycentrics: v" + std::to_string(source));
+        const auto read = pixelMain(0x106u, 0x106u, source);
+        Require(readsBarycentrics(read) && !readsPosition(read), "a centroid-layout I/J VGPR does not hold the barycentrics: v" + std::to_string(source));
     }
-    const auto noPerspective = pixelNoPerspectiveLocations(false);
-    Require(noPerspective.size() == 1 && noPerspective[0] == 1u, "only the parameter interpolated through the linear pair must be NoPerspective");
-    Require(pixelNoPerspectiveLocations(true).empty(), "explicit interpolation must not interpolate parameter arrays a second time");
-    for (const auto inputs : {0x11u, 0x12u, 0x21u}) {
-        const auto sampleNoPerspective = pixelNoPerspectiveLocations(false, inputs);
-        Require(sampleNoPerspective.size() == 1 && sampleNoPerspective[0] == 1u, "a parameter interpolated through a sample I/J pair lost its interpolation mode: inputs " + std::to_string(inputs));
-        Require(pixelNoPerspectiveLocations(true, inputs).empty(), "explicit interpolation through a sample I/J pair interpolated parameter arrays a second time: inputs " + std::to_string(inputs));
+    for (const auto inputs : {0x22u, 0x11u, 0x12u, 0x21u}) {
+        hostInterpolationTests(inputs);
+        explicitInterpolationTests(inputs);
     }
     for (const auto source : {0u, 1u}) {
-        const auto read = pixelBuiltinsRead(0x3u, 0x3u, source);
-        Require(readsBuiltin(read, spv::BuiltInBaryCoordKHR) && !readsBuiltin(read, spv::BuiltInFragCoord), "PERSP_SAMPLE does not hold the perspective barycentrics: v" + std::to_string(source));
+        const auto read = pixelMain(0x3u, 0x3u, source);
+        Require(readsBarycentrics(read) && !readsPosition(read), "PERSP_SAMPLE does not hold the perspective barycentrics: v" + std::to_string(source));
     }
     for (const auto source : {2u, 3u}) {
-        const auto read = pixelBuiltinsRead(0x12u, 0x12u, source);
-        Require(readsBuiltin(read, spv::BuiltInBaryCoordNoPerspKHR) && !readsBuiltin(read, spv::BuiltInBaryCoordKHR), "LINEAR_SAMPLE does not hold the linear barycentrics: v" + std::to_string(source));
+        const auto read = pixelMain(0x12u, 0x12u, source);
+        Require(readsLinearBarycentrics(read) && !readsBarycentrics(read), "LINEAR_SAMPLE does not hold the linear barycentrics: v" + std::to_string(source));
     }
-    auto read = pixelBuiltinsRead(0x106u, 0x106u, 4u);
-    Require(readsBuiltin(read, spv::BuiltInFragCoord) && !readsBuiltin(read, spv::BuiltInBaryCoordKHR), "POS_X is not in v4 after the center and centroid pairs");
-    read = pixelBuiltinsRead(0x326u, 0x326u, 5u);
-    Require(readsBuiltin(read, spv::BuiltInBaryCoordNoPerspKHR) && !readsBuiltin(read, spv::BuiltInFragCoord), "LINEAR_CENTER's J is not v5");
-    read = pixelBuiltinsRead(0x326u, 0x326u, 6u);
-    Require(readsBuiltin(read, spv::BuiltInFragCoord) && !readsBuiltin(read, spv::BuiltInBaryCoordKHR) && !readsBuiltin(read, spv::BuiltInBaryCoordNoPerspKHR), "POS_X is not in v6 after three I/J pairs");
-    read = pixelBuiltinsRead(0x102u, 0x106u, 4u);
-    Require(readsBuiltin(read, spv::BuiltInFragCoord), "an ADDR-only centroid pair did not reserve v2/v3");
-    read = pixelBuiltinsRead(0x102u, 0x106u, 2u);
-    Require(!readsBuiltin(read, spv::BuiltInFragCoord) && !readsBuiltin(read, spv::BuiltInBaryCoordKHR), "an ADDR-only centroid pair was loaded");
+    auto read = pixelMain(0x106u, 0x106u, 4u);
+    Require(readsPosition(read) && !readsBarycentrics(read), "POS_X is not in v4 after the center and centroid pairs");
+    read = pixelMain(0x326u, 0x326u, 5u);
+    Require(readsLinearBarycentrics(read) && !readsPosition(read), "LINEAR_CENTER's J is not v5");
+    read = pixelMain(0x326u, 0x326u, 6u);
+    Require(readsPosition(read) && !readsBarycentrics(read) && !readsLinearBarycentrics(read), "POS_X is not in v6 after three I/J pairs");
+    read = pixelMain(0x102u, 0x106u, 4u);
+    Require(readsPosition(read), "an ADDR-only centroid pair did not reserve v2/v3");
+    read = pixelMain(0x102u, 0x106u, 2u);
+    Require(!readsPosition(read) && !readsBarycentrics(read), "an ADDR-only centroid pair was loaded");
 }
 
 void BlendBypassTests() {
@@ -10216,7 +10240,6 @@ VKAPI_ATTR void VKAPI_CALL depthOrderBarrier(VkCommandBuffer, VkPipelineStageFla
     }
 }
 
-
 PFN_vkVoidFunction VKAPI_CALL depthOrderProc(VkDevice device, const char* name) {
     static const std::map<std::string_view, PFN_vkVoidFunction> table{
         {"vkCmdPipelineBarrier", reinterpret_cast<PFN_vkVoidFunction>(depthOrderBarrier)}
@@ -11415,18 +11438,19 @@ ShaderRecompiler::RecompileResult recompilePixel(std::initializer_list<std::uint
     request.target.subgroupSize = 64;
     request.target.fragmentShaderBarycentricEnabled = true;
     request.layout.pushConstantSizeBytes = 128;
+    request.target.mslModules = true;
     request.useCache = false;
     return ShaderRecompiler::Recompile(request);
 }
 
-struct LocatedInput {
+struct VertexInput {
     std::uint32_t location;
     bool flat;
     bool perVertex;
 };
 
-std::vector<LocatedInput> locatedInputs(std::span<const std::uint32_t> words) {
-    std::map<std::uint32_t, LocatedInput> decorated;
+std::vector<VertexInput> locatedInputs(std::span<const std::uint32_t> words) {
+    std::map<std::uint32_t, VertexInput> decorated;
     std::set<std::uint32_t> inputs;
     for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
         const auto op = static_cast<spv::Op>(words[at] & 0xffffu);
@@ -11437,7 +11461,7 @@ std::vector<LocatedInput> locatedInputs(std::span<const std::uint32_t> words) {
         if (words[at + 2] == spv::DecorationFlat) input.flat = true;
         if (words[at + 2] == spv::DecorationPerVertexKHR) input.perVertex = true;
     }
-    std::vector<LocatedInput> result;
+    std::vector<VertexInput> result;
     for (const auto& [id, input] : decorated) {
         if (input.location != 0 && inputs.contains(id)) result.push_back({input.location - 1u, input.flat, input.perVertex});
     }
@@ -11465,20 +11489,27 @@ ShaderRecompiler::RecompileRequest depthExportRequest(std::uint32_t shaderContro
     request.target.spirvVersion = 0x00010300u;
     request.target.subgroupSize = 64;
     request.layout.pushConstantSizeBytes = 128;
+    request.target.mslModules = true;
     request.useCache = false;
     return request;
 }
 
-std::set<std::uint32_t> depthModes(const ShaderRecompiler::RecompileRequest& request) {
-    const auto result = ShaderRecompiler::Recompile(request);
-    const auto& words = result.spirv.Words();
-    std::set<std::uint32_t> modes;
-    for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-        if (static_cast<spv::Op>(words[at] & 0xffffu) != spv::OpExecutionMode) continue;
-        const auto mode = words[at + 2];
-        if (mode == spv::ExecutionModeDepthReplacing || mode == spv::ExecutionModeDepthGreater || mode == spv::ExecutionModeDepthLess || mode == spv::ExecutionModeDepthUnchanged) modes.insert(mode);
-    }
-    return modes;
+ShaderRecompiler::DeserializedRequest replayMetalRequest(const ShaderRecompiler::RecompileRequest& request) {
+    const ShaderRecompiler::RequestSerializer serializer;
+    auto replayed = serializer.Deserialize(serializer.Serialize(request));
+    replayed.request.target.mslModules = request.target.mslModules;
+    return replayed;
+}
+
+std::string depthOutput(const ShaderRecompiler::RecompileRequest& request) {
+    const auto source = MslSource(ShaderRecompiler::Recompile(request), "the depth export program");
+    constexpr std::string_view declared = "#elif !APS5_EARLY_TESTS\n    float depth [[depth(";
+    const auto at = source.find(declared);
+    Require(CountText(source, "[[depth(") == (at == std::string::npos ? 1u : 2u), "the Metal text declares an unexpected depth output");
+    Require((CountText(MslMain(source, "the depth export program"), "APS5_STORE_DEPTH(") == 1u) == (at != std::string::npos), "the Metal text does not write exactly the depth output it declares");
+    if (at == std::string::npos) return {};
+    const auto begin = at + declared.size();
+    return source.substr(begin, source.find(')', begin) - begin);
 }
 
 ShaderRecompiler::RecompileRequest interpolatedAttributeRequest(std::uint32_t count, std::uint32_t secondSetting) {
@@ -11499,40 +11530,40 @@ ShaderRecompiler::RecompileRequest interpolatedAttributeRequest(std::uint32_t co
     request.target.spirvVersion = 0x00010300u;
     request.target.subgroupSize = 64;
     request.layout.pushConstantSizeBytes = 128;
+    request.target.mslModules = true;
     request.useCache = false;
     return request;
 }
 
 void interpolatorSettingsPastCountTests() {
     const std::array<std::pair<std::uint32_t, std::uint32_t>, 5> cases{{{1u, 0x000u}, {1u, 0x300u}, {1u, 0x320u}, {2u, 0x401u}, {2u, 0x320u}}};
-    std::map<std::vector<std::uint64_t>, std::vector<std::uint32_t>> modules;
-    std::vector<std::vector<std::uint32_t>> programmed;
+    std::map<std::vector<std::uint64_t>, std::string> modules;
+    std::vector<std::string> programmed;
     for (const auto& [count, setting] : cases) {
         const auto request = interpolatedAttributeRequest(count, setting);
         std::vector<std::uint64_t> key;
         ShaderRecompiler::RecompileCacheKey::Build(request, key);
-        auto spirv = ShaderRecompiler::Recompile(request).spirv.Copy();
-        if (count == 2u) programmed.push_back(spirv);
-        const auto [found, inserted] = modules.emplace(std::move(key), spirv);
-        Require(inserted || found->second == spirv, "interpolator count " + std::to_string(count) + " with setting " + std::to_string(setting) + " past the count compiled differently under an equal cache key");
+        const auto source = MslSource(ShaderRecompiler::Recompile(request), "the interpolated attribute program");
+        if (count == 2u) programmed.push_back(source);
+        const auto [found, inserted] = modules.emplace(std::move(key), source);
+        Require(inserted || found->second == source, "interpolator count " + std::to_string(count) + " with setting " + std::to_string(setting) + " past the count compiled differently under an equal cache key");
     }
     Require(modules.size() == 3u, "the recompile cache key does not separate the programmed interpolator settings");
     Require(programmed.size() == 2u && programmed[0] != programmed[1], "a programmed default interpolator compiled like a flat parameter");
 }
 
 void conservativeZExportTests() {
-    const std::array<std::pair<std::uint32_t, std::set<std::uint32_t>>, 4> cases{{
-        {0x0021u, {spv::ExecutionModeDepthReplacing}},
-        {0x2021u, {spv::ExecutionModeDepthReplacing, spv::ExecutionModeDepthLess}},
-        {0x4021u, {spv::ExecutionModeDepthReplacing, spv::ExecutionModeDepthGreater}},
-        {0x2020u, {}}
+    const std::array<std::pair<std::uint32_t, std::string_view>, 4> cases{{
+        {0x0021u, "any"},
+        {0x2021u, "less"},
+        {0x4021u, "greater"},
+        {0x2020u, ""}
     }};
-    const ShaderRecompiler::RequestSerializer serializer;
     std::set<std::vector<std::uint64_t>> keys;
     for (const auto& [shaderControl, expected] : cases) {
         const auto request = depthExportRequest(shaderControl);
-        const auto replayed = serializer.Deserialize(serializer.Serialize(request));
-        Require(depthModes(request) == expected && depthModes(replayed.request) == expected, "DB_SHADER_CONTROL " + std::to_string(shaderControl) + " declared the wrong depth execution modes");
+        const auto replayed = replayMetalRequest(request);
+        Require(depthOutput(request) == expected && depthOutput(replayed.request) == expected, "DB_SHADER_CONTROL " + std::to_string(shaderControl) + " declared the wrong depth output");
         std::vector<std::uint64_t> key;
         ShaderRecompiler::RecompileCacheKey::Build(request, key);
         keys.insert(key);
@@ -11544,19 +11575,6 @@ void conservativeZExportTests() {
         Require(AgcDriver::Graphics::DrawRejection(queue, false).empty(), "the precheck rejected DB_SHADER_CONTROL " + std::to_string(shaderControl));
     }
     expectFailure([] { static_cast<void>(depthExportRequest(0x6021u)); }, "CONSERVATIVE_Z_EXPORT");
-    AgcDriver::Graphics::State state{};
-    state.stages.path = AgcDriver::Graphics::ShaderPath::Vertex;
-    ShaderRecompiler::RecompileResult vertex;
-    vertex.spirv = makeModule({});
-    ShaderRecompiler::RecompileResult pixel;
-    const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &pixel, 0}}};
-    const VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
-    for (const auto mode : {spv::ExecutionModeDepthLess, spv::ExecutionModeDepthGreater}) {
-        pixel.spirv = makeModule({.fragment = true, .fragmentMode = mode});
-        AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false);
-    }
-    pixel.spirv = makeModule({.fragment = true, .fragmentMode = spv::ExecutionModeDepthUnchanged});
-    expectFailure([&] { AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false); }, "unsupported fragment execution mode");
 }
 
 bool declaresEarlyFragmentTests(const ShaderRecompiler::RecompileRequest& request) {
@@ -11566,6 +11584,16 @@ bool declaresEarlyFragmentTests(const ShaderRecompiler::RecompileRequest& reques
         if (static_cast<spv::Op>(words[at] & 0xffffu) == spv::OpExecutionMode && words[at + 2] == spv::ExecutionModeEarlyFragmentTests) return true;
     }
     return false;
+}
+
+bool metalTestsEarly(const ShaderRecompiler::RecompileRequest& request) {
+    const auto result = ShaderRecompiler::Recompile(request);
+    const auto source = MslSource(result, "the early test program");
+    const bool declared = CountText(source, "#if !APS5_MSL_DEPTH16\n#define APS5_EARLY_TESTS 1\n") == 1u;
+    Require(declared || CountText(source, "#if APS5_MSL_EARLY_TESTS\n#define APS5_EARLY_TESTS 1\n") == 1u, "the Metal text does not say when it tests early");
+    Require(CountText(source, "#if APS5_EARLY_TESTS\n[[early_fragment_tests]]\n#endif\nfragment aps5_pixel_out main0(") == 1u, "the Metal pixel function does not take its early tests from the text");
+    Require(AgcDriver::Graphics::DeclaresEarlyFragmentTests(result) == declared, "the driver does not read the early fragment tests of the Metal text");
+    return declared;
 }
 
 void earlyFragmentTestsTests() {
@@ -11580,22 +11608,20 @@ void earlyFragmentTestsTests() {
         {0x1050u, true},
         {0x1031u, true}
     }};
-    const ShaderRecompiler::RequestSerializer serializer;
     for (const auto& [shaderControl, expected] : cases) {
         const auto request = depthExportRequest(shaderControl);
-        const auto replayed = serializer.Deserialize(serializer.Serialize(request));
-        Require(declaresEarlyFragmentTests(request) == expected && declaresEarlyFragmentTests(replayed.request) == expected, "DB_SHADER_CONTROL " + std::to_string(shaderControl) + (expected ? " did not declare" : " declared") + " early fragment tests");
+        const auto replayed = replayMetalRequest(request);
+        Require(metalTestsEarly(request) == expected && metalTestsEarly(replayed.request) == expected, "DB_SHADER_CONTROL " + std::to_string(shaderControl) + (expected ? " did not declare" : " declared") + " early fragment tests");
     }
     for (const auto shaderControl : {0x0010u, 0x1000u}) {
         auto request = depthExportRequest(shaderControl);
         request.context.pixel->alphaToCoverage = true;
-        const auto replayed = serializer.Deserialize(serializer.Serialize(request));
-        Require(!declaresEarlyFragmentTests(request) && !declaresEarlyFragmentTests(replayed.request), "DB_SHADER_CONTROL " + std::to_string(shaderControl) + " with alpha-to-coverage declared early fragment tests");
+        const auto replayed = replayMetalRequest(request);
+        Require(!metalTestsEarly(request) && !metalTestsEarly(replayed.request), "DB_SHADER_CONTROL " + std::to_string(shaderControl) + " with alpha-to-coverage declared early fragment tests");
         request = depthExportRequest(shaderControl);
         request.context.pixel->quadPixelMask = 0x1u;
-        const auto masked = serializer.Deserialize(serializer.Serialize(request));
-        Require(!declaresEarlyFragmentTests(request) && !declaresEarlyFragmentTests(masked.request), "DB_SHADER_CONTROL " + std::to_string(shaderControl) + " with a quad pixel mask declared early fragment tests");
-        Require(AgcDriver::Graphics::DeclaresEarlyFragmentTests(ShaderRecompiler::Recompile(depthExportRequest(shaderControl))), "the driver did not read early fragment tests from a recompiled pixel shader");
+        const auto masked = replayMetalRequest(request);
+        Require(!metalTestsEarly(request) && !metalTestsEarly(masked.request), "DB_SHADER_CONTROL " + std::to_string(shaderControl) + " with a quad pixel mask declared early fragment tests");
     }
 }
 
@@ -11852,26 +11878,20 @@ ShaderRecompiler::RecompileRequest stencilRefExportRequest(std::uint32_t shaderC
     request.target.subgroupSize = 64;
     request.target.supportedCapabilities = capabilities;
     request.layout.pushConstantSizeBytes = 128;
+    request.target.mslModules = true;
     request.useCache = false;
     return request;
 }
 
-std::string stencilRefShape(std::span<const std::uint32_t> words) {
+std::string stencilRefShape(const ShaderRecompiler::RecompileResult& result) {
+    const auto source = MslSource(result, "the stencil export program");
+    const auto text = MslMain(source, "the stencil export program");
     std::string shape;
-    std::uint32_t variable = 0;
-    for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-        const auto op = static_cast<spv::Op>(words[at] & 0xffffu);
-        if (op == spv::OpCapability && words[at + 1] == spv::CapabilityStencilExportEXT) shape += "capability ";
-        if (op == spv::OpExtension && std::string_view(reinterpret_cast<const char*>(&words[at + 1])) == "SPV_EXT_shader_stencil_export") shape += "extension ";
-        if (op == spv::OpExecutionMode && words[at + 2] == spv::ExecutionModeEarlyFragmentTests) shape += "early ";
-        if (op == spv::OpExecutionMode && words[at + 2] == spv::ExecutionModeDepthReplacing) shape += "depth ";
-        if (op == spv::OpExecutionMode && words[at + 2] == spv::ExecutionModeStencilRefReplacingEXT) shape += "replacing ";
-        if (op == spv::OpDecorate && words[at + 2] == spv::DecorationBuiltIn && words[at + 3] == spv::BuiltInFragStencilRefEXT) {
-            variable = words[at + 1];
-            shape += "builtin ";
-        }
-        if (op == spv::OpStore && variable != 0 && words[at + 1] == variable) shape += "store ";
-    }
+    if (AgcDriver::Graphics::DeclaresEarlyFragmentTests(result)) shape += "early ";
+    if (CountText(source, "#elif !APS5_EARLY_TESTS\n    float depth [[depth(any)]];\n") != 0u) shape += "depth ";
+    for (std::size_t at = 0; at < CountText(text, "APS5_STORE_DEPTH("); ++at) shape += "depth-store ";
+    if (CountText(source, "#if !APS5_EARLY_TESTS\n    uint stencil [[stencil]];\n#endif\n") != 0u) shape += "stencil ";
+    for (std::size_t at = 0; at < CountText(text, "APS5_STORE_STENCIL("); ++at) shape += "store ";
     return shape;
 }
 
@@ -11942,42 +11962,40 @@ void stencilRefExportTests() {
     const std::array<std::uint32_t, 1> plain{spv::CapabilityShader};
     const ShaderRecompiler::RequestSerializer serializer;
     std::set<std::vector<std::uint64_t>> keys;
-    const std::array<std::pair<std::uint32_t, std::string_view>, 4> cases{{{0x52u, "capability extension replacing builtin store "}, {0x12u, "capability extension replacing builtin store "}, {0x50u, ""}, {0x10u, "early "}}};
+    const std::array<std::pair<std::uint32_t, std::string_view>, 4> cases{{{0x52u, "stencil store "}, {0x12u, "stencil store "}, {0x50u, ""}, {0x10u, "early "}}};
     for (const auto& [shaderControl, expected] : cases) {
         const auto request = stencilRefExportRequest(shaderControl, stencilExport);
-        const auto replayed = serializer.Deserialize(serializer.Serialize(request));
+        const auto replayed = replayMetalRequest(request);
         Require(replayed.request.context.pixel->stencilRefExportEnable == ((shaderControl & 2u) != 0), "the serialized request lost STENCIL_TEST_VAL_EXPORT_ENABLE");
         const auto result = ShaderRecompiler::Recompile(request);
-        Require(stencilRefShape(result.spirv.Words()) == expected && stencilRefShape(ShaderRecompiler::Recompile(replayed.request).spirv.Words()) == expected, "DB_SHADER_CONTROL " + std::to_string(shaderControl) + " declared the wrong stencil reference export: " + stencilRefShape(result.spirv.Words()));
+        Require(stencilRefShape(result) == expected && stencilRefShape(ShaderRecompiler::Recompile(replayed.request)) == expected, "DB_SHADER_CONTROL " + std::to_string(shaderControl) + " declared the wrong stencil reference export: " + stencilRefShape(result));
         std::vector<std::uint64_t> key;
         ShaderRecompiler::RecompileCacheKey::Build(request, key);
         keys.insert(key);
         AgcDriver::Graphics::State state{};
         state.stages.path = AgcDriver::Graphics::ShaderPath::Vertex;
-        ShaderRecompiler::RecompileResult vertex;
-        vertex.spirv = makeModule({});
+        const auto vertex = standInVertex();
         const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &result, 0}}};
         AgcDriver::Graphics::ValidateShaders(shaders, state, VkPhysicalDeviceSubgroupProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES}, false);
     }
     Require(keys.size() == cases.size(), "the recompile cache key ignores STENCIL_TEST_VAL_EXPORT_ENABLE");
-    const auto both = stencilRefShape(ShaderRecompiler::Recompile(stencilRefExportRequest(0x53u, stencilExport, DepthStencilRefExportCode)).spirv.Words());
-    Require(both == "capability extension depth replacing builtin store ", "a depth and stencil reference export declared the wrong outputs: " + both);
-    const auto depthOnly = stencilRefShape(ShaderRecompiler::Recompile(stencilRefExportRequest(0x51u, stencilExport, DepthStencilRefExportCode)).spirv.Words());
-    Require(depthOnly == "depth ", "an MRTZ stencil channel without STENCIL_TEST_VAL_EXPORT_ENABLE declared the wrong outputs: " + depthOnly);
+    const auto both = stencilRefShape(ShaderRecompiler::Recompile(stencilRefExportRequest(0x53u, stencilExport, DepthStencilRefExportCode)));
+    Require(both == "depth depth-store stencil store ", "a depth and stencil reference export declared the wrong outputs: " + both);
+    const auto depthOnly = stencilRefShape(ShaderRecompiler::Recompile(stencilRefExportRequest(0x51u, stencilExport, DepthStencilRefExportCode)));
+    Require(depthOnly == "depth depth-store ", "an MRTZ stencil channel without STENCIL_TEST_VAL_EXPORT_ENABLE declared the wrong outputs: " + depthOnly);
     expectFailure([&] { static_cast<void>(ShaderRecompiler::Recompile(stencilRefExportRequest(0x52u, plain))); }, "needs VK_EXT_shader_stencil_export");
     {
         const std::array<std::uint32_t, 5> literalStencil{0x7e0e02ffu, 0x00002a05u, 0xf8001882u, 0x700u, 0xbf810000u};
-        const auto readsOperationByte = [](std::span<const std::uint32_t> words) {
-            for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-                if ((words[at] & 0xffffu) == spv::OpShiftRightLogical) return true;
-                if ((words[at] & 0xffffu) == spv::OpConstant && (words[at] >> 16u) == 4u && words[at + 3] == 0x2au) return true;
-            }
-            return false;
+        const auto readsOperationByte = [](const ShaderRecompiler::RecompileRequest& request) {
+            const auto text = MslMain(MslSource(ShaderRecompiler::Recompile(request), "the stencil export program"), "the stencil export program");
+            const auto at = text.find("APS5_STORE_STENCIL(");
+            Require(at != std::string::npos, "the Metal text does not write the stencil reference");
+            return text.substr(at, text.find('\n', at) - at).ends_with(" >> 8u) & 0xffu));");
         };
         const auto exportedTest = stencilRefExportRequest(0x52u, stencilExport, literalStencil);
         auto exportedOperation = exportedTest;
         exportedOperation.context.pixel->stencilOperationValueExport = true;
-        Require(!readsOperationByte(ShaderRecompiler::Recompile(exportedTest).spirv.Words()) && readsOperationByte(ShaderRecompiler::Recompile(exportedOperation).spirv.Words()), "the exported stencil operation value was not taken from the second byte of the MRTZ stencil channel");
+        Require(!readsOperationByte(exportedTest) && readsOperationByte(exportedOperation), "the exported stencil operation value was not taken from the second byte of the MRTZ stencil channel");
         Require(serializer.Deserialize(serializer.Serialize(exportedOperation)).request.context.pixel->stencilOperationValueExport, "the serialized request lost the stencil operation value export");
         std::vector<std::uint64_t> testKey;
         std::vector<std::uint64_t> operationKey;
@@ -11989,7 +12007,7 @@ void stencilRefExportTests() {
     auto noStencilRequest = stencilRefExportRequest(0x52u, plain, noStencilExport);
     noStencilRequest.layout.pushConstantSizeBytes = 0u;
     const auto noStencil = ShaderRecompiler::Recompile(noStencilRequest);
-    Require(noStencil.pushConstants.empty() && stencilRefShape(noStencil.spirv.Words()).empty(), "a stencil export flag without a remaining stencil output declared a stencil reference export");
+    Require(noStencil.pushConstants.empty() && stencilRefShape(noStencil).empty(), "a stencil export flag without a remaining stencil output declared a stencil reference export");
     auto queue = stencilRefExportQueue(0x52u, 2u);
     queue.context[0x000] = 0;
     queue.context[0x002] = 0;
@@ -12422,23 +12440,23 @@ void ProvokingVertexTests() {
     }
     const std::array<std::uint32_t, 7> flatColor{0xc8120002u, 0xc8160102u, 0xc81a0202u, 0xc81e0302u, 0xf800180fu, 0x07060504u, 0xbf810000u};
     const auto flatPixel = recompilePixel({0x400u}, flatColor);
-    const auto inputs = locatedInputs(flatPixel.spirv.Words());
-    Require(inputs.size() == 1 && inputs[0].location == 0 && inputs[0].flat && !inputs[0].perVertex, "flat v_interp_mov P0 did not compile to a flat input");
+    const auto inputs = metalInputs(flatPixel);
+    Require(inputs.size() == 1 && inputs[0].location == 0 && inputs[0].interpolation == "flat", "flat v_interp_mov P0 did not compile to a flat input");
     Require(flatPixel.fragmentParameters.size() == 1 && flatPixel.fragmentParameters[0].flat && !flatPixel.fragmentParameters[0].perVertex, "flat v_interp_mov P0 has explicit per-vertex metadata");
     const std::array<CompiledShader, 1> flatShaders{{{ShaderRecompiler::ShaderStage::Fragment, &flatPixel, 0}}};
     ValidateProvokingVertex(supported, last, flatShaders);
     const std::array<std::uint32_t, 7> flatP10Color{0xc8120000u, 0xc8160100u, 0xc81a0200u, 0xc81e0300u, 0xf800180fu, 0x07060504u, 0xbf810000u};
     const auto flatP10Pixel = recompilePixel({0x400u}, flatP10Color);
-    const auto p10Inputs = locatedInputs(flatP10Pixel.spirv.Words());
-    Require(p10Inputs.size() == 1 && p10Inputs[0].location == 0 && p10Inputs[0].flat && !p10Inputs[0].perVertex, "flat v_interp_mov P10 did not compile to a flat input");
+    const auto p10Inputs = metalInputs(flatP10Pixel);
+    Require(p10Inputs.size() == 1 && p10Inputs[0].location == 0 && p10Inputs[0].interpolation == "flat", "flat v_interp_mov P10 did not compile to a flat input");
     Require(flatP10Pixel.fragmentParameters.size() == 1 && flatP10Pixel.fragmentParameters[0].flatP10 && !flatP10Pixel.fragmentParameters[0].perVertex && !flatPixel.fragmentParameters[0].flatP10, "flat v_interp_mov P10 was not recorded apart from P0");
     const std::array<CompiledShader, 1> flatP10Shaders{{{ShaderRecompiler::ShaderStage::Fragment, &flatP10Pixel, 0}}};
     ValidateProvokingVertex(supported, last, flatP10Shaders);
     expectFailure([&] { ValidateProvokingVertex(supported, first, flatP10Shaders); }, "v_interp_mov p10 of a flat input with the first provoking vertex is not measured");
     const std::array<std::uint32_t, 7> flatP20Color{0xc8120001u, 0xc8160101u, 0xc81a0201u, 0xc81e0301u, 0xf800180fu, 0x07060504u, 0xbf810000u};
     const auto flatP20Pixel = recompilePixel({0x400u}, flatP20Color);
-    const auto p20Inputs = locatedInputs(flatP20Pixel.spirv.Words());
-    Require(p20Inputs.size() == 1 && p20Inputs[0].location == 0 && p20Inputs[0].flat && !p20Inputs[0].perVertex, "flat v_interp_mov P20 did not compile to a flat input");
+    const auto p20Inputs = metalInputs(flatP20Pixel);
+    Require(p20Inputs.size() == 1 && p20Inputs[0].location == 0 && p20Inputs[0].interpolation == "flat", "flat v_interp_mov P20 did not compile to a flat input");
     Require(flatP20Pixel.fragmentParameters.size() == 1 && flatP20Pixel.fragmentParameters[0].flatP20 && !flatP20Pixel.fragmentParameters[0].flatP10 && !flatP20Pixel.fragmentParameters[0].perVertex && !flatP10Pixel.fragmentParameters[0].flatP20, "flat v_interp_mov P20 was not recorded apart from P10");
     const std::array<CompiledShader, 1> flatP20Shaders{{{ShaderRecompiler::ShaderStage::Fragment, &flatP20Pixel, 0}}};
     ValidateProvokingVertex(supported, first, flatP20Shaders);
@@ -12457,8 +12475,7 @@ void ProvokingVertexTests() {
     const std::array<CompiledShader, 1> slotShaders{{{ShaderRecompiler::ShaderStage::Fragment, &slotPixel, 0}}};
     expectFailure([&] { ValidateProvokingVertex(supported, lastStrip, slotShaders); }, "last provoking vertex with explicit per-vertex triangle-strip interpolation is unsupported");
     ValidateProvokingVertex(supported, lastList, slotShaders);
-    ShaderRecompiler::RecompileResult fragment{};
-    fragment.spirv = std::vector<std::uint32_t>{spv::MagicNumber, 0x10300u, 0u, 4u, 0u};
+    auto fragment = standInPixel();
     const std::array<CompiledShader, 1> shaders{{{ShaderRecompiler::ShaderStage::Fragment, &fragment, 0}}};
     for (const auto topology : {VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN}) {
         auto state = last;
@@ -12872,7 +12889,7 @@ void pixelParameterSlotTests() {
     inputs = locatedInputs(pixel.spirv.Words());
     Require(inputs.size() == 2 && inputs[0].location == 0 && inputs[0].perVertex && inputs[1].location == 4 && inputs[1].perVertex, "flat and interpolated inputs of different slots moved");
     pixel = recompilePixel({0x20u, 0x2320u}, shared);
-    Require(locatedInputs(pixel.spirv.Words()).empty(), "a defaulted input was declared as a parameter");
+    Require(metalInputs(pixel).empty(), "a defaulted input was declared as a parameter");
     AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, true);
     const std::array<std::uint32_t, 7> vertices{0xc8120002u, 0xc8160000u, 0xc81a0001u, 0xc81e0302u, 0xf800180fu, 0x07060504u, 0xbf810000u};
     const auto subtracts = [](std::span<const std::uint32_t> words) {
@@ -13574,24 +13591,18 @@ AgcDriver::QueueState dualSourceQueue() {
     return queue;
 }
 
-struct OutputDecorations {
-    std::map<std::uint32_t, std::uint32_t> locations;
-    std::map<std::uint32_t, std::uint32_t> indices;
-};
-
-OutputDecorations outputDecorations(std::span<const std::uint32_t> words) {
-    OutputDecorations result;
-    std::set<std::uint32_t> outputs;
-    for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-        const auto op = static_cast<spv::Op>(words[at] & 0xffffu);
-        if (op == spv::OpVariable && words[at + 3] == spv::StorageClassOutput) outputs.insert(words[at + 2]);
-        if (op != spv::OpDecorate) continue;
-        if (words[at + 2] == spv::DecorationLocation) result.locations[words[at + 1]] = words[at + 3];
-        if (words[at + 2] == spv::DecorationIndex) result.indices[words[at + 1]] = words[at + 3];
-    }
-    std::erase_if(result.locations, [&](const auto& entry) { return !outputs.contains(entry.first); });
-    return result;
+bool specializesTo(const ShaderRecompiler::RecompileResult& result, std::uint32_t id, std::uint32_t value) {
+    const auto source = MslSource(result, "the specialized program");
+    const auto at = source.find("#define APS5_SPEC_" + std::to_string(id) + " ");
+    return at != std::string::npos && std::string_view(source).substr(at).starts_with(ShaderRecompiler::MslSpecializationDefine(id, value));
 }
+
+std::string unspecializedSource(const ShaderRecompiler::RecompileResult& result) {
+    auto source = MslSource(result, "the specialized program");
+    while (source.starts_with("#define APS5_SPEC_")) source.erase(0, source.find('\n') + 1u);
+    return source;
+}
+
 
 void DualSourceBlendTests() {
     auto queue = dualSourceQueue();
@@ -13698,6 +13709,7 @@ void DualSourceBlendTests() {
     request.target.spirvVersion = 0x00010300u;
     request.target.subgroupSize = 64;
     request.layout.pushConstantSizeBytes = 128;
+    request.target.mslModules = true;
     request.useCache = true;
     auto plain = request;
     plain.context.pixel->dualSourceBlend = false;
@@ -13714,24 +13726,19 @@ void DualSourceBlendTests() {
     const auto single = ShaderRecompiler::Recompile(plain);
     Require(dual.variantId == single.variantId && dual.variantId == ShaderRecompiler::GetPreparedArtifact(*prepared).variantId, "the dual-source draw did not reuse the registered artifact");
     Require(dual.PipelineVariantId() != single.PipelineVariantId() && ShaderRecompiler::Recompile(request).PipelineVariantId() == dual.PipelineVariantId(), "dual-source blending did not key its own specialization");
-    const auto dualOutputs = outputDecorations(dual.spirv.Words());
-    const auto singleOutputs = outputDecorations(single.spirv.Words());
-    Require(dualOutputs.locations.size() == 2 && std::all_of(dualOutputs.locations.begin(), dualOutputs.locations.end(), [](const auto& entry) { return entry.second == 0u; }) && dualOutputs.indices.size() == 1 && dualOutputs.indices.begin()->second == 1u, "the MRT1 export of a dual-source draw was not the location 0 index 1 output");
-    std::set<std::uint32_t> singleLocations;
-    for (const auto& entry : singleOutputs.locations) singleLocations.insert(entry.second);
-    Require(singleOutputs.indices.empty() && singleLocations == std::set<std::uint32_t>{0u, 1u}, "MRT0 and MRT1 without dual-source blending did not keep locations 0 and 1");
-    ShaderRecompiler::RecompileResult vertex;
-    vertex.spirv = makeModule({});
+    const auto source = unspecializedSource(dual);
+    Require(source == unspecializedSource(single) && CountText(source, "#if APS5_SPEC_8232 != 0u\n#define APS5_COLOR_ATTRIBUTE_1 [[color(0), index(1)]]\n#else\n#define APS5_COLOR_ATTRIBUTE_1 [[color(1)]]\n#endif\n") == 1u, "the Metal text does not choose between the second source of color 0 and color 1 by its dual-source constant");
+    Require(CountText(source, " c1 APS5_COLOR_ATTRIBUTE_1;\n") == 2u && CountText(source, "c0 [[color(0)]];\n") == 2u, "MRT0 and MRT1 are not the first and second color of the Metal text");
+    Require(CountText(MslMain(source, "the dual-source program"), "aps5_out.c1 = APS5_COLOR_1(") == 1u, "the Metal text does not write the second color once");
+    Require(specializesTo(dual, ShaderRecompiler::PipelineSpecialization::DualSourceBlend, 1u) && specializesTo(single, ShaderRecompiler::PipelineSpecialization::DualSourceBlend, 0u), "the dual-source constant does not follow the draw");
+    const auto vertex = standInVertex();
     const VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
     const auto validate = [&](const ShaderRecompiler::RecompileResult& pixel, const AgcDriver::Graphics::State& target) {
         const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &pixel, 0}}};
         return AgcDriver::Graphics::ValidateShaders(shaders, target, subgroup, false);
     };
     Require(validate(dual, state) == std::set<std::uint32_t>{0u}, "the dual-source shader did not validate against its draw");
-    expectFailure([&] { validate(single, state); }, "needs a float4 second color at location 0 index 1");
-    auto singleState = state;
-    singleState.dualSourceBlend = false;
-    expectFailure([&] { validate(dual, singleState); }, "Index decoration");
+    expectFailure([&] { validate(standInPixel(), state); }, "needs a float4 second color at location 0 index 1");
 }
 
 void ReversedBlendShaderTests() {
@@ -13741,6 +13748,7 @@ void ReversedBlendShaderTests() {
     constexpr std::array<std::uint32_t, 3> code{0xf800180fu, 0x07060504u, 0xbf810000u};
     auto request = packedExportRequest(queue, state, code);
     request.context.pixel->reversedBlend = state.reversedBlend;
+    request.target.mslModules = true;
     auto plain = request;
     plain.context.pixel->reversedBlend = 0u;
     const ShaderRecompiler::RequestSerializer serializer;
@@ -13756,37 +13764,27 @@ void ReversedBlendShaderTests() {
     const auto single = ShaderRecompiler::Recompile(plain);
     Require(reversed.variantId == single.variantId && reversed.variantId == ShaderRecompiler::GetPreparedArtifact(*prepared).variantId, "the reversed-order blended draw did not reuse the registered artifact");
     Require(reversed.PipelineVariantId() != single.PipelineVariantId() && ShaderRecompiler::Recompile(request).PipelineVariantId() == reversed.PipelineVariantId(), "the reversed-order blend code did not key its own specialization");
-    const auto arithmetic = [](std::span<const std::uint32_t> words) {
-        std::size_t count = 0;
-        for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-            const auto op = static_cast<spv::Op>(words[at] & 0xffffu);
-            if (op == spv::OpFAdd || op == spv::OpFSub || op == spv::OpFMul || op == spv::OpFDiv || op == spv::OpFNegate || op == spv::OpExtInst || op == spv::OpSelect) ++count;
-        }
-        return count;
-    };
+    const auto source = unspecializedSource(single);
+    const auto text = MslMain(source, "the plain program");
+    Require(CountText(source, "#if APS5_SPEC_8236 != 0u\n#if APS5_SPEC_8232 != 0u\n#error reversed-order blending cannot be combined with dual-source blending\n#endif\n    float4 c0_second [[color(0), index(1)]];\n#endif\n") == 1u, "the Metal text does not add a second color at color 0 index 1 by its blend code alone");
+    Require(CountText(text, ", APS5_SPEC_8236, 16u);") == 1u && CountText(text, ", APS5_SPEC_8236, 8u);") == 1u && CountText(text, "aps5_out.c0_second = aps5_route(") == 1u && CountText(text, "aps5_out.c0 = ((APS5_SPEC_8236 >> 8u) & 0xffu) == 0u ? ") == 1u, "the Metal text does not copy the export into both colors by the blend code's routes");
     for (const auto shaderCode : {0x570001u, 0x540001u, 0x560001u, 0x020001u, 0x560301u, 0xffff01u}) {
         auto changed = request;
         changed.context.pixel->reversedBlend = shaderCode;
         const auto specialized = ShaderRecompiler::Recompile(changed);
-        const auto words = specialized.spirv.Words();
-        const auto outputs = outputDecorations(words);
-        Require(outputs.locations.size() == 2 && std::all_of(outputs.locations.begin(), outputs.locations.end(), [](const auto& entry) { return entry.second == 0u; }) && outputs.indices.size() == 1 && outputs.indices.begin()->second == 1u, "blend code " + std::to_string(shaderCode) + " did not add a second color at location 0 index 1");
-        Require(arithmetic(words) == arithmetic(single.spirv.Words()), "blend code " + std::to_string(shaderCode) + " computed in the pixel shader instead of copying the export");
+        Require(unspecializedSource(specialized) == source && specializesTo(specialized, ShaderRecompiler::PipelineSpecialization::ReversedBlend, shaderCode), "blend code " + std::to_string(shaderCode) + " did not reach the draw as the value of one constant");
     }
-    const auto singleOutputs = outputDecorations(single.spirv.Words());
-    Require(singleOutputs.locations.size() == 1 && singleOutputs.locations.begin()->second == 0u && singleOutputs.indices.empty(), "a pixel shader without a reversed-order blend code changed its outputs");
-    ShaderRecompiler::RecompileResult vertex;
-    vertex.spirv = makeModule({});
+    Require(specializesTo(single, ShaderRecompiler::PipelineSpecialization::ReversedBlend, 0u), "a pixel shader without a reversed-order blend code changed its outputs");
+    const auto vertex = standInVertex();
     const VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
     const auto validate = [&](const ShaderRecompiler::RecompileResult& pixel, const AgcDriver::Graphics::State& target) {
         const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &pixel, 0}}};
         return AgcDriver::Graphics::ValidateShaders(shaders, target, subgroup, false);
     };
     Require(validate(reversed, state) == std::set<std::uint32_t>{0u}, "the reversed-order blended shader did not validate against its draw");
-    expectFailure([&] { validate(single, state); }, "needs a float4 second color at location 0 index 1");
-    auto plainState = state;
-    plainState.reversedBlend = 0u;
-    expectFailure([&] { validate(reversed, plainState); }, "Index decoration");
+    auto colorless = standInPixel();
+    colorless.facts.outputs.clear();
+    expectFailure([&] { validate(colorless, state); }, "needs a float4 second color at location 0 index 1");
     for (const auto invalid : {0x2u, 0x80u, 0x100u, 0x10000u, 0x1000001u, 0x80000001u}) {
         auto changed = request;
         changed.context.pixel->reversedBlend = invalid;
@@ -14309,8 +14307,9 @@ bool recompilesDebugBranch(std::uint32_t opcode) {
     request.target.subgroupSize = 64;
     request.target.fragmentShaderBarycentricEnabled = true;
     request.layout.pushConstantSizeBytes = 128;
+    request.target.mslModules = true;
     request.useCache = false;
-    return !ShaderRecompiler::Recompile(request).spirv.Words().empty();
+    return CountText(MslMain(MslSource(ShaderRecompiler::Recompile(request), "the debug branch program"), "the debug branch program"), "aps5_out.c0 = APS5_COLOR_0(") == 1u;
 }
 
 void meshIndexBufferTests() {
@@ -16222,7 +16221,6 @@ void commandStateTests() {
         Require(rejected, "an empty color write mask set was accepted");
         stateLog.clear();
     }
-
 
     {
         CommandState tracker;

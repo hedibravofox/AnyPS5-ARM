@@ -22,6 +22,7 @@ inline bool TargetRunsFloat64(const ShaderRecompiler::SpirvTarget& target) {
 }
 
 inline std::unique_ptr<AgcDriver::VulkanDevice> OpenVulkanTestDevice() {
+    if (std::getenv("ANYPS5_TEXT_ALONE") == nullptr) setenv("APS5_VERIFY_MSL_BINDINGS", "1", 0);
     try {
         return std::make_unique<AgcDriver::VulkanDevice>();
     } catch (const AgcDriver::VulkanUnavailable& error) {

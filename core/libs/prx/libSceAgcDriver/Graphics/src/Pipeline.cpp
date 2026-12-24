@@ -399,16 +399,14 @@ std::string_view RectListProgramRefusal(const State& state, const ShaderRecompil
 
 }
 
-std::string_view RectListRefusal(const State& state, const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, bool indexed, bool indirect, const ShaderRecompiler::SpirvTarget& target) {
+std::string_view RectListRefusal(const State& state, const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, const ShaderRecompiler::SpirvTarget& target) {
     if (!state.rectList) return "not a rect list";
-    if (indexed) return "drawn with an index buffer";
-    if (indirect) return "drawn indirect";
     if (!target.mslModules) return "the device takes no Metal text";
     return RectListProgramRefusal(state, vertex, pixel);
 }
 
-bool ExpandsRectList(const State& state, const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, bool indexed, bool indirect, const ShaderRecompiler::SpirvTarget& target) {
-    return RectListRefusal(state, vertex, pixel, indexed, indirect, target).empty();
+bool ExpandsRectList(const State& state, const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, const ShaderRecompiler::SpirvTarget& target) {
+    return RectListRefusal(state, vertex, pixel, target).empty();
 }
 
 namespace {
@@ -442,6 +440,7 @@ ShaderRecompiler::RecompileResult RectListVertex(const ShaderRecompiler::Recompi
             program.source.insert(0, "#define APS5_MSL_RECT_LIST 1\n#define APS5_MSL_RECT_FLAT " + std::to_string(flat) + "u\n#define APS5_MSL_RECT_FLAT_VERTEX " + std::to_string(flatVertex) + "u\n");
             program.storesMemory = true;
             program.pullsVertexAttributes = pulls;
+            program.drawsRectLists = true;
             found = built.emplace(key, ShaderRecompiler::SharedSpirv(ShaderRecompiler::PackMslModuleWords(program))).first;
         }
         result.msl = found->second;
@@ -1247,7 +1246,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
             const auto pixel = std::ranges::find_if(shaders, [](const CompiledShader& shader) { return shader.stage == ShaderRecompiler::ShaderStage::Fragment; });
             if (vertex != shaders.end() && pixel != shaders.end() && vertex->program != nullptr && pixel->program != nullptr) {
                 const auto reason = RectListProgramRefusal(state, *vertex->program, *pixel->program);
-                rectListRefusal += reason.empty() ? std::string(": drawn with an index buffer or indirect") : ": " + std::string(reason);
+                rectListRefusal += ": " + (reason.empty() ? std::string("drawn through tessellation stages") : std::string(reason));
             }
         }
         VkShaderStageFlags patchedStages = 0;

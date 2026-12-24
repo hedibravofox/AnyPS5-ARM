@@ -201,8 +201,8 @@ bool LastVertexPatches(const State& state, std::span<const CompiledShader> shade
 bool RewritesLastVertex(const State& state, std::span<const CompiledShader> shaders, bool provokingVertexLast);
 std::optional<ShaderRecompiler::RecompileResult> LastVertexFirstPixel(const State& state, const ShaderRecompiler::RecompileResult& pixel);
 bool RectListCorners(const State& state, std::span<const CompiledShader> shaders);
-std::string_view RectListRefusal(const State& state, const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, bool indexed, bool indirect, const ShaderRecompiler::SpirvTarget& target);
-bool ExpandsRectList(const State& state, const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, bool indexed, bool indirect, const ShaderRecompiler::SpirvTarget& target);
+std::string_view RectListRefusal(const State& state, const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, const ShaderRecompiler::SpirvTarget& target);
+bool ExpandsRectList(const State& state, const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, const ShaderRecompiler::SpirvTarget& target);
 std::uint64_t ExpandedRectListDraws();
 ShaderRecompiler::RecompileResult RectListVertex(const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, bool lastVertex);
 bool ValidateSampleLocations(const Context& context, const State& state);

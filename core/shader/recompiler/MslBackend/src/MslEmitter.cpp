@@ -7747,6 +7747,13 @@ static inline float aps5_quantize(float texel, uint4 words) {
         std::string text = "#if APS5_MSL_RECT_LIST\n";
         text += "#ifndef APS5_SLOT_0_" + fault + "\n#error a rect list needs the fault buffer in its vertex stage\n#endif\n";
         text += "#if !defined(APS5_MSL_RECT_FLAT) || !defined(APS5_MSL_RECT_FLAT_VERTEX)\n#error a rect list needs the flat parameters of its pixel stage\n#endif\n";
+        text += "#ifndef APS5_MSL_RECT_DRAW_BUFFER\n#error a rect list needs the buffer that describes its draw\n#endif\n";
+        text += "struct aps5_rect_draw {\n    device const uchar* indices;\n    uint base;\n    uint first;\n    uint limit;\n    uint bytes;\n};\n";
+        text += "static inline uint aps5_rect_guest(constant aps5_rect_draw& draw, uint base, uint number)\n{\n";
+        text += "    if (draw.bytes == 0u) return base + number;\n";
+        text += "    const uint at = draw.first + number;\n";
+        text += "    if (at < number || at >= draw.limit) return draw.base;\n";
+        text += "    return draw.base + (draw.bytes == 2u ? uint(reinterpret_cast<device const ushort*>(draw.indices)[at]) : reinterpret_cast<device const uint*>(draw.indices)[at]);\n}\n";
         text += "struct aps5_rect_slots {\n    device uint* slot [[id(0)]] [APS5_SLOT_0_" + fault + " + 1u];\n};\n";
         text += "static inline void aps5_rect_fault(device uint* fault)\n{\n";
         text += "    const uint previous = atomic_fetch_or_explicit(reinterpret_cast<device atomic_uint*>(fault + " + word(offsetof(BdaAbi::Fault, claim)) + "), " + Decimal(BdaAbi::FaultClaimed | BdaAbi::FaultClaimOtherFaults) + "u, memory_order_relaxed);\n";
@@ -7768,9 +7775,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
         text += "APS5_VERTEX_RESULT main0(" + Parameters(ParameterUse::RectListEntry) + ")\n{\n";
         text += "    const uint aps5_host = aps5_vertex_id - aps5_base_vertex;\n";
-        text += "    const uint aps5_first = aps5_base_vertex + aps5_host / 6u * 3u;\n";
         text += "    aps5_vertex_out aps5_v[3];\n";
-        text += "    for (uint aps5_i = 0u; aps5_i < 3u; ++aps5_i) aps5_v[aps5_i] = aps5_guest_vertex(" + Parameters(ParameterUse::GuestCall) + ");\n";
+        text += "    for (uint aps5_i = 0u; aps5_i < 3u; ++aps5_i) {\n        const uint aps5_guest = aps5_rect_guest(aps5_rect_list, aps5_base_vertex, aps5_host / 6u * 3u + aps5_i);\n        aps5_v[aps5_i] = aps5_guest_vertex(" + Parameters(ParameterUse::GuestCall) + ");\n    }\n";
         text += "    const aps5_rect aps5_r = aps5_rectangle(aps5_v[0].position, aps5_v[1].position, aps5_v[2].position);\n";
         text += "    if (!aps5_r.valid && !aps5_r.empty) aps5_rect_fault(reinterpret_cast<constant aps5_rect_slots&>(aps5_set0).slot[APS5_SLOT_0_" + fault + "]);\n";
         text += "#if APS5_MSL_RASTERIZATION_DISABLED\n    return;\n#else\n";
@@ -7796,6 +7802,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (usesLayerInput) parameters.push_back("uint aps5_layer [[render_target_array_index]]");
         if (usesBarycentric) parameters.push_back("float3 aps5_barycentric [[barycentric_coord, center_perspective]]");
         if (usesLinearBarycentric) parameters.push_back("float3 aps5_linear_barycentric [[barycentric_coord, center_no_perspective]]");
+        if (use == ParameterUse::RectListEntry) parameters.push_back("constant aps5_rect_draw& aps5_rect_list [[buffer(APS5_MSL_RECT_DRAW_BUFFER)]]");
         if (use == ParameterUse::RectListEntry) parameters.push_back("uint aps5_base_vertex [[base_vertex]]");
         if (usesVertexId || use == ParameterUse::RectListEntry) parameters.push_back("uint aps5_vertex_id [[vertex_id]]");
         if (usesInstanceId || (use == ParameterUse::RectListEntry && !vertexAttributes.empty())) parameters.push_back("uint aps5_instance_id [[instance_id]]");
@@ -7813,9 +7820,9 @@ static inline float aps5_quantize(float texel, uint4 words) {
             for (auto& parameter : parameters) {
                 parameter.resize(parameter.find(" [["));
                 if (use == ParameterUse::GuestCall) parameter.erase(0, parameter.rfind(' ') + 1u);
-                if (parameter == "aps5_vertex_id") parameter = "aps5_first + aps5_i";
+                if (parameter == "aps5_vertex_id") parameter = "aps5_guest";
                 if (use == ParameterUse::GuestCall && parameter == "aps5_in") {
-                    parameter = "aps5_pull_attributes(aps5_first + aps5_i, aps5_instance_id";
+                    parameter = "aps5_pull_attributes(aps5_guest, aps5_instance_id";
                     for (const auto& [location, attribute] : vertexAttributes) parameter += ", aps5_attribute_" + Decimal(location);
                     parameter += ")";
                 }
@@ -7924,7 +7931,7 @@ std::vector<std::uint32_t> PackMslModuleWords(const MslProgram& program) {
     words[5] = program.workgroup[2];
     words[6] = static_cast<std::uint32_t>(program.entryPoint.size());
     words[7] = static_cast<std::uint32_t>(program.source.size());
-    words[8] = (program.storesMemory ? MslModuleStoresMemoryFlag : 0u) | (program.expandsRectLists ? MslModuleExpandsRectListsFlag : 0u) | (program.readsBarycentrics ? MslModuleReadsBarycentricsFlag : 0u) | (program.pullsVertexAttributes ? MslModulePullsVertexAttributesFlag : 0u) | (static_cast<std::uint32_t>(program.rectListRefusal) << MslModuleRectListRefusalShift);
+    words[8] = (program.storesMemory ? MslModuleStoresMemoryFlag : 0u) | (program.expandsRectLists ? MslModuleExpandsRectListsFlag : 0u) | (program.readsBarycentrics ? MslModuleReadsBarycentricsFlag : 0u) | (program.pullsVertexAttributes ? MslModulePullsVertexAttributesFlag : 0u) | (program.drawsRectLists ? MslModuleDrawsRectListsFlag : 0u) | (static_cast<std::uint32_t>(program.rectListRefusal) << MslModuleRectListRefusalShift);
     std::memcpy(words.data() + MslModuleHeaderWords, program.entryPoint.data(), program.entryPoint.size());
     std::memcpy(words.data() + MslModuleHeaderWords + entryWords, program.source.data(), program.source.size());
     auto tail = words.begin() + static_cast<std::ptrdiff_t>(MslModuleHeaderWords + entryWords + sourceWords);
@@ -7941,6 +7948,7 @@ MslProgram UnpackMslModuleWords(std::span<const std::uint32_t> words) {
     program.expandsRectLists = (words[8] & MslModuleExpandsRectListsFlag) != 0u;
     program.readsBarycentrics = (words[8] & MslModuleReadsBarycentricsFlag) != 0u;
     program.pullsVertexAttributes = (words[8] & MslModulePullsVertexAttributesFlag) != 0u;
+    program.drawsRectLists = (words[8] & MslModuleDrawsRectListsFlag) != 0u;
     program.rectListRefusal = static_cast<MslRectListRefusal>((words[8] >> MslModuleRectListRefusalShift) & 0xffu);
     program.entryPoint.assign(reinterpret_cast<const char*>(words.data() + MslModuleHeaderWords), layout.entryBytes);
     program.source.assign(reinterpret_cast<const char*>(words.data() + MslModuleHeaderWords + layout.entryWords), layout.sourceBytes);
@@ -7979,6 +7987,11 @@ std::string_view MslModuleRectListRefusal(std::span<const std::uint32_t> words) 
 bool MslModuleReadsBarycentrics(std::span<const std::uint32_t> words) {
     ModuleLayout(words);
     return (words[8] & MslModuleReadsBarycentricsFlag) != 0u;
+}
+
+bool MslModuleDrawsRectLists(std::span<const std::uint32_t> words) {
+    ModuleLayout(words);
+    return (words[8] & MslModuleDrawsRectListsFlag) != 0u;
 }
 
 bool MslModulePullsVertexAttributes(std::span<const std::uint32_t> words) {

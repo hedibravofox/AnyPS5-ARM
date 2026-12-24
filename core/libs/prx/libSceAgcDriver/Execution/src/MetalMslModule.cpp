@@ -125,6 +125,7 @@ std::string MslModuleSettings(const ShaderRequest& request) {
     Setting(text, "APS5_MSL_DEPTH_ATTACHMENT", request.depthAttachment);
     Setting(text, "APS5_MSL_STENCIL_ATTACHMENT", request.stencilAttachment);
     Setting(text, "APS5_MSL_POINTS", request.points);
+    Setting(text, "APS5_MSL_RECT_DRAW_BUFFER", RectDrawBufferIndex);
     for (const auto& attribute : request.pulledAttributes) {
         const auto name = "APS5_MSL_ATTRIBUTE_" + std::to_string(attribute.location);
         text += "#define " + name + "_FETCH " + FetchOf(attribute.format) + "\n";

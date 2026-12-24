@@ -1913,7 +1913,6 @@ struct DrawInputs {
     std::vector<std::uint32_t> restartTable;
     const ShaderRecompiler::RecompileResult* emulatedMesh = nullptr;
     std::uint32_t expandedIndexCount = 0;
-    bool rectCorners = false;
     const VertexInputLayout& VertexLayout() const { return retainedVertexInput != nullptr ? *retainedVertexInput : vertexInput; }
 };
 
@@ -2131,7 +2130,6 @@ DrawInputs prepareDrawInputs(const Context& context, const State& state, const P
     inputs.indexBytes = drawPlan.indexBytes;
     inputs.fragmentOutputs = drawPlan.fragmentOutputs;
     inputs.shaderStages = drawPlan.shaderStages;
-    inputs.rectCorners = RectListCorners(state, shaders);
     inputs.meshGroups = drawPlan.meshGroups;
     inputs.meshLayers = drawPlan.meshLayers;
     inputs.meshLayerStride = drawPlan.meshLayerStride;
@@ -2887,7 +2885,6 @@ bool recordDrawCommandsImpl(const Context& context, VkCommandBuffer commands, co
         return true;
     }
     if (!inputs.vertexHandles.empty()) RecordBindVertexBuffers(context, commands, 0, static_cast<std::uint32_t>(inputs.vertexHandles.size()), inputs.vertexHandles.data(), inputs.vertexOffsets.data());
-    Require(!inputs.rectCorners || (args == nullptr && !draw.indexed && inputs.expandedIndexCount == 0u), "a rect list drawn as two triangles per rectangle was indexed or indirect");
     if (inputs.expandedIndexCount != 0u) {
         RecordBindIndexBuffer(context, commands, inputs.indexHandle, inputs.indexOffset, VK_INDEX_TYPE_UINT32);
         CountVkDraw(VkDrawKind::Indexed);
@@ -2904,7 +2901,7 @@ bool recordDrawCommandsImpl(const Context& context, VkCommandBuffer commands, co
             emitted = true;
         } else {
             CountVkDraw(VkDrawKind::Direct);
-            RecordDraw(context, commands, inputs.rectCorners ? draw.indexCount / 3u * 6u : draw.indexCount, draw.instanceCount, draw.firstVertex, draw.firstInstance);
+            RecordDraw(context, commands, draw.indexCount, draw.instanceCount, draw.firstVertex, draw.firstInstance);
             recorded(subdraw++);
             emitted = true;
         }

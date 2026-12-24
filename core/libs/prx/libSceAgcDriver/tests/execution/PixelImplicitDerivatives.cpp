@@ -153,7 +153,7 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!device->GeometryLimits()) {
+        if (!TargetHasCapability(device->Target(), spv::CapabilityGeometry)) {
             std::puts("skipped, the device lacks geometryShader");
             return VulkanTestSkipped;
         }

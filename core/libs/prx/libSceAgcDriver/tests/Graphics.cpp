@@ -10723,7 +10723,6 @@ void barycentricEmulationTests() {
         request.target.tessellation = TessellationTargetLimits{32, 128, 128, 120, 4096, 128, 128};
         request.target.fragmentBarycentricBuiltins = true;
         request.target.mslModules = true;
-        request.target.omitSpirv = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = false;
         return Recompile(request);
@@ -10752,7 +10751,7 @@ void barycentricEmulationTests() {
         const std::string what = name;
         Require(pixel.barycentricEmulation.active == perVertex && std::ranges::any_of(pixel.fragmentParameters, [](const FragmentParameter& parameter) { return parameter.perVertex; }) == perVertex, what + (perVertex ? " does not read its inputs per vertex" : " reads its inputs per vertex"));
         Require(pixel.msl.empty() == perVertex && pixel.mslRefusal == (perVertex ? "per-vertex pixel input" : ""), what + (perVertex ? " was not refused for its per-vertex input" : " has no Metal text: " + pixel.mslRefusal));
-        if (!perVertex) Require(MslModuleReadsBarycentrics(pixel.msl.Words()) == barycentrics && pixel.spirv.empty(), what + (barycentrics ? " does not read Metal's barycentric coordinates" : " reads Metal's barycentric coordinates"));
+        if (!perVertex) Require(MslModuleReadsBarycentrics(pixel.msl.Words()) == barycentrics, what + (barycentrics ? " does not read Metal's barycentric coordinates" : " reads Metal's barycentric coordinates"));
     }
 }
 

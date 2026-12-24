@@ -9,9 +9,6 @@ function(add_shader_recompiler target runtimeTarget)
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/LayerReplay.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/ShaderDiskCache.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/ShaderCachePack.cpp
-            ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/SpirvBackend/src/RectListShaders.cpp
-            ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/SpirvBackend/src/BarycentricGeometryShader.cpp
-            ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/SpirvBackend/src/TessellationCaptureShader.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/RdnaDecoder/src/RdnaOpcode.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/RdnaDecoder/src/RdnaProgram.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/RdnaDecoder/src/RdnaInstructionDecoder.cpp
@@ -126,8 +123,6 @@ function(add_shader_recompiler target runtimeTarget)
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/src/MslAtomics64.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/src/MslTessellation.cpp
 
-            ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/SpirvBackend/src/SpirvModule.cpp
-            ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/SpirvBackend/src/SpirvSpecialization.cpp
     )
 
     set_source_files_properties(
@@ -147,7 +142,6 @@ function(add_shader_recompiler target runtimeTarget)
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Optimization/include
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/EmitterSupport/include
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/include
-            ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/SpirvBackend/include
             ${ANYPS5_SPIRV_HEADERS_INCLUDE_DIR}
     )
 
@@ -211,12 +205,8 @@ function(add_shader_recompiler target runtimeTarget)
     set(shaderCacheReviewedNames
             BdaAbi::OtherFaults
             BdaAbi::RangesOrdered
-            BuildBarycentricGeometryShader
-            BuildBarycentricTessellationShaders
             BuildMeshPassthroughVertexShader
             BuildPreparedShaderKey
-            BuildRectListShaders
-            BuildTessellationCaptureGeometryShader
             CaptureResources
             DebugProbeActive
             DecodeRdnaInstruction
@@ -228,7 +218,6 @@ function(add_shader_recompiler target runtimeTarget)
             IsMslModuleWords
             LayoutBarycentricEmulation
             MslBufferFormatBytes
-            MslModuleAppends
             MslModuleExpandsRectLists
             MslModuleRectListRefusal
             MslModulePullsVertexAttributes

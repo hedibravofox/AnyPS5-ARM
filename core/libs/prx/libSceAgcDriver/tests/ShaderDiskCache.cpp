@@ -77,10 +77,8 @@ bool sameBindings(const std::vector<DescriptorBinding>& left, const std::vector<
 
 void requireSameArtifact(const CompiledShaderArtifact& left, const CompiledShaderArtifact& right, const char* what) {
     const std::string prefix = std::string(what) + ": ";
-    require(left.spirv == right.spirv, prefix + "SPIR-V differs");
     require(left.msl == right.msl, prefix + "MSL differs");
     require(left.mslSlots == right.mslSlots, prefix + "MSL slot uses differ");
-    require(left.emittedSpirvWords == right.emittedSpirvWords, prefix + "SPIR-V word counts differ");
     require(left.atomicLockTable == right.atomicLockTable, prefix + "atomic lock table flags differ");
     require(left.meshWindowBuffer == right.meshWindowBuffer, prefix + "mesh window buffer flags differ");
     require(left.bdaAbiVersion == right.bdaAbiVersion, prefix + "BDA ABI version differs");
@@ -93,7 +91,6 @@ void requireSameArtifact(const CompiledShaderArtifact& left, const CompiledShade
     require(left.windowSelects == right.windowSelects, prefix + "window-select form flag differs");
     require(left.vertexInputs == right.vertexInputs, prefix + "vertex inputs differ");
     require(left.preparedVertexInputs == right.preparedVertexInputs, prefix + "prepared vertex input flags differ");
-    require(left.vertexInputPatches == right.vertexInputPatches, prefix + "vertex type patches differ");
     require(left.registrationModule == right.registrationModule, prefix + "registration module flags differ");
     require(left.vertexOffsetSgpr == right.vertexOffsetSgpr && left.instanceOffsetSgpr == right.instanceOffsetSgpr, prefix + "offset SGPRs differ");
     require(left.vertexOffsetShared == right.vertexOffsetShared && left.instanceOffsetShared == right.instanceOffsetShared && left.vertexOffsetConflict == right.vertexOffsetConflict && left.instanceOffsetConflict == right.instanceOffsetConflict, prefix + "offset flags differ");
@@ -182,11 +179,8 @@ RecompileResult sampleResult() {
     result.meshWindowBuffer = true;
     std::vector<std::uint32_t> words(1000);
     for (std::size_t i = 0; i < words.size(); ++i) words[i] = static_cast<std::uint32_t>(i * 2654435761u);
-    words[0] = 0x07230203u;
-    result.spirv = std::move(words);
-    result.msl = std::vector<std::uint32_t>(600u, 0x20202020u);
+    result.msl = std::move(words);
     result.mslSlots = {true, {{3u, false, {{7u, MslFixedTest::Below, 2u}, {9u, MslFixedTest::NotEqual, 0u}}}, {MslPushDataUse, true, {}}}, {{7u, 1u}, {9u, 0xffffffffu}}};
-    result.emittedSpirvWords = 1234u;
     result.atomicLockTable = true;
     result.bindings = {sampleBinding(1), sampleBinding(2)};
     result.bindings[1].kind = DescriptorKind::StorageBuffer;
@@ -204,7 +198,6 @@ RecompileResult sampleResult() {
     result.workgroupMemoryDwords = 32769u;
     result.vertexInputs = {{1, 4, 2}, {5, 2, 0}};
     result.preparedVertexInputs = true;
-    result.vertexInputPatches = {{1, 20, {7, 8, 9}}, {5, 40, {10, 11, 12}}};
     result.registrationModule = true;
     result.specialization = {{512, 4}, {516, 0x3f800000u}, {517, 0}};
     result.vertexAttributes = {{1, 4, {{0x1000u, 0x20000u, 0x30u, 0x4u}}, 2}, {5, 2, {{9u, 8u, 7u, 6u}}, 0}};
@@ -525,7 +518,6 @@ void verifyPrebuiltPackOwnership(const std::filesystem::path& directory) {
         require(pack.Valid(), "the ownership test pack is invalid");
         require(pack.Load(key, first, timings) == LoadStatus::Loaded, "cannot load the first packed variant");
         require(pack.Load(key, second, timings) == LoadStatus::Loaded, "cannot load the second packed variant");
-        require(!first.artifact.spirv.empty() && first.artifact.spirv.Mapped() && first.artifact.spirv.StoredBytes().data() == second.artifact.spirv.StoredBytes().data(), "packed SPIR-V was copied instead of sharing its mapping");
         require(!first.artifact.msl.empty() && first.artifact.msl.Mapped() && first.artifact.msl.StoredBytes().data() == second.artifact.msl.StoredBytes().data(), "packed MSL was copied instead of sharing its mapping");
     }
     requireSameVariant(variant, first, "packed variant outlives its pack");
@@ -1138,8 +1130,6 @@ void verifyPackedModules() {
     auto variant = sampleVariant();
     std::vector<std::uint32_t> words(20000u);
     for (std::size_t index = 0; index < words.size(); ++index) words[index] = static_cast<std::uint32_t>(index % 97u) * 0x01010101u;
-    const auto other = std::vector<std::uint32_t>(words.rbegin(), words.rend());
-    variant.artifact.spirv = other;
     variant.artifact.msl = words;
     const auto file = ShaderDiskCache::EncodeEntry(key, variant);
     require(!file.empty() && file.size() < words.size() * sizeof(std::uint32_t) / 2u, "an entry with repetitive modules is not packed");
@@ -1151,7 +1141,7 @@ void verifyPackedModules() {
     CompiledVariant loaded;
     require(load(loaded), "a packed entry does not load");
     const auto& msl = loaded.artifact.msl;
-    require(msl.Mapped() && loaded.artifact.spirv.Mapped(), "a loaded entry does not keep its modules in the file");
+    require(msl.Mapped(), "a loaded entry does not keep its module in the file");
     require(msl.size() == words.size() && !msl.empty() && msl.ContentHash() == SharedSpirv(words).ContentHash() && loaded.artifact.ModuleHash() == SharedSpirv(words).ContentHash(), "a packed module's size or hash differs");
     require(ShaderDiskCache::Totals().unpacks == before.unpacks, "loading an entry or reading its hashes unpacked a module");
     {
@@ -1170,7 +1160,6 @@ void verifyPackedModules() {
         require(sole[0] != words[0] && msl.Unpacked()[0] == words[0] && msl[0] == words[0], "a write by the only user of an unpacked module changed its source");
     }
     ShaderDiskCache::ReleaseMapped(msl);
-    ShaderDiskCache::ReleaseMapped(loaded.artifact.spirv);
     requireSameArtifact(variant.artifact, loaded.artifact, "a packed entry whose pages were released");
 
     CompiledVariant unmapped;
@@ -1190,13 +1179,6 @@ void verifyPackedModules() {
         require(ShaderDiskCache::Persist(key, variant) != nullptr && load(rejected), "a broken entry was not replaced");
         requireSameArtifact(variant.artifact, rejected.artifact, "an entry written over a broken one");
     }
-    variant.artifact.spirv = SharedSpirv{};
-    CompiledVariant textAlone;
-    require(ShaderDiskCache::Persist(key, variant) != nullptr && load(textAlone), "an entry without SPIR-V does not load");
-    require(textAlone.artifact.spirv.empty() && textAlone.artifact.msl.Mapped(), "an entry without SPIR-V does not keep its MSL module in the file");
-    ShaderDiskCache::ReleaseMapped(textAlone.artifact.spirv);
-    ShaderDiskCache::ReleaseMapped(textAlone.artifact.msl);
-    requireSameArtifact(variant.artifact, textAlone.artifact, "an entry without SPIR-V whose pages were released");
     std::error_code error;
     std::filesystem::remove(path, error);
 }

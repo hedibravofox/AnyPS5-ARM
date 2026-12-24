@@ -139,12 +139,7 @@ void SpecializationChecksItsValues() {
 void IdentityComesFromTheText() {
     ShaderRecompiler::RecompileResult first;
     first.msl = ShaderRecompiler::PackMslModuleWords({Source, "fill", {Group, 1, 1}, {}});
-    first.spirv = std::vector<std::uint32_t>{0x07230203u, 1u, 2u, 3u, 4u};
-    auto second = first;
-    second.spirv = std::vector<std::uint32_t>{0x07230203u, 1u, 2u, 3u, 5u};
-    Expect(first.Identity() == second.Identity(), "two results with one Metal text differ by their SPIR-V");
-    second.spirv = ShaderRecompiler::SharedSpirv{};
-    Expect(!second.Identity().Empty() && first.Identity() == second.Identity(), "a result without SPIR-V has another identity");
+    Expect(!first.Identity().Empty() && first.Identity() == ShaderRecompiler::RecompileResult(first).Identity(), "a copy of a result has another identity");
     auto other = first;
     other.msl = ShaderRecompiler::PackMslModuleWords({std::string(Source) + "\n", "fill", {Group, 1, 1}, {}});
     Expect(first.Identity() != other.Identity(), "two Metal texts share an identity");
@@ -155,9 +150,7 @@ void IdentityComesFromTheText() {
     other.scratchPoolSlotDwords = 64u;
     Expect(first.Identity() != other.Identity(), "the scratch size is missing in the identity");
     first.msl = ShaderRecompiler::SharedSpirv{};
-    second = first;
-    second.spirv = std::vector<std::uint32_t>{0x07230203u, 1u, 2u, 3u, 5u};
-    Expect(first.Identity() != second.Identity(), "two SPIR-V modules without a Metal text share an identity");
+    Expect(first.Identity().Empty(), "a result without a module has an identity");
 }
 
 void AppendOutputsTravelWithTheModule() {
@@ -165,12 +158,12 @@ void AppendOutputsTravelWithTheModule() {
     program.appends.push_back({2, 4, {{0, 0, 0}, {1, 0, 0}, {-1, 8, 4}}});
     program.appends.push_back({0, 1, {{3, 2, 2}}});
     const auto words = ShaderRecompiler::PackMslModuleWords(program);
-    Expect(ShaderRecompiler::MslModuleAppends(words) == program.appends, "append outputs do not unpack as they were packed");
+    Expect(ShaderRecompiler::UnpackMslModuleWords(words).appends == program.appends, "append outputs do not unpack as they were packed");
     const auto unpacked = ShaderRecompiler::UnpackMslModuleWords(words);
     Expect(unpacked.appends == program.appends && unpacked.source == program.source, "a module with append outputs does not unpack as it was packed");
     const std::array<ShaderRecompiler::PipelineSpecializationConstant, 1> constants{{{0u, 1u}}};
-    Expect(ShaderRecompiler::MslModuleAppends(ShaderRecompiler::SpecializeMslModule(words, constants)) == program.appends, "specialization drops the append outputs");
-    Expect(ShaderRecompiler::MslModuleAppends(ShaderRecompiler::PackMslModuleWords({Source, "fill", {Group, 1, 1}, {}})).empty(), "a module without append outputs reports some");
+    Expect(ShaderRecompiler::UnpackMslModuleWords(ShaderRecompiler::SpecializeMslModule(words, constants)).appends == program.appends, "specialization drops the append outputs");
+    Expect(ShaderRecompiler::UnpackMslModuleWords(ShaderRecompiler::PackMslModuleWords({Source, "fill", {Group, 1, 1}, {}})).appends.empty(), "a module without append outputs reports some");
     auto reading = program;
     reading.storesMemory = false;
     const auto readingWords = ShaderRecompiler::PackMslModuleWords(reading);
@@ -210,10 +203,10 @@ void AppendOutputsTravelWithTheModule() {
     Expect(ShaderRecompiler::MslModulePullsVertexAttributes(pullingWords) && !ShaderRecompiler::MslModulePullsVertexAttributes(expandingWords) && ShaderRecompiler::MslModulePullsVertexAttributes(ShaderRecompiler::SpecializeMslModule(pullingWords, constants)) && ShaderRecompiler::UnpackMslModuleWords(pullingWords).pullsVertexAttributes, "a module does not say whether it fetches its own vertex attributes, or specialization changes it");
     auto truncated = words;
     truncated.pop_back();
-    Expect(Refused([&] { ShaderRecompiler::MslModuleAppends(truncated); }), "a module with a truncated append output is read");
+    Expect(Refused([&] { static_cast<void>(ShaderRecompiler::UnpackMslModuleWords(truncated)); }), "a module with a truncated append output is read");
     auto overlong = words;
     overlong[overlong.size() - 4u] = 13u;
-    Expect(Refused([&] { ShaderRecompiler::MslModuleAppends(overlong); }), "an append output claiming more stores than its words is read");
+    Expect(Refused([&] { static_cast<void>(ShaderRecompiler::UnpackMslModuleWords(overlong)); }), "an append output claiming more stores than its words is read");
 }
 
 void RequestsReachTheSource() {

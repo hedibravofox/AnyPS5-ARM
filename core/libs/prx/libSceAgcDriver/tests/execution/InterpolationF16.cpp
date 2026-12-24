@@ -300,7 +300,7 @@ int main() {
         ExpectRejected(0xd743001du, 0x003e0140u, "not a vector register", "v_interp_p1lv_f16 accepted a scalar P0");
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!device->Target().fragmentShaderBarycentricEnabled && !device->GeometryLimits()) {
+        if (!device->Target().fragmentShaderBarycentricEnabled && !TargetHasCapability(device->Target(), spv::CapabilityGeometry)) {
             std::puts("skipped, the device has no fragmentShaderBarycentric and no geometryShader");
             return VulkanTestSkipped;
         }

@@ -587,9 +587,7 @@ void decodeSlotUses(Reader& reader, MslSlotUses& slots) {
 
 void encodeArtifact(Writer& writer, const CompiledShaderArtifact& result, WordStorage storage) {
     writer.Value(result.runtimeAbiVersion);
-    writer.Module(result.spirv, storage);
     writer.Module(result.msl, storage);
-    writer.Value(result.emittedSpirvWords);
     writer.Text(result.mslRefusal);
     for (const bool fact : {result.facts.fragmentInterlock, result.facts.earlyFragmentTests, result.facts.perSampleShading, result.facts.readsFrontFacing, result.facts.readsProvokingVertex, result.facts.writesLayerOrViewport, result.facts.storesThroughAddresses, result.facts.faultReportOnly, result.facts.declaresStorePages, result.facts.declaresAtomicLockTable, result.facts.exportsPosition}) writer.Value(fact);
     writer.Values(std::span<const std::uint32_t>(result.facts.inputs));
@@ -605,11 +603,6 @@ void encodeArtifact(Writer& writer, const CompiledShaderArtifact& result, WordSt
     writer.Value(result.runtimeImageCount);
     writer.Values(std::span<const std::uint32_t>(result.runtimeImageResources));
     writer.Value(result.registrationModule);
-    writer.List(result.vertexInputPatches, [](Writer& out, const VertexInputPatch& patch) {
-        out.Value(patch.location);
-        out.Value(patch.word);
-        for (const auto value : patch.values) out.Value(value);
-    });
     writer.Value(result.preparedVertexInputs);
     writer.List(result.vertexInputs, [](Writer& out, const VertexInput& attribute) {
         out.Value(attribute.location);
@@ -665,9 +658,7 @@ void encodeArtifact(Writer& writer, const CompiledShaderArtifact& result, WordSt
 
 void decodeArtifact(Reader& reader, CompiledShaderArtifact& result, WordStorage storage) {
     reader.Value(result.runtimeAbiVersion);
-    result.spirv = reader.Module(storage);
     result.msl = reader.Module(storage);
-    reader.Value(result.emittedSpirvWords);
     reader.Text(result.mslRefusal);
     for (bool* fact : {&result.facts.fragmentInterlock, &result.facts.earlyFragmentTests, &result.facts.perSampleShading, &result.facts.readsFrontFacing, &result.facts.readsProvokingVertex, &result.facts.writesLayerOrViewport, &result.facts.storesThroughAddresses, &result.facts.faultReportOnly, &result.facts.declaresStorePages, &result.facts.declaresAtomicLockTable, &result.facts.exportsPosition}) reader.Value(*fact);
     reader.Values(result.facts.inputs);
@@ -683,11 +674,6 @@ void decodeArtifact(Reader& reader, CompiledShaderArtifact& result, WordStorage 
     reader.Value(result.runtimeImageCount);
     reader.Values(result.runtimeImageResources);
     reader.Value(result.registrationModule);
-    reader.List(result.vertexInputPatches, 20, [](Reader& in, VertexInputPatch& patch) {
-        in.Value(patch.location);
-        in.Value(patch.word);
-        for (auto& value : patch.values) in.Value(value);
-    });
     reader.Value(result.preparedVertexInputs);
     reader.List(result.vertexInputs, 16, [](Reader& in, VertexInput& attribute) {
         in.Value(attribute.location);
@@ -1649,7 +1635,6 @@ public:
         auto persisted = std::make_shared<CompiledVariant>();
         const auto bytes = mapped->Bytes();
         if (DecodeEntry(bytes, key, *persisted, std::move(mapped)) != LoadStatus::Loaded) return nullptr;
-        ReleaseMapped(persisted->artifact.spirv);
         ReleaseMapped(persisted->artifact.msl);
         persisted->layout = variant.layout;
         persisted->artifact.variantId = variant.artifact.variantId;

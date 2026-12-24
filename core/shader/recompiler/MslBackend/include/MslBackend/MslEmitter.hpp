@@ -98,6 +98,7 @@ bool MslModuleDrawsRectLists(std::span<const std::uint32_t> words);
 std::optional<MslTessellationModes> MslModuleTessellationModes(std::span<const std::uint32_t> words);
 std::uint32_t MslBufferFormatBytes(std::uint32_t format);
 std::vector<std::uint32_t> MslPipelineConstants(std::string_view source);
+[[nodiscard]] bool MslNamesAtomicLockTable(std::string_view source);
 std::vector<std::uint32_t> SpecializeMslModule(std::span<const std::uint32_t> words, std::span<const PipelineSpecializationConstant> constants);
 std::string MslSpecializationDefine(std::uint32_t id, std::uint32_t value);
 void NoteMslCoverage(const char* outcome);

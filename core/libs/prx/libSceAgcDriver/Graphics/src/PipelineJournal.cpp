@@ -38,12 +38,12 @@ namespace AgcDriver::Graphics {
 namespace {
 
 std::mutex& replayGateMutex() {
-    static std::mutex mutex;
+    static auto& mutex = *new std::mutex;
     return mutex;
 }
 
 std::function<void()>& replayGate() {
-    static std::function<void()> gate;
+    static auto& gate = *new std::function<void()>;
     return gate;
 }
 

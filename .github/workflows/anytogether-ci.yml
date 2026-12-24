@@ -27,6 +27,7 @@ env:
   GPU_TESTS: '^(agc_|video_out|guest_video)'
   GPU_PATHS: '^core/(shader|Decoder)/|^core/libs/prx/libSce(Agc|Gnm|VideoOut)'
   WINDOW_TESTS: '^(video_out_|guest_video_|guest_hevc_metadata$|agc_driver_gcn_display_present)'
+  WINDOW_PATHS: '^core/libs/prx/(libSceVideoOut/|libSceAgcDriver/(Execution/(src/(Driver/(Lifecycle|EntryPoints)\.cpp|MetalVulkan(Present)?\.mm)|include/MetalVulkan\.hpp)|Graphics/(src/PipelineJournal\.cpp|include/PipelineJournal\.hpp)))'
   # Run on every pull request the Mac job tests, next to the tests the change reaches.
   CORE_TESTS: '^(macos_|guest_libc_|guest_kernel_|agc_driver_graphics$)'
 
@@ -173,11 +174,17 @@ jobs:
             fi
           fi
           echo "GPU_SET=$gpu" >> "$GITHUB_ENV"
+          window="not run"
+          if path=$(grep -Em1 "$WINDOW_PATHS" changed.txt); then
+            echo "WINDOW_SET=all" >> "$GITHUB_ENV"
+            window="all, on this fork's Mac only ($path changed)"
+          fi
           {
             echo "### Tests for this pull request"
             echo "- Tests: $(tail -1 selection.txt)"
             [ ! -f build/select.tests ] || echo "- Core set: all of it"
             echo "- GPU tests: $gpu ($why)"
+            echo "- On-screen window tests: $window"
             echo "- Changed files: $(wc -l < changed.txt | tr -d ' ')"
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Note what this run covers
@@ -227,7 +234,7 @@ jobs:
         env:
           ANYPS5_REQUIRE_METAL: 1
       - name: Run the on-screen window tests
-        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && env.RUN_LOCK_HELD == '1' }}
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || env.WINDOW_SET == 'all') && env.RUN_LOCK_HELD == '1' }}
         timeout-minutes: 60
         run: |
           set -o pipefail

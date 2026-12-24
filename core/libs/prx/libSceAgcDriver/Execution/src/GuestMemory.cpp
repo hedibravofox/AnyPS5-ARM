@@ -4067,23 +4067,9 @@ std::uint64_t ReadLabel(std::uint64_t address, std::size_t bytes) {
     return std::atomic_ref<std::uint32_t>(*reinterpret_cast<std::uint32_t*>(address)).load(std::memory_order_acquire);
 }
 
-#ifdef ANYPS5_ENABLE_ASAN
-[[gnu::no_sanitize_address]] void CopyGuestBytes(void* destination, const void* source, std::size_t bytes) {
-    using UnalignedWord [[gnu::aligned(1), gnu::may_alias]] = std::uint64_t;
-    auto* to = static_cast<unsigned char*>(destination);
-    const auto* from = static_cast<const unsigned char*>(source);
-    std::size_t index = 0;
-    for (; index + sizeof(std::uint64_t) <= bytes; index += sizeof(std::uint64_t)) {
-        const std::uint64_t word = *reinterpret_cast<const volatile UnalignedWord*>(from + index);
-        std::memcpy(to + index, &word, sizeof(word));
-    }
-    for (; index < bytes; ++index) to[index] = static_cast<const volatile unsigned char*>(from)[index];
-}
-#else
 void CopyGuestBytes(void* destination, const void* source, std::size_t bytes) {
     std::memcpy(destination, source, bytes);
 }
-#endif
 
 namespace {
 

@@ -1091,14 +1091,6 @@ class ReleasePackageTests(unittest.TestCase):
                 with zipfile.ZipFile(output / "prx-linux-v1.zip") as archive:
                     self.assertEqual(archive.namelist(), ["libs/libc.prx", "libs/libmimalloc.so", "libs/licenses/mimalloc.txt"])
 
-    def test_linux_sanitizer_packages_omit_stale_allocator_runtimes(self):
-        for option in ("ANYPS5_ENABLE_ASAN", "ANYPS5_ENABLE_TSAN"):
-            with self.subTest(option=option):
-                (self.build / "CMakeCache.txt").write_text(f"{option}:BOOL=ON\n", encoding="utf-8")
-                package_release.package("linux", self.build, self.output, "v1")
-                with zipfile.ZipFile(self.output / "prx-linux-v1.zip") as archive:
-                    self.assertEqual(archive.namelist(), ["libs/libc.prx", "libs/licenses/mimalloc.txt"])
-
     def test_missing_or_ambiguous_tracy_client_preserves_existing_assets(self):
         (self.build / "CMakeCache.txt").write_text("APS5_ENABLE_TRACY:BOOL=ON\n", encoding="utf-8")
         previous = {"prx-linux-v1.zip": b"old zip", "prx-linux-v1.tar.gz": b"old tar", "relinker-v1": b"old binary"}
@@ -1806,9 +1798,8 @@ class ReleaseMainTests(unittest.TestCase):
 
 
 class NativeAuxiliaryRuntimesTests(unittest.TestCase):
-    def runtimes(self, platform, sanitizer=False, tracy=()):
-        with patch.object(package_release, "cmake_option", return_value=sanitizer), \
-                patch.object(package_release, "tracy_runtime", return_value=list(tracy)):
+    def runtimes(self, platform, tracy=()):
+        with patch.object(package_release, "tracy_runtime", return_value=list(tracy)):
             return package_release.native_auxiliary_runtimes(platform, Path("build"))
 
     def test_each_platform_names_its_mimalloc_runtime(self):
@@ -1816,13 +1807,9 @@ class NativeAuxiliaryRuntimesTests(unittest.TestCase):
         self.assertEqual(self.runtimes("linux"), [base / "libmimalloc.so"])
         self.assertEqual(self.runtimes("macos"), [base / "libmimalloc.dylib"])
 
-    def test_sanitizer_builds_on_linux_drop_mimalloc(self):
-        self.assertEqual(self.runtimes("linux", sanitizer=True), [])
-
     def test_tracy_runtime_is_appended(self):
         extra = Path("build") / "tracy.so"
         self.assertEqual(self.runtimes("linux", tracy=[extra])[-1], extra)
-        self.assertEqual(self.runtimes("linux", sanitizer=True, tracy=[extra]), [extra])
 
     def test_unknown_platform_is_refused(self):
         with self.assertRaises(KeyError):

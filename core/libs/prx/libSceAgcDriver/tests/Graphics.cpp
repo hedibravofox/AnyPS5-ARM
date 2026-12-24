@@ -10834,8 +10834,6 @@ void drawPassTests() {
     context.limits.maxFramebufferWidth = 64;
     context.limits.maxFramebufferHeight = 32;
     context.limits.maxFramebufferLayers = 3;
-    context.mergedCoverageSampleCounts = VK_SAMPLE_COUNT_4_BIT;
-    context.truncatedCoverageSampleCounts = VK_SAMPLE_COUNT_4_BIT;
     auto vertex = standInVertex(1);
     auto fragment = standInPixel(2);
     const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};

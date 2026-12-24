@@ -214,12 +214,12 @@ void Run(AgcDriver::VulkanDevice& device, const AgcDriver::Graphics::ColorTarget
     };
     fragment.useCache = false;
     const auto pixelResult = ShaderRecompiler::Recompile(fragment);
-    Require(color.partialWriteMask == 0u || !target.mslModules || !pixelResult.msl.empty(), "the merging pixel program has no Metal text: " + pixelResult.mslRefusal);
+    Require(color.partialWriteMask == 0u || !pixelResult.msl.empty(), "the merging pixel program has no Metal text: " + pixelResult.mslRefusal);
     std::vector<AgcDriver::Graphics::CompiledShader> shaders{{stage, &geometryResult, 0}};
     ShaderRecompiler::RecompileResult passthrough;
     if (emulated) {
         Require(geometryResult.meshEmulation == ShaderRecompiler::MeshEmulationRole::Compute, "the mesh program was not compiled for emulation");
-        Require(!target.mslModules || !geometryResult.msl.empty(), "the emulated mesh program has no Metal text: " + geometryResult.mslRefusal);
+        Require(!geometryResult.msl.empty(), "the emulated mesh program has no Metal text: " + geometryResult.mslRefusal);
         passthrough = ShaderRecompiler::BuildMeshPassthroughVertexShader(geometryResult, pixelResult, target, true);
         shaders.push_back({ShaderStage::Vertex, &passthrough, 0});
     }

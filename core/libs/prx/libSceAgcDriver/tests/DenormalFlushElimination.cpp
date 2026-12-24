@@ -110,7 +110,6 @@ RecompileResult Recompiled(std::span<const std::uint32_t> code) {
     request.target.maxWorkgroupSharedMemoryBytes = 49152;
     request.layout = {0, 0, 0, 128};
     request.useCache = false;
-    request.target.mslModules = true;
     return Recompile(request);
 }
 

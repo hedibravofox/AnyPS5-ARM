@@ -41,7 +41,6 @@ RecompileResult compile(std::uint32_t waveSize, std::uint32_t limit, bool int64A
     request.target.maxWorkgroupSize = {1024u, 1024u, 64u};
     request.target.maxWorkgroupInvocations = 1024;
     request.target.maxWorkgroupSharedMemoryBytes = limit;
-    request.target.mslModules = true;
     request.layout = {0, 0, 0, 128};
     request.useCache = false;
     return Recompile(request);

@@ -23,7 +23,6 @@ ShaderRecompiler::RecompileResult compile(std::uint32_t control) {
     request.target.vulkanVersion = 0x00401000u;
     request.target.spirvVersion = 0x00010300u;
     request.target.subgroupSize = 32u;
-    request.target.mslModules = true;
     request.target.supportedCapabilities = withExtension;
     request.layout.pushConstantSizeBytes = 128;
     request.useCache = false;

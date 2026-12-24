@@ -122,7 +122,7 @@ void Draw(AgcDriver::VulkanDevice& device, const Pass& pass) {
     };
     fragment.useCache = false;
     const auto pixelResult = ShaderRecompiler::Recompile(fragment);
-    Require(!target.mslModules || !pixelResult.msl.empty(), "the pixel program has no Metal text: " + pixelResult.mslRefusal);
+    Require(!pixelResult.msl.empty(), "the pixel program has no Metal text: " + pixelResult.mslRefusal);
     const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{
         {ShaderStage::Vertex, &vertexResult, 0},
         {ShaderStage::Fragment, &pixelResult, PixelPushOffset(vertexPush, target)}

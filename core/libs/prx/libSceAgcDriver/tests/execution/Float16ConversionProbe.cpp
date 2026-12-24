@@ -152,7 +152,6 @@ void VerifyText() {
     target.maxWorkgroupInvocations = 1024;
     target.maxWorkgroupSharedMemoryBytes = 49152;
     target.float16DenormPreserve = true;
-    target.mslModules = true;
     const auto check = [&](std::span<const std::uint32_t> code, bool native, const char* name, std::string_view conversion, std::string_view other, std::size_t uses) {
         const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(code)}}};
         target.float16WidenNans = native;

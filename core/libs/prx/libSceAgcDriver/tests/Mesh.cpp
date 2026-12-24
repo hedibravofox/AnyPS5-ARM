@@ -191,7 +191,7 @@ void DrawMesh(AgcDriver::VulkanDevice& device, const MeshDraw& setup) {
     std::vector<AgcDriver::Graphics::CompiledShader> shaders{{ShaderStage::Mesh, &meshResult, 0}};
     ShaderRecompiler::RecompileResult passthrough;
     if (target.meshAsCompute) {
-        Require(!target.mslModules || !meshResult.msl.empty(), "the emulated mesh program has no Metal text: " + meshResult.mslRefusal);
+        Require(!meshResult.msl.empty(), "the emulated mesh program has no Metal text: " + meshResult.mslRefusal);
         passthrough = ShaderRecompiler::BuildMeshPassthroughVertexShader(meshResult, pixelResult, target, false);
         shaders.push_back({ShaderStage::Vertex, &passthrough, 0});
     }

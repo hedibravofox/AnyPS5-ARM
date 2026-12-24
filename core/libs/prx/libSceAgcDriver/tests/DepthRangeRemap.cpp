@@ -49,7 +49,6 @@ void require(bool condition, const char* what) {
 
 std::string metalText(ShaderRecompiler::RecompileRequest request, const std::string& name) {
     request.target.subgroupSize = 32u;
-    request.target.mslModules = true;
     return MslSource(ShaderRecompiler::Recompile(request), name);
 }
 
@@ -117,7 +116,6 @@ void preparedTransformTests(ShaderRecompiler::ShaderStage stage) {
     using namespace ShaderRecompiler;
     auto request = baseRequest(true, stage);
     request.target.subgroupSize = 32u;
-    request.target.mslModules = true;
     request.useCache = true;
     const auto handle = PrepareShader(request);
     const auto materialize = [&](std::uint32_t mode) {

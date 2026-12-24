@@ -5005,7 +5005,6 @@ ShaderRecompiler::SpirvTarget VulkanDevice::buildTarget() const {
     target.waveLdsMemoryBarriers = true;
     target.ldsLockFences = true;
     target.coherentBufferAtomics = true;
-    target.mslModules = true;
     target.laneOrderedLdsAtomics = true;
     target.spannedUnreachableStays = std::getenv("APS5_SPANNED_UNREACHABLE_STAYS") != nullptr;
     target.spannedUnreachableVerify = std::getenv("APS5_VERIFY_SPANNED_UNREACHABLE_STAYS") != nullptr;

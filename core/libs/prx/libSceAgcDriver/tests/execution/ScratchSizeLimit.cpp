@@ -95,10 +95,8 @@ void Run(AgcDriver::VulkanDevice& device, std::uint32_t waveSize, std::uint32_t 
         {waveSize, 0, userData, compute, std::nullopt, std::nullopt, memory}, device.Target(), {0, 0, 0, 128}};
     request.useCache = false;
     const auto result = ShaderRecompiler::Recompile(request);
-    if (device.Target().mslModules) {
-        Require(result.msl.empty() != fitsMsl, name + (fitsMsl ? ": the program was not written as MSL" : ": the program was written as MSL past the scratch limit"));
-    }
-    if (device.Target().mslModules && !fitsMsl) {
+    Require(result.msl.empty() != fitsMsl, name + (fitsMsl ? ": the program was not written as MSL" : ": the program was written as MSL past the scratch limit"));
+    if (!fitsMsl) {
         std::string error;
         try {
             device.Dispatch(result, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));

@@ -77,7 +77,6 @@ RecompileResult CompileProgram(std::span<const std::uint32_t> code, std::span<co
     request.target.maxWorkgroupSize = {1024u, 1024u, 64u};
     request.target.maxWorkgroupInvocations = 1024;
     request.target.maxWorkgroupSharedMemoryBytes = 49152;
-    request.target.mslModules = true;
     request.layout = {0, 0, 0, 128};
     request.useCache = false;
     return Recompile(request);

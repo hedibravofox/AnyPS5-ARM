@@ -153,10 +153,6 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!device->Target().mslModules) {
-            std::puts("skipped, the device takes no Metal text");
-            return VulkanTestSkipped;
-        }
         run(*device);
         draw(*device);
         std::puts("a compute program with only Metal text is built ahead and dispatched, and a draw of two such programs fills its target");

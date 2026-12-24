@@ -198,10 +198,6 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!TargetRunsFloat64(device->Target())) {
-            std::puts("skipped, the device has no shaderFloat64");
-            return VulkanTestSkipped;
-        }
         Run(*device, Code, {0xf0u, true, true, false});
         Check();
         Run(*device, ScalarInv2PiCode, {0xf0u, true, true, false});

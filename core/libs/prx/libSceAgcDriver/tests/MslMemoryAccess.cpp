@@ -68,7 +68,6 @@ RecompileResult Compile(std::span<const std::uint32_t> code, bool coherentBuffer
     request.target.maxWorkgroupInvocations = 1024;
     request.target.maxWorkgroupSharedMemoryBytes = 49152;
     request.target.coherentBufferAtomics = coherentBufferAtomics;
-    request.target.mslModules = true;
     request.layout = {0, 0, 0, 128};
     request.useCache = false;
     return Recompile(request);

@@ -58,7 +58,6 @@ struct ShaderTargetOptions {
     bool spannedUnreachableStays = false;
     bool spannedUnreachableVerify = false;
     bool narrowReadFirstLaneExchange = true;
-    bool allowMissingFloat64 = false;
 };
 
 }

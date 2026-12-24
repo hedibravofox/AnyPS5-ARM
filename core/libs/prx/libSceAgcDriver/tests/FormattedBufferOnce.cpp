@@ -67,7 +67,6 @@ void Compile(std::size_t loads, bool formattedStores = false, bool gpu = false, 
         request.context.compute = ShaderComputeStageInfo{{32u, 1u, 1u}, 0u, {false, false, false}, false, 1u};
     }
     request.context.memory = memory;
-    request.target.mslModules = true;
     request.useCache = false;
     const auto result = Recompile(request);
     if (!gpu) return CheckKnownFormats(result, formattedStores ? loads * 2u : loads);

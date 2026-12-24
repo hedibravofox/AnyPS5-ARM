@@ -154,10 +154,6 @@ int main(int argc, char** argv) {
         }
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!TargetRunsFloat64(device->Target())) {
-            std::puts("skipped, the device has no shaderFloat64");
-            return VulkanTestSkipped;
-        }
         const bool canPreserveDenormals = device->Target().float64DenormPreserve;
         Run(*device, Code, Rows);
         if (!Check("v_fma_f64", Rows)) {

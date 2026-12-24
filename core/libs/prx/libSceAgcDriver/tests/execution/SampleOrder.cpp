@@ -425,7 +425,7 @@ void Draw(AgcDriver::VulkanDevice& device, const Context& context, const Pass& p
     };
     fragment.useCache = false;
     const auto pixelResult = ShaderRecompiler::Recompile(fragment);
-    Require(!target.mslModules || !pixelResult.msl.empty(), "the pixel program has no Metal text: " + pixelResult.mslRefusal);
+    Require(!pixelResult.msl.empty(), "the pixel program has no Metal text: " + pixelResult.mslRefusal);
     std::vector<AgcDriver::Graphics::CompiledShader> shaders{{ShaderStage::Vertex, &vertexResult, 0}};
     Require(!pixelResult.barycentricEmulation.active, "the pixel program emulates barycentrics, which Metal cannot draw");
     shaders.push_back({ShaderStage::Fragment, &pixelResult, PixelPushOffset(vertexPush, target)});
@@ -650,7 +650,6 @@ alignas(256) constexpr std::array<std::uint32_t, 11> InterpolateCode{
 
 void ParameterQualifiers(const AgcDriver::VulkanDevice& device) {
     const auto target = device.Target();
-    if (!target.mslModules) return;
     for (const auto& [input, perSample, expected] : {std::tuple{PixelInput::PerspectiveSample, true, "sample_perspective"}, std::tuple{PixelInput::PerspectiveCenter, true, "center_perspective"},
                                                      std::tuple{PixelInput::LinearSample, true, "sample_no_perspective"}, std::tuple{PixelInput::LinearCenter, true, "center_no_perspective"},
                                                      std::tuple{PixelInput::PerspectiveCenter, false, "center_perspective"}}) {

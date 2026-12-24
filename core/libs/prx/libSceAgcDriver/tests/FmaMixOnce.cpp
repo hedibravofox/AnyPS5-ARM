@@ -68,7 +68,6 @@ std::size_t Compile(std::uint32_t uses, std::optional<ShaderFloatMode> floatMode
     request.context.floatMode = floatMode;
     request.context.memory = memory;
     request.useCache = false;
-    request.target.mslModules = true;
     return CheckMslCalls(Recompile(request), uses);
 }
 

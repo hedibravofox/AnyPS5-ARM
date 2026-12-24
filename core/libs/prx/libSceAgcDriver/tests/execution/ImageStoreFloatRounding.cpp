@@ -217,7 +217,6 @@ ShaderRecompiler::SpirvTarget Target() {
     target.supportedCapabilities = capabilities;
     target.supportedExtensions = extensions;
     target.fragmentShaderBarycentricEnabled = false;
-    target.mslModules = true;
     target.maxWorkgroupSize = {1024, 1024, 64};
     target.maxWorkgroupInvocations = 1024;
     target.maxWorkgroupSharedMemoryBytes = 32768;

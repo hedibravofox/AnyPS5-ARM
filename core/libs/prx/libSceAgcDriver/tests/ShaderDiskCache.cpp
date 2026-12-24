@@ -1218,7 +1218,6 @@ struct ComputeRequest {
         request.target.supportedCapabilities = capabilities;
         request.target.supportedExtensions = extensions;
         request.target.bdaAbiVersion = 1u;
-        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = useCache;
     }
@@ -1261,7 +1260,6 @@ struct ImageAtomicRequest {
         base.request.shader = {ShaderStage::Compute, 0x30000u, code, 0, {}};
         base.request.context.userData = texture;
         base.request.target.supportedCapabilities = capabilities;
-        base.request.target.mslModules = true;
     }
 };
 
@@ -1587,7 +1585,6 @@ struct PlanFixture {
         request.target.supportedCapabilities = capabilities;
         request.target.supportedExtensions = extensions;
         request.target.bdaAbiVersion = 1u;
-        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = useCache;
         return request;

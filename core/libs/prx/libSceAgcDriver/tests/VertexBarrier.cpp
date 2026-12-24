@@ -30,7 +30,6 @@ ShaderRecompiler::RecompileRequest vertexRequest(std::span<const std::uint32_t> 
     request.target.subgroupSize = 32;
     request.target.supportedCapabilities = VertexCapabilities;
     request.layout.pushConstantSizeBytes = 128;
-    request.target.mslModules = true;
     request.useCache = false;
     return request;
 }

@@ -302,7 +302,6 @@ RecompileResult recompileProgram(const std::string& name, std::span<const std::u
     request.target.maxWorkgroupSize = {1024u, 1024u, 64u};
     request.target.maxWorkgroupInvocations = 1024;
     request.target.maxWorkgroupSharedMemoryBytes = 49152;
-    request.target.mslModules = true;
     request.layout = {0, 0, 0, 128};
     request.useCache = false;
     auto result = Recompile(request);

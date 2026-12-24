@@ -157,7 +157,6 @@ std::size_t Run(AgcDriver::VulkanDevice& device, bool ieee) {
     };
     request.context.floatMode = ShaderRecompiler::ShaderFloatMode{0xc0u, true, ieee, false};
     request.useCache = false;
-    request.target.mslModules = true;
     const auto address = request.shader.codeAddress;
     const bool wasSuppressed = ShaderRecompiler::NanSpeculationSuppressed(address);
     if (!wasSuppressed) static_cast<void>(ShaderRecompiler::SuppressNanSpeculation(address));
@@ -327,7 +326,6 @@ std::size_t RunPruneCase(AgcDriver::VulkanDevice& device, const PruneCase& test,
     };
     request.context.floatMode = ShaderRecompiler::ShaderFloatMode{0xc0u, true, ieee, false};
     request.useCache = false;
-    request.target.mslModules = true;
     const auto result = ShaderRecompiler::Recompile(request);
     std::size_t failures = 0;
     if (std::string(test.name) == "copy" || test.partialExec) CheckMslNanTests(result, MslPackedNanTest);

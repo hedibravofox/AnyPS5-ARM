@@ -39,7 +39,6 @@ ShaderRecompiler::RecompileRequest baseRequest(ShaderRecompiler::ShaderStage sta
     request.target.spirvVersion = 0x00010300u;
     request.target.subgroupSize = 64;
     request.target.supportedCapabilities = VertexCapabilities;
-    request.target.mslModules = true;
     request.layout.pushConstantSizeBytes = 128;
     request.useCache = false;
     return request;

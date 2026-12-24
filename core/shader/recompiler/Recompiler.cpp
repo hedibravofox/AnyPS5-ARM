@@ -305,7 +305,7 @@ IrProgram PrepareResourceProgram(const RecompileRequest& request, ShaderPreparat
     const auto supports = [&](spv::Capability capability) { return std::ranges::find(request.target.supportedCapabilities, static_cast<std::uint32_t>(capability)) != request.target.supportedCapabilities.end(); };
     translateOptions.nativeFloat16 = supports(spv::CapabilityFloat16) && supports(spv::CapabilityRoundingModeRTE) && (supports(spv::CapabilityDenormPreserve) || request.target.fusedExactArithmetic);
     translateOptions.interpolationFunctions = supports(spv::CapabilityInterpolationFunction);
-    translateOptions.centerBarycentrics = request.target.mslModules && translateOptions.interpolationFunctions;
+    translateOptions.centerBarycentrics = translateOptions.interpolationFunctions;
     translateOptions.nativeFloat16Fma = translateOptions.nativeFloat16 && supports(spv::CapabilityFMAKHR);
     translateOptions.float16HostNans = translateOptions.nativeFloat16 && request.target.float16HostNans;
     translateOptions.float16HostNanOrder = translateOptions.float16HostNans && request.target.float16HostNanOrder;
@@ -980,7 +980,6 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
     targetOptions.float16NarrowNans = request.target.float16NarrowNans || request.target.relaxedFloat;
     targetOptions.meshInlineFunctions = request.target.meshInlineFunctions;
     targetOptions.coherentBufferAtomics = request.target.coherentBufferAtomics;
-    targetOptions.allowMissingFloat64 = request.target.mslModules;
     targetOptions.spannedShuffleThroughMemory = request.target.spannedShuffleThroughMemory;
     targetOptions.spannedUnreachableStays = request.target.spannedUnreachableStays || request.target.spannedUnreachableVerify;
     targetOptions.spannedUnreachableVerify = request.target.spannedUnreachableVerify;

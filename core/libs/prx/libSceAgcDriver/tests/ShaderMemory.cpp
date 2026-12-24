@@ -7070,7 +7070,6 @@ void verifyDescriptorPhis() {
         request.target.supportedExtensions = extensions;
         request.target.bdaAbiVersion = BdaAbi::Version;
         request.target.fragmentShaderBarycentricEnabled = false;
-        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         return request;
     };
@@ -7666,7 +7665,6 @@ void verifyFusedExactArithmetic() {
         request.target.spirvVersion = 0x00010300u;
         request.target.subgroupSize = 64;
         request.target.fusedExactArithmetic = fused;
-        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = false;
         return Recompile(request);
@@ -7935,7 +7933,6 @@ void verifySingleLaneCrossLaneReads() {
         request.target.subgroupSize = 32u;
         request.target.supportedCapabilities = capabilities;
         request.target.vertexSubgroups = false;
-        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = false;
         return Recompile(request);
@@ -8001,7 +7998,6 @@ void verifySingleLaneVertexWave() {
         request.target.subgroupSize = subgroupSize;
         request.target.supportedCapabilities = capabilities;
         request.target.vertexSubgroups = vertexSubgroups;
-        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = false;
         return request;
@@ -9050,7 +9046,6 @@ void verifyDepthExportClamp() {
     request.useCache = false;
     {
         auto metal = request;
-        metal.target.mslModules = true;
         const auto text = MetalMain(Recompile(metal), "depth export");
         const auto clamped = [](const std::string& source) {
             const auto at = source.find("APS5_STORE_DEPTH(precise::fmin(precise::fmax(");
@@ -9162,7 +9157,6 @@ void verifyDepthExportClamp() {
     unclamped.context.pixel = open;
     {
         auto metal = unclamped;
-        metal.target.mslModules = true;
         const auto text = MetalMain(Recompile(metal), "unclamped depth export");
         RequireMslText(text, ReplaceText(text, "APS5_STORE_DEPTH(", "APS5_STORE_DEPTH(precise::fmin("), "depth export: the Metal text clamps an unclamped export or does not store it", [](const std::string& source) {
             return CountText(source, "APS5_STORE_DEPTH(") == 1u && source.find("precise::fm") == std::string::npos;
@@ -9927,7 +9921,6 @@ void verifyHostInterpolationFirst() {
     replayFixture({0x3u, 0x3u}, shared);
     replayFixture({0x0u, 0x400u, 0x22u, 0x320u}, mixed);
     auto plain = slotRequest({0x3u, 0x3u}, shared, true);
-    plain.target.mslModules = true;
     const auto text = MslSource(Recompile(plain), "host interpolation first");
     RequireMslText(text, ReplaceText(text, "float4 p3 [[user(locn3), center_perspective]];", "vertex_value<float4> p3 [[user(locn3)]];"), "host interpolation first: the Metal text does not let the host interpolate a plain v_interp input", [](const std::string& source) {
         return source.find("    float4 p3 [[user(locn3), center_perspective]];") != std::string::npos && source.find("aps5_in.p3.x") != std::string::npos && source.find("aps5_in.p3.y") != std::string::npos;
@@ -9980,7 +9973,6 @@ void verifyComputedTexelOffsets() {
         request.target.subgroupSize = 32;
         request.target.fragmentShaderBarycentricEnabled = false;
         request.target.nonConstantImageOffsets = offsets;
-        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = false;
         AgcDriver::ShaderMemory memory({});
@@ -10054,7 +10046,6 @@ void verifyInt64AtomicCapabilities() {
         request.target.supportedCapabilities = capabilities;
         request.target.supportedExtensions = extensions;
         request.target.fragmentShaderBarycentricEnabled = false;
-        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = false;
         return Recompile(request);
@@ -10126,7 +10117,6 @@ void verifySpecializedBufferAtomicBindings(bool finalAbiOnly = false) {
         request.target.supportedCapabilities = supported;
         request.target.supportedExtensions = extensions;
         request.target.fragmentShaderBarycentricEnabled = false;
-        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = false;
         return Recompile(request);
@@ -10177,7 +10167,6 @@ void verifyCoherentGds() {
     request.target.supportedCapabilities = capabilities;
     request.target.supportedExtensions = extensions;
     request.target.fragmentShaderBarycentricEnabled = false;
-    request.target.mslModules = true;
     request.layout.pushConstantSizeBytes = 128;
     request.useCache = false;
     const auto result = Recompile(request);
@@ -10287,7 +10276,6 @@ void verifyUnnormalizedSamplers() {
         request.target.supportedCapabilities = capabilities;
         request.target.fragmentShaderBarycentricEnabled = false;
         request.target.nonConstantImageOffsets = offsets;
-        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         AgcDriver::ShaderMemory memory({});
         static_cast<void>(memory.Capture(request));
@@ -10428,7 +10416,6 @@ void verifyUnnormalizedSamplers() {
     pixel.target.vulkanVersion = 0x00401000u;
     pixel.target.spirvVersion = 0x00010300u;
     pixel.target.subgroupSize = 64;
-    pixel.target.mslModules = true;
     pixel.layout.pushConstantSizeBytes = 128;
     pixel.useCache = false;
     const auto pixelUnnormalized = Recompile(pixel);
@@ -10630,7 +10617,6 @@ void verifyDsSwizzleFftMode() {
         request.target.supportedCapabilities = capabilities;
         request.target.supportedExtensions = extensions;
         request.target.bdaAbiVersion = BdaAbi::Version;
-        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = false;
         return Recompile(request);
@@ -10736,7 +10722,6 @@ void verifyTwoLaneUniformValues() {
         request.target.spirvVersion = 0x00010300u;
         request.target.subgroupSize = subgroupSize;
         request.target.fragmentShaderBarycentricEnabled = false;
-        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         AgcDriver::ShaderMemory memory({});
         const auto capture = memory.Capture(request);
@@ -10790,7 +10775,6 @@ void verifyBdaReadFallbackFunctions() {
         request.target.supportedCapabilities = capabilities;
         request.target.supportedExtensions = extensions;
         request.target.fragmentShaderBarycentricEnabled = false;
-        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = false;
         return MetalMain(Recompile(request), "BDA read functions");
@@ -11119,7 +11103,6 @@ struct NestedRequest {
         request.target.spirvVersion = 0x00010300u;
         request.target.subgroupSize = 32;
         request.target.fragmentShaderBarycentricEnabled = false;
-        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
     }
 };
@@ -11550,7 +11533,6 @@ void verifyQuadMaskNeighbourReads() {
         request.target.subgroupSize = 32u;
         request.target.supportedCapabilities = demote ? std::span<const std::uint32_t>(demoteCapabilities) : std::span<const std::uint32_t>(capabilities);
         if (demote) request.target.supportedExtensions = demoteExtensions;
-        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128u;
         request.useCache = false;
         return Recompile(request);
@@ -11943,7 +11925,6 @@ void verifyWave32ReadFirstLane() {
         request.target.maxWorkgroupInvocations = 1024u;
         request.target.maxWorkgroupSharedMemoryBytes = 32768u;
         request.target.supportedCapabilities = capabilities;
-        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128u;
         request.useCache = false;
         return Recompile(request);
@@ -11975,7 +11956,6 @@ void verifyPixelQuadPermReads() {
         request.target.spirvVersion = 0x00010300u;
         request.target.subgroupSize = 32u;
         request.target.supportedCapabilities = quad ? std::span<const std::uint32_t>(quadCapabilities) : std::span<const std::uint32_t>(shuffleCapabilities);
-        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128u;
         request.useCache = false;
         return Recompile(request);

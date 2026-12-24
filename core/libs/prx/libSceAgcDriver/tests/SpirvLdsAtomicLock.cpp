@@ -51,7 +51,6 @@ RecompileResult RecompileProgram(std::span<const std::uint32_t> code, bool ldsLo
     request.target.maxWorkgroupInvocations = 1024;
     request.target.maxWorkgroupSharedMemoryBytes = 49152;
     request.target.ldsLockFences = ldsLockFences;
-    request.target.mslModules = true;
     request.layout = {0, 0, 0, 128};
     request.useCache = false;
     auto result = Recompile(request);

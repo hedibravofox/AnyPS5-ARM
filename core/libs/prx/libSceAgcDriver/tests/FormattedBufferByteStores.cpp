@@ -48,7 +48,6 @@ RecompileResult Compile(bool byteAccess, bool vertex = false) {
     if (vertex) request.context.vertex = ShaderVertexStageInfo{};
     else request.context.compute = ShaderComputeStageInfo{{32u, 1u, 1u}, 0u, {false, false, false}, false, 1u};
     request.context.memory = memory;
-    request.target.mslModules = true;
     request.useCache = false;
     return Recompile(request);
 }

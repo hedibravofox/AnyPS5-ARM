@@ -52,7 +52,6 @@ ShaderRecompiler::RecompileResult recompileProgram(std::span<const std::uint32_t
     request.target.deviceScopeLdsMemoryBarriers = deviceScopeLdsMemoryBarriers;
     request.target.deviceAtomicWorkgroupMemoryBarriers = deviceAtomicWorkgroupMemoryBarriers;
     request.layout = {0, 0, 0, 128};
-    request.target.mslModules = true;
     request.useCache = false;
     return Recompile(request);
 }

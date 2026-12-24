@@ -78,7 +78,6 @@ ShaderRecompiler::RecompileResult Compile(ShaderStage stage, std::span<const std
     request.target.subgroupSize = 32;
     request.target.supportedCapabilities = Capabilities;
     request.target.tessellation = ShaderRecompiler::TessellationTargetLimits{32u, 128u, 128u, 120u, 4096u, 128u, 128u};
-    request.target.mslModules = true;
     request.layout.pushConstantSizeBytes = ShaderRecompiler::TessellationLevelPushOffsetBytes;
     request.graphics = ShaderRecompiler::GraphicsCompileContext{hull ? 0u : 8u, {}, std::nullopt, ShaderRecompiler::TessellationConfiguration{3u, 3u, 1u, 2u, 2u, 4u, 8u}, {reinterpret_cast<std::uintptr_t>(Indices.data()), static_cast<std::uint32_t>(Indices.size()), 2, instances}};
     request.graphics->tessellation->mergedHull = mergedHull;

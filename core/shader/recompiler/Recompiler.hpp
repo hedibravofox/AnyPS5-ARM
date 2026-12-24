@@ -418,7 +418,6 @@ struct SpirvTarget {
     bool spannedShuffleThroughMemory = false;
     bool spannedUnreachableStays = false;
     bool spannedUnreachableVerify = false;
-    bool mslModules = false;
 };
 
 struct BindingLayout {

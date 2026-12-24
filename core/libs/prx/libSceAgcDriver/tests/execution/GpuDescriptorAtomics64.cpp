@@ -110,7 +110,7 @@ ShaderRecompiler::RecompileResult Compile(AgcDriver::VulkanDevice& device, Guest
     };
     request.useCache = false;
     auto result = ShaderRecompiler::Recompile(request);
-    if (device.Target().mslModules) Require(!result.msl.empty(), std::string("GPU descriptor atomics: ") + operation.name + " was not written as MSL: " + std::string(result.mslRefusal));
+    Require(!result.msl.empty(), std::string("GPU descriptor atomics: ") + operation.name + " was not written as MSL: " + std::string(result.mslRefusal));
     return result;
 }
 

@@ -61,7 +61,6 @@ void Compile(bool nativeFloat16) {
     request.context.compute = ShaderComputeStageInfo{{32u, 1u, 1u}, 0u, {false, false, false}, false, 1u};
     request.context.memory = memory;
     request.useCache = false;
-    request.target.mslModules = true;
     CheckMslConversions(Recompile(request));
 }
 

@@ -367,7 +367,6 @@ void CheckLanes(const ShaderRecompiler::SpirvTarget& deviceTarget) {
     const std::span<const std::uint32_t> code(Code);
     const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(code)}}};
     auto target = deviceTarget;
-    target.mslModules = true;
     const auto clamp = "APS5_SPEC_" + std::to_string(ShaderRecompiler::PipelineSpecialization::MinLodBase);
     target.shaderImageMinLod = false;
     const auto view = ShaderRecompiler::PrepareShader(Request(code, target, userData, memory, true));

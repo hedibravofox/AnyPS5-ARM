@@ -157,7 +157,7 @@ void CheckNormalizedProducts(AgcDriver::VulkanDevice& device) {
             }
         }
         const auto sample = Run(device, Code, format, true);
-        Require(sample.msl.empty() == !device.Target().mslModules, "the sampled shader was not built in the language the device asks for");
+        Require(!sample.msl.empty(), "the sampled shader has no Metal text");
         if (sampledFirst.msl.empty()) sampledFirst = sample;
         else {
             Require(sampledFirst.msl.ContentHash() == sample.msl.ContentHash() && sampledFirst.ModuleHash() == sample.ModuleHash(), "format transition split a sampled shader with no bounded NaN query");

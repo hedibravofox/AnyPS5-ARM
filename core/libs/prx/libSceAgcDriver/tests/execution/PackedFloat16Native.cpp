@@ -155,7 +155,6 @@ int main() {
                 {0, 0, 0, 128}
             };
             request.useCache = false;
-            request.target.mslModules = true;
             request.context.floatMode = mode.floatMode;
             return ShaderRecompiler::Recompile(request);
         };

@@ -161,7 +161,6 @@ std::size_t Run(AgcDriver::VulkanDevice& device, const std::vector<std::uint32_t
     if (!int16) std::erase(capabilities, static_cast<std::uint32_t>(spv::CapabilityInt16));
     request.target.supportedCapabilities = capabilities;
     request.useCache = false;
-    request.target.mslModules = true;
     const auto result = ShaderRecompiler::Recompile(request);
     const auto mslBytes = CheckMslIntegers(result, int16);
     device.Dispatch(result, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));

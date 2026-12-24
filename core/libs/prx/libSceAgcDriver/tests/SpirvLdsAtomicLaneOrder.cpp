@@ -99,7 +99,6 @@ std::string Compile(std::span<const std::uint32_t> body, const Options& options)
     request.target.spannedWaves = options.spanned;
     request.target.waveLdsMemoryBarriers = options.moltenVk;
     request.target.ldsLockFences = options.moltenVk;
-    request.target.mslModules = true;
     request.layout = {0, 0, 0, 128};
     request.useCache = false;
     const auto result = Recompile(request);

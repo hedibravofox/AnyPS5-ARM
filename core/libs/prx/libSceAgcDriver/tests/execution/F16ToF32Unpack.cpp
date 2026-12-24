@@ -123,7 +123,6 @@ void VerifyText() {
     target.maxWorkgroupSize = {1024, 1024, 64};
     target.maxWorkgroupInvocations = 1024;
     target.maxWorkgroupSharedMemoryBytes = 49152;
-    target.mslModules = true;
     struct Program {
         std::span<const std::uint32_t> code;
         const char* name;

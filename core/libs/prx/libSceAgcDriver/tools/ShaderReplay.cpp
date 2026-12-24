@@ -94,7 +94,6 @@ bool OutputMetal(const std::filesystem::path& path, const char* phase, const Sha
 
 bool Replay(const std::filesystem::path& path) {
     auto request = ShaderRecompiler::RequestSerializer{}.Deserialize(ReadText(path));
-    request.request.target.mslModules = true;
     if (g_maintenance8) request.request.target.nonConstantImageOffsets = true;
     if (g_relaxed) request.request.target.relaxedFloat = true;
     if (g_deviceScopeLdsMemoryBarriers) request.request.target.deviceScopeLdsMemoryBarriers = true;

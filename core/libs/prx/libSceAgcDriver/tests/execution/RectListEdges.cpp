@@ -430,12 +430,7 @@ void ParametersReachEveryCorner(const Target& memory, std::uint8_t flat, const s
 }
 
 int Edges() {
-    bool mslModules = false;
-    {
-        const auto device = OpenVulkanTestDevice();
-        if (!device) return VulkanTestSkipped;
-        mslModules = device->Target().mslModules;
-    }
+    if (!OpenVulkanTestDevice()) return VulkanTestSkipped;
     const auto expandedBefore = AgcDriver::Graphics::ExpandedRectListDraws();
     ZeroAreaMemory.fill(Kept);
     DiagonalMemory.fill(std::byte{0});
@@ -458,7 +453,7 @@ int Edges() {
     ParametersReachEveryCorner(LastProvokingMemory, FlatOfLastVertex, "last");
     std::puts("parameters: smooth values reached the fourth corner, and flat values came from the first or the last vertex as asked");
     const auto expanded = AgcDriver::Graphics::ExpandedRectListDraws() - expandedBefore;
-    Require(!mslModules || expanded == ExpandedDraws, "on a device that asks for MSL modules, " + std::to_string(expanded) + " of the " + std::to_string(ExpandedDraws) + " rect-list draws were drawn as two triangles per rectangle by the MSL vertex function, expected all of them");
+    Require(expanded == ExpandedDraws, std::to_string(expanded) + " of the " + std::to_string(ExpandedDraws) + " rect-list draws were drawn as two triangles per rectangle by the MSL vertex function, expected all of them");
     std::printf("route: %llu of %u rect-list draws drawn by the MSL vertex function\n", static_cast<unsigned long long>(expanded), ExpandedDraws);
     AgcDriverShutdown_nid_postfix();
     return 0;

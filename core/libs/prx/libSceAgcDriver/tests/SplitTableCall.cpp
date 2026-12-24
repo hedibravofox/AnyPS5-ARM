@@ -1,6 +1,7 @@
 #include "BdaAbi.hpp"
 #include "ControlFlow/GraphBuilder.hpp"
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
+#include "MslText.hpp"
 #include "Recompiler.hpp"
 #include "EmitterSupport/ProgramRequirements.hpp"
 #include "SplitStateAbi.hpp"
@@ -37,7 +38,30 @@ std::vector<std::uint32_t> WaterfallCaller() {
     return code;
 }
 
-void CheckSplitModule(const RecompileResult& result, std::string_view name) {
+void CheckSplitText(const RecompileResult& result, const std::string& name, std::uint32_t waveSize, bool usesState) {
+    const auto source = MslSource(result, name);
+    const auto text = MslMain(source, name);
+    const auto expect = [&](std::string_view part, std::size_t count) { Check(CountText(text, part) == count, name + ": the Metal text holds " + std::to_string(CountText(text, part)) + " of " + std::string(part) + ", expected " + std::to_string(count)); };
+    Check(CountText(source, "struct aps5_split_slots {") == 1u, name + ": the Metal text does not declare the split state buffer");
+    expect("constant aps5_split_slots& aps5_set3 [[buffer(3)]]", 1u);
+    expect("aps5_split[5u] != 0u ? aps5_split[aps5_split[6u] + aps5_split_launched] : aps5_split_launched;", 1u);
+    expect("if (aps5_split_linear >= aps5_split[2u] * aps5_split[3u] * aps5_split[4u]) return;", 1u);
+    Check((CountText(text, " * aps5_split[0u] + ") != 0u) == usesState, name + ": the Metal text " + (usesState ? "accesses no split state slot" : "accesses a split state slot nothing reads"));
+    if (waveSize == 64u) {
+        const auto low = CountText(text, "aps5_split_group * 32u + aps5_index) * 2u + 0u + 8u]");
+        Check((low != 0u) == usesState && CountText(text, "aps5_split_group * 32u + aps5_index) * 2u + 1u + 8u]") == low, name + ": the two halves of a wave do not use neighbouring state lanes");
+        expect(" * aps5_split[0u] + ", 2u * low);
+    } else {
+        expect("aps5_split_group * 64u + aps5_index + 8u]", CountText(text, " * aps5_split[0u] + "));
+    }
+    const auto loops = CountText(text, "for (;;) {");
+    Check(CountText(text, "aps5_loop_visits > 4096u;") >= loops, name + ": a loop has no limited exit");
+    Check(CountText(text, "aps5_loop_visits += 1u;") == CountText(text, "aps5_loop_visits > 4096u;"), name + ": a loop exit is not counted");
+    Check(CountText(text, "if (aps5_loop_pc != 0u) aps5_bda_fault(") != 0u, name + ": a loop at its limit is not reported");
+}
+
+void CheckSplitModule(const RecompileResult& result, std::string_view name, bool usesState = true, std::uint32_t waveSize = 32u) {
+    CheckSplitText(result, std::string(name), waveSize, usesState);
     const auto& words = result.spirv.Words();
     Check(words.size() >= 5 && words[0] == spv::MagicNumber, std::string(name) + ": missing SPIR-V module");
     Check(result.splitStateLanes == 64u, std::string(name) + ": does not report its split state buffer");
@@ -63,16 +87,18 @@ void CheckSplitModule(const RecompileResult& result, std::string_view name) {
 SpirvTarget SplitTarget() {
     static constexpr std::array<std::uint32_t, 4> capabilities{spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess, spv::CapabilityGroupNonUniformBallot};
     static constexpr std::array<std::string_view, 3> extensions{"SPV_KHR_8bit_storage", "SPV_KHR_float_controls", "SPV_KHR_physical_storage_buffer"};
-    return {0x00401000u, 0x00010300u, 32, BdaAbi::Version, capabilities, extensions, false, {1024, 1024, 64}, 1024, 32768, {}, {}};
+    SpirvTarget target{0x00401000u, 0x00010300u, 32, BdaAbi::Version, capabilities, extensions, false, {1024, 1024, 64}, 1024, 32768, {}, {}};
+    target.mslModules = true;
+    return target;
 }
 
-RecompileResult RecompileSplit(const SplitTableCallProgram& part, std::span<const std::uint32_t> userData, std::uint64_t address) {
+RecompileResult RecompileSplit(const SplitTableCallProgram& part, std::span<const std::uint32_t> userData, std::uint64_t address, std::uint32_t waveSize = 32u) {
     const std::span<const std::uint32_t> words(part.code);
     RecompileRequest request{};
     request.shader = {ShaderStage::Compute, address, words, 0, {}};
     request.target = SplitTarget();
     request.layout = {0, 0, 0, 128};
-    request.context.waveSize = 32;
+    request.context.waveSize = waveSize;
     request.context.userData = userData;
     request.context.compute = ShaderComputeStageInfo{{64u, 1u, 1u}, 0u, {true, false, false}, false, 1u};
     request.context.splitState = part.plan;
@@ -108,7 +134,9 @@ void CheckSplitPrograms() {
     const std::array<std::uint32_t, 16> userData{};
     CheckSplitModule(RecompileSplit(programs.entry, userData, 0x710000u), "entry");
     for (std::size_t callee = 0; callee < programs.callees.size(); ++callee) CheckSplitModule(RecompileSplit(programs.callees[callee], userData, 0x720000u + callee * 0x1000u), "callee " + std::to_string(callee));
-    CheckSplitModule(RecompileSplit(programs.resume, userData, 0x730000u), "resume");
+    CheckSplitModule(RecompileSplit(programs.resume, userData, 0x730000u), "resume", false);
+    CheckSplitModule(RecompileSplit(programs.entry, userData, 0x750000u, 64u), "wave64 entry", true, 64u);
+    CheckSplitModule(RecompileSplit(programs.resume, userData, 0x760000u, 64u), "wave64 resume", false, 64u);
 }
 
 std::vector<std::uint32_t> ContinuedCaller() {

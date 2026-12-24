@@ -22,6 +22,7 @@ void DestroySemaphore(VkDevice device, VkSemaphore semaphore);
 VkResult SemaphoreValue(VkDevice device, VkSemaphore semaphore, std::uint64_t& value);
 VkResult SignalSemaphore(VkDevice device, VkSemaphore semaphore, std::uint64_t value);
 VkResult WaitSemaphores(VkDevice device, std::span<const VkSemaphore> semaphores, std::span<const std::uint64_t> values, bool any, std::uint64_t timeout);
+VkResult WatchSemaphore(VkDevice device, VkSemaphore semaphore, std::uint64_t value, std::uint64_t timeout, std::uint64_t& reached);
 
 VkResult CreateQueryPool(VkDevice device, VkQueryType type, std::uint32_t count, VkQueryPool& pool);
 void DestroyQueryPool(VkDevice device, VkQueryPool pool);

@@ -76,6 +76,17 @@ inline VkResult WaitSemaphore(const Context& context, VkSemaphore semaphore, std
     return WaitSemaphores(context, std::span(&semaphore, 1), std::span(&value, 1), false, timeout);
 }
 
+inline VkResult WatchSemaphore(const Context& context, VkSemaphore semaphore, std::uint64_t value, std::uint64_t timeout, std::uint64_t& reached) {
+#ifdef __APPLE__
+    return Metal::WatchSemaphore(context.device, semaphore, value, timeout, reached);
+#else
+    const auto waited = WaitSemaphore(context, semaphore, value, timeout);
+    if (waited != VK_SUCCESS) return waited;
+    if (SemaphoreValue(context, semaphore, reached) != VK_SUCCESS) reached = value;
+    return VK_SUCCESS;
+#endif
+}
+
 struct SemaphoreWaiter {
     VkDevice device = VK_NULL_HANDLE;
     VkResult operator()(VkSemaphore semaphore, std::uint64_t value, std::uint64_t timeout) const {

@@ -9,14 +9,10 @@
 #include <utility>
 
 #include "prx/libc/include/General.hpp"
-#if defined(__aarch64__)
 #include "prx/libc/include/GuestCpu.hpp"
 #include "prx/libc/include/X87Math.hpp"
-#endif
 
 namespace {
-
-constexpr std::uint32_t DefaultMxcsr = 0x1f80;
 
 template<typename TFloat>
 struct FloatFormat;
@@ -229,66 +225,6 @@ TFloat GeneratedNan(TFloat result, TFloat a, TFloat b) {
     return IsNan(result) ? QuietNan<TFloat>() : result;
 }
 
-#if defined(__x86_64__)
-double AddDouble(double a, double b) {
-    std::uint32_t saved = 0;
-    asm volatile("stmxcsr %[saved]\n\tldmxcsr %[standard]\n\taddsd %[b], %[a]\n\tldmxcsr %[saved]"
-                 : [a] "+x"(a), [saved] "+m"(saved) : [b] "x"(b), [standard] "m"(DefaultMxcsr));
-    return a;
-}
-
-double MultiplyDouble(double a, double b) {
-    std::uint32_t saved = 0;
-    asm volatile("stmxcsr %[saved]\n\tldmxcsr %[standard]\n\tmulsd %[b], %[a]\n\tldmxcsr %[saved]"
-                 : [a] "+x"(a), [saved] "+m"(saved) : [b] "x"(b), [standard] "m"(DefaultMxcsr));
-    return a;
-}
-
-double DivideDouble(double a, double b) {
-    std::uint32_t saved = 0;
-    asm volatile("stmxcsr %[saved]\n\tldmxcsr %[standard]\n\tdivsd %[b], %[a]\n\tldmxcsr %[saved]"
-                 : [a] "+x"(a), [saved] "+m"(saved) : [b] "x"(b), [standard] "m"(DefaultMxcsr));
-    return a;
-}
-
-float AddFloat(float a, float b) {
-    std::uint32_t saved = 0;
-    asm volatile("stmxcsr %[saved]\n\tldmxcsr %[standard]\n\taddss %[b], %[a]\n\tldmxcsr %[saved]"
-                 : [a] "+x"(a), [saved] "+m"(saved) : [b] "x"(b), [standard] "m"(DefaultMxcsr));
-    return a;
-}
-
-float MultiplyFloat(float a, float b) {
-    std::uint32_t saved = 0;
-    asm volatile("stmxcsr %[saved]\n\tldmxcsr %[standard]\n\tmulss %[b], %[a]\n\tldmxcsr %[saved]"
-                 : [a] "+x"(a), [saved] "+m"(saved) : [b] "x"(b), [standard] "m"(DefaultMxcsr));
-    return a;
-}
-
-float DivideFloat(float a, float b) {
-    std::uint32_t saved = 0;
-    asm volatile("stmxcsr %[saved]\n\tldmxcsr %[standard]\n\tdivss %[b], %[a]\n\tldmxcsr %[saved]"
-                 : [a] "+x"(a), [saved] "+m"(saved) : [b] "x"(b), [standard] "m"(DefaultMxcsr));
-    return a;
-}
-
-constexpr std::uint32_t TowardZeroMxcsr = DefaultMxcsr | 0x6000;
-
-double DivideDoubleTowardZero(double a, double b) {
-    std::uint32_t saved = 0;
-    asm volatile("stmxcsr %[saved]\n\tldmxcsr %[standard]\n\tdivsd %[b], %[a]\n\tldmxcsr %[saved]"
-                 : [a] "+x"(a), [saved] "+m"(saved) : [b] "x"(b), [standard] "m"(TowardZeroMxcsr));
-    return a;
-}
-
-float DivideFloatTowardZero(float a, float b) {
-    std::uint32_t saved = 0;
-    asm volatile("stmxcsr %[saved]\n\tldmxcsr %[standard]\n\tdivss %[b], %[a]\n\tldmxcsr %[saved]"
-                 : [a] "+x"(a), [saved] "+m"(saved) : [b] "x"(b), [standard] "m"(TowardZeroMxcsr));
-    return a;
-}
-
-#else
 struct StandardFloatingPoint {
     explicit StandardFloatingPoint(const std::uint64_t rounding) : control(GuestCpu::Fpcr()), status(GuestCpu::Fpsr()) {
         GuestCpu::SetFpcr((control & ~((3ull << GuestCpu::FpcrRoundingShift) | GuestCpu::FpcrFlushToZero)) | (rounding << GuestCpu::FpcrRoundingShift));
@@ -354,8 +290,6 @@ float DivideFloatTowardZero(float a, float b) {
     return a;
 }
 
-#endif
-
 template<typename TFloat>
 TFloat FlushSubnormalQuotient(TFloat quotient, TFloat truncated) {
     using Format = FloatFormat<TFloat>;
@@ -366,24 +300,12 @@ TFloat FlushSubnormalQuotient(TFloat quotient, TFloat truncated) {
     return std::bit_cast<TFloat>(static_cast<Rep>(std::bit_cast<Rep>(truncated) & signBit));
 }
 
-#if defined(__x86_64__)
-float TruncateDouble(double value) {
-    std::uint32_t saved = 0;
-    float result;
-    asm volatile("stmxcsr %[saved]\n\tldmxcsr %[standard]\n\tcvtsd2ss %[value], %[result]\n\tldmxcsr %[saved]"
-                 : [result] "=x"(result), [saved] "+m"(saved) : [value] "x"(value), [standard] "m"(DefaultMxcsr));
-    return result;
-}
-
-#else
 float TruncateDouble(double value) {
     const StandardFloatingPoint standard(ToNearest);
     float result;
     asm volatile("fcvt %s[result], %d[value]" : [result] "=w"(result) : [value] "w"(value));
     return result;
 }
-
-#endif
 
 double ExtendFloat(float value) {
     const std::uint32_t bits = std::bit_cast<std::uint32_t>(value);
@@ -531,25 +453,6 @@ ComplexDouble MakeComplex(double real, double imaginary) {
 
 ComplexExtended MakeComplex(X87LongDouble real, X87LongDouble imaginary) { return X87MakeComplex(real, imaginary); }
 
-#if defined(__x86_64__)
-namespace ExtendedComplex {
-
-using std::acos;
-using std::acosh;
-using std::asin;
-using std::asinh;
-using std::cos;
-using std::cosh;
-using std::exp;
-using std::pow;
-using std::sin;
-using std::sinh;
-using std::sqrt;
-
-using Value = std::complex<long double>;
-
-}
-#else
 namespace ExtendedComplex {
 
 struct Value {
@@ -715,7 +618,6 @@ Value sin(const Value x) {
 Value cos(const Value x) { return cosh(Value{-x.im, x.re}); }
 
 }
-#endif
 
 template<typename Operation, typename... Operands>
 ComplexExtended HostComplex(const Operation operation, const Operands... operands) {

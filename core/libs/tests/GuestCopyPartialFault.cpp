@@ -113,15 +113,7 @@ int ChildDiesOnStore(unsigned char* target, bool repMovsb) {
     if (child == 0) {
         alarm(10);
         if (repMovsb) {
-#if defined(__x86_64__)
-            unsigned char source[8] = {Written, Written, Written, Written, Written, Written, Written, Written};
-            void* to = target;
-            const void* from = source;
-            std::size_t count = sizeof(source);
-            __asm__ volatile("rep movsb" : "+D"(to), "+S"(from), "+c"(count) : : "memory");
-#else
             _exit(3);
-#endif
         } else {
             *reinterpret_cast<volatile unsigned char*>(target) = Written;
         }

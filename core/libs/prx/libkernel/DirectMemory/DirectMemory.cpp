@@ -107,9 +107,7 @@ int LinuxProtFromSce(int prot) {
     if (prot & 0x113) result |= PROT_READ;
     if (prot & 0x222) result |= PROT_READ | PROT_WRITE;
     if (prot & 4) result |= PROT_READ | PROT_EXEC;
-#if defined(__aarch64__)
     if ((result & PROT_WRITE) != 0) result &= ~PROT_EXEC;
-#endif
     return result;
 }
 
@@ -129,20 +127,8 @@ void Trace(const char* format, ...) {
 }
 
 // Direct memory descriptors live at or above this number, out of the guest's way.
-constexpr int HostOnlyDescriptorFloor = 4096;
 
 // Every direct memory block holds a descriptor, and apps opened from Finder start with a soft limit of 256.
-bool RaiseOpenFileLimit() {
-    rlimit limit {};
-    if (::getrlimit(RLIMIT_NOFILE, &limit) != 0) return false;
-    int perProcess = OPEN_MAX;
-    std::size_t length = sizeof(perProcess);
-    ::sysctlbyname("kern.maxfilesperproc", &perProcess, &length, nullptr, 0);
-    const rlim_t ceiling = std::min<rlim_t>(limit.rlim_max, static_cast<rlim_t>(perProcess));
-    if (limit.rlim_cur >= ceiling) return false;
-    limit.rlim_cur = ceiling;
-    return ::setrlimit(RLIMIT_NOFILE, &limit) == 0;
-}
 
 
 class PhysicalBacking {

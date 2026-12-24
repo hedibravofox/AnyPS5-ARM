@@ -23,7 +23,6 @@ int APS5_VABI CallMediaTimeTaggedPlacement(void* storage);
 int APS5_VABI CallPlatformTimeRangesTaggedPlacement(void* storage);
 }
 
-#if defined(__aarch64__)
 asm(".text\n.p2align 2\n"
     APS5_ASM_FUNCTION("CallMediaTimeTaggedPlacement")
     "    stp x19, x30, [sp, #-16]!\n"
@@ -49,35 +48,6 @@ asm(".text\n.p2align 2\n"
     "    cset w0, eq\n"
     "    ldp x19, x30, [sp], #16\n"
     "    ret\n");
-#else
-asm(".text\n"
-    APS5_ASM_FUNCTION("CallMediaTimeTaggedPlacement")
-    "    push %rbx\n"
-    "    mov %rdi, %rbx\n"
-    "    mov %rdi, %rdx\n"
-    "    mov $64, %edi\n"
-    "    xor %esi, %esi\n"
-    "    call " APS5_ASM_SYMBOL("_ZN3WTF9MediaTimenwEm10NotNullTagPv") "\n"
-    "    cmp %rbx, %rax\n"
-    "    sete %al\n"
-    "    movzbl %al, %eax\n"
-    "    pop %rbx\n"
-    "    ret\n");
-
-asm(".text\n"
-    APS5_ASM_FUNCTION("CallPlatformTimeRangesTaggedPlacement")
-    "    push %rbx\n"
-    "    mov %rdi, %rbx\n"
-    "    mov %rdi, %rdx\n"
-    "    mov $64, %edi\n"
-    "    xor %esi, %esi\n"
-    "    call " APS5_ASM_SYMBOL("_ZN7WebCore18PlatformTimeRangesnwEm10NotNullTagPv") "\n"
-    "    cmp %rbx, %rax\n"
-    "    sete %al\n"
-    "    movzbl %al, %eax\n"
-    "    pop %rbx\n"
-    "    ret\n");
-#endif
 
 namespace {
 

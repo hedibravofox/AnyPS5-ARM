@@ -1,3 +1,4 @@
+#include "EmitterSupport/ExecutionValues.hpp"
 #include "SpirvBackend/SpirvMemory/SpirvModuleSetup.hpp"
 #include "SpirvBackend/SpirvMemory/SpirvTypes.hpp"
 #include "SpirvBackend/SpirvMemory/SpirvConstants.hpp"
@@ -193,31 +194,6 @@ private:
 };
 
 constexpr std::uint64_t MaxNarrowedSwitchCases = 4096;
-constexpr std::uint32_t MaxSelectWindowSlots = 128;
-constexpr std::uint64_t MaxSelectWindowCases = 32768;
-
-bool WindowSelectsAllowed(const IrProgram& program, std::uint32_t laneCount) {
-    const auto window = program.Metadata().vectorWindowSize;
-    if (window == 0u || window > MaxSelectWindowSlots) return false;
-    std::uint64_t dynamicAccesses = 0;
-    for (const auto& block : program.Blocks()) {
-        for (const IrValue* inst : block->Instructions()) {
-            if (inst->Opcode() != IrOpcode::LoadVectorWindow && inst->Opcode() != IrOpcode::StoreVectorWindow) continue;
-            const IrValue* index = inst->Argument(0)->Resolve();
-            if (index->HasImmediate()) {
-                if (index->ImmediateU32() >= window) return false;
-                continue;
-            }
-            if (index->Opcode() != IrOpcode::UMin32) return false;
-            const IrValue* lhs = index->Argument(0)->Resolve();
-            const IrValue* rhs = index->Argument(1)->Resolve();
-            const bool bounded = (rhs->HasImmediate() && rhs->ImmediateU32() < window) || (lhs->HasImmediate() && lhs->ImmediateU32() < window);
-            if (!bounded) return false;
-            ++dynamicAccesses;
-        }
-    }
-    return dynamicAccesses != 0u && dynamicAccesses * window * laneCount <= MaxSelectWindowCases;
-}
 
 std::uint32_t IndexedWindowSlots(const IrProgram& program, std::uint32_t laneCount) {
     const auto window = program.Metadata().vectorWindowSize;

@@ -5,8 +5,6 @@
 
 #include "SceTypes.hpp"
 
-#if defined(__aarch64__)
-
 #include <cstdint>
 #include <cstring>
 #include <dlfcn.h>
@@ -94,45 +92,15 @@ T NextArgumentOf(void* state) {
 #define APS5_VA_HOST() LibcDetail::HostFormattingUnavailable()
 #define APS5_VA_LIST VaList*
 
-#else
-
-namespace LibcDetail {
-
-template<class T>
-T NextArgumentOf(void* state) {
-    return va_arg(*static_cast<std::va_list*>(state), T);
-}
-
-}
-
-#define APS5_VA_BEGIN(last) std::va_list args; va_start(args, last)
-#define APS5_VA_END() va_end(args)
-#define APS5_VA_ARG(type) va_arg(args, type)
-#define APS5_VA_GUEST() reinterpret_cast<VaList*>(args)
-#define APS5_VA_STATE() static_cast<void*>(&args)
-#define APS5_VA_ADOPT(name, host) VaList* name = reinterpret_cast<VaList*>(host)
-#define APS5_VA_HOST() args
-#define APS5_VA_LIST std::va_list
-
-#endif
-
 namespace LibcDetail {
 
 class GuestArgumentList {
 public:
-#if defined(__aarch64__)
     explicit GuestArgumentList(std::va_list host) : list(HostArgumentList(host)) {}
     operator VaList*() { return &list; }
 
 private:
     VaList list;
-#else
-    explicit GuestArgumentList(std::va_list host) : list(reinterpret_cast<VaList*>(host)) {}
-    operator VaList*() const { return list; }
-
-private:
-    VaList* list;
-#endif
 };
 
 }

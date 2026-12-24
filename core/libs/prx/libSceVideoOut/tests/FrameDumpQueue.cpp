@@ -193,8 +193,8 @@ int runTests(int argc, char** argv) {
         try { LibcRunShutdown_nid_postfix(); }
         catch (const std::exception& shutdown) { std::fprintf(stderr, "shutdown: %s\n", shutdown.what()); }
         const std::string what = error.what();
-        if ((what.find("Vulkan support") != std::string::npos || what.find("Metal support") != std::string::npos) && !std::getenv("ANYPS5_REQUIRE_DISPLAY")) {
-            std::printf("skipped, no display or Vulkan device: %s\n", error.what());
+        if (what.find("Metal support") != std::string::npos && !std::getenv("ANYPS5_REQUIRE_DISPLAY")) {
+            std::printf("skipped, no display or Metal device: %s\n", error.what());
             return 77;
         }
         return 1;

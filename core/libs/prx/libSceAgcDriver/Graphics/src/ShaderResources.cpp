@@ -5936,7 +5936,7 @@ std::size_t KeptSets() {
 
 }
 
-DescriptorCache::DescriptorCache(const Context& context) : context(context), destroyLayout(NativeFunction<PFN_vkDestroyDescriptorSetLayout>(context, "vkDestroyDescriptorSetLayout")), destroyPool(NativeFunction<PFN_vkDestroyDescriptorPool>(context, "vkDestroyDescriptorPool")), resetPool(NativeFunction<PFN_vkResetDescriptorPool>(context, "vkResetDescriptorPool")), freeDescriptorSets(context.individuallyFreeDescriptorSets ? NativeFunction<PFN_vkFreeDescriptorSets>(context, "vkFreeDescriptorSets") : nullptr) {
+DescriptorCache::DescriptorCache(const Context& context) : context(context), destroyLayout(NativeFunction<PFN_vkDestroyDescriptorSetLayout>(context, "vkDestroyDescriptorSetLayout")), destroyPool(NativeFunction<PFN_vkDestroyDescriptorPool>(context, "vkDestroyDescriptorPool")), resetPool(NativeFunction<PFN_vkResetDescriptorPool>(context, "vkResetDescriptorPool")) {
     kept.reserve(KeptSets() + 1u);
 }
 
@@ -6057,7 +6057,6 @@ DescriptorCache::SetAllocation DescriptorCache::Allocate(VkDescriptorSetLayout l
     }
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     poolInfo.flags = updateAfterBind ? VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT : 0;
-    if (context.individuallyFreeDescriptorSets) poolInfo.flags |= VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
     poolInfo.maxSets = ChainPoolSets;
     poolInfo.poolSizeCount = static_cast<std::uint32_t>(ChainPoolCreateSizes.size());
     poolInfo.pPoolSizes = ChainPoolCreateSizes.data();
@@ -6133,7 +6132,6 @@ void DescriptorCache::Free(const SetAllocation& allocation, std::shared_ptr<cons
     if (allocation.poolIndex >= chain.size()) std::terminate();
     auto& pool = chain[allocation.poolIndex];
     if (pool.handle != allocation.pool || pool.liveSets == 0) std::terminate();
-    if (freeDescriptorSets != nullptr && freeDescriptorSets(context.device, allocation.pool, 1, &allocation.set) != VK_SUCCESS) std::terminate();
     if (--pool.liveSets != 0) return;
     if (resetPool(context.device, pool.handle, 0) != VK_SUCCESS) std::terminate();
     pool.exhausted = false;

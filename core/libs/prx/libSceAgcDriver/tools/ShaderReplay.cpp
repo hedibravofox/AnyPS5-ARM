@@ -6,10 +6,10 @@
 #include "Optimization/ResourceMaterializer.hpp"
 #include "Optimization/ResourceProgram.hpp"
 #include "Optimization/RequestMemoryView.hpp"
+#include "DeviceFeature.hpp"
 #include "Recompiler.hpp"
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
 
-#include <spirv/unified1/spirv.hpp>
 
 #if ANYPS5_ENABLE_SPIRV_TOOLS
 #include "spirv-tools/libspirv.hpp"
@@ -122,13 +122,13 @@ bool Replay(const std::filesystem::path& path) {
     if (g_f16HostNanOrder) request.request.target.float16HostNanOrder = true;
     if (g_spannedShuffleThroughMemory) request.request.target.spannedShuffleThroughMemory = true;
     if (g_shaderFma) {
-        request.supportedCapabilities.push_back(spv::CapabilityFMAKHR);
+        request.supportedCapabilities.push_back(ShaderRecompiler::DeviceFeature::FMA);
         request.supportedExtensions.push_back("SPV_KHR_fma");
         request.request.target.supportedCapabilities = request.supportedCapabilities;
         request.request.target.supportedExtensions = request.supportedExtensions;
     }
     if (g_shaderInt16) {
-        request.supportedCapabilities.push_back(spv::CapabilityInt16);
+        request.supportedCapabilities.push_back(ShaderRecompiler::DeviceFeature::Int16);
         request.request.target.supportedCapabilities = request.supportedCapabilities;
     }
     if (g_float16WidenNans) request.request.target.float16WidenNans = true;

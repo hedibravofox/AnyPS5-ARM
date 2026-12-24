@@ -11,6 +11,7 @@
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
 #include "prx/libSceAgcDriver/Execution/include/CompileBudget.hpp"
 #include "BdaAbi.hpp"
+#include "DeviceFeature.hpp"
 #include "SplitStateAbi.hpp"
 #if ANYPS5_ENABLE_SPIRV_TOOLS
 #include "SpirvBackend/SpirvOptimizer.hpp"
@@ -20,13 +21,10 @@
 #include "prx/libSceAgcDriver/Graphics/include/PipelineLibrary.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
-#ifdef __APPLE__
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalLoopGuard.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
-#include "prx/libSceAgcDriver/Execution/include/MetalDriver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MslDrawVerifier.hpp"
-#endif
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Float16ConversionProbe.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Float16NanProbe.hpp"
@@ -39,20 +37,7 @@
 #include "prx/libSceAgcDriver/Execution/include/BdaFeatures.hpp"
 #include "prx/libSceAgcDriver/Execution/include/HostReportSources.hpp"
 #include "prx/libSceAgcDriver/Execution/include/HostReportVulkan.hpp"
-#include "prx/libSceAgcDriver/Execution/include/BdaAtomics.hpp"
-#include "prx/libSceAgcDriver/Execution/include/RasterOrderGroup.hpp"
 #include "prx/libSceAgcDriver/Execution/include/DeviceFault.hpp"
-#include "prx/libSceAgcDriver/Execution/include/FragmentBarycentric.hpp"
-#include "prx/libSceAgcDriver/Execution/include/Float32FlushControl.hpp"
-#include "prx/libSceAgcDriver/Execution/include/PipelineLinkOptimization.hpp"
-#include "prx/libSceAgcDriver/Execution/include/InterlockEpilog.hpp"
-#include "prx/libSceAgcDriver/Execution/include/DrawInputsInPlace.hpp"
-#include "prx/libSceAgcDriver/Execution/include/ReadTrapsOverHostPointerImports.hpp"
-#include "prx/libSceAgcDriver/Execution/include/TimestampPoolLimit.hpp"
-#include "prx/libSceAgcDriver/Execution/include/SubgroupBarrier.hpp"
-#include "prx/libSceAgcDriver/Execution/include/TessellationPipelineCache.hpp"
-#include "prx/libSceAgcDriver/Execution/include/IndexedIndirectPatches.hpp"
-#include "prx/libSceAgcDriver/Execution/include/SubgroupClock.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ShaderDeviceProfile.hpp"
 #include "prx/libSceAgcDriver/Execution/include/FrameGeneration.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Fsr1Upscaler.hpp"
@@ -97,12 +82,8 @@
 #include "prx/libc/include/RunReport.hpp"
 #include "prx/libc/include/RunReportComponent.hpp"
 #include "RdnaDecoder/DiagnosticSink.hpp"
-#include "prx/libSceAgcDriver/Execution/include/GraphicsPipelineLibrary.hpp"
 #include <unistd.h>
-extern char** environ;
-#ifdef __APPLE__
 #include <crt_externs.h>
-#endif
 #include <atomic>
 #include <chrono>
 #include <charconv>
@@ -114,8 +95,6 @@ extern char** environ;
 #include <cstdlib>
 #include <ctime>
 #include <mutex>
-#include <SDL_loadso.h>
-#include <SDL_error.h>
 #include <spirv/unified1/spirv.hpp>
 #include <array>
 #include <optional>
@@ -144,7 +123,6 @@ void ResetCheckpointSnapshots() noexcept;
 #include <vector>
 #include <utility>
 
-extern char** environ;
 
 namespace AgcDriver {
 
@@ -518,7 +496,7 @@ struct ComputePipelineObjects {
 };
 
 bool UsesMissingFloat64(const ShaderRecompiler::SpirvTarget& target, const ShaderRecompiler::RecompileResult& shader) {
-    if (std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityFloat64)) != target.supportedCapabilities.end()) return false;
+    if (std::ranges::find(target.supportedCapabilities, ShaderRecompiler::DeviceFeature::Float64) != target.supportedCapabilities.end()) return false;
     const auto words = shader.spirv.Words();
     for (std::size_t cursor = 5; cursor + 1u < words.size() && (words[cursor] & 0xffffu) == spv::OpCapability; cursor += 2u) {
         if (words[cursor + 1u] == spv::CapabilityFloat64) return true;
@@ -636,7 +614,6 @@ std::uint64_t ScratchPoolTotalBytes() {
 
 struct VulkanDevice::State {
     bool compileOnly = false;
-    void* library = nullptr;
     PFN_vkGetInstanceProcAddr instanceProc = nullptr;
     PFN_vkGetDeviceProcAddr deviceProc = nullptr;
     VkInstance instance = VK_NULL_HANDLE;
@@ -683,11 +660,6 @@ struct VulkanDevice::State {
     VkDeviceSize uploadSize = 0;
     VkPhysicalDeviceProperties properties{};
     std::string driverInfo;
-    VkDriverId driverId = VK_DRIVER_ID_MAX_ENUM;
-    std::uint32_t pixelFunctionStorageDwords = 4096u;
-    bool individuallyFreeDescriptorSets = false;
-    bool tessellationPipelineCache = true;
-    bool orderedInterlockEpilogs = false;
     PFN_vkGetCalibratedTimestampsKHR calibratedTimestamps = nullptr;
     PFN_vkCmdSetCheckpointNV checkpointMarker = nullptr;
     PFN_vkCmdWriteBufferMarkerAMD bufferMarker = nullptr;
@@ -701,16 +673,13 @@ struct VulkanDevice::State {
     PFN_vkGetDeviceProcAddr contextDeviceProc = nullptr;
     VkTimeDomainKHR hostTimeDomain = VK_TIME_DOMAIN_DEVICE_KHR;
     VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
-    std::vector<std::uint32_t> capabilities{1};
+    std::vector<std::uint32_t> capabilities{ShaderRecompiler::DeviceFeature::Shader};
     std::vector<std::string_view> spirvExtensions;
     std::unique_ptr<const ShaderDeviceProfile> shaderProfile;
     bool tessellationShader = false;
     bool meshShader = false;
-    bool fragmentShaderBarycentric = false;
     bool shaderTerminateInvocation = false;
-    bool fusedExactArithmetic = false;
     bool fragmentBarycentricBuiltins = false;
-    bool hostInterpolationFirst = false;
     bool geometryShader = false;
     bool multiViewport = false;
     bool largePoints = false;
@@ -720,13 +689,10 @@ struct VulkanDevice::State {
     bool shaderClipDistance = false;
     bool shaderCullDistance = false;
     bool shaderClock = false;
-    bool narrowSubgroupClock = false;
-    bool moltenVk = false;
     bool float64DenormPreserve = false;
     bool float16DenormPreserve = false;
     bool float32FlushToZeroCandidate = false;
     bool float32FlushToZero = false;
-    bool float32FlushComputeOnly = false;
     bool float16WidenNans = false;
     bool float16NarrowNans = false;
     bool float32DenormPreserve = false;
@@ -739,12 +705,6 @@ struct VulkanDevice::State {
     bool earlyFragmentSampleMaskTestBeforeSampleCounting = false;
     bool robustBufferAccess2 = false;
     bool exactRobustLoads = false;
-    bool subgroupControlBarriers = true;
-    bool workgroupScopeFences = true;
-    bool ldsLockFences = false;
-    bool coherentBufferAtomics = false;
-    bool laneOrderedLdsAtomics = false;
-    bool deviceAtomicWorkgroupMemoryBarriers = false;
     // VK_EXT_descriptor_indexing with non-uniform image array indexing (bindless image tables in
     // graphics stages, and compute workgroups wider than a wave).
     bool descriptorIndexing = false;
@@ -762,7 +722,6 @@ struct VulkanDevice::State {
     bool primitiveListRestart = false;
     bool depthClipControl = false;
     bool graphicsPipelineLibrary = false;
-    bool pipelineLinkTimeOptimization = true;
     bool dynamicColorWriteMask = false;
     bool dynamicDepthBiasEnable = false;
     bool imageViewMinLod = false;
@@ -771,7 +730,6 @@ struct VulkanDevice::State {
     bool pipelineExecutableInfo = false;
     bool maintenance8 = false;
     bool pushDescriptors = false;
-    bool depthUploadImage = false;
     bool maintenance5 = false;
     bool fillModeNonSolid = false;
     bool wideLines = false;
@@ -794,11 +752,8 @@ struct VulkanDevice::State {
     VkDeviceSize hostImportAlignment = 0;
     bool drawInputsInPlace = true;
     bool hostPointerImport = false;
-    std::size_t drawInputsInPlaceBelow = 0;
     bool earlyLabelReapOwed = false;
     bool dmaBufImport = false;
-    bool readTrapsOverHostPointerImports = false;
-    std::uint32_t timestampPoolLimit = 0;
     bool sparseBinding = false;
     bool sparseResidencyBuffer = false;
     bool sparseResidencyAliased = false;
@@ -848,7 +803,6 @@ struct VulkanDevice::State {
     bool multiDrawIndirect = false;
     bool drawIndirectCount = false;
     bool pushDescriptor = false;
-    bool indexedIndirectPatches = true;
     // The device's resolved entry points (Graphics::DeviceFunctions) and the Graphics::Context
     // built once after setup (see graphicsContext); the context's pool reference is dropped before
     // the pool at teardown.
@@ -1156,7 +1110,6 @@ struct VulkanDevice::State {
     }
 
     void ReleaseUpload() {
-#ifdef __APPLE__
         uploadMapping = nullptr;
         if (uploadBuffer) Metal::DestroyBuffer(device, uploadBuffer);
         uploadBuffer = VK_NULL_HANDLE;
@@ -1164,13 +1117,6 @@ struct VulkanDevice::State {
             Graphics::MemoryAccounting::Forget(device, uploadMemory);
             Metal::FreeMemory(device, uploadMemory);
         }
-#else
-        if (uploadMapping) reinterpret_cast<PFN_vkUnmapMemory>(deviceProc(device, "vkUnmapMemory"))(device, uploadMemory);
-        uploadMapping = nullptr;
-        if (uploadBuffer) reinterpret_cast<PFN_vkDestroyBuffer>(deviceProc(device, "vkDestroyBuffer"))(device, uploadBuffer, nullptr);
-        uploadBuffer = VK_NULL_HANDLE;
-        if (uploadMemory) Graphics::MemoryAccounting::Free(reinterpret_cast<PFN_vkFreeMemory>(deviceProc(device, "vkFreeMemory")), device, uploadMemory);
-#endif
         uploadMemory = VK_NULL_HANDLE;
         uploadSize = 0;
     }
@@ -1178,17 +1124,7 @@ struct VulkanDevice::State {
     void Upload(std::span<const std::byte> pixels) {
         if (uploadSize < pixels.size()) {
             ReleaseUpload();
-#ifdef __APPLE__
             const VkMemoryRequirements requirements{(pixels.size() + Metal::BufferAlignment - 1) / Metal::BufferAlignment * Metal::BufferAlignment, Metal::BufferAlignment, (1u << memoryProperties.memoryTypeCount) - 1u};
-#else
-            VkBufferCreateInfo buffer{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-            buffer.size = pixels.size();
-            buffer.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-            buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-            check(DeviceFunction<PFN_vkCreateBuffer>("vkCreateBuffer")(device, &buffer, nullptr, &uploadBuffer), "vkCreateBuffer display upload");
-            VkMemoryRequirements requirements{};
-            DeviceFunction<PFN_vkGetBufferMemoryRequirements>("vkGetBufferMemoryRequirements")(device, uploadBuffer, &requirements);
-#endif
             std::uint32_t memoryType = memoryProperties.memoryTypeCount;
             const auto flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
             for (std::uint32_t i = 0; i < memoryProperties.memoryTypeCount; ++i) {
@@ -1201,19 +1137,12 @@ struct VulkanDevice::State {
             VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
             allocation.allocationSize = requirements.size;
             allocation.memoryTypeIndex = memoryType;
-#ifdef __APPLE__
             Metal::MadeBuffer made;
             check(Metal::MakeBuffer(device, allocation.allocationSize, pixels.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, memoryType, made), "vkAllocateMemory display upload");
             uploadBuffer = made.buffer;
             uploadMemory = made.memory;
             uploadMapping = made.contents;
             Graphics::MemoryAccounting::Record(device, uploadMemory, allocation, memoryProperties, "display upload");
-#else
-            check(DeviceFunction<PFN_vkAllocateMemory>("vkAllocateMemory")(device, &allocation, nullptr, &uploadMemory), "vkAllocateMemory display upload");
-            Graphics::MemoryAccounting::Record(device, uploadMemory, allocation, memoryProperties, "display upload");
-            check(DeviceFunction<PFN_vkBindBufferMemory>("vkBindBufferMemory")(device, uploadBuffer, uploadMemory, 0), "vkBindBufferMemory display upload");
-            check(DeviceFunction<PFN_vkMapMemory>("vkMapMemory")(device, uploadMemory, 0, pixels.size(), 0, &uploadMapping), "vkMapMemory display upload");
-#endif
             uploadSize = pixels.size();
         }
         std::memcpy(uploadMapping, pixels.data(), pixels.size());
@@ -1489,9 +1418,6 @@ struct VulkanDevice::State {
             if (surface) reinterpret_cast<PFN_vkDestroySurfaceKHR>(instanceProc(instance, "vkDestroySurfaceKHR"))(instance, surface, nullptr);
             reinterpret_cast<PFN_vkDestroyInstance>(instanceProc(instance, "vkDestroyInstance"))(instance, nullptr);
         }
-        if (library != nullptr) {
-            SDL_UnloadObject(library);
-        }
     }
 };
 
@@ -1656,19 +1582,10 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     state->compileOnly = compileOnly;
     const bool hostReport = !compileOnly && ParseHostReportSetting(std::getenv("ANYPS5_HOST_REPORT"));
     APS5_LOG_OUT("VulkanDevice constructor window=%p", static_cast<const void*>(window));
-#ifdef __APPLE__
     state->instanceProc = Metal::VulkanOnMetalInstanceProcAddr();
     APS5_LOG_OUT("Vulkan on Metal backend=%s", "metal");
-#else
-    state->library = SDL_LoadObject("libvulkan.so.1");
-    if (state->library == nullptr) {
-        throw VulkanUnavailable(std::string("Vulkan loader: ") + SDL_GetError());
-    }
-    APS5_LOG_OUT("Vulkan loader loaded library=%p", state->library);
-    state->instanceProc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_LoadFunction(state->library, "vkGetInstanceProcAddr"));
-#endif
     if (state->instanceProc == nullptr) {
-        throw std::runtime_error("Vulkan loader: vkGetInstanceProcAddr missing");
+        throw std::runtime_error("the Metal driver has no vkGetInstanceProcAddr");
     }
     AgcDriverLockVulkanLoader_nid_postfix();
     struct LoaderUnlock {
@@ -1707,11 +1624,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     check(instanceResult, "vkCreateInstance");
     APS5_LOG_OUT("Vulkan instance created instance=%p", reinterpret_cast<void*>(state->instance));
     if (window != nullptr) {
-#ifdef __APPLE__
         state->surface = Metal::VulkanOnMetalSurface(state->instance, window->metalLayer != nullptr ? window->metalLayer(window->context) : nullptr);
-#else
-        state->surface = window->createSurface(window->context, state->instance);
-#endif
         require(state->surface != VK_NULL_HANDLE, "window returned a null surface");
         state->window = window->context;
         APS5_LOG_OUT("Vulkan surface created surface=%p window=%p", reinterpret_cast<void*>(state->surface), state->window);
@@ -1830,12 +1743,12 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     state->optionalSampledFormats = Graphics::OptionalSampledFormats(state->InstanceFunction<PFN_vkGetPhysicalDeviceFormatProperties>("vkGetPhysicalDeviceFormatProperties"), selected);
     state->srgbCopyFormats = Graphics::SrgbCopyFormats(state->InstanceFunction<PFN_vkGetPhysicalDeviceFormatProperties>("vkGetPhysicalDeviceFormatProperties"), selected, state->srgbDecodeFormats);
     if ((state->subgroup.supportedOperations & VK_SUBGROUP_FEATURE_BASIC_BIT) != 0) {
-        state->capabilities.push_back(spv::CapabilityGroupNonUniform);
-        if ((state->subgroup.supportedOperations & VK_SUBGROUP_FEATURE_BALLOT_BIT) != 0) state->capabilities.push_back(spv::CapabilityGroupNonUniformBallot);
-        if ((state->subgroup.supportedOperations & VK_SUBGROUP_FEATURE_SHUFFLE_BIT) != 0) state->capabilities.push_back(spv::CapabilityGroupNonUniformShuffle);
-        if ((state->subgroup.supportedOperations & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) != 0) state->capabilities.push_back(spv::CapabilityGroupNonUniformArithmetic);
-        if ((state->subgroup.supportedOperations & VK_SUBGROUP_FEATURE_QUAD_BIT) != 0) state->capabilities.push_back(spv::CapabilityGroupNonUniformQuad);
-        if ((state->subgroup.supportedOperations & VK_SUBGROUP_FEATURE_CLUSTERED_BIT) != 0) state->capabilities.push_back(spv::CapabilityGroupNonUniformClustered);
+        state->capabilities.push_back(ShaderRecompiler::DeviceFeature::GroupNonUniform);
+        if ((state->subgroup.supportedOperations & VK_SUBGROUP_FEATURE_BALLOT_BIT) != 0) state->capabilities.push_back(ShaderRecompiler::DeviceFeature::GroupNonUniformBallot);
+        if ((state->subgroup.supportedOperations & VK_SUBGROUP_FEATURE_SHUFFLE_BIT) != 0) state->capabilities.push_back(ShaderRecompiler::DeviceFeature::GroupNonUniformShuffle);
+        if ((state->subgroup.supportedOperations & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) != 0) state->capabilities.push_back(ShaderRecompiler::DeviceFeature::GroupNonUniformArithmetic);
+        if ((state->subgroup.supportedOperations & VK_SUBGROUP_FEATURE_QUAD_BIT) != 0) state->capabilities.push_back(ShaderRecompiler::DeviceFeature::GroupNonUniformQuad);
+        if ((state->subgroup.supportedOperations & VK_SUBGROUP_FEATURE_CLUSTERED_BIT) != 0) state->capabilities.push_back(ShaderRecompiler::DeviceFeature::GroupNonUniformClustered);
     }
     APS5_LOG_OUT("Selected GPU name=%s vendor=0x%x device=0x%x driverVersion=%u subgroup=%u", state->properties.deviceName, state->properties.vendorID, state->properties.deviceID, state->properties.driverVersion, state->subgroup.subgroupSize);
     state->InstanceFunction<PFN_vkGetPhysicalDeviceMemoryProperties>("vkGetPhysicalDeviceMemoryProperties")(selected, &state->memoryProperties);
@@ -1847,31 +1760,13 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     std::vector<VkExtensionProperties> availableExtensions(extensionCount);
     check(enumerateDeviceExtensions(selected, nullptr, &extensionCount, availableExtensions.data()), "vkEnumerateDeviceExtensionProperties");
     const auto hasExtension = [&](const char* name) { return std::any_of(availableExtensions.begin(), availableExtensions.end(), [&](const auto& item) { return std::strcmp(item.extensionName, name) == 0; }); };
-    VkDriverId driverId{};
     if (hasExtension(VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME)) {
         VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
         VkPhysicalDeviceProperties2 driverProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver};
         state->InstanceFunction<PFN_vkGetPhysicalDeviceProperties2>("vkGetPhysicalDeviceProperties2")(selected, &driverProperties);
-        driverId = driver.driverID;
-        state->deferDestruction = MetalBackedDriver(driver.driverID) && std::getenv("APS5_NO_DEFERRED_DESTRUCTION") == nullptr;
         state->driverInfo = std::string(driver.driverName) + " " + driver.driverInfo;
-        state->driverId = driver.driverID;
-        state->depthUploadImage = driver.driverID == VK_DRIVER_ID_AMD_PROPRIETARY && std::getenv("APS5_NO_DEPTH_UPLOAD_IMAGE") == nullptr;
-        state->individuallyFreeDescriptorSets = driver.driverID == VK_DRIVER_ID_MESA_LLVMPIPE;
-        state->fusedExactArithmetic = MetalBackedDriver(driver.driverID);
-        state->tessellationPipelineCache = TessellationPipelineCacheUsable(driver.driverID);
-        state->orderedInterlockEpilogs = OrderedInterlockEpilogs(driver.driverID, state->properties.driverVersion);
-        state->indexedIndirectPatches = IndexedIndirectPatchesUsable(driver.driverID);
-        state->hostInterpolationFirst = HostInterpolationPreferred(driver.driverID) && std::getenv("APS5_NO_HOST_INTERPOLATION_FIRST") == nullptr;
-        APS5_LOG_OUT("Pixel interpolation driver=%d hostInterpolationFirst=%d", static_cast<int>(driver.driverID), state->hostInterpolationFirst ? 1 : 0);
-        state->subgroupControlBarriers = SubgroupControlBarrierUsable(driver.driverID, state->properties.driverVersion);
-        APS5_LOG_OUT("Wave LDS barriers driver=%d version=0x%08x subgroupControlBarriers=%d", static_cast<int>(driver.driverID), state->properties.driverVersion, state->subgroupControlBarriers ? 1 : 0);
-        state->workgroupScopeFences = WorkgroupScopeFenceUsable(driver.driverID);
-        state->ldsLockFences = LdsLockFencesRequired(driver.driverID);
-        state->coherentBufferAtomics = CoherentBufferAtomicsRequired(driver.driverID);
-        state->laneOrderedLdsAtomics = LdsAtomicLaneOrderRequired(driver.driverID);
-        state->deviceAtomicWorkgroupMemoryBarriers = DeviceAtomicWorkgroupMemoryBarriersRequired(driver.driverID);
     }
+    state->deferDestruction = std::getenv("APS5_NO_DEFERRED_DESTRUCTION") == nullptr;
     {
         const auto driverText = state->driverInfo.empty() ? std::to_string(state->properties.driverVersion) : state->driverInfo;
         LibcRunReportSetGpu_nid_no_patch(state->properties.vendorID, state->properties.deviceName, driverText.c_str(), state->properties.apiVersion);
@@ -1886,17 +1781,6 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
         hostQuery.candidates = candidateList;
         hostQuery.requestedPresentMode = std::getenv("ANYPS5_PRESENT_MODE");
         checkHostRequirements(hostQuery, hostReport);
-    }
-    if (driverId == VK_DRIVER_ID_NVIDIA_PROPRIETARY && hasExtension(VK_NV_SHADER_SM_BUILTINS_EXTENSION_NAME)) {
-        VkPhysicalDeviceShaderSMBuiltinsPropertiesNV smBuiltins{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SM_BUILTINS_PROPERTIES_NV};
-        VkPhysicalDeviceProperties2 smProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &smBuiltins};
-        state->InstanceFunction<PFN_vkGetPhysicalDeviceProperties2>("vkGetPhysicalDeviceProperties2")(selected, &smProperties);
-        const auto subgroup = state->subgroup.subgroupSize;
-        if (smBuiltins.shaderSMCount != 0u && smBuiltins.shaderWarpsPerSM != 0u && subgroup != 0u) {
-            const auto invocations = static_cast<std::uint64_t>(smBuiltins.shaderSMCount) * smBuiltins.shaderWarpsPerSM * subgroup;
-            const auto budgetDwords = (4ull << 30) / (invocations * 4ull);
-            if (budgetDwords < state->pixelFunctionStorageDwords) state->pixelFunctionStorageDwords = static_cast<std::uint32_t>(budgetDwords);
-        }
     }
     auto byteFeatures = QueryBdaByteFeatures(selected, state->InstanceFunction<PFN_vkGetPhysicalDeviceFeatures2>("vkGetPhysicalDeviceFeatures2"), availableExtensions);
     auto bdaFeatures = QueryBdaFeatures(selected, state->InstanceFunction<PFN_vkGetPhysicalDeviceFeatures2>("vkGetPhysicalDeviceFeatures2"), availableExtensions);
@@ -1922,11 +1806,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     if (hasExtension(VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME)) {
         VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &barycentricFeatures};
         state->InstanceFunction<PFN_vkGetPhysicalDeviceFeatures2>("vkGetPhysicalDeviceFeatures2")(selected, &features);
-        state->fragmentShaderBarycentric = barycentricFeatures.fragmentShaderBarycentric == VK_TRUE && std::getenv("APS5_NO_FRAGMENT_SHADER_BARYCENTRIC") == nullptr;
-        state->fragmentBarycentricBuiltins = state->fragmentShaderBarycentric;
-        if (state->fragmentShaderBarycentric && hasExtension(VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME)) {
-            state->fragmentShaderBarycentric = FragmentShaderBarycentricUsable(driverId, state->fragmentShaderBarycentric);
-        }
+        state->fragmentBarycentricBuiltins = barycentricFeatures.fragmentShaderBarycentric == VK_TRUE && std::getenv("APS5_NO_FRAGMENT_SHADER_BARYCENTRIC") == nullptr;
     }
     VkPhysicalDeviceShaderTerminateInvocationFeaturesKHR terminateFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_TERMINATE_INVOCATION_FEATURES_KHR};
     if (hasExtension(VK_KHR_SHADER_TERMINATE_INVOCATION_EXTENSION_NAME)) {
@@ -1947,16 +1827,6 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
         VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &clockFeatures};
         state->InstanceFunction<PFN_vkGetPhysicalDeviceFeatures2>("vkGetPhysicalDeviceFeatures2")(selected, &features);
         state->shaderClock = clockFeatures.shaderSubgroupClock == VK_TRUE && clockFeatures.shaderDeviceClock == VK_TRUE;
-    }
-    if (hasExtension(VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME)) {
-        VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
-        VkPhysicalDeviceProperties2 driverProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver};
-        state->InstanceFunction<PFN_vkGetPhysicalDeviceProperties2>("vkGetPhysicalDeviceProperties2")(selected, &driverProperties);
-        state->moltenVk = MetalBackedDriver(driver.driverID);
-    }
-    if (state->shaderClock && hasExtension(VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME)) {
-        state->narrowSubgroupClock = NarrowSubgroupClock(driverId, state->properties.deviceID, state->properties.deviceName);
-        APS5_LOG_OUT("Shader clock driver=%d narrowSubgroupClock=%d", static_cast<int>(driverId), state->narrowSubgroupClock ? 1 : 0);
     }
     VkPhysicalDeviceShaderDemoteToHelperInvocationFeaturesEXT demoteFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES_EXT};
     if (hasExtension(VK_EXT_SHADER_DEMOTE_TO_HELPER_INVOCATION_EXTENSION_NAME)) {
@@ -1980,7 +1850,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     }
     if (state->fragmentBarycentricBuiltins) {
         deviceExtensions.push_back(VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME);
-        state->capabilities.push_back(spv::CapabilityFragmentBarycentricKHR);
+        state->capabilities.push_back(ShaderRecompiler::DeviceFeature::FragmentBarycentric);
         state->spirvExtensions.push_back("SPV_KHR_fragment_shader_barycentric");
     }
     if (state->shaderTerminateInvocation) {
@@ -1989,18 +1859,18 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     }
     if (state->fragmentShaderPixelInterlock) {
         deviceExtensions.push_back(VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME);
-        state->capabilities.push_back(spv::CapabilityFragmentShaderPixelInterlockEXT);
+        state->capabilities.push_back(ShaderRecompiler::DeviceFeature::FragmentShaderPixelInterlock);
         state->spirvExtensions.push_back("SPV_EXT_fragment_shader_interlock");
     }
     if (hasExtension(VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME)) {
         deviceExtensions.push_back(VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME);
-        state->capabilities.push_back(spv::CapabilityStencilExportEXT);
+        state->capabilities.push_back(ShaderRecompiler::DeviceFeature::StencilExport);
         state->spirvExtensions.push_back("SPV_EXT_shader_stencil_export");
         state->shaderStencilExport = true;
     }
     if (state->shaderClock) {
         deviceExtensions.push_back(VK_KHR_SHADER_CLOCK_EXTENSION_NAME);
-        state->capabilities.push_back(spv::CapabilityShaderClockKHR);
+        state->capabilities.push_back(ShaderRecompiler::DeviceFeature::ShaderClock);
         state->spirvExtensions.push_back("SPV_KHR_shader_clock");
     }
     VkPhysicalDeviceShaderAtomicInt64FeaturesKHR atomicInt64Features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES_KHR};
@@ -2009,7 +1879,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
         state->InstanceFunction<PFN_vkGetPhysicalDeviceFeatures2>("vkGetPhysicalDeviceFeatures2")(selected, &features);
     }
     const bool bufferInt64Atomics = atomicInt64Features.shaderBufferInt64Atomics == VK_TRUE;
-    if (bufferInt64Atomics) state->capabilities.push_back(spv::CapabilityInt64Atomics);
+    if (bufferInt64Atomics) state->capabilities.push_back(ShaderRecompiler::DeviceFeature::Int64Atomics);
     atomicInt64Features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES_KHR};
     atomicInt64Features.shaderBufferInt64Atomics = VK_TRUE;
     if (bufferInt64Atomics) deviceExtensions.push_back(VK_KHR_SHADER_ATOMIC_INT64_EXTENSION_NAME);
@@ -2024,13 +1894,13 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     imageAtomicInt64Features.shaderImageInt64Atomics = VK_TRUE;
     if (imageInt64Atomics) {
         deviceExtensions.push_back(VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME);
-        state->capabilities.push_back(spv::CapabilityInt64ImageEXT);
+        state->capabilities.push_back(ShaderRecompiler::DeviceFeature::Int64Image);
         state->imageInt64Atomics = true;
         state->spirvExtensions.push_back("SPV_EXT_shader_image_int64");
     }
     if (hasExtension(VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME)) {
         deviceExtensions.push_back(VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME);
-        state->capabilities.push_back(spv::CapabilityShaderViewportIndexLayerEXT);
+        state->capabilities.push_back(ShaderRecompiler::DeviceFeature::ShaderViewportIndexLayer);
         state->spirvExtensions.push_back("SPV_EXT_shader_viewport_index_layer");
         state->viewportIndexLayer = true;
     }
@@ -2040,35 +1910,33 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     }
     if (state->demoteToHelperInvocation) {
         deviceExtensions.push_back(VK_EXT_SHADER_DEMOTE_TO_HELPER_INVOCATION_EXTENSION_NAME);
-        state->capabilities.push_back(spv::CapabilityDemoteToHelperInvocation);
+        state->capabilities.push_back(ShaderRecompiler::DeviceFeature::DemoteToHelperInvocation);
         state->spirvExtensions.push_back("SPV_EXT_demote_to_helper_invocation");
     }
     deviceExtensions.push_back(VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME);
-    state->capabilities.push_back(spv::CapabilitySignedZeroInfNanPreserve);
+    state->capabilities.push_back(ShaderRecompiler::DeviceFeature::SignedZeroInfNanPreserve);
     state->spirvExtensions.push_back("SPV_KHR_float_controls");
     VkPhysicalDeviceShaderFloat16Int8FeaturesKHR float16Features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES_KHR};
     if (hasExtension(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME)) {
         VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &float16Features};
         state->InstanceFunction<PFN_vkGetPhysicalDeviceFeatures2>("vkGetPhysicalDeviceFeatures2")(selected, &features);
     }
-    const bool float16Denormals = floatControls.shaderDenormPreserveFloat16 == VK_TRUE || (MetalBackedDriver(driverId) && state->properties.vendorID == 0x106bu);
-    const bool float16Rte = float16Features.shaderFloat16 == VK_TRUE && floatControls.shaderRoundingModeRTEFloat16 == VK_TRUE && float16Denormals && floatControls.shaderSignedZeroInfNanPreserveFloat16 == VK_TRUE;
+    const bool float16Rte = float16Features.shaderFloat16 == VK_TRUE && floatControls.shaderRoundingModeRTEFloat16 == VK_TRUE && floatControls.shaderSignedZeroInfNanPreserveFloat16 == VK_TRUE;
     float16Features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES_KHR};
     float16Features.shaderFloat16 = VK_TRUE;
     state->float16HostNanCandidate = float16Rte && std::getenv("APS5_NO_HOST_F16_NANS") == nullptr;
     if (float16Rte) {
         deviceExtensions.push_back(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME);
-        state->capabilities.push_back(spv::CapabilityFloat16);
-        state->capabilities.push_back(spv::CapabilityRoundingModeRTE);
-        if (floatControls.shaderDenormPreserveFloat16 == VK_TRUE) state->capabilities.push_back(spv::CapabilityDenormPreserve);
+        state->capabilities.push_back(ShaderRecompiler::DeviceFeature::Float16);
+        state->capabilities.push_back(ShaderRecompiler::DeviceFeature::RoundingModeRTE);
+        if (floatControls.shaderDenormPreserveFloat16 == VK_TRUE) state->capabilities.push_back(ShaderRecompiler::DeviceFeature::DenormPreserve);
     }
-    state->float16DenormPreserve = float16Denormals && (floatControls.shaderDenormPreserveFloat16 == VK_FALSE || floatControls.denormBehaviorIndependence == VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_ALL);
-    const auto float32Flush = Float32FlushControlFor(driverId, floatControls.shaderDenormFlushToZeroFloat32, floatControls.denormBehaviorIndependence);
-    state->float32FlushToZeroCandidate = float32Flush.probe && std::getenv("APS5_NO_HW_F32_FLUSH") == nullptr;
-    state->float32FlushComputeOnly = float32Flush.computeOnly;
-    if (state->float32FlushToZeroCandidate && float32Flush.declared) state->capabilities.push_back(spv::CapabilityDenormFlushToZero);
+    state->float16DenormPreserve = floatControls.shaderDenormPreserveFloat16 == VK_FALSE || floatControls.denormBehaviorIndependence == VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_ALL;
+    const bool float32FlushDeclared = floatControls.shaderDenormFlushToZeroFloat32 == VK_TRUE && floatControls.denormBehaviorIndependence != VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE;
+    state->float32FlushToZeroCandidate = std::getenv("APS5_NO_HW_F32_FLUSH") == nullptr;
+    if (state->float32FlushToZeroCandidate && float32FlushDeclared) state->capabilities.push_back(ShaderRecompiler::DeviceFeature::DenormFlushToZero);
     state->float32DenormPreserve = floatControls.shaderDenormPreserveFloat32 == VK_TRUE && floatControls.denormBehaviorIndependence != VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE && std::getenv("APS5_NO_HW_F32_PRESERVE") == nullptr;
-    if (((state->float16DenormPreserve && floatControls.shaderDenormPreserveFloat16 == VK_TRUE) || state->float32DenormPreserve) && std::find(state->capabilities.begin(), state->capabilities.end(), static_cast<std::uint32_t>(spv::CapabilityDenormPreserve)) == state->capabilities.end()) state->capabilities.push_back(spv::CapabilityDenormPreserve);
+    if (((state->float16DenormPreserve && floatControls.shaderDenormPreserveFloat16 == VK_TRUE) || state->float32DenormPreserve) && std::find(state->capabilities.begin(), state->capabilities.end(), ShaderRecompiler::DeviceFeature::DenormPreserve) == state->capabilities.end()) state->capabilities.push_back(ShaderRecompiler::DeviceFeature::DenormPreserve);
     VkPhysicalDeviceShaderFmaFeaturesKHR fmaFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FMA_FEATURES_KHR};
     if (float16Rte && hasExtension(VK_KHR_SHADER_FMA_EXTENSION_NAME)) {
         VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &fmaFeatures};
@@ -2080,15 +1948,15 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     state->fmaFloat16 = float16Fma;
     if (float16Fma) {
         deviceExtensions.push_back(VK_KHR_SHADER_FMA_EXTENSION_NAME);
-        state->capabilities.push_back(spv::CapabilityFMAKHR);
+        state->capabilities.push_back(ShaderRecompiler::DeviceFeature::FMA);
         state->spirvExtensions.push_back("SPV_KHR_fma");
     }
     deviceExtensions.push_back(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
     deviceExtensions.push_back(VK_KHR_8BIT_STORAGE_EXTENSION_NAME);
-    state->capabilities.push_back(4448);
+    state->capabilities.push_back(ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess);
     state->spirvExtensions.push_back("SPV_KHR_8bit_storage");
-    state->capabilities.push_back(11);
-    state->capabilities.push_back(5347);
+    state->capabilities.push_back(ShaderRecompiler::DeviceFeature::Int64);
+    state->capabilities.push_back(ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses);
     state->spirvExtensions.push_back("SPV_KHR_physical_storage_buffer");
     state->depthRangeUnrestricted = hasExtension(VK_EXT_DEPTH_RANGE_UNRESTRICTED_EXTENSION_NAME);
     if (state->depthRangeUnrestricted) deviceExtensions.push_back(VK_EXT_DEPTH_RANGE_UNRESTRICTED_EXTENSION_NAME);
@@ -2155,26 +2023,20 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     // copying every registered allocation per draw.
     const bool importsAllowed = std::getenv("APS5_NO_HOST_IMPORT") == nullptr;
     VkPhysicalDeviceMaintenance3Properties maintenance3{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES};
-    VkPhysicalDeviceDriverProperties driverProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES, &maintenance3};
-    VkPhysicalDeviceExternalMemoryHostPropertiesEXT hostProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT, &driverProperties};
+    VkPhysicalDeviceExternalMemoryHostPropertiesEXT hostProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT, &maintenance3};
     state->hostPointerImport = importsAllowed && hasExtension(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
     if (importsAllowed) {
-        VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, state->hostPointerImport ? static_cast<void*>(&hostProperties) : static_cast<void*>(&driverProperties)};
+        VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, state->hostPointerImport ? static_cast<void*>(&hostProperties) : static_cast<void*>(&maintenance3)};
         state->InstanceFunction<PFN_vkGetPhysicalDeviceProperties2>("vkGetPhysicalDeviceProperties2")(selected, &properties);
     }
-    state->dmaBufImport = importsAllowed && driverProperties.driverID != VK_DRIVER_ID_NVIDIA_PROPRIETARY && hasExtension(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) && hasExtension(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
+    state->dmaBufImport = importsAllowed && hasExtension(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) && hasExtension(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
     if (state->hostPointerImport || state->dmaBufImport) {
         state->hostImportAlignment = state->hostPointerImport ? hostProperties.minImportedHostPointerAlignment : static_cast<VkDeviceSize>(sysconf(_SC_PAGESIZE));
-        constexpr bool windows = false;
-        state->drawInputsInPlace = std::getenv("APS5_NO_DRAW_INPUTS_IN_PLACE") == nullptr && (std::getenv("APS5_DRAW_INPUTS_IN_PLACE") != nullptr || DrawInputsInPlaceUsable(driverProperties.driverID, windows, state->properties.deviceType));
-        const char* inPlaceBelow = std::getenv("APS5_DRAW_INPUTS_IN_PLACE_BELOW");
-        state->drawInputsInPlaceBelow = std::getenv("APS5_NO_DRAW_INPUTS_IN_PLACE") != nullptr ? 0 : inPlaceBelow != nullptr ? static_cast<std::size_t>(std::strtoull(inPlaceBelow, nullptr, 10)) : DrawInputsInPlaceBelow(driverProperties.driverID, windows, state->properties.deviceType);
+        state->drawInputsInPlace = std::getenv("APS5_NO_DRAW_INPUTS_IN_PLACE") == nullptr;
         if (!compileOnly) Graphics::SetHostImportWindow(8ull << 20u);
         if (!compileOnly) Graphics::SetHostImportMaxBytes(maintenance3.maxMemoryAllocationSize);
         if (!compileOnly) Pm4::RequestImportableGds(state->hostPointerImport && state->properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
         if (state->hostPointerImport) deviceExtensions.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
-        state->readTrapsOverHostPointerImports = ReadTrapsOverHostPointerImportsUsable(driverProperties.driverID);
-        state->timestampPoolLimit = TimestampPoolLimit(driverProperties.driverID);
         if (state->dmaBufImport) {
             deviceExtensions.push_back(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
             deviceExtensions.push_back(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
@@ -2316,10 +2178,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
         state->InstanceFunction<PFN_vkGetPhysicalDeviceProperties2>("vkGetPhysicalDeviceProperties2")(selected, &properties);
         libraryDevice = libraryFeatures.graphicsPipelineLibrary == VK_TRUE && dynamicStateFeatures.extendedDynamicState == VK_TRUE && renderingFeatures.dynamicRendering == VK_TRUE && libraryProperties.graphicsPipelineLibraryFastLinking == VK_TRUE && properties.properties.limits.maxPushConstantsSize >= Graphics::PipelinePushConstantBytes;
         if (libraryDevice) deviceExtensions.insert(deviceExtensions.end(), libraryExtensions.begin(), libraryExtensions.end());
-        state->graphicsPipelineLibrary = libraryDevice && std::getenv("APS5_NO_GPL") == nullptr && GraphicsPipelineLibraryUsable(driverId, state->properties.deviceID, state->properties.driverVersion);
-        if (state->graphicsPipelineLibrary && hasExtension(VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME)) {
-            state->pipelineLinkTimeOptimization = PipelineLinkTimeOptimizationUsable(driverId);
-        }
+        state->graphicsPipelineLibrary = libraryDevice && std::getenv("APS5_NO_GPL") == nullptr;
     }
     VkPhysicalDeviceMaintenance5FeaturesKHR maintenance5Features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR};
     if (state->graphicsPipelineLibrary && hasExtension(VK_KHR_MAINTENANCE_5_EXTENSION_NAME)) {
@@ -2353,7 +2212,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     dynamicStateFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT, &renderingFeatures, VK_TRUE};
     if (state->meshShader) {
         deviceExtensions.insert(deviceExtensions.end(), meshExtensions.begin(), meshExtensions.end());
-        state->capabilities.push_back(5283);
+        state->capabilities.push_back(ShaderRecompiler::DeviceFeature::MeshShading);
         state->spirvExtensions.push_back("SPV_EXT_mesh_shader");
     }
     const float priority = 1.0f;
@@ -2380,17 +2239,17 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     VkPhysicalDeviceFeatures enabled{};
     enabled.shaderInt64 = VK_TRUE;
     enabled.shaderInt16 = available.shaderInt16;
-    if (enabled.shaderInt16) state->capabilities.push_back(spv::CapabilityInt16);
+    if (enabled.shaderInt16) state->capabilities.push_back(ShaderRecompiler::DeviceFeature::Int16);
     enabled.shaderFloat64 = available.shaderFloat64 && floatControls.shaderSignedZeroInfNanPreserveFloat64;
-    if (enabled.shaderFloat64) state->capabilities.push_back(spv::CapabilityFloat64);
+    if (enabled.shaderFloat64) state->capabilities.push_back(ShaderRecompiler::DeviceFeature::Float64);
     state->float64DenormPreserve = enabled.shaderFloat64 && floatControls.shaderDenormPreserveFloat64 == VK_TRUE &&
         floatControls.denormBehaviorIndependence == VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_ALL;
-    if (state->float64DenormPreserve && std::find(state->capabilities.begin(), state->capabilities.end(), static_cast<std::uint32_t>(spv::CapabilityDenormPreserve)) == state->capabilities.end()) state->capabilities.push_back(spv::CapabilityDenormPreserve);
+    if (state->float64DenormPreserve && std::find(state->capabilities.begin(), state->capabilities.end(), ShaderRecompiler::DeviceFeature::DenormPreserve) == state->capabilities.end()) state->capabilities.push_back(ShaderRecompiler::DeviceFeature::DenormPreserve);
     enabled.vertexPipelineStoresAndAtomics = VK_TRUE;
     enabled.fragmentStoresAndAtomics = VK_TRUE;
     enabled.tessellationShader = available.tessellationShader;
     state->tessellationShader = enabled.tessellationShader == VK_TRUE;
-    if (state->tessellationShader) state->capabilities.push_back(3);
+    if (state->tessellationShader) state->capabilities.push_back(ShaderRecompiler::DeviceFeature::Tessellation);
     VkPhysicalDeviceShaderDrawParametersFeatures drawParametersFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES};
     {
         VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &drawParametersFeatures};
@@ -2398,7 +2257,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     }
     const bool drawParameters = drawParametersFeatures.shaderDrawParameters == VK_TRUE;
     drawParametersFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES, nullptr, VK_TRUE};
-    if (drawParameters) state->capabilities.push_back(spv::CapabilityDrawParameters);
+    if (drawParameters) state->capabilities.push_back(ShaderRecompiler::DeviceFeature::DrawParameters);
     APS5_LOG_OUT("Vulkan features tessellationAvailable=%u mesh=%u depthClip=%u depthRangeUnrestricted=%u pipelineLibrary=%u", static_cast<unsigned>(state->tessellationShader), static_cast<unsigned>(state->meshShader), static_cast<unsigned>(state->depthClipControl), static_cast<unsigned>(state->depthRangeUnrestricted), static_cast<unsigned>(state->graphicsPipelineLibrary));
     require(available.samplerAnisotropy && available.textureCompressionBC, "device lacks sampler anisotropy or BC texture compression support required for texture sampling");
     enabled.samplerAnisotropy = VK_TRUE;
@@ -2468,17 +2327,17 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     enabled.shaderStorageImageMultisample = available.shaderStorageImageMultisample;
     state->storageImageMultisample = enabled.shaderStorageImageMultisample == VK_TRUE;
     if (enabled.shaderStorageImageMultisample) {
-        state->capabilities.push_back(spv::CapabilityStorageImageMultisample);
-        state->capabilities.push_back(spv::CapabilityImageMSArray);
+        state->capabilities.push_back(ShaderRecompiler::DeviceFeature::StorageImageMultisample);
+        state->capabilities.push_back(ShaderRecompiler::DeviceFeature::ImageMSArray);
     }
     enabled.shaderStorageImageWriteWithoutFormat = available.shaderStorageImageWriteWithoutFormat;
     state->storageImageWriteWithoutFormat = enabled.shaderStorageImageWriteWithoutFormat == VK_TRUE;
     enabled.shaderStorageImageReadWithoutFormat = available.shaderStorageImageReadWithoutFormat;
     // Gathers with non-constant offsets (ImageGatherExtended).
     enabled.shaderImageGatherExtended = available.shaderImageGatherExtended;
-    if (enabled.shaderImageGatherExtended) state->capabilities.push_back(spv::CapabilityImageGatherExtended);
+    if (enabled.shaderImageGatherExtended) state->capabilities.push_back(ShaderRecompiler::DeviceFeature::ImageGatherExtended);
     enabled.shaderResourceMinLod = available.shaderResourceMinLod;
-    if (enabled.shaderResourceMinLod) state->capabilities.push_back(spv::CapabilityMinLod);
+    if (enabled.shaderResourceMinLod) state->capabilities.push_back(ShaderRecompiler::DeviceFeature::MinLod);
     state->shaderResourceMinLod = enabled.shaderResourceMinLod == VK_TRUE;
     state->shaderImageMinLod = state->shaderResourceMinLod && !state->imageViewMinLod && !state->graphicsPipelineLibrary;
     enabled.sampleRateShading = available.sampleRateShading;
@@ -2486,26 +2345,26 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     state->geometryShader = enabled.geometryShader == VK_TRUE;
     enabled.multiViewport = available.multiViewport && state->properties.limits.maxViewports >= Graphics::MaxViewports ? VK_TRUE : VK_FALSE;
     state->multiViewport = enabled.multiViewport == VK_TRUE;
-    if (enabled.multiViewport) state->capabilities.push_back(spv::CapabilityMultiViewport);
+    if (enabled.multiViewport) state->capabilities.push_back(ShaderRecompiler::DeviceFeature::MultiViewport);
     enabled.largePoints = available.largePoints;
     state->largePoints = enabled.largePoints == VK_TRUE;
     state->sampleRateShading = enabled.sampleRateShading == VK_TRUE;
-    if (enabled.sampleRateShading) state->capabilities.push_back(spv::CapabilityInterpolationFunction);
-    if (enabled.geometryShader) state->capabilities.push_back(spv::CapabilityGeometry);
+    if (enabled.sampleRateShading) state->capabilities.push_back(ShaderRecompiler::DeviceFeature::InterpolationFunction);
+    if (enabled.geometryShader) state->capabilities.push_back(ShaderRecompiler::DeviceFeature::Geometry);
     enabled.shaderClipDistance = available.shaderClipDistance;
     enabled.shaderCullDistance = available.shaderCullDistance;
     state->shaderClipDistance = enabled.shaderClipDistance == VK_TRUE;
     state->shaderCullDistance = enabled.shaderCullDistance == VK_TRUE;
-    if (enabled.shaderClipDistance) state->capabilities.push_back(spv::CapabilityClipDistance);
-    if (enabled.shaderCullDistance) state->capabilities.push_back(spv::CapabilityCullDistance);
-    if (enabled.shaderStorageImageWriteWithoutFormat) state->capabilities.push_back(spv::CapabilityStorageImageWriteWithoutFormat);
-    if (enabled.shaderStorageImageReadWithoutFormat) state->capabilities.push_back(spv::CapabilityStorageImageReadWithoutFormat);
+    if (enabled.shaderClipDistance) state->capabilities.push_back(ShaderRecompiler::DeviceFeature::ClipDistance);
+    if (enabled.shaderCullDistance) state->capabilities.push_back(ShaderRecompiler::DeviceFeature::CullDistance);
+    if (enabled.shaderStorageImageWriteWithoutFormat) state->capabilities.push_back(ShaderRecompiler::DeviceFeature::StorageImageWriteWithoutFormat);
+    if (enabled.shaderStorageImageReadWithoutFormat) state->capabilities.push_back(ShaderRecompiler::DeviceFeature::StorageImageReadWithoutFormat);
     state->storageImageWithoutFormat = enabled.shaderStorageImageWriteWithoutFormat == VK_TRUE && enabled.shaderStorageImageReadWithoutFormat == VK_TRUE;
     // Bindless image tables index an image array with a wave-uniform runtime slot.
     enabled.shaderSampledImageArrayDynamicIndexing = available.shaderSampledImageArrayDynamicIndexing;
     enabled.shaderStorageImageArrayDynamicIndexing = available.shaderStorageImageArrayDynamicIndexing;
-    if (enabled.shaderSampledImageArrayDynamicIndexing) state->capabilities.push_back(spv::CapabilitySampledImageArrayDynamicIndexing);
-    if (enabled.shaderStorageImageArrayDynamicIndexing) state->capabilities.push_back(spv::CapabilityStorageImageArrayDynamicIndexing);
+    if (enabled.shaderSampledImageArrayDynamicIndexing) state->capabilities.push_back(ShaderRecompiler::DeviceFeature::SampledImageArrayDynamicIndexing);
+    if (enabled.shaderStorageImageArrayDynamicIndexing) state->capabilities.push_back(ShaderRecompiler::DeviceFeature::StorageImageArrayDynamicIndexing);
     VkPhysicalDeviceDescriptorIndexingFeaturesEXT descriptorIndexingFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES_EXT};
     if (hasExtension(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME)) {
         VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &descriptorIndexingFeatures};
@@ -2526,9 +2385,9 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     if (state->descriptorIndexing) {
         descriptorIndexingFeatures.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
         descriptorIndexingFeatures.shaderStorageImageArrayNonUniformIndexing = VK_TRUE;
-        state->capabilities.push_back(spv::CapabilityShaderNonUniform);
-        state->capabilities.push_back(spv::CapabilitySampledImageArrayNonUniformIndexing);
-        state->capabilities.push_back(spv::CapabilityStorageImageArrayNonUniformIndexing);
+        state->capabilities.push_back(ShaderRecompiler::DeviceFeature::ShaderNonUniform);
+        state->capabilities.push_back(ShaderRecompiler::DeviceFeature::SampledImageArrayNonUniformIndexing);
+        state->capabilities.push_back(ShaderRecompiler::DeviceFeature::StorageImageArrayNonUniformIndexing);
         state->spirvExtensions.push_back("SPV_EXT_descriptor_indexing");
     }
     descriptorIndexingFeatures.descriptorBindingStorageBufferUpdateAfterBind = state->storageBufferUpdateAfterBind ? VK_TRUE : VK_FALSE;
@@ -2537,7 +2396,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     descriptorIndexingFeatures.descriptorBindingVariableDescriptorCount = state->descriptorBindingVariableDescriptorCount ? VK_TRUE : VK_FALSE;
     descriptorIndexingFeatures.runtimeDescriptorArray = state->runtimeDescriptorArray ? VK_TRUE : VK_FALSE;
     if (state->runtimeDescriptorArray) {
-        state->capabilities.push_back(spv::CapabilityRuntimeDescriptorArray);
+        state->capabilities.push_back(ShaderRecompiler::DeviceFeature::RuntimeDescriptorArray);
         if (!state->descriptorIndexing) state->spirvExtensions.push_back("SPV_EXT_descriptor_indexing");
     }
     state->samplerAnisotropy = true;
@@ -2688,7 +2547,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
             state->subgroup.subgroupSize > 32u && (subgroupSize.requiredSubgroupSizeStages & VK_SHADER_STAGE_FRAGMENT_BIT) != 0 && std::getenv("APS5_NO_PIXEL_WAVE32") == nullptr;
         state->maxComputeSubgroupSize = subgroupSize.maxSubgroupSize;
         state->minComputeSubgroupSize = subgroupSize.minSubgroupSize;
-        const bool anySize = subgroupSize.minSubgroupSize < 32u && state->driverId != VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
+        const bool anySize = subgroupSize.minSubgroupSize < 32u;
         state->computeFullSubgroups = subgroupSizeFeatures.subgroupSizeControl == VK_TRUE && subgroupSizeFeatures.computeFullSubgroups == VK_TRUE &&
             subgroupSize.maxSubgroupSize >= 32u && (state->computeWave32 || anySize);
     }
@@ -2704,7 +2563,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
         APS5_LOG_OUT("Wave32 programs run on subgroups of %u: compute %d, mesh %d, pixel %d", 32u, state->computeWave32, state->meshWave32, state->pixelWave32);
     }
     state->spannedWaves = state->computeFullSubgroups && std::getenv("APS5_NO_SPANNED_WAVE") == nullptr;
-    state->spannedAnySubgroup = state->spannedWaves && state->minComputeSubgroupSize < 32u && state->driverId != VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
+    state->spannedAnySubgroup = state->spannedWaves && state->minComputeSubgroupSize < 32u;
     APS5_LOG_OUT("single-wave wave64 compute spans full subgroups: %d, of any size: %d", state->spannedWaves, state->spannedAnySubgroup);
     timelineFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES_KHR};
     timelineFeatures.timelineSemaphore = VK_TRUE;
@@ -2899,11 +2758,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
                         const std::uint32_t maxEnvs = 32;
                         std::uint32_t scannedEnvs = 0;
                         const std::uint32_t maxScannedEnvs = 512;
-#if defined(__APPLE__)
                         char** entries = *_NSGetEnviron();
-#else
-                        char** entries = ::environ;
-#endif
                         for (; entries != nullptr && *entries != nullptr && printedEnvs < maxEnvs && scannedEnvs < maxScannedEnvs; ++entries) {
                             ++scannedEnvs;
                             const char* entry = *entries;
@@ -4875,7 +4730,7 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
     using CommandClass = Graphics::Recorder::CommandClass;
     Graphics::Recorder::CountPresent();
     if (Graphics::Recorder::GpuTimingEnabled()) {
-        if (slot.queries == VK_NULL_HANDLE && Graphics::Recorder::TakeTimestampPool(state->timestampPoolLimit)) {
+        if (slot.queries == VK_NULL_HANDLE && Graphics::Recorder::TakeTimestampPool(Graphics::TimestampPoolLimit)) {
             if (Metal::CreateQueryPool(state->device, VK_QUERY_TYPE_TIMESTAMP, 2, slot.queries) != VK_SUCCESS) {
                 slot.queries = VK_NULL_HANDLE;
                 Graphics::Recorder::ReturnTimestampPool();
@@ -5348,18 +5203,6 @@ std::string VulkanDevice::DriverInfo() const {
     return state->driverInfo.empty() ? std::to_string(state->properties.driverVersion) : state->driverInfo;
 }
 
-VkDriverId VulkanDevice::DriverId() const {
-    return state->driverId;
-}
-
-bool VulkanDevice::BdaAtomicsUsable() const {
-    return AgcDriver::BdaAtomicsUsable(state->driverId);
-}
-
-bool VulkanDevice::RasterOrderGroupUsable() const {
-    return AgcDriver::RasterOrderGroupUsable(state->driverId);
-}
-
 bool VulkanDevice::CalibrateClock(double& gpuNs, std::chrono::steady_clock::time_point& cpu) const {
     if (state->calibratedTimestamps == nullptr) return false;
     const std::array<VkCalibratedTimestampInfoKHR, 2> domains{VkCalibratedTimestampInfoKHR{VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR, nullptr, VK_TIME_DOMAIN_DEVICE_KHR}, VkCalibratedTimestampInfoKHR{VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR, nullptr, state->hostTimeDomain}};
@@ -5409,11 +5252,10 @@ bool VulkanDevice::SupportsVertexBufferFormat(VkFormat format) const {
 ShaderRecompiler::SpirvTarget VulkanDevice::Target() const {
     require(state->shaderProfile != nullptr, "shader device profile is unavailable");
     auto target = state->shaderProfile->Target();
-    target.float32FlushToZero = state->float32FlushToZero && !state->float32FlushComputeOnly;
+    target.float32FlushToZero = state->float32FlushToZero;
     target.float16HostNans = state->float16HostNans;
     target.float16HostNanOrder = state->float16HostNanOrder;
-    target.fusedExactArithmetic = state->fusedExactArithmetic;
-    target.hostInterpolationFirst = state->hostInterpolationFirst;
+    target.fusedExactArithmetic = true;
     target.float32DenormPreserve = state->float32DenormPreserve;
     target.float16WidenNans = state->float16WidenNans;
     target.float16NarrowNans = state->float16NarrowNans;
@@ -5428,11 +5270,10 @@ Graphics::SampleOrder VulkanDevice::HostSampleOrder(const Graphics::State& graph
 ShaderRecompiler::SpirvTarget VulkanDevice::buildTarget() const {
     const auto& limits = state->properties.limits;
     ShaderRecompiler::SpirvTarget target{VK_API_VERSION_1_1, state->meshShader ? 0x00010400u : 0x00010300u, state->subgroup.subgroupSize, ShaderRecompiler::BdaAbi::Version, state->capabilities, state->spirvExtensions, false, {limits.maxComputeWorkGroupSize[0], limits.maxComputeWorkGroupSize[1], limits.maxComputeWorkGroupSize[2]}, limits.maxComputeWorkGroupInvocations, limits.maxComputeSharedMemorySize, {}, {}};
-    target.fragmentShaderBarycentricEnabled = state->fragmentShaderBarycentric;
+    target.fragmentShaderBarycentricEnabled = false;
     target.fragmentBarycentricBuiltins = state->fragmentBarycentricBuiltins;
     target.nonConstantImageOffsets = state->maintenance8;
     target.shaderImageMinLod = state->shaderImageMinLod;
-    target.narrowSubgroupClock = state->narrowSubgroupClock;
     target.subgroupStages = state->subgroup.supportedStages;
     target.float64DenormPreserve = state->float64DenormPreserve;
     target.float16DenormPreserve = state->float16DenormPreserve;
@@ -5441,19 +5282,14 @@ ShaderRecompiler::SpirvTarget VulkanDevice::buildTarget() const {
     target.depthRangeRemap = !state->depthRangeUnrestricted;
     target.fixedPushSlots = state->graphicsPipelineLibrary;
     target.registrationModules = state->graphicsPipelineLibrary;
-    // On by default for a title's MoltenVK device; tests (no window) keep the exact semantics they check.
     static const bool exactFloat = std::getenv("APS5_EXACT_FLOAT") != nullptr;
     static const bool relaxedFloat = std::getenv("APS5_RELAXED_FLOAT") != nullptr;
-    target.relaxedFloat = !exactFloat && (relaxedFloat || (state->moltenVk && state->window != nullptr));
+    target.relaxedFloat = !exactFloat && (relaxedFloat || state->window != nullptr);
     target.robustBufferAccess2 = state->robustBufferAccess2;
     target.exactRobustLoads = state->exactRobustLoads;
-    target.waveLdsMemoryBarriers = !state->subgroupControlBarriers;
-    target.largePixelFunctionLdsBuffer = state->driverId == VK_DRIVER_ID_NVIDIA_PROPRIETARY || state->driverId == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS || state->driverId == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA;
-    target.pixelFunctionStorageDwords = state->pixelFunctionStorageDwords;
-    target.deviceScopeLdsMemoryBarriers = !state->workgroupScopeFences;
-    target.ldsLockFences = state->ldsLockFences;
-    target.coherentBufferAtomics = state->coherentBufferAtomics;
-#ifdef __APPLE__
+    target.waveLdsMemoryBarriers = true;
+    target.ldsLockFences = true;
+    target.coherentBufferAtomics = true;
     static const bool mslModules = [] {
         const char* backend = std::getenv("APS5_SHADER_BACKEND");
         const std::string_view chosen = backend == nullptr || *backend == '\0' ? "msl" : backend;
@@ -5462,12 +5298,7 @@ ShaderRecompiler::SpirvTarget VulkanDevice::buildTarget() const {
     }();
     target.mslModules = mslModules;
     if (target.mslModules && VerifyMslDispatches()) Metal::InstallMslDrawVerifier();
-#endif
-    target.laneOrderedLdsAtomics = state->laneOrderedLdsAtomics;
-    target.deviceAtomicWorkgroupMemoryBarriers = state->deviceAtomicWorkgroupMemoryBarriers;
-    target.meshWindowBuffer = state->driverId == VK_DRIVER_ID_NVIDIA_PROPRIETARY && std::getenv("APS5_NO_MESH_WINDOW_BUFFER") == nullptr;
-    target.meshInlineFunctions = state->driverId == VK_DRIVER_ID_NVIDIA_PROPRIETARY && std::getenv("APS5_NO_MESH_INLINE_FUNCTIONS") == nullptr;
-    target.spannedShuffleThroughMemory = state->driverId == VK_DRIVER_ID_NVIDIA_PROPRIETARY && std::getenv("APS5_NO_SPANNED_SHUFFLE_EXCHANGE") == nullptr;
+    target.laneOrderedLdsAtomics = true;
     target.spannedUnreachableStays = std::getenv("APS5_SPANNED_UNREACHABLE_STAYS") != nullptr;
     target.spannedUnreachableVerify = std::getenv("APS5_VERIFY_SPANNED_UNREACHABLE_STAYS") != nullptr;
     target.srgbDecodeFormats = state->srgbDecodeFormats & ~state->srgbCopyFormats;
@@ -5583,15 +5414,12 @@ Graphics::Context VulkanDevice::buildContext() const {
         state->hostImportAlignment
     };
     context.pipelineCacheSynchronization = state->pipelineCache ? &state->pipelineCache->Synchronization() : nullptr;
-    context.individuallyFreeDescriptorSets = state->individuallyFreeDescriptorSets;
     context.detileWordGroupsFaulty = state->detileWordGroupsFaulty;
-    context.hostImportsInHeapUsage = Graphics::HostImportsInHeapUsage(state->driverId);
-    context.tessellationPipelineCache = state->tessellationPipelineCache;
-    context.orderedInterlockEpilogs = state->orderedInterlockEpilogs;
+    context.hostImportsInHeapUsage = true;
+    context.tessellationPipelineCache = false;
     context.hostPointerImport = state->hostPointerImport;
     context.dmaBufImport = state->dmaBufImport;
-    context.readTrapsOverHostPointerImports = state->readTrapsOverHostPointerImports;
-    context.timestampPoolLimit = state->timestampPoolLimit;
+    context.timestampPoolLimit = Graphics::TimestampPoolLimit;
     context.sparseBinding = state->sparseBinding;
     context.sparseResidencyBuffer = state->sparseResidencyBuffer;
     context.sparseResidencyAliased = state->sparseResidencyAliased;
@@ -5617,7 +5445,7 @@ Graphics::Context VulkanDevice::buildContext() const {
     context.depthBounds = state->depthBounds;
     context.depthBiasClamp = state->depthBiasClamp;
     context.samplerFilterMinmax = state->samplerFilterMinmax;
-    context.samplerFilterMinmaxAcrossMips = state->samplerFilterMinmax && state->driverId != VK_DRIVER_ID_MESA_LLVMPIPE;
+    context.samplerFilterMinmaxAcrossMips = state->samplerFilterMinmax;
     context.samplerMirrorClampToEdge = state->samplerMirrorClampToEdge;
     context.nonSeamlessCubeMap = state->nonSeamlessCubeMap;
     context.borderColorSwizzle = state->borderColorSwizzle;
@@ -5634,11 +5462,9 @@ Graphics::Context VulkanDevice::buildContext() const {
     context.pixelWave32 = state->pixelWave32;
     context.provokingVertexLast = state->provokingVertexLast;
     context.graphicsPipelineLibrary = state->graphicsPipelineLibrary;
-    context.pipelineLinkTimeOptimization = state->pipelineLinkTimeOptimization;
     context.dynamicColorWriteMask = state->dynamicColorWriteMask;
     context.dynamicDepthBiasEnable = state->dynamicDepthBiasEnable;
     context.drawInputsInPlace = state->drawInputsInPlace;
-    context.drawInputsInPlaceBelow = state->drawInputsInPlaceBelow;
     context.discreteGpu = state->properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
     context.integratedGpu = state->properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
     context.provokingVertexModePerPipeline = state->provokingVertexModePerPipeline;
@@ -5681,8 +5507,8 @@ Graphics::Context VulkanDevice::buildContext() const {
     context.imageFormatList = state->imageFormatList;
     context.demoteToHelperInvocation = state->demoteToHelperInvocation;
     context.earlyFragmentSampleMaskTestBeforeSampleCounting = state->earlyFragmentSampleMaskTestBeforeSampleCounting;
-    context.staticSampleMaskStopsShading = !MetalBackedDriver(state->driverId);
-    context.importWritesOrderedInBatch = !MetalBackedDriver(state->driverId);
+    context.staticSampleMaskStopsShading = false;
+    context.importWritesOrderedInBatch = false;
     context.fmaFloat16 = state->fmaFloat16;
     context.primitiveListRestart = state->primitiveListRestart;
     context.imageViewMinLod = state->imageViewMinLod;
@@ -5691,7 +5517,6 @@ Graphics::Context VulkanDevice::buildContext() const {
     context.pipelineExecutableInfo = state->pipelineExecutableInfo;
     context.maintenance8 = state->maintenance8;
     context.pushDescriptors = state->pushDescriptors;
-    context.depthUploadImage = state->depthUploadImage;
     context.srgbDecodeFormats = state->srgbDecodeFormats;
     context.srgbCopyFormats = state->srgbCopyFormats;
     context.scaledSampledFormats = state->scaledSampledFormats;
@@ -5707,7 +5532,7 @@ Graphics::Context VulkanDevice::buildContext() const {
 }
 
 VulkanDevice::IndirectDrawSupport VulkanDevice::DrawIndirectSupport() const {
-    return {state->drawIndirectFirstInstance, state->multiDrawIndirect, state->drawIndirectCount, state->indexedIndirectPatches};
+    return {state->drawIndirectFirstInstance, state->multiDrawIndirect, state->drawIndirectCount, false};
 }
 
 std::optional<std::string> VulkanDevice::KnownDrawRejection(const Graphics::State& graphics, std::span<const Graphics::CompiledShader> shaders) const {
@@ -6114,7 +5939,6 @@ bool RecordMslVerifiedDispatch(const Graphics::Context& context, Graphics::Recor
     std::set<VkImage> seen;
     for (const auto& [image, written] : resources.StorageImages()) {
         if (!written || !seen.insert(image).second) continue;
-#ifdef __APPLE__
         Metal::ImageShape shape;
         if (!Metal::VulkanOnMetalImageShape(image, shape)) {
             SkipMslVerify("storage image without a known shape");
@@ -6127,10 +5951,6 @@ bool RecordMslVerifiedDispatch(const Graphics::Context& context, Graphics::Recor
             pending.images.push_back({image, level, extent, layers, bytes, total});
             total += (bytes + 3u) & ~VkDeviceSize{3u};
         }
-#else
-        SkipMslVerify("storage image without a known shape");
-        return false;
-#endif
     }
     if (total == 0) {
         SkipMslVerify("no writes");

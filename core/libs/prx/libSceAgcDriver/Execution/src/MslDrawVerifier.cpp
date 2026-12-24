@@ -114,8 +114,8 @@ struct Plane {
 struct Copies {
     std::vector<Plane> planes;
     std::shared_ptr<Buffer> pre;
-    std::shared_ptr<Buffer> twin;
-    std::shared_ptr<Buffer> kept;
+    std::shared_ptr<Buffer> spirv;
+    std::shared_ptr<Buffer> msl;
     std::uint64_t program = 0;
     std::vector<std::uint64_t> variants;
 };
@@ -287,11 +287,11 @@ bool Before(VerifiedDraw& draw, VerifiedRecording& recording) {
     }
     const auto usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     copies->pre = std::make_shared<Buffer>(draw.context, static_cast<std::size_t>(total), usage);
-    copies->twin = std::make_shared<Buffer>(draw.context, static_cast<std::size_t>(total), usage);
-    copies->kept = std::make_shared<Buffer>(draw.context, static_cast<std::size_t>(total), usage);
+    copies->spirv = std::make_shared<Buffer>(draw.context, static_cast<std::size_t>(total), usage);
+    copies->msl = std::make_shared<Buffer>(draw.context, static_cast<std::size_t>(total), usage);
     recording.Keep(copies->pre);
-    recording.Keep(copies->twin);
-    recording.Keep(copies->kept);
+    recording.Keep(copies->spirv);
+    recording.Keep(copies->msl);
     copies->variants = draw.variants;
     copies->program = draw.variants.empty() ? 0u : draw.variants.front();
     ToBuffer(draw, recording, *copies, *copies->pre);
@@ -301,15 +301,15 @@ bool Before(VerifiedDraw& draw, VerifiedRecording& recording) {
 
 void Between(VerifiedDraw& draw, VerifiedRecording& recording) {
     auto& copies = *static_cast<Copies*>(draw.state.get());
-    ToBuffer(draw, recording, copies, *copies.twin);
+    ToBuffer(draw, recording, copies, *copies.spirv);
     FromBuffer(draw, recording, copies, *copies.pre);
 }
 
 void Compare(const std::shared_ptr<Copies>& copies) {
-    copies->twin->Invalidate();
-    copies->kept->Invalidate();
-    const auto twin = copies->twin->Bytes();
-    const auto kept = copies->kept->Bytes();
+    copies->spirv->Invalidate();
+    copies->msl->Invalidate();
+    const auto spirvBytes = copies->spirv->Bytes();
+    const auto mslBytes = copies->msl->Bytes();
     struct Difference {
         const Plane* plane;
         std::uint64_t texels;
@@ -317,8 +317,8 @@ void Compare(const std::shared_ptr<Copies>& copies) {
     };
     std::vector<Difference> differences;
     for (const auto& plane : copies->planes) {
-        const auto a = twin.subspan(static_cast<std::size_t>(plane.offset), static_cast<std::size_t>(plane.bytes));
-        const auto b = kept.subspan(static_cast<std::size_t>(plane.offset), static_cast<std::size_t>(plane.bytes));
+        const auto a = spirvBytes.subspan(static_cast<std::size_t>(plane.offset), static_cast<std::size_t>(plane.bytes));
+        const auto b = mslBytes.subspan(static_cast<std::size_t>(plane.offset), static_cast<std::size_t>(plane.bytes));
         if (std::memcmp(a.data(), b.data(), a.size()) == 0) continue;
         std::uint64_t texels = 0;
         std::uint64_t first = ~std::uint64_t{0};
@@ -347,8 +347,8 @@ void Compare(const std::shared_ptr<Copies>& copies) {
             std::uint32_t spirv = 0;
             std::uint32_t msl = 0;
             const auto at = static_cast<std::size_t>(plane.offset + difference.first * plane.texelBytes);
-            std::memcpy(&spirv, kept.data() + at, std::min<std::size_t>(plane.texelBytes, sizeof(spirv)));
-            std::memcpy(&msl, twin.data() + at, std::min<std::size_t>(plane.texelBytes, sizeof(msl)));
+            std::memcpy(&spirv, spirvBytes.data() + at, std::min<std::size_t>(plane.texelBytes, sizeof(spirv)));
+            std::memcpy(&msl, mslBytes.data() + at, std::min<std::size_t>(plane.texelBytes, sizeof(msl)));
             const char* aspect = plane.aspect == VK_IMAGE_ASPECT_DEPTH_BIT ? "depth" : plane.aspect == VK_IMAGE_ASPECT_STENCIL_BIT ? "stencil" : "colour";
             std::string programs;
             for (const auto variant : copies->variants) {
@@ -364,7 +364,7 @@ void Compare(const std::shared_ptr<Copies>& copies) {
 
 void After(VerifiedDraw& draw, VerifiedRecording& recording) {
     auto copies = std::static_pointer_cast<Copies>(draw.state);
-    ToBuffer(draw, recording, *copies, *copies->kept);
+    ToBuffer(draw, recording, *copies, *copies->msl);
     recording.OnComplete([copies] { Compare(copies); });
 }
 

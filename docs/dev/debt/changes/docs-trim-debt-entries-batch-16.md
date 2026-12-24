@@ -40,9 +40,7 @@
 
 - [Per-sample pixel shading](../../../core/libs/prx/libSceAgcDriver/Graphics/src/State.cpp) (libSceAgcDriver) - `PA_SC_MODE_CNTL_1.PS_ITER_SAMPLE` (bit 16, [PS5_Mesa GFX10.3 registers](https://github.com/mihawk-99/PS5_Mesa/blob/0b2d6d1a61d9bbf89cf8beb88a696144f67c61f8/src/amd/registers/gfx103.json)) on MSAA draws enables Vulkan sample shading at min rate 1.0 (throws without `sampleRateShading`); ignored on 1-sample draws. Per-covered-sample execution and interaction with other MSAA registers are inferred from Vulkan and the register name, unmeasured on hardware. When clear, PS runs per pixel: recompile request passes `iteratesSamples`, ancillary sample ID reads 0 instead of `SampleId`, and sample barycentrics/positions use sample 0 (`sampleLocations`). `DB_EQAA.PS_ITER_SAMPLES` is unread (iterated draws always shade every sample).
 
-## change [Indexed indirect rect-list draws on MoltenVK]
-
-- [Indexed indirect rect-list draws on MoltenVK](../../../core/libs/prx/libSceAgcDriver/Execution/include/IndexedIndirectPatches.hpp) (libSceAgcDriver) - indexed indirect rect-list draws on MoltenVK read records on CPU (`IndirectDrawPath::FeatureGap`) via `vkCmdDrawIndexed`, inheriting address-build CPU stale-read limits. MoltenVK runs the generated rect-list tessellation stages as compute passes; `MVKCmdDrawIndexedIndirect::encode` (MoltenVK 1.4.2, upstream db66022, `MVKCmdDraw.mm` L1180-1182) dispatches the index copy from `MTLStageInRegionIndirectArguments` 24 bytes before vertex dispatch args, running 0 threadgroups and leaving the index buffer unfilled. Non-indexed indirect rect-lists stay on GPU; barycentric-tessellation indexed indirect draws still use MoltenVK (untested/unmeasured). Remove workaround once MoltenVK reads vertex dispatch args.
+## remove [Indexed indirect rect-list draws on MoltenVK]
 
 ## change [Settled dma-buf imports]
 

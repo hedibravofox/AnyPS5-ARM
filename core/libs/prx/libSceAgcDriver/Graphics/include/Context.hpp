@@ -338,11 +338,9 @@ struct Context {
     bool storageBufferUpdateAfterBind = false;
     std::uint32_t imageTableCapacity = 0;
     std::uint32_t samplerTableCapacity = 0;
-    bool individuallyFreeDescriptorSets = false;
     bool detileWordGroupsFaulty = false;
     bool hostImportsInHeapUsage = false;
     bool tessellationPipelineCache = true;
-    bool orderedInterlockEpilogs = false;
     bool imageTableUpdateAfterBind = false;
     bool samplerTableUpdateAfterBind = false;
     bool geometryShader = false;

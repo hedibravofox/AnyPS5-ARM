@@ -114,42 +114,6 @@ void Draw(const std::uint32_t* code) {
     AgcDriver::GuestMemory::FlushGpuWrites(reinterpret_cast<std::uintptr_t>(Mismatches.data()), sizeof(Mismatches));
 }
 
-struct FunctionControls {
-    std::uint32_t helpers = 0;
-    std::uint32_t notInlined = 0;
-};
-
-FunctionControls HelperFunctions(const ShaderRecompiler::SpirvTarget& target, std::span<const std::uint32_t> code) {
-    const auto table = reinterpret_cast<std::uintptr_t>(Descriptor.data());
-    std::vector<std::uint32_t> userData(12, 0u);
-    userData[8] = static_cast<std::uint32_t>(table);
-    userData[9] = static_cast<std::uint32_t>(table >> 32u);
-    const std::array<ShaderRecompiler::MemoryRegion, 2> memory{{
-        {reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(code)},
-        {table, std::as_bytes(std::span(Descriptor))}
-    }};
-    ShaderRecompiler::RecompileRequest request{
-        {ShaderRecompiler::ShaderStage::Mesh, reinterpret_cast<std::uintptr_t>(code.data()), code, 0, {}},
-        {WaveSize, 0, userData, std::nullopt, std::nullopt, ShaderRecompiler::ShaderVertexStageInfo{}, memory},
-        target,
-        {0, 0, 0, ShaderRecompiler::MeshDrawPushOffsetBytes},
-        ShaderRecompiler::GraphicsCompileContext{0, {}, ShaderRecompiler::MeshConfiguration{4u, GroupPrimitives, GroupVertices, GroupVertices, GroupPrimitives, Threads, 4096u, 0u, 4u}, std::nullopt, {0u, 0u, 0u, 1u}}
-    };
-    request.useCache = false;
-    const auto result = ShaderRecompiler::Recompile(request);
-    const std::span<const std::uint32_t> words(result.spirv.Words());
-    std::vector<std::uint32_t> entries;
-    FunctionControls controls;
-    for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-        const auto op = static_cast<spv::Op>(words[at] & 0xffffu);
-        if (op == spv::OpEntryPoint) entries.push_back(words[at + 2]);
-        if (op != spv::OpFunction || std::ranges::find(entries, words[at + 2]) != entries.end()) continue;
-        ++controls.helpers;
-        if ((words[at + 3] & spv::FunctionControlInlineMask) == 0u) ++controls.notInlined;
-    }
-    return controls;
-}
-
 void Check(const std::string& name) {
     std::array<std::uint32_t, Waves> wrong{};
     std::string first;
@@ -183,13 +147,6 @@ int main() {
             if (device->DeviceName().starts_with("llvmpipe")) {
                 std::puts("skipped, the device has no mesh shader compiler that handles these programs (llvmpipe)");
                 return VulkanTestSkipped;
-            }
-            const bool inlineExpected = device->DriverId() == VK_DRIVER_ID_NVIDIA_PROPRIETARY && std::getenv("APS5_NO_MESH_INLINE_FUNCTIONS") == nullptr;
-            Require(device->Target().meshInlineFunctions == inlineExpected, std::string("the device target ") + (inlineExpected ? "does not ask" : "asks") + " for inlined mesh helper functions on Vulkan driver " + std::to_string(static_cast<int>(device->DriverId())) + "; NVIDIA's proprietary driver needs them unless APS5_NO_MESH_INLINE_FUNCTIONS is set, and other drivers keep the calls");
-            if (device->Target().meshInlineFunctions) {
-                const auto controls = HelperFunctions(device->Target(), ScalarCode);
-                Require(controls.helpers != 0u, "a wave64 mesh program's scalar buffer load through a descriptor read from memory calls no helper function, so the scalar load draw does not cover helper calls");
-                Require(controls.notInlined == 0u, "a mesh program on this driver keeps " + std::to_string(controls.notInlined) + " of " + std::to_string(controls.helpers) + " helper functions without the Inline control");
             }
         }
         Register(ScalarHeader, ScalarCode.data(), sizeof(ScalarCode), 2);

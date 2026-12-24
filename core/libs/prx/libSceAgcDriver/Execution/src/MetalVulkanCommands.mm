@@ -2722,6 +2722,8 @@ void Queue::Submit(Submission submission) {
     const auto tracked = flight;
     const auto waits = static_cast<std::uint32_t>(submission.waits.size());
     const auto written = submission.written;
+    std::vector<std::pair<std::shared_ptr<SemaphoreProgress>, std::uint64_t>> reached;
+    for (const auto& signal : submission.signals) reached.emplace_back(signal.semaphore->progress, signal.value);
     [submission.commands addCompletedHandler:^(id<MTLCommandBuffer> done) {
         if (done.status == MTLCommandBufferStatusError && !tracked->lost.exchange(true)) ReportFailure(done, waits);
         if (written.done != nullptr) written.done->store(true, std::memory_order_release);
@@ -2730,6 +2732,9 @@ void Queue::Submit(Submission submission) {
             --tracked->count;
         }
         tracked->landed.notify_all();
+        if (done.status != MTLCommandBufferStatusError) {
+            for (const auto& [progress, value] : reached) progress->Reach(value);
+        }
     }];
     {
         std::lock_guard lock(heldMutex);

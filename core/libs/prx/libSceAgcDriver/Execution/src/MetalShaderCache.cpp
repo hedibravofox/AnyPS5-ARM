@@ -242,7 +242,7 @@ ShaderTranslation CachedTranslation(const ShaderRequest& request, const std::fil
 }
 
 ShaderTranslation CachedTranslation(const ShaderRequest& request) {
-    static const std::filesystem::path directory = TranslationCacheDirectory();
+    static const auto& directory = *new std::filesystem::path(TranslationCacheDirectory());
     static const bool verified = std::getenv("APS5_VERIFY_MSL_CACHE") != nullptr;
     return CachedTranslation(request, directory, verified);
 }

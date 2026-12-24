@@ -68,7 +68,7 @@ inline std::uint64_t BackgroundCompileLimitFor(const char* configured) {
 }
 
 inline CompileBudget& BackgroundCompileBudget() {
-    static CompileBudget budget(BackgroundCompileLimitFor(std::getenv("APS5_BACKGROUND_COMPILE_KIB")));
+    static auto& budget = *new CompileBudget(BackgroundCompileLimitFor(std::getenv("APS5_BACKGROUND_COMPILE_KIB")));
     return budget;
 }
 

@@ -13529,6 +13529,72 @@ void graphicsInterfaceTests() {
     expectFailure([&] { ValidateShaders(std::span(swapped).first(1), state, subgroup, false); }, "incorrect graphics stage count");
 }
 
+void tessellationInterfaceTests(bool onText) {
+    using namespace AgcDriver::Graphics;
+    using Stage = ShaderRecompiler::ShaderStage;
+    State state{};
+    state.stages.path = ShaderPath::Tessellation;
+    state.stages.tessellation = ShaderRecompiler::TessellationConfiguration{3, 4, 1, 2, 3};
+    const auto patchStage = [](std::uint32_t domain, std::uint32_t partitioning, std::uint32_t topology, std::uint32_t inputPoints, std::uint32_t outputPoints) {
+        ShaderRecompiler::MslProgram program;
+        program.entryPoint = "main0";
+        program.tessellationModes = ShaderRecompiler::MslModuleTessellationFlag | domain | partitioning << 2u | topology << 4u | outputPoints << 8u | inputPoints << 16u;
+        ShaderRecompiler::RecompileResult result;
+        result.msl = ShaderRecompiler::PackMslModuleWords(program);
+        return result;
+    };
+    auto local = standInStage(StandInVertexSource, "standInVertex", 0);
+    auto control = patchStage(1, 2, 3, 3, 4);
+    auto evaluation = control;
+    evaluation.facts.exportsPosition = true;
+    auto pixel = standInPixel();
+    const auto validate = [&] {
+        const std::array<CompiledShader, 4> shaders{{{Stage::Local, &local, 0}, {Stage::TessellationControl, &control, 0}, {Stage::TessellationEvaluation, &evaluation, 0}, {Stage::Fragment, &pixel, 0}}};
+        return ValidateShaders(shaders, state, VkPhysicalDeviceSubgroupProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES}, false);
+    };
+    if (!onText) {
+        expectFailure([&] { validate(); }, "SPIR-V header is truncated");
+        return;
+    }
+    Require(validate() == std::set<std::uint32_t>{0u}, "a tessellated draw from Metal text lost its color export");
+    for (auto* stage : {&control, &evaluation}) {
+        const auto agreed = stage->msl;
+        for (const auto& [other, reason] : {std::pair{patchStage(1, 2, 3, 4, 4), "control-point counts"}, std::pair{patchStage(1, 2, 3, 3, 3), "control-point counts"}, std::pair{patchStage(2, 2, 3, 3, 4), "domain, partitioning or output topology"}, std::pair{patchStage(1, 3, 3, 3, 4), "domain, partitioning or output topology"}, std::pair{patchStage(1, 2, 2, 3, 4), "domain, partitioning or output topology"}}) {
+            stage->msl = other.msl;
+            expectFailure([&] { validate(); }, reason);
+        }
+        stage->msl = local.msl;
+        expectFailure([&] { validate(); }, "names no tessellation modes");
+        stage->msl = agreed;
+    }
+    for (auto* stage : {&local, &control, &evaluation}) {
+        const auto text = stage->msl;
+        stage->msl = std::vector<std::uint32_t>{};
+        expectFailure([&] { validate(); }, stage == &local ? "invalid specialization module header" : "SPIR-V header is truncated");
+        stage->msl = text;
+    }
+    evaluation.facts.exportsPosition = false;
+    expectFailure([&] { validate(); }, "tessellation evaluation shader does not export position");
+    state.rasterizerDiscard = true;
+    static_cast<void>(validate());
+    state.rasterizerDiscard = false;
+    evaluation.facts.exportsPosition = true;
+    pixel.facts.inputs = {2u};
+    expectFailure([&] { validate(); }, "graphics interfaces disagree at location 2");
+    evaluation.facts.outputs = {1u, 2u};
+    static_cast<void>(validate());
+    const ShaderRecompiler::VertexAttribute attribute{0, 4, {{0x1000, 32u << 16u, 3, 77u << 12u}}, 0};
+    local.facts.inputs = {0u};
+    expectFailure([&] { validate(); }, "vertex attribute metadata disagrees with shader input");
+    local.vertexAttributes = {attribute};
+    static_cast<void>(validate());
+    for (auto* stage : {&control, &evaluation}) {
+        stage->vertexAttributes = {attribute};
+        expectFailure([&] { validate(); }, "vertex attribute metadata is invalid for this stage");
+        stage->vertexAttributes.clear();
+    }
+}
+
 void vertexFetchTests() {
     ShaderRecompiler::VertexAttribute attribute{0, 4, {{0x1000, 32u << 16u, 3, 77u << 12u}}, 0};
     Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 2, 1) == 80, "incorrect strided vertex range");
@@ -16282,6 +16348,7 @@ int main(int argc, char** argv) {
     try {
         if (tessellationOnSpirv) {
             tessellationTextTests(false);
+            tessellationInterfaceTests(false);
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--table-vram-summary") {
@@ -16850,6 +16917,7 @@ int main(int argc, char** argv) {
         meshIndexBufferTests();
         stagingPoolBudgetTests();
         graphicsInterfaceTests();
+        tessellationInterfaceTests(true);
         vertexFetchTests();
         spirvInspectionTests();
         vertexCopyTests();

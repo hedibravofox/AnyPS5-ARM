@@ -1,5 +1,6 @@
 #include "BdaAbi.hpp"
 #include "EmitterSupport/ProgramRequirements.hpp"
+#include "MslBackend/MslEmitter.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DrawVerifier.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PipelineSpecialization.hpp"
@@ -7,10 +8,12 @@
 #include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace AgcDriver::Graphics {
@@ -702,19 +705,46 @@ bool DeclaresEarlyFragmentTests(const ShaderRecompiler::RecompileResult& program
 
 namespace {
 
+bool TessellationStage(ShaderRecompiler::ShaderStage stage) {
+    using Stage = ShaderRecompiler::ShaderStage;
+    return stage == Stage::Local || stage == Stage::TessellationControl || stage == Stage::TessellationEvaluation;
+}
+
+bool TessellationDrawnFromText(const State& state, std::span<const CompiledShader> shaders) {
+    static const bool enabled = [] { const char* value = std::getenv("APS5_MSL_TESSELLATION"); return value == nullptr || std::string_view(value) != "0"; }();
+    return enabled && state.stages.tessellation.has_value() && state.tessellationCapture == nullptr && std::ranges::all_of(shaders, [](const CompiledShader& shader) { return !TessellationStage(shader.stage) || (shader.program != nullptr && !shader.program->msl.empty()); });
+}
+
+void CheckTessellationModes(const CompiledShader& compiled, const State& state) {
+    const auto modes = ShaderRecompiler::MslModuleTessellationModes(compiled.program->msl.Words());
+    Require(modes.has_value(), "the Metal text of a tessellation stage names no tessellation modes");
+    const auto& expected = *state.stages.tessellation;
+    Require(modes->inputControlPoints == expected.inputControlPoints && modes->outputControlPoints == expected.outputControlPoints, "the Metal text of a tessellation stage disagrees with the pipeline's control-point counts");
+    Require(modes->domain == expected.domain && modes->partitioning == expected.partitioning && modes->outputTopology == expected.outputTopology, "the Metal text of a tessellation stage disagrees with the pipeline's domain, partitioning or output topology");
+}
+
 Module InterfaceOf(const CompiledShader& compiled, const State& state) {
     const auto& shader = *compiled.program;
     const auto& facts = shader.facts;
     Module module;
     if (EmulatedMesh(compiled)) return module;
-    if (compiled.stage == ShaderRecompiler::ShaderStage::Vertex) {
+    const bool local = compiled.stage == ShaderRecompiler::ShaderStage::Local;
+    if (compiled.stage == ShaderRecompiler::ShaderStage::Vertex || local) {
         for (const auto& attribute : shader.vertexAttributes) Require(module.inputs.emplace(attribute.location, "vertex:" + VertexAttributeSignature(attribute)).second, "duplicate vertex attribute metadata");
         Require(module.inputs.size() == facts.inputs.size() && std::ranges::all_of(facts.inputs, [&](std::uint32_t location) { return module.inputs.contains(location); }), "vertex attribute metadata disagrees with shader input");
+        if (local) return module;
         for (const auto location : facts.outputs) module.outputs.emplace(location, "vertex:f32x4");
         Require(state.rasterizerDiscard || facts.exportsPosition, "vertex shader does not export position");
         return module;
     }
     Require(shader.vertexAttributes.empty(), "vertex attribute metadata is invalid for this stage");
+    if (TessellationStage(compiled.stage)) {
+        CheckTessellationModes(compiled, state);
+        if (compiled.stage == ShaderRecompiler::ShaderStage::TessellationControl) return module;
+        for (const auto location : facts.outputs) module.outputs.emplace(location, "vertex:f32x4");
+        Require(state.rasterizerDiscard || facts.exportsPosition, "tessellation evaluation shader does not export position");
+        return module;
+    }
     for (const auto location : facts.inputs) module.inputs.emplace(location, "vertex:f32x4");
     for (const auto location : facts.outputs) {
         const bool uintOutput = std::ranges::find(facts.uintOutputs, location) != facts.uintOutputs.end();
@@ -776,6 +806,7 @@ std::set<std::uint32_t> ValidateShaders(std::span<const CompiledShader> shaders,
             }
         }
     }
+    const bool tessellationText = TessellationDrawnFromText(state, shaders);
     Module previous;
     for (std::size_t i = 0; i < shaders.size(); ++i) {
         const auto expected = rectPatches || patches ? (i == 0 ? Stage::Vertex : tessStages[i]) : tessellation ? tessStages[i] : geometry && i == 1 ? Stage::Geometry : emulated && i == 1 ? Stage::Vertex : i == shaders.size() - 1 ? Stage::Fragment : state.stages.path == ShaderPath::Geometry ? Stage::Mesh : Stage::Vertex;
@@ -783,10 +814,14 @@ std::set<std::uint32_t> ValidateShaders(std::span<const CompiledShader> shaders,
         Require(shaders[i].stage == expected, "graphics stage order disagrees");
         for (const auto& binding : shaders[i].program->bindings) Require(binding.descriptorSet == ShaderRecompiler::RuntimeAbi::DescriptorSet || (shaders[i].stage == ShaderRecompiler::ShaderStage::Fragment && binding.descriptorSet == ShaderRecompiler::RuntimeAbi::FragmentDescriptorSet), "graphics resource uses a descriptor set other than its stage's");
         const auto inspect = [&] { return Inspect(shaders[i], state, rectCorners, subgroup, fragmentShaderBarycentric, descriptorIndexing, imageInt64Atomics, geometryShader, sampleRateShading, bufferInt64Atomics, shaderClipDistance, shaderCullDistance, viewportIndexLayer, runtimeDescriptorArray, demoteToHelperInvocation, shaderTerminateInvocation, shaderResourceMinLod, fmaFloat16, primitiveLocations); };
-        const bool written = !shaders[i].program->msl.empty() && (emulated || (shaders.size() == 2u && state.stages.path == ShaderPath::Vertex && !rectPatches));
+        const bool written = !shaders[i].program->msl.empty() && (emulated || tessellationText || (shaders.size() == 2u && state.stages.path == ShaderPath::Vertex && !rectPatches));
         const auto current = written ? InterfaceOf(shaders[i], state) : inspect();
         if (written && DrawsCompareSpirv()) {
-            const auto inspected = inspect();
+            auto inspected = inspect();
+            const bool sharesWithNext = shaders[i].stage == Stage::Local || shaders[i].stage == Stage::TessellationControl;
+            const bool sharesWithPrevious = shaders[i].stage == Stage::TessellationControl || shaders[i].stage == Stage::TessellationEvaluation;
+            if (sharesWithNext) inspected.outputs.clear();
+            if (sharesWithPrevious) inspected.inputs.clear();
             Require(InterfaceText(current) == InterfaceText(inspected), "the interface facts of a stage disagree with its SPIR-V: " + InterfaceText(current) + " in the fields, " + InterfaceText(inspected) + " in the SPIR-V");
         }
         if (i != 0) {

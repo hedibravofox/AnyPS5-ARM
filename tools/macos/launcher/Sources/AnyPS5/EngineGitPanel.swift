@@ -167,7 +167,9 @@ extension AppModel {
     }
 
     /// Settings › Engine › Update from Git Before Playing is on and the engine is a checkout.
-    var updatesBeforePlay: Bool { preferences.engineGitBeforePlay == true && engineCheckout != nil }
+    var updatesBeforePlay: Bool { makesGitEngines && preferences.engineGitBeforePlay == true && engineCheckout != nil }
+
+    var makesGitEngines: Bool { builtInToolkit?.kind != .native }
 
     /// The checkout's remote asked before `game` starts, as on Windows and Linux: new commits are
     /// pulled and built first and the game unlocked again with the new build. Offline, without an
@@ -214,7 +216,7 @@ extension AppModel {
 
     /// Pulls, builds and makes the engine; `quiet` leaves what it says to `then`.
     func updateEngineFromGit(quiet: Bool = false, then: ((Result<GitUpdateResult, GitUpdateFailure>) -> Void)? = nil) {
-        guard let checkout = engineCheckout, engineGit.step == nil, engineGit.installing == nil else { return }
+        guard makesGitEngines, let checkout = engineCheckout, engineGit.step == nil, engineGit.installing == nil else { return }
         // A game being unlocked uses the engine the update would replace.
         if unlockBusy { return show(TE.text(.engineGitWaitUnlock), symbol: "hourglass") }
         let tools = engineGit.tools ?? DevTools.find(cache: checkout.cache)
@@ -340,6 +342,9 @@ extension AppModel {
     /// The rows after Engine Folder when it is a git checkout.
     func engineGitRows() -> [PanelRow] {
         guard let checkout = engineCheckout else { return [] }
+        guard makesGitEngines else {
+            return [PanelRow(id: "engineGitOff", title: TNative.text(.noGitEngine), detail: TNative.text(.noGitEngineDetail), symbol: "hammer", kind: .info(""), wraps: true)]
+        }
         let state = engineGit
         var rows: [PanelRow] = []
         if let step = state.step {

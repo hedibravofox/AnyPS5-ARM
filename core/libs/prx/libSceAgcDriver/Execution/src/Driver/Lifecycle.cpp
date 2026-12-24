@@ -19,10 +19,8 @@
 #include "ShaderDiskCache.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#ifdef __APPLE__
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
-#endif
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -37,9 +35,7 @@
 #include <thread>
 #include <pthread.h>
 #include <sys/mman.h>
-#ifdef __APPLE__
 #include "prx/libSceAgcDriver/Execution/include/Driver/DriverMemory.hpp"
-#endif
 
 namespace AgcDriver::DriverDetail {
 
@@ -61,15 +57,9 @@ void PrintFailure(std::exception_ptr error) {
     std::fflush(stderr);
 }
 
-#ifdef __APPLE__
 constexpr std::uint64_t DriverMemoryAddress = MacOsDriverMemoryBase;
 constexpr std::size_t DriverMemoryBytes = DriverMemorySpan;
 constexpr std::uint64_t FsTableAddress = RetargetPs5DriverMemory(0xfe0040000ull);
-#else
-constexpr std::uint64_t DriverMemoryAddress = 0xfe0000000ull + GuestArena::GuestAddressOffset;
-constexpr std::size_t DriverMemoryBytes = 2u << 20u;
-constexpr std::uint64_t FsTableAddress = DriverMemoryAddress + 0x40000ull;
-#endif
 constexpr std::uint64_t FsTableSlotBytes = 16u;
 constexpr std::uint64_t FsTableSlots = 6u;
 constexpr std::uint64_t FsRoutineRecords = 8u;
@@ -85,7 +75,6 @@ std::atomic<bool> driverMemoryMapped{false};
 
 void MapDriverMemory() {
     void* mapped;
-#if defined(__APPLE__)
     mach_vm_address_t address = DriverMemoryAddress;
     const kern_return_t allocated = mach_vm_allocate(mach_task_self(), &address, DriverMemoryBytes, VM_FLAGS_FIXED);
     if (allocated != KERN_SUCCESS) {
@@ -93,10 +82,6 @@ void MapDriverMemory() {
         return;
     }
     mapped = reinterpret_cast<void*>(address);
-#else
-    mapped = mmap(reinterpret_cast<void*>(DriverMemoryAddress), DriverMemoryBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-    if (mapped == MAP_FAILED) throw std::system_error(errno, std::generic_category(), "map the AGC driver memory");
-#endif
     if (reinterpret_cast<std::uint64_t>(mapped) != DriverMemoryAddress) throw std::runtime_error("the AGC driver memory was not mapped at its fixed address");
     auto* routineTable = reinterpret_cast<std::uint64_t*>(FsRoutineTableAddress);
     for (std::uint64_t record = 0; record < FsRoutineRecords; ++record) {
@@ -120,21 +105,9 @@ bool StackHoldsImport() {
         std::uintptr_t low = 0;
         std::uintptr_t high = 0;
         Bounds() {
-#ifdef __APPLE__
             const auto self = pthread_self();
             high = reinterpret_cast<std::uintptr_t>(pthread_get_stackaddr_np(self));
             low = high - pthread_get_stacksize_np(self);
-#else
-            pthread_attr_t attributes;
-            if (pthread_getattr_np(pthread_self(), &attributes) != 0) return;
-            void* base = nullptr;
-            std::size_t size = 0;
-            if (pthread_attr_getstack(&attributes, &base, &size) == 0 && base != nullptr) {
-                low = reinterpret_cast<std::uintptr_t>(base);
-                high = low + size;
-            }
-            pthread_attr_destroy(&attributes);
-#endif
         }
     };
     thread_local const Bounds bounds;
@@ -552,7 +525,6 @@ std::unique_lock<std::mutex> HoldAsyncLog() {
 
 }
 
-#ifdef __APPLE__
 namespace AgcDriver::DriverDetail {
 
 bool DriverMemoryMapped() {
@@ -560,7 +532,6 @@ bool DriverMemoryMapped() {
 }
 
 }
-#endif
 
 extern "C" void* AgcDriverStaticTable_nid_postfix() {
     static_cast<void>(AgcDriver::DriverDetail::Driver::Get());

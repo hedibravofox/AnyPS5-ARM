@@ -2,9 +2,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef __APPLE__
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
-#endif
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -175,9 +173,7 @@ void Run(AgcDriver::VulkanDevice& device) {
         Require(refusal.find("vertex input count exceeds device limits") != std::string::npos, "a draw with 22 vertex buffers was refused without naming the device limit: " + refusal);
         std::printf("22 vertex buffers: refused, %s\n", refusal.c_str());
     }
-#ifdef __APPLE__
     Require(!refusal.empty(), "the Metal backend drew with 22 vertex buffers, one more than the limit it reports");
-#endif
 }
 
 }

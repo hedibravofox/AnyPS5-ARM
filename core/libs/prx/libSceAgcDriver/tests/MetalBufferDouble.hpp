@@ -1,7 +1,6 @@
 #ifndef CORE_LIBS_PRX_LIBSCEAGCDRIVER_TESTS_METALBUFFERDOUBLE_HPP
 #define CORE_LIBS_PRX_LIBSCEAGCDRIVER_TESTS_METALBUFFERDOUBLE_HPP
 
-#ifdef __APPLE__
 #include "prx/libSceAgcDriver/Execution/include/MetalTestHooks.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
 #include <algorithm>
@@ -696,5 +695,4 @@ const AgcDriver::Metal::TestHooks* MockBufferHooks() {
     return &hooks;
 }
 
-#endif
 #endif

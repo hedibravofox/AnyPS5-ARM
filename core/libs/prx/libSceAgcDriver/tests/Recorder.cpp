@@ -66,10 +66,8 @@
 #include "ShaderDiskCache.hpp"
 #include "execution/FixtureVulkanLoader.hpp"
 #include <SDL_loadso.h>
-#ifdef __APPLE__
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
-#endif
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -256,12 +254,10 @@ public:
             application.apiVersion = VK_API_VERSION_1_1;
             VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
             info.pApplicationInfo = &application;
-#ifdef __APPLE__
             const char* portability = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
             info.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
             info.enabledExtensionCount = 1;
             info.ppEnabledExtensionNames = &portability;
-#endif
             Check(function<PFN_vkCreateInstance>("vkCreateInstance")(&info, nullptr, &instance), "vkCreateInstance");
             std::uint32_t count = 0;
             const auto enumerate = function<PFN_vkEnumeratePhysicalDevices>("vkEnumeratePhysicalDevices");
@@ -4072,24 +4068,16 @@ public:
         std::map<std::pair<VkDescriptorSet, std::uint32_t>, std::uint32_t> written;
     };
     explicit DescriptorUpdates(Context& context) : context(context), previous(context.functions),
-#ifdef __APPLE__
         update(context.Function<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets")) {
-#else
-        update(context.Resolved(&DeviceFunctions::updateDescriptorSets, "vkUpdateDescriptorSets")) {
-#endif
         Require(active == nullptr, "nested descriptor update capture");
         if (previous != nullptr) functions = *previous;
         functions.updateDescriptorSets = captureUpdate;
         context.functions = &functions;
-#ifdef __APPLE__
         observedBefore = ObservedFunctions().exchange(&functions);
-#endif
         active = this;
     }
     ~DescriptorUpdates() {
-#ifdef __APPLE__
         ObservedFunctions().store(observedBefore);
-#endif
         context.functions = previous;
         active = nullptr;
     }
@@ -4116,9 +4104,7 @@ private:
     const DeviceFunctions* previous;
     DeviceFunctions functions{};
     PFN_vkUpdateDescriptorSets update;
-#ifdef __APPLE__
     const DeviceFunctions* observedBefore = nullptr;
-#endif
     static inline DescriptorUpdates* active = nullptr;
 };
 
@@ -4153,18 +4139,13 @@ void drawDescriptorWriteTests(const Device& device, Recorder& recorder) {
         Require(updates.calls.size() == 1, "building resources did not write one descriptor set");
         const auto original = updates.calls.front();
         Require(original.buffers.size() == 2 && original.images.size() == 2, "descriptor test lacks mixed bindings and an image array");
-#ifdef __APPLE__
         const bool slices = AgcDriver::Metal::ArgumentSliceMode() == AgcDriver::Metal::ArgumentSlices::On;
-#else
-        const bool slices = false;
-#endif
         for (std::size_t allocation = 0; allocation < 2; ++allocation) {
             const std::array<std::uint32_t, 4> words{5, 6, 7, 8};
             const ShaderResources::MovedBuffer moved{allocation, 0, 16, words};
             const auto draw = resources.PrepareDrawBindings(snapshots, std::span(&moved, 1));
             Require(draw != nullptr && draw->snapshots.size() == 1, "moved shader data did not create a draw snapshot");
             if (slices) {
-#ifdef __APPLE__
                 Require(updates.calls.size() == 1 && updates.copies == 0, "a sliced draw wrote or copied a descriptor set");
                 Require(draw->allocation.set == VK_NULL_HANDLE && static_cast<bool>(draw->slices[0]), "a sliced draw did not bind an argument slice");
                 const auto set = original.written.begin()->first.first;
@@ -4184,7 +4165,6 @@ void drawDescriptorWriteTests(const Device& device, Recorder& recorder) {
                 const auto difference = AgcDriver::Metal::ArgumentDifference(draw->slices[0], expected);
                 Require(difference.empty(), "the draw's argument slice is not its set with the moved buffer replaced: " + difference);
                 Require(!AgcDriver::Metal::ArgumentDifference(draw->slices[0], set).empty(), "the draw's argument slice did not replace the moved buffer");
-#endif
                 continue;
             }
             Require(updates.calls.size() == allocation + 2 && updates.copies == 0, "draw descriptors copied GPU memory or needed multiple updates");
@@ -4276,7 +4256,6 @@ void drawSnapshotTableSetTests(const Device& device, Recorder& recorder) {
         const auto built = updates.calls.size();
         const auto draw = resources.PrepareDrawBindings(snapshots, std::span(&moved, 1));
         Require(draw != nullptr && draw->snapshots.size() == 1, "moved shader data did not create a draw snapshot");
-#ifdef __APPLE__
         if (AgcDriver::Metal::ArgumentSliceMode() == AgcDriver::Metal::ArgumentSlices::On) {
             Require(updates.calls.size() == built && draw->allocation.set == VK_NULL_HANDLE && draw->fragmentAllocation.set == VK_NULL_HANDLE, "a sliced draw snapshot wrote a descriptor set");
             Require(static_cast<bool>(draw->slices[0]) && static_cast<bool>(draw->slices[1]), "a sliced draw snapshot did not give the vertex and fragment sets their own argument slices");
@@ -4285,7 +4264,6 @@ void drawSnapshotTableSetTests(const Device& device, Recorder& recorder) {
             recorder.Activate();
             return;
         }
-#endif
         const auto& written = updates.calls.back().written;
         const auto tableWrites = [&](VkDescriptorSet set) {
             const auto it = written.find({set, ShaderRecompiler::RuntimeAbi::ImageTableBinding});
@@ -6310,100 +6288,6 @@ bool tableKeyFlushTests(const Device& device, Recorder& recorder) {
     return true;
 }
 
-bool idlePublishDmaBufWaitTests(const Device& device, Recorder& recorder) {
-#ifndef __linux__
-    static_cast<void>(device);
-    static_cast<void>(recorder);
-    std::cout << "skipped, dma-buf imports require Linux\n";
-    return false;
-#else
-    using namespace AgcDriver::GuestMemory;
-    const auto& context = device.GetContext();
-    if (!UnitShadowEnabled() || !context.dmaBufImport) {
-        std::cout << "skipped, unit shadows or host imports are unavailable (no dma-buf import)\n";
-        return false;
-    }
-    const int fd = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
-    if (fd < 0) {
-        std::cout << "skipped, host imports are unavailable: /dev/udmabuf cannot be opened\n";
-        return false;
-    }
-    close(fd);
-    constexpr std::uint64_t unit = 65536;
-    constexpr std::size_t bytes = 8 * unit;
-    struct Backing {
-        const Context& context;
-        Recorder& recorder;
-        void* block = nullptr;
-        std::int64_t physical = -1;
-        ~Backing() {
-            try {
-                recorder.Sync();
-                ClearHostImports(context.device);
-            } catch (const std::exception& error) {
-                std::cerr << "dma-buf idle publish cleanup did not finish: " << error.what() << '\n';
-                return;
-            }
-            if (block != nullptr) sceKernelMunmap(reinterpret_cast<std::uint64_t>(block), bytes);
-            if (physical >= 0) sceKernelReleaseDirectMemory(physical, bytes);
-        }
-    } backing{context, recorder};
-    Require(sceKernelAllocateDirectMemory(0, 0x7fffffffffll, bytes, unit, 0, &backing.physical) == 0, "allocate the idle publish dma-buf backing");
-    Require(sceKernelMapDirectMemory(&backing.block, bytes, 0x33, 0, backing.physical, unit) == 0, "map the idle publish dma-buf backing");
-    auto* words = static_cast<std::uint8_t*>(backing.block);
-    std::memset(words, 0x11, bytes);
-    const auto address = reinterpret_cast<std::uint64_t>(words);
-    const auto* import = HostImportFor(context, address, bytes);
-    if (import != nullptr && !import->dmaBuf) {
-        std::cout << "skipped, the device imports shared memory through host pointers, so the direct memory has no dma-buf import\n";
-        return false;
-    }
-    Require(import != nullptr && import->dmaBuf, "the direct memory did not use a dma-buf import");
-    Require(!import->unwatched && Watched(address, bytes), "the dma-buf import did not stay watched");
-    recorder.Sync();
-    CollectWritesUncached(address, bytes);
-    const auto copyBuffer = context.Function<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer");
-    const auto retile = [&](std::uint64_t begin, std::uint8_t value) {
-        auto destination = ShadowDestinationFor(context, *import, begin, begin + unit);
-        Require(destination.has_value() && destination->seedUnits.empty(), "the dma-buf retile has no whole-unit shadow destination");
-        auto pattern = std::make_shared<Buffer>(context, static_cast<std::size_t>(unit), VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
-        std::memset(pattern->Bytes().data(), value, pattern->Bytes().size());
-        const auto commands = recorder.Commands();
-        recorder.Keep(pattern);
-        recorder.Keep(destination->slab);
-        RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_HOST_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
-        const VkBufferCopy piece{0, destination->offset, unit};
-        copyBuffer(commands, pattern->Handle(), destination->buffer, 1, &piece);
-        RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
-        recorder.MarkCovered(VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
-        const ShadowedRange range{begin, begin + unit, destination->slab};
-        MarkShadowed(*import, std::span(&range, 1), TrackerGeneration());
-        Require(AnyShadowedOverlaps(begin, unit), "the dma-buf retile is not shadowed");
-    };
-    retile(address + 2 * unit, 0x22);
-    retile(address + 3 * unit, 0x33);
-    StorageTexture::FlushAllPending("idle");
-    Require(!AnyShadowedOverlaps(address + 2 * unit, 2 * unit), "the idle flush did not publish the dma-buf shadows");
-    Require(!recorder.PendingWriteOverlaps(address + 2 * unit, 2 * unit), "the idle flush returned before its dma-buf publish completed");
-    words[2 * unit] = 0x44;
-    words[4 * unit - 1] = 0x45;
-    recorder.Sync();
-    for (std::size_t offset = 0; offset < bytes; ++offset) {
-        const auto expected = offset == 2 * unit ? 0x44 : offset == 4 * unit - 1 ? 0x45 : offset >= 2 * unit && offset < 3 * unit ? 0x22 : offset >= 3 * unit && offset < 4 * unit ? 0x33 : 0x11;
-        Require(words[offset] == expected, "the idle dma-buf publish overwrote a later CPU store or changed another byte");
-    }
-    CollectWritesUncached(address, bytes);
-    retile(address + 5 * unit, 0x55);
-    StorageTexture::FlushAllPending("label");
-    const bool pending = recorder.PendingWriteOverlaps(address + 5 * unit, unit);
-    recorder.Sync();
-    Require(pending, "the non-idle dma-buf publish was waited");
-    Require(std::all_of(words + 5 * unit, words + 6 * unit, [](std::uint8_t value) { return value == 0x55; }), "the non-idle dma-buf publish did not land");
-    std::cout << "dma-buf idle publish wait and later CPU stores verified\n";
-    return true;
-#endif
-}
-
 void idlePublishWaitTests(const Device& device, Recorder& recorder) {
     using namespace AgcDriver::GuestMemory;
     const auto& context = device.GetContext();
@@ -7033,7 +6917,6 @@ bool hookClearAccessTests(const Device& device, Recorder& recorder) {
     return true;
 }
 
-#ifdef __APPLE__
 bool PageInaccessible(const void* page) {
     mach_vm_address_t address = reinterpret_cast<mach_vm_address_t>(page);
     mach_vm_size_t size = 0;
@@ -7043,23 +6926,6 @@ bool PageInaccessible(const void* page) {
     Require(mach_vm_region(mach_task_self(), &address, &size, VM_REGION_BASIC_INFO_64, reinterpret_cast<vm_region_info_t>(&info), &count, &object) == KERN_SUCCESS && address <= reinterpret_cast<mach_vm_address_t>(page), "cannot read the protection of a page");
     return (info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == VM_PROT_NONE;
 }
-#elif defined(__linux__)
-bool PageInaccessible(const void* page) {
-    const auto address = reinterpret_cast<std::uintptr_t>(page);
-    std::ifstream maps("/proc/self/maps");
-    std::string line;
-    while (std::getline(maps, line)) {
-        char* parsed = nullptr;
-        const auto first = static_cast<std::uintptr_t>(std::strtoull(line.c_str(), &parsed, 16));
-        if (parsed == nullptr || *parsed != '-') continue;
-        const auto last = static_cast<std::uintptr_t>(std::strtoull(parsed + 1, &parsed, 16));
-        if (address < first || address >= last || parsed == nullptr || std::strlen(parsed) < 3) continue;
-        return parsed[1] != 'r' && parsed[2] != 'w';
-    }
-    Require(false, "cannot read the protection of a page");
-    return false;
-}
-#endif
 
 bool smallTiledShadowLabelTests(const Device& device, Recorder& recorder) {
     using namespace AgcDriver::GuestMemory;
@@ -7184,7 +7050,6 @@ bool smallTiledShadowLabelTests(const Device& device, Recorder& recorder) {
     settle();
     const auto held = static_cast<std::size_t>(std::count(memory + offset, memory + offset + layout.guestBytes, std::uint8_t{0x3c}));
     Require(held == 32u * 32u * 4u, "the label readback did not publish the small tiled image");
-#if defined(__APPLE__) || defined(__linux__)
     if (std::getenv("APS5_NO_LABEL_READ_TRAP") == nullptr) {
         const auto rewriteImage = [&](const std::shared_ptr<StorageTexture>& target, std::uint32_t extent, std::uint8_t value) {
             auto source = std::make_shared<Buffer>(context, extent * extent * 4u, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
@@ -7327,7 +7192,6 @@ bool smallTiledShadowLabelTests(const Device& device, Recorder& recorder) {
         Require(PageInaccessible(innerBytes), "a label did not trap the small image after the large one was evicted");
         Require(readUnlocked([&] { return innerHolds(0x78); }), "a read of a trapped image inside an evicted large one did not see its results");
     }
-#endif
     auto large = resource;
     large.baseAddress = address + 0x80000;
     large.width = 256;
@@ -10562,9 +10426,7 @@ private:
     PFN_vkGetDeviceProcAddr resolver;
     std::uint32_t allocated = 0;
     std::uint32_t freed = 0;
-#ifdef __APPLE__
     const MockNativeProcScope natives{resolve};
-#endif
     static inline CommandBufferProbe* active = nullptr;
 };
 
@@ -10593,14 +10455,10 @@ public:
         context.bufferPool.reset();
         active = this;
         context.deviceProc = resolve;
-#ifdef __APPLE__
         MockCommandProc().store(resolve);
-#endif
     }
     ~StorageUploadProbe() {
-#ifdef __APPLE__
         MockCommandProc().store(nullptr);
-#endif
         context.bufferPool.reset();
         for (const auto view : destroyedViews) function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, view, nullptr);
         if (imageDestroyed) function<PFN_vkDestroyImage>("vkDestroyImage")(context.device, image, nullptr);
@@ -10683,14 +10541,10 @@ public:
         Require(active == nullptr, "nested detiler release probe");
         active = this;
         context.deviceProc = resolve;
-#ifdef __APPLE__
         previousNative = MockNativeProc().exchange(resolve);
-#endif
     }
     ~DetilerReleaseProbe() {
-#ifdef __APPLE__
         MockNativeProc().store(previousNative);
-#endif
         context.deviceProc = resolver;
         active = nullptr;
     }
@@ -12919,9 +12773,7 @@ void firstSampleCopyTrackingTest(const Device& device) {
     DeviceFunctions hooks;
     hooks.cmdBindPipeline = countingBind;
     context.functions = &hooks;
-#ifdef __APPLE__
     const ObservedFunctionsScope observing(&hooks);
-#endif
     const bool suppressing = std::getenv("APS5_NO_STATE_SUPPRESSION") == nullptr;
     VkImageCreateInfo imageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     imageInfo.imageType = VK_IMAGE_TYPE_2D;
@@ -13220,9 +13072,7 @@ private:
     VkCommandPool pool = VK_NULL_HANDLE;
     std::vector<VkCommandBuffer> retained;
     std::uint32_t reused = 0;
-#ifdef __APPLE__
     const MockNativeProcScope natives{resolve};
-#endif
     static inline CommandBufferReuse* active = nullptr;
 };
 
@@ -13232,9 +13082,7 @@ void graphicsStateTests(const Device& device) {
     auto context = device.GetContext();
     const auto hooks = stateFunctions();
     context.functions = &hooks;
-#ifdef __APPLE__
     const ObservedFunctionsScope observing(&hooks);
-#endif
     statePipelines.clear();
     stateLog.clear();
     const auto drawn = [&](Recorder& recorder, VkPipeline pipeline) {
@@ -15672,9 +15520,7 @@ struct SampledViewProbe {
     PFN_vkGetDeviceProcAddr resolver;
     std::uint32_t views = 0;
     bool checking = false;
-#ifdef __APPLE__
     const MockNativeProcScope natives{resolve};
-#endif
     static inline SampledViewProbe* active = nullptr;
     explicit SampledViewProbe(Context& context) : context(context), resolver(context.deviceProc) {
         Require(active == nullptr, "sampled view probe is already active");
@@ -17985,16 +17831,12 @@ void dataRunAccessTests(const Device& device, Recorder& recorder) {
     std::cout << "data run accesses checked\n";
 }
 
-#ifdef __APPLE__
 extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
     return MockBufferHooks<nullptr>();
 }
-#endif
 
 int main(int argc, char** argv) {
-#ifdef __APPLE__
     if (argc == 2 && std::string_view(argv[1]) == "--import-segment-memo-only") setenv("APS5_DEFER_UNWATCHED_WRITEBACK", "1", 1);
-#endif
     _ZSt13set_terminatePFvvE_nid_postfix([] {
         std::fflush(nullptr);
         std::cout.flush();
@@ -18402,9 +18244,6 @@ int main(int argc, char** argv) {
             gpu.unlock();
             windowImportUnmapTests(device);
             return 0;
-        }
-        if (argc == 2 && std::string_view(argv[1]) == "--idle-publish-dmabuf-wait-only") {
-            return idlePublishDmaBufWaitTests(device, recorder) ? 0 : 77;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--idle-publish-wait-only") {
             if (!AgcDriver::Graphics::UnitShadowEnabled() || device.GetContext().hostImportAlignment == 0) {

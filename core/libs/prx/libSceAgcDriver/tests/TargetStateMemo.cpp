@@ -1771,9 +1771,7 @@ const std::array<std::pair<const char*, void (*)(AgcDriver::VulkanDevice&)>, 34>
 
 int main(int argc, char** argv) {
     try {
-#ifdef __APPLE__
         setenv("APS5_DEFER_UNWATCHED_WRITEBACK", "1", 1);
-#endif
         Require(setenv("APS5_TEXTURE_CACHE_MIB", "16", 1) == 0, "cannot set the test cache budget");
         std::unique_ptr<AgcDriver::VulkanDevice> device;
         try {

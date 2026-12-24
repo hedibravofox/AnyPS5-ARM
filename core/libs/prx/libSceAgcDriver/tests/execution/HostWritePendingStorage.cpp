@@ -123,16 +123,7 @@ std::string Hex(std::size_t value) {
 
 std::string WatchMode() {
     if (!AgcDriver::GuestMemory::WriteWatched()) return "not watched, compared";
-#ifdef __linux__
-    const auto probe = static_cast<int>(syscall(SYS_userfaultfd, O_CLOEXEC | O_NONBLOCK));
-    if (probe >= 0) {
-        close(probe);
-        return "userfaultfd";
-    }
-    return errno == EPERM ? "userfaultfd, user mode only" : "userfaultfd, probe failed";
-#else
     return "watched";
-#endif
 }
 
 class FileBytes {

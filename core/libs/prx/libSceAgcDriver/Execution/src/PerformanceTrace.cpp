@@ -15,9 +15,6 @@
 #include <cerrno>
 #include <sys/utsname.h>
 #include <unistd.h>
-#if defined(__x86_64__) || defined(__i386__)
-#include <cpuid.h>
-#endif
 
 extern char** environ;
 
@@ -107,19 +104,7 @@ std::string operatingSystem() {
 
 std::optional<std::string> processorName() {
     std::array<std::uint32_t, 12> words{};
-#if defined(__x86_64__) || defined(__i386__)
-    if (__get_cpuid_max(0x80000000u, nullptr) < 0x80000004u) return std::nullopt;
-    for (unsigned leaf = 0; leaf < 3; ++leaf) {
-        unsigned eax = 0, ebx = 0, ecx = 0, edx = 0;
-        if (__get_cpuid(0x80000002u + leaf, &eax, &ebx, &ecx, &edx) == 0) throw std::runtime_error("cpuid brand string leaf failed");
-        words[leaf * 4] = eax;
-        words[leaf * 4 + 1] = ebx;
-        words[leaf * 4 + 2] = ecx;
-        words[leaf * 4 + 3] = edx;
-    }
-#else
     return std::nullopt;
-#endif
     std::string name(reinterpret_cast<const char*>(words.data()), sizeof words);
     name.resize(std::strlen(name.c_str()));
     const auto first = name.find_first_not_of(' ');

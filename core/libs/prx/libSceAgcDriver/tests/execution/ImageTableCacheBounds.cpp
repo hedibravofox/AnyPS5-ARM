@@ -12,13 +12,6 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef __linux__
-#include <dirent.h>
-#include <execinfo.h>
-#include <signal.h>
-#include <sys/syscall.h>
-#include <unistd.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -118,45 +111,7 @@ std::vector<std::uint32_t> Pm4(std::uint32_t opcode, std::initializer_list<std::
 std::atomic<unsigned> dispatchesSubmitted{0};
 std::atomic<unsigned> dispatchesIdle{0};
 
-#ifdef __linux__
-void PrintThreadStack(int) {
-    void* frames[48];
-    const int count = backtrace(frames, 48);
-    backtrace_symbols_fd(frames, count, STDERR_FILENO);
-}
-
-std::string FirstLine(const std::string& path) {
-    std::ifstream file(path);
-    std::string line;
-    std::getline(file, line);
-    return line;
-}
-#endif
-
 void PrintStalledThreads() {
-#ifdef __linux__
-    void* preload[1];
-    backtrace(preload, 1);
-    struct sigaction action {};
-    action.sa_handler = PrintThreadStack;
-    sigemptyset(&action.sa_mask);
-    sigaction(SIGUSR2, &action, nullptr);
-    const auto self = static_cast<int>(syscall(SYS_gettid));
-    DIR* tasks = opendir("/proc/self/task");
-    if (!tasks) return;
-    while (const dirent* entry = readdir(tasks)) {
-        const int thread = std::atoi(entry->d_name);
-        if (thread <= 0) continue;
-        const auto base = std::string("/proc/self/task/") + entry->d_name;
-        const auto stat = FirstLine(base + "/stat");
-        const auto state = stat.rfind(") ") == std::string::npos ? std::string("?") : stat.substr(stat.rfind(") ") + 2, 1);
-        std::fprintf(stderr, "thread %d %s state=%s syscall=%s\n", thread, FirstLine(base + "/comm").c_str(), state.c_str(), FirstLine(base + "/syscall").c_str());
-        if (thread == self) continue;
-        syscall(SYS_tgkill, getpid(), thread, SIGUSR2);
-        usleep(50000);
-    }
-    closedir(tasks);
-#endif
 }
 
 struct StallWatchdog {
@@ -181,12 +136,6 @@ struct StallWatchdog {
             reporterExited.store(true, std::memory_order_release);
         });
         hardStop = std::thread([this, seconds, graceSeconds, start] {
-#ifdef __linux__
-            sigset_t blocked;
-            sigemptyset(&blocked);
-            sigaddset(&blocked, SIGUSR2);
-            pthread_sigmask(SIG_BLOCK, &blocked, nullptr);
-#endif
             const auto deadline = start + std::chrono::seconds(seconds + graceSeconds);
             while (!reporterExited.load(std::memory_order_acquire)) {
                 if (std::chrono::steady_clock::now() > deadline) std::_Exit(1);

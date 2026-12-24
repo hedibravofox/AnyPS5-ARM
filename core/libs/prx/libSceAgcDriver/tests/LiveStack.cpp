@@ -5,11 +5,6 @@
 #include <exception>
 #include <stdexcept>
 #include <string>
-#if defined(__linux__)
-#include <pthread.h>
-#include <sys/mman.h>
-#include <unistd.h>
-#endif
 
 namespace {
 
@@ -39,36 +34,4 @@ void checkLiveStack(std::uintptr_t stackBottom, std::uintptr_t stackTop, std::ui
 
 void RunLiveStackAccessTests() {
     checkLiveStack(0, 0, 0);
-#if defined(__linux__)
-    const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
-    const std::size_t stackBytes = 256 * 1024;
-    auto* block = static_cast<std::byte*>(mmap(nullptr, stackBytes + page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
-    Require(block != MAP_FAILED, "cannot map a test stack");
-    Require(mprotect(block + stackBytes, page, PROT_NONE) == 0 && mprotect(block, page, PROT_NONE) == 0, "cannot protect the test stack's guard pages");
-    const auto top = reinterpret_cast<std::uintptr_t>(block) + stackBytes;
-    struct Arguments {
-        std::uintptr_t bottom;
-        std::uintptr_t top;
-        std::uintptr_t guardEnd;
-        std::string failure;
-    } arguments{reinterpret_cast<std::uintptr_t>(block), top, top + page, {}};
-    pthread_attr_t attributes;
-    Require(pthread_attr_init(&attributes) == 0 && pthread_attr_setstack(&attributes, block, stackBytes) == 0, "cannot set the test stack");
-    pthread_t thread;
-    Require(pthread_create(&thread, &attributes, [](void* raw) -> void* {
-        auto& arguments = *static_cast<Arguments*>(raw);
-        try {
-            checkLiveStack(arguments.bottom, arguments.top, arguments.guardEnd);
-        } catch (const std::exception& error) {
-            arguments.failure = error.what();
-        }
-        return nullptr;
-    }, &arguments) == 0, "cannot start the stack test thread");
-    pthread_join(thread, nullptr);
-    pthread_attr_destroy(&attributes);
-    Require(GuestMemory::Accessible(block + page, 64, true) && !GuestMemory::Accessible(block, 16) && !GuestMemory::Accessible(block + stackBytes, 16), "the released test stack is misreported");
-    Require(GuestMemory::Accessible(block + page, 64) && !GuestMemory::Accessible(block + page - 8, 16) && !GuestMemory::Accessible(block + stackBytes - 8, 16), "a read of the released test stack is misreported");
-    munmap(block, stackBytes + page);
-    Require(arguments.failure.empty(), arguments.failure.c_str());
-#endif
 }

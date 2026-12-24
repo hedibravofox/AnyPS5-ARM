@@ -51,12 +51,6 @@
 #include <utility>
 #include <vector>
 #include <sys/mman.h>
-#ifdef __linux__
-#include <fcntl.h>
-#include <unistd.h>
-#include <map>
-#include <iterator>
-#endif
 
 namespace AgcDriver {
 
@@ -138,12 +132,10 @@ public:
             app.apiVersion = VK_API_VERSION_1_1;
             VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
             info.pApplicationInfo = &app;
-#ifdef __APPLE__
             const char* portability = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
             info.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
             info.enabledExtensionCount = 1;
             info.ppEnabledExtensionNames = &portability;
-#endif
             Check(function<PFN_vkCreateInstance>("vkCreateInstance")(&info, nullptr, &instance), "vkCreateInstance");
             std::uint32_t count = 0u;
             const auto enumerate = function<PFN_vkEnumeratePhysicalDevices>("vkEnumeratePhysicalDevices");
@@ -273,56 +265,17 @@ private:
     Context context{};
 };
 
-#ifdef __linux__
-struct SharedBacking {
-    int file;
-    std::size_t bytes;
-    std::uint64_t offset;
-};
-std::map<std::uintptr_t, SharedBacking> sharedBlocks;
-
-bool ResolveSharedBlock(std::uintptr_t address, std::size_t bytes, int* file, std::uint64_t* offset) {
-    if (bytes == 0) return false;
-    const auto next = sharedBlocks.upper_bound(address);
-    if (next == sharedBlocks.begin()) return false;
-    const auto entry = std::prev(next);
-    const auto lead = address - entry->first;
-    if (lead >= entry->second.bytes || bytes > entry->second.bytes - lead) return false;
-    *file = fcntl(entry->second.file, F_DUPFD_CLOEXEC, 0);
-    *offset = entry->second.offset + lead;
-    return *file >= 0;
-}
-
-struct SharedBackingScope {
-    SharedBackingScope() { GuestArena::GuestArenaSetSharedBacking_nid_postfix(ResolveSharedBlock); }
-    ~SharedBackingScope() { GuestArena::GuestArenaSetSharedBacking_nid_postfix(nullptr); }
-};
-#endif
 
 class TargetMemory {
 public:
     explicit TargetMemory(std::size_t bytes, bool registerAllocation = false, bool initialise = true) : bytes(bytes), registered(registerAllocation) {
-#ifdef __linux__
-        backing = memfd_create("native-depth-htile-clear", MFD_CLOEXEC | MFD_ALLOW_SEALING);
-        Require(backing >= 0, "cannot create the native HTILE backing");
-        if (ftruncate(backing, bytes + 65536u) != 0 || fcntl(backing, F_ADD_SEALS, F_SEAL_SHRINK) != 0) {
-            close(backing);
-            Require(false, "cannot size or seal the native HTILE backing");
-        }
-        void* raw = mmap(nullptr, bytes + 65536u, PROT_READ | PROT_WRITE, MAP_SHARED, backing, 0);
-        if (raw == MAP_FAILED) close(backing);
-#else
         void* raw = mmap(nullptr, bytes + 65536u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-#endif
         Require(raw != MAP_FAILED, "cannot allocate multisample target fixture");
         const auto begin = reinterpret_cast<std::uintptr_t>(raw);
         const auto aligned = (begin + 65535u) & ~std::uintptr_t{65535u};
         if (aligned != begin) munmap(raw, aligned - begin);
         if (aligned + bytes != begin + bytes + 65536u) munmap(reinterpret_cast<void*>(aligned + bytes), begin + 65536u - aligned);
         pointer = reinterpret_cast<void*>(aligned);
-#ifdef __linux__
-        sharedBlocks.emplace(aligned, SharedBacking{backing, bytes, aligned - begin});
-#endif
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(pointer, bytes);
         Require(pointer != nullptr, "multisample target fixture allocation failed");
         if (initialise) std::memset(pointer, 0xa5, bytes);
@@ -334,10 +287,6 @@ public:
             if (mutation.Overlaps(pointer, bytes)) mutation.Unmap(pointer, bytes, [](const void*, std::size_t, const void*, bool) {});
         }
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(pointer, bytes);
-#ifdef __linux__
-        sharedBlocks.erase(reinterpret_cast<std::uintptr_t>(pointer));
-        close(backing);
-#endif
         munmap(pointer, bytes);
     }
     std::byte* Data() const { return static_cast<std::byte*>(pointer); }
@@ -346,9 +295,6 @@ private:
     void* pointer = nullptr;
     std::size_t bytes;
     bool registered = false;
-#ifdef __linux__
-    int backing = -1;
-#endif
 };
 
 alignas(256) constexpr std::array<std::uint32_t, 17> HtileMaskKernel{
@@ -6171,9 +6117,6 @@ void CheckReusePublication(Context context, ReuseCase use) {
 
 int main(int argc, char** argv) {
     try {
-#ifdef __linux__
-        const SharedBackingScope sharedBacking;
-#endif
         if (argc == 2 && std::string_view(argv[1]) == "--driver-path") return CheckDriverPath(false);
         if (argc == 2 && std::string_view(argv[1]) == "--fill-over-pending-import") return CheckFillOverPendingImports();
         if (argc == 2 && std::string_view(argv[1]) == "--driver-queued-fill") return CheckDriverPath(true);

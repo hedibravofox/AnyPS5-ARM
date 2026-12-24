@@ -249,47 +249,6 @@ void readTrappableImportTests(const Context& context) {
     ::operator delete(block, std::align_val_t{half});
 }
 
-#if defined(__linux__)
-void trappedImportTests(const Context& context) {
-    if (!GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix() || !GuestWriteWatch::GuestWriteWatchSetReadTrapResolver_nid_postfix(+[](std::uintptr_t, std::uintptr_t) {})) {
-        std::cout << "trapped import tests skipped, the device lacks the userfaultfd write watch read traps need\n";
-        return;
-    }
-    constexpr std::size_t half = 65536;
-    const auto page = static_cast<std::size_t>(::getpagesize());
-    void* mapped = ::mmap(nullptr, 3 * half, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    Require(mapped != MAP_FAILED, "cannot map the trapped import range");
-    auto* block = reinterpret_cast<std::uint8_t*>((reinterpret_cast<std::uintptr_t>(mapped) + half - 1) & ~static_cast<std::uintptr_t>(half - 1));
-    std::memset(block, 0x44, 2 * half);
-    const auto first = reinterpret_cast<std::uintptr_t>(block);
-    GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, 2 * half);
-    auto importing = context;
-    importing.hostImportAlignment = half;
-    const auto registry = [&](bool add) {
-        auto* mutation = GuestAllocations::GuestAllocationsBegin_nid_postfix();
-        if (add) GuestAllocations::GuestAllocationsAdd_nid_postfix(mutation, block, 2 * half, true, false, true);
-        else GuestAllocations::GuestAllocationsRemove_nid_postfix(mutation, block);
-        GuestAllocations::GuestAllocationsEnd_nid_postfix(mutation);
-    };
-    Require(GuestWriteWatch::GuestWriteWatchTrapReads_nid_postfix(first + page, page), "a page of the import range was not trapped");
-    registry(true);
-    {
-        GuestBufferMemory leased(importing);
-        leased.AcquireRegistered();
-        Require(HostImportFor(importing, first, 2 * half) == nullptr && !HostImportCovers(importing, first, 2 * half), "an import pinned a range with a read-trapped page");
-    }
-    GuestWriteWatch::GuestWriteWatchReleaseReads_nid_postfix(first + page, page);
-    {
-        GuestBufferMemory leased(importing);
-        leased.AcquireRegistered();
-        Require(HostImportFor(importing, first, 2 * half) != nullptr, "a range was not imported once its read trap was gone");
-    }
-    registry(false);
-    GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block, 2 * half);
-    ::munmap(mapped, 3 * half);
-}
-#endif
-
 constexpr auto FixedImageConstants = [] {
     std::array<std::uint8_t, 64> bytes{};
     for (auto& value : bytes) value = 0x5c;
@@ -1259,9 +1218,7 @@ private:
 
     Context& context;
     PFN_vkGetDeviceProcAddr original;
-#ifdef __APPLE__
     MockDeviceProcScope observed{Resolve};
-#endif
     inline static thread_local ImportAllocationProbe* active = nullptr;
 };
 
@@ -1752,21 +1709,6 @@ public:
     static constexpr std::size_t Window = std::size_t{8} << 20u;
 
     explicit PieceWindow(const Context& context, bool views = false) : importing(context) {
-#ifdef __linux__
-        if (views) {
-            reserved = mmap(nullptr, 2 * Window, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-            Require(reserved != MAP_FAILED, "cannot reserve the block of 16 KiB views");
-            block = reinterpret_cast<std::uint8_t*>((reinterpret_cast<std::uintptr_t>(reserved) + Window - 1) / Window * Window);
-            file = memfd_create("anyps5-import-block-views", MFD_CLOEXEC);
-            Require(file >= 0 && ftruncate(file, static_cast<off_t>(Window)) == 0, "cannot create the file behind the 16 KiB views");
-            constexpr std::size_t view = 16384;
-            constexpr std::size_t count = Window / view;
-            for (std::size_t index = 0; index < count; ++index) {
-                const auto offset = static_cast<off_t>((index % 4 * (count / 4) + index / 4) * view);
-                Require(mmap(block + index * view, view, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, file, offset) == block + index * view, "cannot map a 16 KiB view");
-            }
-        }
-#endif
         if (block == nullptr) block = static_cast<std::uint8_t*>(::operator new(Window, std::align_val_t{Window}));
         std::memset(block, 0x4b, Window);
         importing.hostImportAlignment = Piece;
@@ -1781,13 +1723,6 @@ public:
         ClearHostImports(importing.device);
         SetHostImportBudget(0);
         SetHostImportWindow(0);
-#ifdef __linux__
-        if (reserved != nullptr) {
-            munmap(reserved, 2 * Window);
-            close(file);
-            return;
-        }
-#endif
         ::operator delete(block, std::align_val_t{Window});
     }
     PieceWindow(const PieceWindow&) = delete;
@@ -5503,9 +5438,6 @@ void RunBdaResourceTests(const Context& context, const BdaTestAccess& access) {
     }
     importCrossingTests(context, access);
     readTrappableImportTests(context);
-#if defined(__linux__)
-    trappedImportTests(context);
-#endif
     fixedReadOnlyRangeMirrorTests(context, access);
     addressTableKeyTests();
     snapshotTableTests(context, access);
@@ -5541,9 +5473,6 @@ void RunBdaResourceTests(const Context& context, const BdaTestAccess& access) {
     importRequesterTests(context, access);
     hostImportReportTests();
     importBlockMapTests(context, false);
-#ifdef __linux__
-    importBlockMapTests(context, true);
-#endif
     importBlockBuildTests(context);
     importBlockHoleTests(context);
     importBlockUnalignedTests(context);

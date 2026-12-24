@@ -19,9 +19,7 @@
 #include <vector>
 #include <unistd.h>
 
-#ifdef __APPLE__
 extern "C" void Aps5RunOnMainThread_nid_no_patch(void (*function)(void*), void* context);
-#endif
 
 namespace AgcDriver::DriverDetail {
 
@@ -45,7 +43,6 @@ constexpr int StallQuitExitCode = 124;
 constexpr int MaxStallPrompts = 3;
 
 StallChoice askOnMainThread(StallPresenter presenter, const char* message) {
-#ifdef __APPLE__
     struct Call {
         StallPresenter presenter;
         const char* message;
@@ -62,9 +59,6 @@ StallChoice askOnMainThread(StallPresenter presenter, const char* message) {
     }, &call);
     if (call.error) std::rethrow_exception(call.error);
     return call.choice;
-#else
-    return presenter(message);
-#endif
 }
 
 struct Entry {

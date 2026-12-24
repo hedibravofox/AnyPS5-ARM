@@ -21,17 +21,14 @@
 #include <thread>
 #include <vector>
 
-#if defined(__linux__) || defined(__APPLE__)
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
 using AgcDriver::Graphics::Require;
 using ShaderRecompiler::ShaderStage;
 
-#if defined(__linux__) || defined(__APPLE__)
 constexpr std::uint32_t Threads = 64;
 constexpr std::uint64_t Block = 65536;
 constexpr std::uint64_t HeapBytes = 8u << 20u;
@@ -192,21 +189,15 @@ int RefreshOverTrappedBlocks(AgcDriver::VulkanDevice& device) {
     std::cout << "mirror refresh helpers read " << copied << " changed read-trapped blocks for the GPU mutex holder through the bypass\n";
     return 0;
 }
-#endif
 
 }
 
 int main() {
     try {
-#if defined(__linux__) || defined(__APPLE__)
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         const auto result = RefreshOverTrappedBlocks(*device);
         return result;
-#else
-        std::cout << "skipped, the read trap resolver this test drives exists on Linux and macOS\n";
-        return VulkanTestSkipped;
-#endif
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

@@ -31,9 +31,7 @@
 #include <string_view>
 #include <unistd.h>
 #include <sys/resource.h>
-#ifdef __APPLE__
 #include <mach/mach.h>
-#endif
 
 namespace AgcDriver {
 namespace {
@@ -623,27 +621,11 @@ std::optional<OverlayMemory> ReadVramBudget(const Graphics::Context& context) {
 }
 
 std::optional<std::uint64_t> ReadProcessPrivateBytes() {
-#if defined(__APPLE__)
     // The footprint Activity Monitor shows: the process's own resident and compressed memory.
     task_vm_info_data_t info{};
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
     if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS || info.phys_footprint == 0) return std::nullopt;
     return static_cast<std::uint64_t>(info.phys_footprint);
-#else
-    std::FILE* status = std::fopen("/proc/self/status", "r");
-    if (status == nullptr) return std::nullopt;
-    std::optional<std::uint64_t> anonymousKb;
-    std::uint64_t swapKb = 0;
-    char line[256];
-    while (std::fgets(line, sizeof(line), status) != nullptr) {
-        unsigned long long value = 0;
-        if (std::sscanf(line, "RssAnon: %llu kB", &value) == 1) anonymousKb = value;
-        else if (std::sscanf(line, "VmSwap: %llu kB", &value) == 1) swapKb = value;
-    }
-    std::fclose(status);
-    if (!anonymousKb) return std::nullopt;
-    return (*anonymousKb + swapKb) * 1024u;
-#endif
 }
 
 std::optional<OverlayMemory> ParseCommitCharge(std::string_view meminfo) {
@@ -870,11 +852,7 @@ OverlayCorner PerformanceOverlay::Corner() {
 }
 
 OverlayStyle PerformanceOverlay::Style() {
-#ifdef __APPLE__
     return settings().style;
-#else
-    return OverlayStyle::Detailed;
-#endif
 }
 
 void PerformanceOverlay::NotePresent(OverlayStatistics::Clock::time_point at, VkExtent2D display, const OverlayPresentInfo& info) {

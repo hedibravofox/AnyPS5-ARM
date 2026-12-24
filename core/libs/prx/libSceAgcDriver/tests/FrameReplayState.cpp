@@ -1,7 +1,5 @@
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
-#ifdef __APPLE__
 #include "MetalBufferDouble.hpp"
-#endif
 #define main frameReplayToolMain
 #include "../tools/FrameReplay.cpp"
 #undef main
@@ -49,9 +47,7 @@ std::byte* allocate(std::size_t size, bool gpu = true) {
     auto* bytes = static_cast<std::byte*>(GuestArena::GuestArenaAllocate_nid_postfix(size, 65536));
     check(bytes != nullptr, "guest allocation failed");
     GuestArena::GuestArenaCommit_nid_postfix(bytes, size, 0x04, size);
-#if defined(__linux__) || defined(__APPLE__)
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(bytes, size);
-#endif
     GuestAllocations::Mutation mutation;
     mutation.Add(bytes, size, true, true, gpu);
     return bytes;
@@ -93,7 +89,6 @@ void testMemoryOrder(const std::filesystem::path& directory) {
 }
 
 void testReusedMemory(const std::filesystem::path& directory) {
-#if defined(__linux__) || defined(__APPLE__)
     constexpr std::size_t Size = 2 * FrameCaptureWriter::BlockBytes;
     auto* bytes = allocate(Size);
     auto* cpu = allocate(FrameCaptureWriter::BlockBytes, false);
@@ -114,11 +109,9 @@ void testReusedMemory(const std::filesystem::path& directory) {
     check(std::equal(expected.begin(), expected.end(), bytes), "reused GPU memory did not restore zero and nonzero snapshot blocks");
     check(skipped.bytes == FrameCaptureWriter::BlockBytes, "unexpected skipped memory");
     check(std::all_of(cpu, cpu + FrameCaptureWriter::BlockBytes, [](std::byte value) { return value == std::byte{0x55}; }), "reused CPU memory was overwritten");
-#endif
 }
 
 void testSharedPage(const std::filesystem::path& directory) {
-#if defined(__linux__) || defined(__APPLE__)
     constexpr std::size_t Page = 65536;
     auto* page = static_cast<std::byte*>(GuestArena::GuestArenaAllocate_nid_postfix(Page, Page));
     check(page != nullptr, "guest reservation failed");
@@ -139,9 +132,6 @@ void testSharedPage(const std::filesystem::path& directory) {
     check(skipped.bytes == 0, "a range sharing a page with an earlier one was skipped");
     check(std::equal(gpu.begin(), gpu.end(), page + 0x20) && std::equal(cpu.begin(), cpu.end(), page + 0x40), "ranges sharing a page were not restored");
     check(GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(address(page), static_cast<std::size_t>(sysconf(_SC_PAGESIZE))), "a watched range inside a page left the page that holds it unwatched");
-#else
-    static_cast<void>(directory);
-#endif
 }
 
 void testSubPageResets(const std::filesystem::path& directory) {
@@ -438,7 +428,6 @@ bool testUntouchedGpuOwner(const std::filesystem::path& directory) {
 }
 
 void testWatchedExisting(const std::filesystem::path& directory) {
-#if defined(__linux__) || defined(__APPLE__)
     constexpr std::size_t Size = 3u * 65536u;
     auto* bytes = static_cast<std::byte*>(GuestArena::GuestArenaAllocate_nid_postfix(Size, 65536));
     check(bytes != nullptr, "guest allocation failed");
@@ -460,13 +449,9 @@ void testWatchedExisting(const std::filesystem::path& directory) {
     const auto skipped = restoreMemory(reader);
     check(skipped.bytes == 0, "a watched range on a writable mapping was skipped");
     check(GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(address(watched), watchedBytes), "a watched range on an already writable mapping was not write-watched");
-#else
-    static_cast<void>(directory);
-#endif
 }
 
 void testHostNeighbors(const std::filesystem::path& directory) {
-#if defined(__linux__) || defined(__APPLE__)
     const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     void* mapped = mmap(reinterpret_cast<void*>(std::uintptr_t{0x500000000000}), 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     check(mapped != MAP_FAILED, "host allocation failed");
@@ -483,9 +468,6 @@ void testHostNeighbors(const std::filesystem::path& directory) {
     const FrameCaptureReader reader(directory);
     const auto skipped = restoreMemory(reader);
     check(skipped.bytes == page, "an occupied CPU host range was not the only range skipped");
-#else
-    static_cast<void>(directory);
-#endif
 }
 
 void testHostOrder(const std::filesystem::path& directory) {
@@ -918,9 +900,7 @@ void testGpuWriteBeforeDelta(const std::filesystem::path& directory) {
     options.release = false;
     Replay replay{options, reader};
     collectGroups(replay);
-#ifdef __APPLE__
     const MockNativeProcScope natives(mockProc);
-#endif
     struct ActiveRecorder {
         std::unique_ptr<AgcDriver::Graphics::Recorder> recorder;
         ~ActiveRecorder() {
@@ -1186,7 +1166,6 @@ void testShaderCode(const std::filesystem::path& directory, bool host, std::stri
     auto* shader = reinterpret_cast<Shader*>(bytes);
     auto* code = bytes + (1u << 19) + 256;
     constexpr std::size_t CodeBytes = 3 * FrameCaptureWriter::BlockBytes;
-#if defined(__linux__) || defined(__APPLE__)
     if (host) {
         void* mapped = mmap(nullptr, CodeBytes + 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         auto* memory = mapped != MAP_FAILED ? static_cast<std::byte*>(mapped) : nullptr;
@@ -1199,7 +1178,6 @@ void testShaderCode(const std::filesystem::path& directory, bool host, std::stri
         if (hostHeader) shader = reinterpret_cast<Shader*>(memory);
         code = memory + 256;
     }
-#endif
     *shader = {};
     shader->file_header = 0x34333231u;
     shader->version = 0x18u;
@@ -1215,9 +1193,7 @@ void testShaderCode(const std::filesystem::path& directory, bool host, std::stri
     std::vector<std::byte> expectedHeader(sizeof(Shader));
     std::memcpy(expectedHeader.data(), shader, expectedHeader.size());
     if (readOnly) {
-#if defined(__linux__) || defined(__APPLE__)
         check(mprotect(hostMemory, CodeBytes + 4096, PROT_READ) == 0, "cannot protect host shader pages");
-#endif
     }
     recorder->RegisterShader(shader);
     recorder->FrameBoundary();
@@ -1515,11 +1491,9 @@ void testStoreWindowStopped(const std::filesystem::path& directory) {
 
 }
 
-#ifdef __APPLE__
 extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
     return MockBufferHooks<nullptr>();
 }
-#endif
 
 int main(int argc, char** argv) {
     try {

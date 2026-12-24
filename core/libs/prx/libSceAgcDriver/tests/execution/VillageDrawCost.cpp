@@ -7,12 +7,6 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "VulkanTestDevice.hpp"
 #include <sys/mman.h>
-#ifdef __linux__
-#include <ctime>
-#include <dirent.h>
-#include <fstream>
-#include <unistd.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -370,48 +364,6 @@ void Check(const Layout& layout) {
     }
 }
 
-#ifdef __linux__
-std::vector<std::pair<pid_t, std::string>> DriverThreads() {
-    std::vector<std::pair<pid_t, std::string>> threads;
-    if (DIR* tasks = opendir("/proc/self/task")) {
-        while (const dirent* entry = readdir(tasks)) {
-            if (entry->d_name[0] == '.') continue;
-            std::ifstream comm(std::string("/proc/self/task/") + entry->d_name + "/comm");
-            std::string name;
-            std::getline(comm, name);
-            if (name.rfind("qworker 0x0", 0) == 0 || name.rfind("draw-commit", 0) == 0 || name.rfind("draw-finish", 0) == 0 || name.rfind("llvmpipe-", 0) == 0) threads.emplace_back(static_cast<pid_t>(std::stol(entry->d_name)), name + "/" + entry->d_name);
-        }
-        closedir(tasks);
-    }
-    std::sort(threads.begin(), threads.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
-    return threads;
-}
-
-void RequireNamedDriverThreads() {
-    const auto threads = DriverThreads();
-    const auto named = [&](const char* prefix) { return std::any_of(threads.begin(), threads.end(), [&](const auto& thread) { return thread.second.rfind(prefix, 0) == 0; }); };
-    Require(named("qworker 0x0"), "village draw cost: no thread is named qworker 0x0, so the driver CPU split cannot find the queue worker");
-    Require(named("draw-commit"), "village draw cost: no thread is named draw-commit, so the driver CPU split cannot find the committer");
-}
-
-std::uint64_t ThreadCpuNs(pid_t tid) {
-    const auto clock = static_cast<clockid_t>((~static_cast<unsigned>(tid) << 3u) | 6u);
-    timespec time{};
-    if (clock_gettime(clock, &time) != 0) return 0;
-    return static_cast<std::uint64_t>(time.tv_sec) * 1000000000ull + static_cast<std::uint64_t>(time.tv_nsec);
-}
-
-std::string ResidentMemory() {
-    std::ifstream status("/proc/self/status");
-    std::string line;
-    std::string memory;
-    while (std::getline(status, line)) {
-        if (line.rfind("VmRSS:", 0) == 0 || line.rfind("VmHWM:", 0) == 0) memory += " " + line.substr(0, 5) + " " + std::to_string(std::stoull(line.substr(6)) >> 10u) + " MiB";
-    }
-    return memory;
-}
-#endif
-
 void WriteTextures(const Layout& layout, std::uint32_t frame) {
     const auto entries = TableEntries();
     const auto count = WritePercent() == 0 ? 0u : std::max(1u, entries * WritePercent() / 100u);
@@ -434,31 +386,9 @@ void Cost(const Layout& layout, std::uint32_t frames) {
     std::vector<double> warmMs;
     for (auto& commands : commandSets) warmMs.push_back(Submit(commands) / 1e3);
     std::vector<double> perDraw;
-#ifdef __linux__
-    const auto threads = DriverThreads();
-    const auto rasterizer = [](const std::string& name) { return name.rfind("llvmpipe-", 0) == 0; };
-    std::vector<std::vector<double>> cpu(threads.size());
-    std::vector<double> totalCpu;
-    std::vector<double> rasterCpu;
-#endif
     for (std::uint32_t frame = 0; frame < frames; ++frame) {
-#ifdef __linux__
-        std::vector<std::uint64_t> cpuBefore;
-        for (const auto& thread : threads) cpuBefore.push_back(ThreadCpuNs(thread.first));
-#endif
         WriteTextures(layout, frame);
         perDraw.push_back(Submit(commandSets[frame % commandSets.size()]) / draws);
-#ifdef __linux__
-        double sum = 0.0;
-        double raster = 0.0;
-        for (std::size_t t = 0; t < threads.size(); ++t) {
-            const auto value = static_cast<double>(ThreadCpuNs(threads[t].first) - cpuBefore[t]) / 1e3 / draws;
-            cpu[t].push_back(value);
-            (rasterizer(threads[t].second) ? raster : sum) += value;
-        }
-        totalCpu.push_back(sum);
-        rasterCpu.push_back(raster);
-#endif
     }
     std::string frameList;
     char text[128];
@@ -473,22 +403,6 @@ void Cost(const Layout& layout, std::uint32_t frames) {
     }
     std::printf("village frames: warm-up ms:%s\n", frameList.c_str());
     std::printf("village cost: %u frames of %u draws: wall median %.2f us per draw (min %.2f, max %.2f), %.2f ms per frame\n", frames, draws, Median(perDraw), *std::min_element(perDraw.begin(), perDraw.end()), *std::max_element(perDraw.begin(), perDraw.end()), Median(perDraw) * draws / 1e3);
-#ifdef __linux__
-    std::string split;
-    std::size_t rasterThreads = 0;
-    for (std::size_t t = 0; t < threads.size(); ++t) {
-        if (rasterizer(threads[t].second)) {
-            ++rasterThreads;
-            continue;
-        }
-        std::snprintf(text, sizeof(text), " %s cpu %.2f", threads[t].second.c_str(), Median(cpu[t]));
-        split += text;
-    }
-    std::snprintf(text, sizeof(text), " driver cpu %.2f llvmpipe cpu %.2f (%zu threads)", Median(totalCpu), Median(rasterCpu), rasterThreads);
-    split += text;
-    std::printf("village split: us per draw, median of %u frames:%s\n", frames, split.c_str());
-    std::printf("village memory:%s\n", ResidentMemory().c_str());
-#endif
 }
 
 }
@@ -508,9 +422,6 @@ int main(int argc, char** argv) {
         Register(VertexHeader, VertexCode.data(), sizeof(VertexCode), 2);
         for (std::uint32_t samples = 1; samples <= MaxSamples; ++samples) Register(PixelHeaders[samples - 1], PixelPrograms()[samples - 1].code.data(), sizeof(PixelProgram::code), 1);
         Check(layout);
-#ifdef __linux__
-        RequireNamedDriverThreads();
-#endif
         if (argc > 2 && std::string(argv[1]) == "--cost") Cost(layout, static_cast<std::uint32_t>(std::stoul(argv[2])));
         AgcDriverShutdown_nid_postfix();
         std::puts("village draw cost: full-target draws sampled 1 to 4 textures through the T# table");

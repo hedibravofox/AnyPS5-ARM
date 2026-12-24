@@ -8473,37 +8473,23 @@ std::shared_ptr<ShaderResources::DrawBindings> ShaderResources::PrepareDrawBindi
 namespace {
 
 Metal::ArgumentSlices ArgumentSliceMode([[maybe_unused]] VkDevice device) {
-#ifdef __APPLE__
     return Metal::OwnsDevice(device) ? Metal::ArgumentSliceMode() : Metal::ArgumentSlices::Off;
-#else
-    return Metal::ArgumentSlices::Off;
-#endif
 }
 
 Metal::ArgumentSlice CopyArgumentSlice(VkDevice device, VkDescriptorSetLayout layout, VkDescriptorSet source, std::uint32_t variableCount) {
-#ifdef __APPLE__
     return Metal::CopyArguments(device, layout, source, variableCount);
-#else
-    throw std::logic_error("argument slices exist only on the Metal backend");
-#endif
 }
 
 void WriteArgumentSlice(Metal::ArgumentSlice& slice, const VkWriteDescriptorSet& write) {
-#ifdef __APPLE__
     Metal::WriteArguments(slice, write);
-#else
-    throw std::logic_error("argument slices exist only on the Metal backend");
-#endif
 }
 
 void VerifyArgumentSlice(const Metal::ArgumentSlice& slice, VkDescriptorSet set) {
-#ifdef __APPLE__
     if (!slice && set == VK_NULL_HANDLE) return;
     const auto difference = slice ? Metal::ArgumentDifference(slice, set) : std::string("the slice path made no slice");
     if (difference.empty()) return;
     static std::atomic<std::uint32_t> reported{0};
     if (reported.fetch_add(1, std::memory_order_relaxed) < 32) std::fprintf(stderr, "[metal] argument slice differs from the descriptor set it replaces: %s\n", difference.c_str());
-#endif
 }
 
 }
@@ -8677,12 +8663,10 @@ void ShaderResources::BindDrawBindings(VkCommandBuffer commands, VkPipelineBindP
     const std::array<std::uint32_t, 2> indices{0, ShaderRecompiler::RuntimeAbi::FragmentDescriptorSet};
     const std::array<VkDescriptorSet, 2> sets{bindings.allocation.set, bindings.fragmentAllocation.set};
     for (std::size_t index = 0; index < indices.size(); ++index) {
-#ifdef __APPLE__
         if (bindings.slices[index]) {
             Metal::BindArguments(commands, bindPoint, indices[index], bindings.slices[index]);
             continue;
         }
-#endif
         if (sets[index] != VK_NULL_HANDLE) RecordBindDescriptorSets(context, commands, bindPoint, layout, indices[index], 1, &sets[index], 0, nullptr);
     }
 }

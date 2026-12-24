@@ -2,7 +2,7 @@ import XCTest
 @testable import AnyPS5Core
 
 /// Where the emulator host repository's fixtures and fake host are: ANYPS5_RETRO_HOST_CHECKOUT names
-/// a checkout of AnyTogether/anyps5-retro-host (CI fetches the commit .github/workflows/anytogether-ci.yml
+/// a checkout of AnyTogether/anyps5-retro-host (CI fetches the commit .github/workflows/mac-ci.yml
 /// pins). Without it the tests that need them are skipped.
 enum RetroHostFixtures {
     static var checkout: URL? {

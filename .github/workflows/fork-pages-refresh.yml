@@ -5,7 +5,7 @@ on:
     types: [opened, reopened, synchronize, closed]
     paths:
       - 'core/**'
-      - '.github/workflows/anytogether-ci.yml'
+      - '.github/workflows/mac-ci.yml'
 
 concurrency:
   group: fork-pages-refresh

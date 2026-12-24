@@ -359,7 +359,7 @@ bool LastVertexPatches(const State& state, std::span<const CompiledShader> shade
     if (!ReadsProvokingVertex(*shaders[1].program) || WritesProvokingVertexBuiltIn(*shaders[0].program)) return false;
     const auto& inputs = shaders[1].program->fragmentParameters;
     const bool readsFirstVertex = std::any_of(inputs.begin(), inputs.end(), [](const ShaderRecompiler::FragmentParameter& input) { return input.flat && input.custom; });
-    if (InstalledDrawVerifier() == nullptr && !readsFirstVertex && !shaders[0].program->msl.empty() && !shaders[1].program->msl.empty()) return false;
+    if (!DrawsCompareSpirv() && !readsFirstVertex && !shaders[0].program->msl.empty() && !shaders[1].program->msl.empty()) return false;
     return (state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && (!state.primitiveRestart || !primitiveListRestart)) || (state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP && (!state.primitiveRestart || !indexed));
 }
 
@@ -394,7 +394,7 @@ bool RectListCorners(const State& state, std::span<const CompiledShader> shaders
 namespace {
 
 std::string_view RectListProgramRefusal(const State& state, const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel) {
-    if (InstalledDrawVerifier() != nullptr) return "kept for the draw checker";
+    if (DrawsCompareSpirv()) return "kept for the draw checker";
     if (state.stages.tessellation) return "tessellated";
     if (vertex.msl.empty()) return "its vertex program has no Metal text";
     if (pixel.msl.empty()) return "its pixel program has no Metal text";
@@ -1243,8 +1243,8 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         const bool quantizeDepth16 = QuantizesDepth16(context, state);
         const bool maskAfterEarlyTests = SampleMaskAfterEarlyTests(context, state, shaders);
         Require(!quantizeDepth16 || !maskAfterEarlyTests, "a sample mask applied in the pixel shader, from a pixel program with early depth or stencil tests that writes memory, is not implemented on a 16-bit depth target with stencil that the device stores in another depth format");
-        const bool mslStages = InstalledDrawVerifier() == nullptr && (!state.rectList || rectCorners) && !barycentricPatches;
-        if (InstalledDrawVerifier() != nullptr) {
+        const bool mslStages = !DrawsCompareSpirv() && (!state.rectList || rectCorners) && !barycentricPatches;
+        if (DrawsCompareSpirv()) {
             for (const auto& shader : shaders) CheckModuleFacts(shader);
         }
         std::string rectListRefusal = "in a rect-list pipeline";
@@ -1269,7 +1269,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
             const bool written = mslStages && patched.empty() && !shader.msl.empty() && (fragment || EmulatedMesh(shaders[i]) || (shaders[i].stage == ShaderRecompiler::ShaderStage::Vertex && !state.stages.tessellation) || (tessellationStage(shaders[i]) && tessellationText));
             Require(!rectCorners || shaders[i].stage != ShaderRecompiler::ShaderStage::Vertex || written, "a rect list drawn as two triangles per rectangle needs its MSL vertex function");
             if (!shader.msl.empty() || !shader.mslRefusal.empty()) {
-                const char* pipelineRefusal = state.stages.tessellation && !fragment ? (tessellationOnText ? "in a tessellated pipeline whose other tessellation stages have no Metal text" : "in a tessellated pipeline without APS5_MSL_TESSELLATION=1") : state.rectList && !rectCorners ? rectListRefusal.c_str() : barycentricPatches ? "with emulated barycentrics" : !patched.empty() ? "patched for this pipeline" : InstalledDrawVerifier() != nullptr ? "kept for the draw checker" : "stage not written as MSL";
+                const char* pipelineRefusal = state.stages.tessellation && !fragment ? (tessellationOnText ? "in a tessellated pipeline whose other tessellation stages have no Metal text" : "in a tessellated pipeline without APS5_MSL_TESSELLATION=1") : state.rectList && !rectCorners ? rectListRefusal.c_str() : barycentricPatches ? "with emulated barycentrics" : !patched.empty() ? "patched for this pipeline" : DrawsCompareSpirv() ? "kept for the draw checker" : "stage not written as MSL";
                 ShaderRecompiler::NoteShaderRoute(RouteStage(shaders[i].stage), shader.ModuleHash().low, written ? std::string_view{} : !shader.mslRefusal.empty() ? std::string_view(shader.mslRefusal) : std::string_view(pipelineRefusal));
             }
             const auto settled = written && mslSettings ? PixelMslWithSettings(shader.msl, maskAfterEarlyTests && !quantizeDepth16, quantizeDepth16) : shader.msl;
@@ -1558,8 +1558,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         else {
             auto pipelineCacheLock = context.LockPipelineCacheForUse();
             Check(NativeFunction<PFN_vkCreateGraphicsPipelines>(context, "vkCreateGraphicsPipelines")(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &pipeline), "vkCreateGraphicsPipelines");
-            const auto* verifier = InstalledDrawVerifier();
-            if (verifier != nullptr && verifier->twin != nullptr && !alternateAlpha && !state.depthBiasPerFace) twin = verifier->twin(context, pipelineCache, pipelineInfo, shaders, patchedStages);
+            if (DrawsCompareSpirv() && !alternateAlpha && !state.depthBiasPerFace) twin = InstalledDrawVerifier()->twin(context, pipelineCache, pipelineInfo, shaders, patchedStages);
         }
         if (alternateAlpha) {
             blend.pAttachments = secondChannels.data();

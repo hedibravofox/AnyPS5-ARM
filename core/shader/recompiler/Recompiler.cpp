@@ -1034,7 +1034,7 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
         std::fprintf(stderr, "%s\n", text.c_str());
     }
     if (request.target.mslModules) {
-        const char* kind = request.shader.stage == ShaderStage::Compute ? "compute" : request.shader.stage == ShaderStage::Vertex ? "vertex" : request.shader.stage == ShaderStage::Fragment ? "pixel" : nullptr;
+        const char* kind = request.shader.stage == ShaderStage::Compute ? "compute" : request.shader.stage == ShaderStage::Vertex ? "vertex" : request.shader.stage == ShaderStage::Fragment ? "pixel" : targetOptions.meshAsCompute ? "mesh" : nullptr;
         if (kind == nullptr) {
             result.mslRefusal = "stage not written as MSL";
         } else {

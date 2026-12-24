@@ -211,6 +211,17 @@ void Run(AgcDriver::VulkanDevice& device, const AgcDriver::Graphics::ColorTarget
     pixel.targetExportMapping.fill(0xe4u);
     pixel.interpolatorCount = 1;
     pixel.interpolatorSettings[0] = 0x400u;
+    if (color.partialWriteMask != 0u) {
+        AgcDriver::Graphics::State merged{};
+        merged.color = color;
+        merged.colors = {color};
+        merged.hasColorTarget = true;
+        merged.blends = {VkPipelineColorBlendAttachmentState{}};
+        pixel.targetExportMapping = AgcDriver::Graphics::ExportMappings(merged);
+        pixel.targetExportPacking = AgcDriver::Graphics::ExportPackings(merged);
+        pixel.targetMerges = AgcDriver::Graphics::ExportTargetMerges(merged);
+        Require(pixel.targetMerges.size() == 1u && pixel.targetMerges.front().layered && pixel.targetMerges.front().firstSlice == color.arraySlice && pixel.targetMerges.front().lastSlice == color.arraySlice + color.layers - 1u, "the target merge does not cover the view's layers");
+    }
     if (layerField) {
         pixel.inputAddr = ShaderRecompiler::PixelInputBit(ShaderRecompiler::PixelInput::Ancillary);
         pixel.ancillary = true;
@@ -226,6 +237,7 @@ void Run(AgcDriver::VulkanDevice& device, const AgcDriver::Graphics::ColorTarget
     };
     fragment.useCache = false;
     const auto pixelResult = ShaderRecompiler::Recompile(fragment);
+    Require(color.partialWriteMask == 0u || !target.mslModules || !pixelResult.msl.empty(), "the merging pixel program has no Metal text: " + pixelResult.mslRefusal);
     std::vector<AgcDriver::Graphics::CompiledShader> shaders{{stage, &geometryResult, 0}};
     ShaderRecompiler::RecompileResult passthrough;
     if (emulated) {
@@ -251,7 +263,7 @@ void Run(AgcDriver::VulkanDevice& device, const AgcDriver::Graphics::ColorTarget
     state.scissor = {{0, 0}, color.extent};
     state.cullMode = VK_CULL_MODE_NONE;
     state.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-    state.blend.colorWriteMask = 15;
+    state.blend.colorWriteMask = color.partialWriteMask != 0u ? 0u : 15u;
     state.blends = {state.blend};
     state.blendConstants = {};
     if (mesh && !emulated) {
@@ -316,6 +328,57 @@ void Check(const std::byte* volume, const AgcDriver::Graphics::ColorTarget& colo
             }
         }
     }
+}
+
+std::uint16_t MergeStart(std::uint32_t slice) {
+    return static_cast<std::uint16_t>(0x1234u + 0x0305u * slice);
+}
+
+void MergedLayers(AgcDriver::VulkanDevice& device, bool mesh, std::uint32_t first, std::uint32_t layers) {
+    using namespace AgcDriver::Graphics;
+    constexpr std::size_t blockBytes = 65536;
+    constexpr std::uint32_t exportedMask = 5u;
+    const GuestVolume memory(Slices * blockBytes);
+    const auto address = reinterpret_cast<std::uintptr_t>(memory.Data());
+    AgcDriver::QueueState queue;
+    auto& registers = queue.context;
+    registers = {
+        {0x318, static_cast<std::uint32_t>(address >> 8u)}, {0x390, static_cast<std::uint32_t>(address >> 40u)},
+        {0x31b, ((first + layers - 1u) << 13u) | first}, {0x31c, 0x8000u | (19u << 2u) | (2u << 11u)}, {0x31d, 0u},
+        {0x3b0, ((Width - 1u) << 14u) | (Height - 1u)}, {0x3b8, 0x4dc6c000u | (Slices - 1u)}, {0x207, LayerExport}
+    };
+    auto color = DecodeColorBuffer(registers, 0u);
+    color.partialWriteMask = PackedWriteMask(color.componentMapping, exportedMask);
+    Require(color.format == VK_FORMAT_R16_UINT && color.arrayLastSlice == Slices - 1u && color.arraySlice == first && color.layers == layers, "the 4_4_4_4 unorm array target decoded differently");
+    const auto geometry = DescribeSurface(ArraySurfaceForTarget(color));
+    Require(geometry.guestBytes == Slices * blockBytes, "the array target does not take one block per layer");
+    const auto* equation = FindTextureSwizzleEquation(static_cast<std::uint32_t>(color.tileMode), 2u);
+    Require(equation != nullptr, "missing the array target's swizzle equation");
+    for (std::uint32_t slice = 0; slice < Slices; ++slice) {
+        auto* words = reinterpret_cast<std::uint16_t*>(memory.Data() + geometry.GuestLayerOffset(slice));
+        std::fill(words, words + blockBytes / 2u, MergeStart(slice));
+    }
+    BuildBands(layers);
+    Run(device, color, mesh, PixelCode, false);
+    BuildBands();
+    const auto bandOf = [&](std::uint32_t x) { return std::min(static_cast<std::uint32_t>((static_cast<float>(x) + 0.5f) * static_cast<float>(layers) / static_cast<float>(Width)), layers - 1u); };
+    const std::string what = std::string(mesh ? "mesh" : "vertex") + " draw merging into an array target from layer " + std::to_string(first) + " to layer " + std::to_string(first + layers - 1u);
+    for (std::uint32_t slice = 0; slice < Slices; ++slice) {
+        const auto* block = memory.Data() + geometry.GuestLayerOffset(slice);
+        for (std::uint32_t y = 0; y < Height; ++y) {
+            for (std::uint32_t x = 0; x < Width; ++x) {
+                const bool drawn = slice >= first && bandOf(x) == slice - first;
+                const auto start = MergeStart(slice);
+                const auto expected = static_cast<std::uint16_t>(drawn ? start | color.partialWriteMask : start);
+                std::uint16_t actual = 0;
+                std::memcpy(&actual, block + BlockOffset(*equation, x, y, slice), sizeof(actual));
+                char detail[128];
+                std::snprintf(detail, sizeof(detail), ": layer %u texel (%u, %u) is 0x%04x, expected 0x%04x (it held 0x%04x)", slice, x, y, actual, expected, start);
+                Require(actual == expected, what + detail);
+            }
+        }
+    }
+    std::printf("%s passed\n", what.c_str());
 }
 
 void MipTargets(AgcDriver::VulkanDevice& device) {
@@ -418,7 +481,8 @@ int main(int argc, char** argv) {
         const bool vertexOnly = argc == 2 && std::strcmp(argv[1], "--vertex-only") == 0;
         const bool mips = argc == 2 && std::strcmp(argv[1], "--mips") == 0;
         const bool meshExecution = argc == 2 && std::strcmp(argv[1], "--mesh-execution") == 0;
-        Require(argc == 1 || vertexOnly || mips || meshExecution, "usage: layered volume draw [--vertex-only|--mips|--mesh-execution]");
+        const bool mergedLayers = argc == 2 && std::strcmp(argv[1], "--merged-layers") == 0;
+        Require(argc == 1 || vertexOnly || mips || meshExecution || mergedLayers, "usage: layered volume draw [--vertex-only|--mips|--mesh-execution|--merged-layers]");
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         const auto target = device->Target();
@@ -428,6 +492,17 @@ int main(int argc, char** argv) {
         }
         if (mips) {
             MipTargets(*device);
+            return 0;
+        }
+        if (mergedLayers) {
+            for (const bool mesh : {false, true}) {
+                if (mesh && !target.meshAsCompute) {
+                    std::puts("merged mesh draws skipped, the device does not run mesh programs as compute");
+                    break;
+                }
+                MergedLayers(*device, mesh, FirstSlice, Layers);
+                MergedLayers(*device, mesh, 9u, 11u);
+            }
             return 0;
         }
         if (meshExecution && (!target.mesh.has_value() || (target.subgroupSize != 32u && target.subgroupSize != 64u))) {

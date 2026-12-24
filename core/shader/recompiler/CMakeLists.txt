@@ -134,6 +134,7 @@ function(add_shader_recompiler target runtimeTarget)
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Optimization/src/SrtWalker/SrtTape.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Optimization/src/SrtWalker/SrtWalker.cpp
 
+            ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/EmitterSupport/src/BarrierFlow.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/EmitterSupport/src/BufferFormatInfo.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/EmitterSupport/src/ExecutionValues.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/EmitterSupport/src/ImageDimensions.cpp

@@ -559,7 +559,8 @@ constexpr std::array Formats{
     Format{VK_FORMAT_B8G8R8A8_UNORM, MTLPixelFormatBGRA8Unorm, Filtered | Blended | Storage, Vertex},
     Format{VK_FORMAT_B8G8R8A8_SRGB, MTLPixelFormatBGRA8Unorm_sRGB, Filtered | Blended, 0},
     Format{VK_FORMAT_A2B10G10R10_UNORM_PACK32, MTLPixelFormatRGB10A2Unorm, Filtered | Blended | Storage, Vertex | Texel},
-    Format{VK_FORMAT_A2B10G10R10_UINT_PACK32, MTLPixelFormatRGB10A2Uint, Sampled | Rendered | Storage, Vertex | Texel},
+    Format{VK_FORMAT_A2B10G10R10_SNORM_PACK32, MTLPixelFormatInvalid, 0, Vertex},
+    Format{VK_FORMAT_A2B10G10R10_UINT_PACK32, MTLPixelFormatRGB10A2Uint, Sampled | Rendered | Storage, Texel},
     Format{VK_FORMAT_B10G11R11_UFLOAT_PACK32, MTLPixelFormatRG11B10Float, Filtered | Blended | Storage, Texel},
     Format{VK_FORMAT_E5B9G9R9_UFLOAT_PACK32, MTLPixelFormatRGB9E5Float, Filtered | Blended, Texel},
     Format{VK_FORMAT_R5G6B5_UNORM_PACK16, MTLPixelFormatB5G6R5Unorm, Filtered | Blended, 0},
@@ -612,10 +613,6 @@ constexpr std::array Formats{
     Format{VK_FORMAT_BC6H_SFLOAT_BLOCK, MTLPixelFormatBC6H_RGBFloat, Filtered, 0},
     Format{VK_FORMAT_BC7_UNORM_BLOCK, MTLPixelFormatBC7_RGBAUnorm, Filtered, 0},
     Format{VK_FORMAT_BC7_SRGB_BLOCK, MTLPixelFormatBC7_RGBAUnorm_sRGB, Filtered, 0},
-    Format{VK_FORMAT_R8G8B8A8_USCALED, MTLPixelFormatInvalid, 0, Vertex},
-    Format{VK_FORMAT_R8G8B8A8_SSCALED, MTLPixelFormatInvalid, 0, Vertex},
-    Format{VK_FORMAT_R16G16B16A16_USCALED, MTLPixelFormatInvalid, 0, Vertex},
-    Format{VK_FORMAT_R16G16B16A16_SSCALED, MTLPixelFormatInvalid, 0, Vertex},
 };
 
 const Format* FindFormat(VkFormat format) {

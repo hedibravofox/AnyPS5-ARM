@@ -659,6 +659,9 @@ struct DepthDraw {
     float offset = 0.0f;
     float clampMin = 0.0f;
     float clampMax = 1.0f;
+    VkFormat format = VK_FORMAT_D32_SFLOAT;
+    std::uint64_t stencilAddress = 0;
+    std::optional<VkCompareOp> compare;
 };
 
 void Draw(AgcDriver::VulkanDevice& device, const Stages& stages, VkCullModeFlags cull, VkFrontFace front, const PatchDraw& patches = Triangles, const DepthDraw* depth = nullptr) {
@@ -693,10 +696,10 @@ void Draw(AgcDriver::VulkanDevice& device, const Stages& stages, VkCullModeFlags
     state.blends = {state.blend};
     state.blendConstants = {};
     if (depth != nullptr) {
-        state.depth = AgcDriver::Graphics::DepthTarget{depth->address, 0u, {Width, Height}, VK_FORMAT_D32_SFLOAT, 1.0f, 0u};
+        state.depth = AgcDriver::Graphics::DepthTarget{depth->address, depth->stencilAddress, {Width, Height}, depth->format, 1.0f, 0u};
         state.depthTest = true;
         state.depthWrite = depth->write;
-        state.depthCompare = depth->write ? VK_COMPARE_OP_ALWAYS : VK_COMPARE_OP_LESS;
+        state.depthCompare = depth->compare.value_or(depth->write ? VK_COMPARE_OP_ALWAYS : VK_COMPARE_OP_LESS);
         state.depthScale = depth->scale;
         state.depthOffset = depth->offset;
         state.depthClampMin = depth->clampMin;
@@ -779,6 +782,62 @@ void RequireDepthRangeRemap(AgcDriver::VulkanDevice& device) {
         Require(covered() == (test.passes ? expected : 0u), "tessellation remap stored depth differs in case " + std::to_string(index));
     }
     std::puts("Tessellation depth remap: 14 clipping and stored-depth cases passed");
+}
+
+void RequireDepth16(AgcDriver::VulkanDevice& device, const ShaderRecompiler::SpirvTarget& target) {
+    const auto compile = [&](float z) {
+        std::vector<std::uint32_t> domain(DomainCode.begin(), DomainCode.end());
+        const auto literal = std::ranges::find(domain, 0x7e260280u);
+        Require(literal != domain.end(), "the domain fixture has no constant depth");
+        *literal = 0x7e2602ffu;
+        domain.insert(literal + 1, std::bit_cast<std::uint32_t>(z));
+        std::uint32_t cursor = 0u;
+        return Stages{
+            Compile(target, ShaderStage::Local, LocalCode, cursor),
+            Compile(target, ShaderStage::TessellationControl, HullCode, cursor),
+            Compile(target, ShaderStage::TessellationEvaluation, domain, cursor),
+            Compile(target, ShaderStage::Fragment, PixelCode, cursor),
+        };
+    };
+    const auto covered = [] {
+        std::uint32_t count = 0u;
+        for (std::size_t offset = 0; offset < Pixels.size(); offset += 4u) {
+            if (Pixels[offset] == std::byte{255}) ++count;
+        }
+        return count;
+    };
+    Draw(device, compile(0.5f), VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE);
+    const auto expected = covered();
+    Require(expected != 0u, "the depth fixture drew no tessellated patches");
+    alignas(4096) static std::array<std::uint32_t, Width * Height> depthPlane{};
+    alignas(4096) static std::array<std::uint32_t, Width * Height> stencilPlane{};
+    const auto address = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(depthPlane.data()));
+    const auto stencil = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(stencilPlane.data()));
+    struct Case {
+        const char* name;
+        float written;
+        float probe;
+        VkCompareOp compare;
+        bool passes;
+    };
+    constexpr float Step = 1.0f / 65535.0f;
+    constexpr std::array<Case, 4> cases{{
+        {"rounded up, probed in the same step", 32767.6f * Step, 32768.3f * Step, VK_COMPARE_OP_EQUAL, true},
+        {"rounded down, probed in the same step", 32768.4f * Step, 32767.7f * Step, VK_COMPARE_OP_EQUAL, true},
+        {"same step is not less", 32767.6f * Step, 32767.8f * Step, VK_COMPARE_OP_LESS, false},
+        {"next step down is less", 32768.4f * Step, 32767.4f * Step, VK_COMPARE_OP_LESS, true},
+    }};
+    for (const auto& test : cases) {
+        const DepthDraw write{address, true, false, 1.0f, 0.0f, 0.0f, 1.0f, VK_FORMAT_D16_UNORM_S8_UINT, stencil, VK_COMPARE_OP_ALWAYS};
+        Draw(device, compile(test.written), VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE, Triangles, &write);
+        Require(covered() == expected, std::string("tessellated 16-bit depth: ") + test.name + ": the write drew " + std::to_string(covered()) + " of " + std::to_string(expected) + " pixels");
+        const DepthDraw probe{address, false, false, 1.0f, 0.0f, 0.0f, 1.0f, VK_FORMAT_D16_UNORM_S8_UINT, stencil, test.compare};
+        Draw(device, compile(test.probe), VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE, Triangles, &probe);
+        Require(covered() == (test.passes ? expected : 0u), std::string("tessellated 16-bit depth: ") + test.name + ": the probe drew " + std::to_string(covered()) + " pixels, expected " + std::to_string(test.passes ? expected : 0u));
+    }
+    const auto routes = ShaderRecompiler::ShaderRouteSummary();
+    Require(routes.find("patched for this pipeline") == std::string::npos, "the pixel programs of the tessellated 16-bit depth draws were patched as SPIR-V: " + routes);
+    std::puts("Tessellation 16-bit depth: 4 rounding cases passed with the pixel stage on its Metal text");
 }
 
 struct UnwrittenInput {
@@ -1305,6 +1364,10 @@ int main(int argc, char** argv) {
         }
         if (argc == 2 && std::string_view(argv[1]) == "--depth-remap") {
             RequireDepthRangeRemap(*device);
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--depth16") {
+            RequireDepth16(*device, target);
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--unwritten-inputs") {

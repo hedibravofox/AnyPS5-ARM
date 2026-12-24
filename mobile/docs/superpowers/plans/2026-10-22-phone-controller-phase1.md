@@ -8,7 +8,7 @@
 
 **Tech Stack:** C++20 engine (libSceVideoOut, ctest), Swift 5.9 launcher (Network.framework, XCTest), Flutter 3.47 / Dart (bonsoir 7.1.5, wakelock_plus 1.8.1, shared_preferences), Android APK.
 
-**Spec:** `/Users/dc/Desktop/Projects/anyps5/AnyPS5-Remote/docs/superpowers/specs/2026-10-22-phone-controller-design.md` (phase 1 = "Uçtan uca iskelet": discovery and pairing, a fixed DualSense layout, remote pad input in the engine, Silksong playable with the phone, latency measured).
+**Phase 1:** discovery and pairing, a fixed DualSense layout, remote pad input in the engine, Silksong playable with the phone, latency measured.
 
 **Repos:**
 - `AnyPS5` = `/Users/dc/Desktop/Projects/anyps5/AnyPS5`: engine in `core/`, launcher in `tools/macos/launcher/`.

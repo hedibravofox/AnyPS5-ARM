@@ -1,5 +1,3 @@
-**English** · [Türkçe](tr/NATIVE.md)
-
 # Native mode: PS5 games on Apple silicon without Rosetta
 
 PS5 games are x86-64 code; Apple silicon runs arm64. This fork translates a game's code to arm64 **once**, when the app is made, with its own [translator](../../tools/translator), and links it with system libraries built for arm64. Nothing runs under Rosetta. Graphics go through the in-tree [Metal driver](../../core/libs/prx/libSceAgcDriver/Execution/src).

@@ -1,4 +1,4 @@
-#include "SpirvBackend/SpirvBufferFormat.hpp"
+#include "EmitterSupport/BufferFormatInfo.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -14,10 +14,10 @@ IrBufferFormat DecodeTBufferFormat(std::uint32_t dataFormat, std::uint32_t numbe
     return static_cast<IrBufferFormat>((numberFormat << 4u) | dataFormat);
 }
 
-SpirvFormatComponentType GetFormatComponentType(IrBufferFormat format) {
+FormatComponentType GetFormatComponentType(IrBufferFormat format) {
     switch (format) {
         case IrBufferFormat::Invalid:
-            return SpirvFormatComponentType::Unknown;
+            return FormatComponentType::Unknown;
         case IrBufferFormat::Format8UInt:
         case IrBufferFormat::Format16UInt:
         case IrBufferFormat::Format8_8UInt:
@@ -32,7 +32,7 @@ SpirvFormatComponentType GetFormatComponentType(IrBufferFormat format) {
         case IrBufferFormat::Format16_16_16_16UInt:
         case IrBufferFormat::Format32_32_32UInt:
         case IrBufferFormat::Format32_32_32_32UInt:
-            return SpirvFormatComponentType::Uint;
+            return FormatComponentType::Uint;
         case IrBufferFormat::Format8SInt:
         case IrBufferFormat::Format16SInt:
         case IrBufferFormat::Format8_8SInt:
@@ -47,7 +47,7 @@ SpirvFormatComponentType GetFormatComponentType(IrBufferFormat format) {
         case IrBufferFormat::Format16_16_16_16SInt:
         case IrBufferFormat::Format32_32_32SInt:
         case IrBufferFormat::Format32_32_32_32SInt:
-            return SpirvFormatComponentType::Sint;
+            return FormatComponentType::Sint;
         case IrBufferFormat::Format8UNorm:
         case IrBufferFormat::Format16UNorm:
         case IrBufferFormat::Format8_8UNorm:
@@ -63,7 +63,7 @@ SpirvFormatComponentType GetFormatComponentType(IrBufferFormat format) {
         case IrBufferFormat::Format4_4_4_4UNorm:
         case IrBufferFormat::Format8_24UNorm:
         case IrBufferFormat::Format4_4UNorm:
-            return SpirvFormatComponentType::Unorm;
+            return FormatComponentType::Unorm;
         case IrBufferFormat::Format8SNorm:
         case IrBufferFormat::Format16SNorm:
         case IrBufferFormat::Format8_8SNorm:
@@ -74,7 +74,7 @@ SpirvFormatComponentType GetFormatComponentType(IrBufferFormat format) {
         case IrBufferFormat::Format10_10_10_2SNorm:
         case IrBufferFormat::Format8_8_8_8SNorm:
         case IrBufferFormat::Format16_16_16_16SNorm:
-            return SpirvFormatComponentType::Snorm;
+            return FormatComponentType::Snorm;
         case IrBufferFormat::Format8UScaled:
         case IrBufferFormat::Format16UScaled:
         case IrBufferFormat::Format8_8UScaled:
@@ -85,7 +85,7 @@ SpirvFormatComponentType GetFormatComponentType(IrBufferFormat format) {
         case IrBufferFormat::Format10_10_10_2UScaled:
         case IrBufferFormat::Format8_8_8_8UScaled:
         case IrBufferFormat::Format16_16_16_16UScaled:
-            return SpirvFormatComponentType::Uscaled;
+            return FormatComponentType::Uscaled;
         case IrBufferFormat::Format8SScaled:
         case IrBufferFormat::Format16SScaled:
         case IrBufferFormat::Format8_8SScaled:
@@ -96,7 +96,7 @@ SpirvFormatComponentType GetFormatComponentType(IrBufferFormat format) {
         case IrBufferFormat::Format10_10_10_2SScaled:
         case IrBufferFormat::Format8_8_8_8SScaled:
         case IrBufferFormat::Format16_16_16_16SScaled:
-            return SpirvFormatComponentType::Sscaled;
+            return FormatComponentType::Sscaled;
         case IrBufferFormat::Format16Float:
         case IrBufferFormat::Format32Float:
         case IrBufferFormat::Format16_16Float:
@@ -107,13 +107,17 @@ SpirvFormatComponentType GetFormatComponentType(IrBufferFormat format) {
         case IrBufferFormat::Format16_16_16_16Float:
         case IrBufferFormat::Format32_32_32Float:
         case IrBufferFormat::Format32_32_32_32Float:
-            return SpirvFormatComponentType::Float;
+            return FormatComponentType::Float;
         default:
             throw std::runtime_error("GetFormatComponentType: unsupported buffer format " + std::to_string(static_cast<std::uint32_t>(format)));
     }
 }
 
-SpirvBufferFormatInfo GetFormatInfo(IrBufferFormat format) {
+bool IsSignedFormatComponent(FormatComponentType type) {
+    return type == FormatComponentType::Sint || type == FormatComponentType::Snorm || type == FormatComponentType::Sscaled;
+}
+
+BufferFormatInfo GetFormatInfo(IrBufferFormat format) {
     if (format == IrBufferFormat::Invalid) {
         return {};
     }
@@ -226,31 +230,31 @@ SpirvBufferFormatInfo GetFormatInfo(IrBufferFormat format) {
     }
 }
 
-SpirvBufferFormatInfo GetImageFormatInfo(IrBufferFormat format) {
+BufferFormatInfo GetImageFormatInfo(IrBufferFormat format) {
     if (format == IrBufferFormat::Format1_5_5_5UNorm) {
-        return {format, SpirvFormatComponentType::Unorm, 4u, 2u, {1u, 5u, 5u, 5u}, {0u, 1u, 6u, 11u}, true};
+        return {format, FormatComponentType::Unorm, 4u, 2u, {1u, 5u, 5u, 5u}, {0u, 1u, 6u, 11u}, true};
     }
     return GetFormatInfo(format);
 }
 
 std::array<std::uint32_t, PipelineSpecialization::StoreQuantizeWords> StoreQuantizeValues(std::uint32_t code) {
-    const auto format = code >= 1u && code <= static_cast<std::uint32_t>(IrBufferFormat::Format32_32_32_32Float) ? GetFormatInfo(static_cast<IrBufferFormat>(code)) : SpirvBufferFormatInfo{};
-    const bool snorm = format.type == SpirvFormatComponentType::Snorm;
+    const auto format = code >= 1u && code <= static_cast<std::uint32_t>(IrBufferFormat::Format32_32_32_32Float) ? GetFormatInfo(static_cast<IrBufferFormat>(code)) : BufferFormatInfo{};
+    const bool snorm = format.type == FormatComponentType::Snorm;
     const auto bits = format.componentBits[0];
     const bool uniform = format.componentCount != 0u && !format.packedBitfield && bits >= 2u && bits <= 16u && std::all_of(format.componentBits, format.componentBits + format.componentCount, [&](std::uint32_t width) { return width == bits; });
-    const bool quantized = uniform && (format.type == SpirvFormatComponentType::Unorm || snorm);
+    const bool quantized = uniform && (format.type == FormatComponentType::Unorm || snorm);
     const auto scale = quantized ? static_cast<float>((1u << (snorm ? bits - 1u : bits)) - 1u) : 1.0f;
     auto reciprocal = 1.0f / scale;
     while (static_cast<double>(reciprocal) * static_cast<double>(scale) < 1.0) reciprocal = std::nextafter(reciprocal, 2.0f);
     return {quantized ? 1u : 0u, std::bit_cast<std::uint32_t>(scale), std::bit_cast<std::uint32_t>(reciprocal), quantized && snorm ? 1u : 0u};
 }
 
-SpirvFormattedSource ResolveFormattedSource(const SpirvBufferFormatInfo& info, std::uint32_t selector) {
+FormattedSource ResolveFormattedSource(const BufferFormatInfo& info, std::uint32_t selector) {
     if (selector == 0u) {
-        return {SpirvFormattedSourceKind::Zero, 0u};
+        return {FormattedSourceKind::Zero, 0u};
     }
     if (selector == 1u) {
-        return {SpirvFormattedSourceKind::One, 0u};
+        return {FormattedSourceKind::One, 0u};
     }
     if (selector < 4u || selector > 7u) {
         throw std::runtime_error("ResolveFormattedSource: reserved dst_sel " + std::to_string(selector));
@@ -258,24 +262,24 @@ SpirvFormattedSource ResolveFormattedSource(const SpirvBufferFormatInfo& info, s
     if (info.componentCount == 0u) {
         throw std::runtime_error("ResolveFormattedSource: format has no components");
     }
-    return {SpirvFormattedSourceKind::Memory, (selector - 4u) % info.componentCount};
+    return {FormattedSourceKind::Memory, (selector - 4u) % info.componentCount};
 }
 
-std::uint32_t FormattedConstantBits(const SpirvBufferFormatInfo& info, SpirvFormattedSourceKind kind) {
+std::uint32_t FormattedConstantBits(const BufferFormatInfo& info, FormattedSourceKind kind) {
     switch (kind) {
-        case SpirvFormattedSourceKind::Zero:
+        case FormattedSourceKind::Zero:
             return 0u;
-        case SpirvFormattedSourceKind::One:
-            if (info.type == SpirvFormatComponentType::Unknown) {
+        case FormattedSourceKind::One:
+            if (info.type == FormatComponentType::Unknown) {
                 throw std::runtime_error("FormattedConstantBits: format type is unknown");
             }
-            return info.type == SpirvFormatComponentType::Uint || info.type == SpirvFormatComponentType::Sint ? 1u : 0x3f800000u;
+            return info.type == FormatComponentType::Uint || info.type == FormatComponentType::Sint ? 1u : 0x3f800000u;
         default:
             throw std::runtime_error("FormattedConstantBits: source kind has no constant");
     }
 }
 
-std::uint32_t GetFormatComponentByteOffset(const SpirvBufferFormatInfo& info, std::uint32_t component) {
+std::uint32_t GetFormatComponentByteOffset(const BufferFormatInfo& info, std::uint32_t component) {
     if (component >= info.componentCount) {
         throw std::runtime_error("GetFormatComponentByteOffset: component " + std::to_string(component) + " is out of range");
     }

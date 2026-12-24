@@ -1,3 +1,4 @@
+#include "MslText.hpp"
 #include "Recompiler.hpp"
 #include <spirv/unified1/spirv.hpp>
 #include <array>
@@ -27,6 +28,7 @@ ShaderRecompiler::RecompileRequest vertexRequest(std::span<const std::uint32_t> 
     request.target.subgroupSize = 32;
     request.target.supportedCapabilities = VertexCapabilities;
     request.layout.pushConstantSizeBytes = 128;
+    request.target.mslModules = true;
     request.useCache = false;
     return request;
 }
@@ -42,6 +44,10 @@ bool hasControlBarrier(const ShaderRecompiler::RecompileResult& result) {
 void verifyBarrierWithoutMemory() {
     const auto result = ShaderRecompiler::Recompile(vertexRequest(BarrierExport));
     if (hasControlBarrier(result)) throw std::runtime_error("a vertex program's s_barrier became a workgroup OpControlBarrier, which the Vertex execution model does not allow");
+    const auto text = MslMain(MslSource(result, "vertex s_barrier"), "vertex s_barrier");
+    RequireMslText(text, ReplaceText(text, "return", "threadgroup_barrier(mem_flags::mem_threadgroup); return"), "a vertex program's s_barrier became a barrier in the Metal vertex function", [](const std::string& body) {
+        return CountText(body, "_barrier(") == 0;
+    });
 }
 
 void verifyBarrierBeforeLds() {

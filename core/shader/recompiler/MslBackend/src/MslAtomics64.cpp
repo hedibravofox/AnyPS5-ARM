@@ -101,6 +101,17 @@ static inline uint2 aps5_wide_words(thread uint* low, thread uint* high, uint2 v
     return old;
 }
 
+template <typename Operation, typename T, typename... C>
+static inline uint2 aps5_wide_texel(T image, device atomic_uint* lock, uint2 value, uint2 comparator, C... at)
+{
+    image.fence();
+    const uint2 old = image.read(at...).xy;
+    const uint held = atomic_load_explicit(lock, memory_order_relaxed);
+    const uint2 next = as_type<uint2>(Operation::next(as_type<ulong>(old), as_type<ulong>(value), as_type<ulong>(comparator))) | (old & (held - 1u));
+    image.write(next.xyxy, at...);
+    return old;
+}
+
 )MSL";
 
 std::string Operation(IrOpcode opcode, bool flushDenormals) {
@@ -210,6 +221,10 @@ std::string_view MslAtomic64Prelude() {
 
 std::string MslAtomic64Words(IrOpcode opcode, const std::string& low, const std::string& high, const MslAtomic64Operands& operands) {
     return Call(opcode, "aps5_wide_words", low + ", " + high, operands) + ")";
+}
+
+std::string MslAtomic64Texel(IrOpcode opcode, const std::string& texture, const std::string& coordinate, const std::string& lock, const MslAtomic64Operands& operands) {
+    return Call(opcode, "aps5_wide_texel", texture + ", " + lock, operands) + ", " + coordinate + ")";
 }
 
 }

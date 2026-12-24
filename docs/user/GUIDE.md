@@ -1,16 +1,10 @@
 # AnyPS5-ARM guide
 
-[English](#english) · [Türkçe](#türkçe)
-
----
-
-## English
-
-### Compatibility
+## Compatibility
 
 The [compatibility list](COMPATIBILITY.md) has the games tested on this fork's native arm64 engine, their state and frame rate. Players' own reports, for macOS, Windows and Linux, are on the [community compatibility list](https://anytogether.net/compatibility) (see [How did it run?](#anytogether)).
 
-### Status
+## Status
 
 [![libraries](https://hedibravofox.github.io/AnyPS5-ARM-native/badge-libraries.svg)](https://hedibravofox.github.io/AnyPS5-ARM-native/progress.html) [![shaders](https://hedibravofox.github.io/AnyPS5-ARM-native/badge-shaders.svg)](https://hedibravofox.github.io/AnyPS5-ARM-native/progress.html)
 
@@ -20,7 +14,7 @@ The [compatibility list](COMPATIBILITY.md) has the games tested on this fork's n
 
 The tests that fail on macOS are in [ctest-known-failures.txt](../../.github/anytogether-ci/ctest-known-failures.txt).
 
-### The AnyPS5 app
+## The AnyPS5 app
 
 This section describes AnyTogether's launcher and its downloads. They bring AnyTogether's own engine, which runs games as x86-64 programs under Rosetta 2, not this fork's native engine. The launcher in this repository makes native arm64 games when its engine folder contains the translator; this fork publishes no download of it yet. To use this fork, see [Building from source](#building-from-source).
 
@@ -111,7 +105,7 @@ The launcher is driven with the arrow keys, Return and Esc, a game controller (D
 
 [▶ Watch the launcher in action](../videos/launcher.mp4) (1:39)
 
-### AnyTogether
+## AnyTogether
 
 [AnyTogether](https://anytogether.net) is the launcher's online home: friends, profiles, messages, parties with voice, share play, activity, leaderboards, notifications, the Theme Hub and the community compatibility list. It is optional; signed out, the launcher works exactly as before. The server is open source ([AnyTogether](https://github.com/AnyTogether/AnyTogether), MIT), and **Settings → AnyTogether → Server** points the launcher at one you run yourself.
 
@@ -127,7 +121,7 @@ The launcher is driven with the arrow keys, Return and Esc, a game controller (D
 
 **How did it run?** After you play a game, the launcher may ask **How did *game* run?**: Nothing, Boots, Menus, In game or Playable. One tap sends a report with the launcher and engine versions, the Mac model, macOS and the average frame rate (it shows what goes with it). **Don't ask after games** stops the question; a game's options still have **How does it run?**, with the community's verdict for that game. All reports make the [community compatibility list](https://anytogether.net/compatibility).
 
-### About the project
+## About the project
 
 This is a macOS fork of [AnyPS5](https://github.com/boykopovar/AnyPS5). AnyPS5 is not an emulator. It turns a PS5 executable into a native program, and its system libraries are reimplemented as ordinary shared libraries the program links against. This fork does that for Apple silicon with as few layers as possible:
 
@@ -135,16 +129,16 @@ This is a macOS fork of [AnyPS5](https://github.com/boykopovar/AnyPS5). AnyPS5 i
 - **Graphics:** the PS5 graphics driver runs on the in-tree **Metal** driver.
 - **Distribution:** the result is packaged as a normal **`.app`** you open from Finder.
 
-### Building from source
+## Building from source
 
-#### Requirements
+### Requirements
 
 - A Mac with Apple silicon (M1 or newer), macOS 15 or later
 - Xcode command-line tools: `xcode-select --install`
 - CMake, Ninja and LLVM, which the translator uses: `brew install cmake ninja llvm`
 - A **decrypted dump of a game you own**
 
-#### 1. Build
+### 1. Build
 
 ```sh
 git clone --recursive https://github.com/hedibravofox/AnyPS5-ARM-native.git
@@ -160,7 +154,7 @@ The build produces:
 - the system libraries in `build-arm64/core/libs/libs/`
 - the translator in `build-translator/`
 
-#### 2. Translate a game
+### 2. Translate a game
 
 The dump folder holds the executable, its bundled modules and the game's data:
 
@@ -181,7 +175,7 @@ python3 tools/package_native_title.py translate --work work --translator build-t
 
 A large game takes long. `translate` continues where it stopped.
 
-#### 3. Package it as an app
+### 3. Package it as an app
 
 ```sh
 python3 tools/package_native_title.py link --work work --libs build-arm64/core/libs/libs --translator build-translator
@@ -191,7 +185,7 @@ python3 tools/package_native_title.py check "My Game.app"
 
 The app contains the program and the system libraries, and links to the dump for the game's data; `bundle --copy-game` copies the data into the app instead. Its name and icon come from `sce_sys/param.json` and `icon0.png`. The app is not notarized: if macOS refuses to open it, right-click it and choose **Open** once. Each step is explained in [native mode](NATIVE.md).
 
-#### 4. Play
+### 4. Play
 
 | Keyboard / mouse | PS5 button |
 |---|---|
@@ -211,7 +205,7 @@ The app contains the program and the system libraries, and links to the dump for
 
 Controllers that SDL recognizes, such as DualSense, DualShock and Xbox pads, work automatically. To change the keyboard and mouse bindings, see [INPUT_MAPPING.md](INPUT_MAPPING.md).
 
-#### Troubleshooting
+### Troubleshooting
 
 - **Log:** `~/Library/Logs/AnyPS5/<TITLE ID>.log`. When a game stops, the reason is at the end of this file. Unsupported states always end the program with an error message rather than continuing silently.
 - **Crash report:** when a game stops on an error or a crash, the launcher offers its report at once; it is also in the game's options under **Last Session's Report**. **Export Report** saves `AnyPS5-<TITLE ID>-<date>.zip` (or `.txt`) with the log, macOS's crash report, the last unlock's output, the Mac, the versions and the game's settings. Your home folder, names, e-mail addresses and AnyTogether tokens are taken out of it. When the launcher itself stopped, **Save Report** keeps its report in `~/Library/Logs/AnyPS5/Reports` and shows the file in Finder. Nothing is sent.
@@ -219,14 +213,14 @@ Controllers that SDL recognizes, such as DualSense, DualShock and Xbox pads, wor
 - **Shader cache:** `~/Library/Caches/org.anyps5.<title id>/shader_cache`. The first run compiles shaders, so it can stutter; later runs load them from the cache.
 - **Performance profile:** start the app with `open --env APS5_PROFILE_DRAW=1 "My Game.app"`. Every 10 seconds the log gets a `[present]` line with the number of frames drawn and the GPU time per frame.
 
-#### Limitations
+### Limitations
 
 - Few commercial games have been tried on the native engine so far, and some run slowly.
 - Games may stop at a function or GPU feature that is not implemented yet. See the [compatibility list](COMPATIBILITY.md).
 - The Metal driver has no geometry shaders, mesh shaders or 64-bit floats. Mesh-shader draws run as a compute shader followed by a pass-through vertex shader (`APS5_NO_MESH_EMULATION=1` skips them instead); indirect ones read their records on the CPU and run the same way, one record at a time (`APS5_NO_INDIRECT_MESH_EMULATION=1` skips them); draws that need geometry shaders are skipped, and shaders that need the others do not run.
 - Known costs of the macOS port are listed in [TechnicalDebt.md](../dev/TechnicalDebt.md).
 
-### Documentation
+## Documentation
 
 - [Native mode: making an app from a game](NATIVE.md)
 - [Native arm64: design](../dev/NATIVE_ARM64.md)
@@ -237,232 +231,7 @@ Controllers that SDL recognizes, such as DualSense, DualShock and Xbox pads, wor
 - [Technical debt](../dev/TechnicalDebt.md)
 - [Code conventions](../dev/CONVENTIONS.md)
 
-### Credits
+## Credits
 
 - [boykopovar/AnyPS5](https://github.com/boykopovar/AnyPS5): the relinker, the system libraries and the shader recompiler this fork is built on.
 - [mugurc/AnyPS5 `macos-port`](https://github.com/mugurc/AnyPS5/tree/macos-port): the community macOS port that added Mach-O output, merged here.
-
----
-
-## Türkçe
-
-### Uyumluluk
-
-[Uyumluluk listesi](COMPATIBILITY.md#türkçe), bu fork'un yerel arm64 motorunda test edilen oyunları, durumlarını ve FPS'lerini gösterir. Oyuncuların macOS, Windows ve Linux için gönderdiği raporlar [topluluk uyumluluk listesinde](https://anytogether.net/compatibility) toplanır (bkz. [Nasıl çalıştı?](#anytogether-1)).
-
-### Durum
-
-[![libraries](https://hedibravofox.github.io/AnyPS5-ARM-native/badge-libraries.svg)](https://hedibravofox.github.io/AnyPS5-ARM-native/progress.html) [![shaders](https://hedibravofox.github.io/AnyPS5-ARM-native/badge-shaders.svg)](https://hedibravofox.github.io/AnyPS5-ARM-native/progress.html)
-
-[![ilerleme haritası](https://hedibravofox.github.io/AnyPS5-ARM-native/progress.svg)](https://hedibravofox.github.io/AnyPS5-ARM-native/progress.html)
-
-<sub>* Sistem kütüphaneleri: projenin şimdiye kadar bildiği fonksiyonların ([core/libs/prx](../../core/libs/prx) içinde tanımlananlar) ne kadarının yazıldığı; PS5'in bütün sistem fonksiyonlarının değil. GPU shader komutları: shader derleyicisinin çevirebildiği RDNA komutlarının oranı. Resimler, `main` dalına her gönderimde yenilenen [ilerleme sayfasından](https://hedibravofox.github.io/AnyPS5-ARM-native/progress.html) gelir.</sub>
-
-macOS'ta geçmeyen testler [ctest-known-failures.txt](../../.github/anytogether-ci/ctest-known-failures.txt) dosyasındadır.
-
-### AnyPS5 uygulaması
-
-Bu bölüm AnyTogether'ın launcher'ını ve indirmelerini anlatır. Bunlar bu fork'un yerel motorunu değil, oyunları Rosetta 2 altında x86-64 olarak çalıştıran AnyTogether'ın kendi motorunu getirir. Bu depodaki launcher, motor klasöründe çevirici varsa native arm64 oyunlar yapar; bu fork onun için henüz indirme yayımlamıyor. Bu fork'u kullanmak için [Kaynak koddan derleme](#kaynak-koddan-derleme) bölümüne bak.
-
-**AnyPS5.app**, PS5 ana ekranı gibi tasarlanmış bir launcher. Bir klasördeki oyun dump'larını bulur, Mac için kilidini açar (dönüştürür) ve başlatır: Terminal, derleme ya da Vulkan SDK gerekmez.
-
-<p><a href="https://github.com/AnyTogether/AnyPS5-ARM/releases/latest/download/AnyPS5-macOS.zip"><b>⬇ AnyPS5'i indir</b></a> · Apple silicon · macOS 14+</p>
-
-**Kurulum.** En kolayı Terminal'de tek satır. `curl` ile inen dosya karantinaya alınmadığı için macOS uygulamayı "açılamıyor" uyarısı vermeden açar:
-
-```sh
-curl -fsSL https://github.com/AnyTogether/AnyPS5-ARM/releases/latest/download/install.sh | sh
-```
-
-[Homebrew](https://brew.sh) ile de kurabilirsin. [AnyTogether tap](https://github.com/AnyTogether/homebrew-tap)'indeki cask son sürümü kurar ve karantina işaretini aynı şekilde kaldırır. Launcher kendini güncellemeye devam eder, `brew uninstall --zap --cask anyps5` ayarlarını, kayıtlarını ve önbelleklerini de siler:
-
-```sh
-brew install --cask anytogether/tap/anyps5
-```
-
-[Son sürümdeki](https://github.com/AnyTogether/AnyPS5-ARM/releases/latest) zip'i kullanırsan uygulama notarize edilmediği için macOS ilk seferde engeller: **Sistem Ayarları → Gizlilik ve Güvenlik**'te **Yine de Aç**'a tıkla. macOS indirilen uygulamayı salt okunur bir kopyadan açarsa launcher kendini Uygulamalar'a taşıyıp oradan yeniden açmayı önerir.
-
-**İlk açılış.** Dili, dört hareketli temadan birini (Kozmik, Aurora, Gün Batımı, Cam) ve PS5 dump'larının olduğu klasörü seç. Alt klasörler de taranır, sonradan eklenen oyunlar kendiliğinden görünür.
-
-**Kilidi açmak.** Henüz dönüştürülmemiş oyunlarda kilit işareti olur. **Kilidi Aç**, `eboot.bin` ve modüller hâlâ SELF kabı olsa bile açar, macOS için relink eder ve oyun uygulamasını hazırlar; ilerleme PS5'teki gibi bir çubukla görünür. Oyun dosyaları dump'ın APFS klonlarıdır, kilidi açılan oyun ek yer kaplamaz. Hâlâ şifreli bir dump dönüştürülmez, bildirilir.
-
-**Yerel sürümler.** Bu fork'un motoruyla **Kilidi Aç**, oyunu bir kez native arm64 koduna çevirir. Bunun için Apple'ın komut satırı araçları gerekir; büyük bir oyunda bir saat kadar sürebilir. Durdurulan çeviri kaldığı yerden sürer. Daha önce Rosetta motoruyla açılmış bir oyun çalışmaya devam eder: **⋯ → Yerel sürüm oluştur**, onun yanında ikinci bir uygulama yapar ve eski oyun kapalıyken kayıtları ona kopyalar. Eski uygulama ve kayıtları değişmez. **Kayıt senkronu** yerel sürümlerde şimdilik kapalıdır, böylece çevrimiçi kayıtların da değişmez. Çözünürlük yamaları yerel sürümlerde henüz kullanılamaz.
-
-**Oynamak.** **Oyna** oyunu başlatır. **⋯** (ya da `O` / △) oyunun ayarlarını açar: çıkış çözünürlüğü (Stray gibi çözünürlük yaması olan oyunlarda), pencere ya da tam ekran, pencere boyutu, dikey senkronizasyon, performans göstergesi, oyun dili, **Tuş Atamaları**, **Kupalar**; ayrıca Finder'da göster, günlük, shader önbelleğini temizleme, kilidi yeniden açma ya da kurulumu kaldırma.
-
-**Güncellemeler ve eklentiler (DLC).** Bir oyunun güncellemesinin ve eklentilerinin dump'larını, shadPS4'ün kullandığı düzende oyunun yanına koy:
-
-```
-Oyunlar/
-  PPSA01234/                              oyun
-  PPSA01234-UPDATE/                       güncellemesi (PPSA01234-patch de olur)
-  PPSA01234-DLC/
-    EXPANSION0000001/                     her eklenti için bir klasör, etiketinin adıyla
-    UP0000-PPSA01234_00-COSTUMEPACK00002/ ya da içerik kimliğinin adıyla
-  UP0000-PPSA01234_00-SOUNDTRACK000003/   eklenti, içerik kimliği adıyla oyunun yanında da durabilir
-```
-
-`-UPDATE`, `-patch` ve `-DLC`'nin önüne oyunun klasör adı ya da başlık kimliği gelir; büyük-küçük harf fark etmez. Eklentinin etiketi, içerik kimliğinin son parçasıdır; `sce_sys/param.json`'dan ya da klasör adından okunur. Oyunun sayfası eklentileri adlarıyla **DLC (n)** altında gösterir; oyunun kilidi güncellemeyle açıldıysa **v01.004 güncellemesi uygulandı** yazar. Kilit açıldıktan sonra eklenen bir güncelleme **uygulamak için kilidi aç** der, çünkü güncellemenin `eboot.bin`'i ve modülleri yeniden dönüştürülmelidir (kayıtlar ve kupalar kalır). Motor bundan sonra oyunun dosyaları yerine güncellemeninkileri okur ve oyunun istediği her eklentiyi bağlar. Oyuna yalnızca diskteki eklentiler bildirilir: dump'lamadığın hiçbir şeyin kilidi açılmaz, PlayStation sunucularına hiçbir şey sorulmaz.
-
-**Güncelleme Ekle….** Oyunun seçeneklerindeki **Güncelleme Ekle…** güncelleme dump'ının klasörünü sorar. Launcher bunun aynı oyun olduğunu (başlık kimliği) ve oyundan da, yanında duran güncellemeden de yeni olduğunu denetler. Sonra klasör oyunun yanına `<oyun klasörü>-UPDATE` adıyla gider. Aynı sürücüdeyse taşınır ve bu anında olur. Başka bir sürücüdeyse ilerlemesi görünerek kopyalanır ve asıl klasör sonra silinebilir. Oyunun kendi klasörüne hiçbir şey yazılmaz. Güncellemeyi uygulamak için oyunun kilidini yeniden aç.
-
-**Zip olarak oyunlar.** `.zip` olarak dump'lanıp oyun klasörüne (ya da onun bir altındaki klasöre) konan bir oyun için çıkarma önerilir: **Çıkar** ya da **Şimdi Değil**. Launcher önce zip'in dosya listesini okur. Çıkan dosyalar için boş alan gerekir ve kendi klasörünün dışına çıkacak bir dosyası olan zip reddedilir. Zip'teki bağlantılar atlanır. Dosyalar önce gizli bir klasöre çıkar, her dosya yerine gelince klasörün adı değişir. Böylece yarım çıkmış bir oyun hiç görünmez. **Durdur** yazılanı siler. Kütüphanedeki bir oyunun daha yeni sürümünü taşıyan zip, o oyunun güncelleme klasörüne çıkar. Çıktıktan sonra zip silinebilir.
-
-**Oyun Ön Ayarları.** **Ayarlar → Oyun Ön Ayarları**, PS5'in aynı adla tuttuğu ayarları her oyun için bir kerede belirler: zorluk, Performans Modu ya da Çözünürlük Modu, birinci ve üçüncü şahıs oyunlarda dikey ve yatay bakışı ters çevirme, altyazılar ve ses dili. Konsolun ön ayarlarını okuyan oyunlar bunlarla başlar; kendi ayarlarını saklayan bir oyun, onları oyunda değiştirdiğinde kendininkileri kullanır, sormayan oyunlar ise yok sayar. Her profilin kendi ön ayarları vardır; `~/Library/Application Support/AnyPS5/Profiles/<profil>/GamePresets.json` dosyasında tutulur ve oyuna `ANYPS5_GAME_PRESETS` olarak geçer ([biçim](USAGE.md#game-presets)).
-
-**Kupalar.** Kupa listesi olan oyunlarda **Oyna**'nın yanında kaç kupa kazandığını gösteren bir 🏆 düğmesi çıkar. Liste konsoldaki gibi açılır: yüzde, derece başına sayı (platin, altın, gümüş, bronz) ve her kupanın ikonu, açıklaması, kazandığın gün. Gizli kupalar kazanılana kadar gizli kalır, bir şey sayan kupalar (*Tüm aletleri edin* gibi) ne kadar kaldığını gösterir. Liste ve metinler oyunun kendi `sce_sys/trophy2` paketinden, varsa oyunun dilinde gelir; motor her kazanılan kupayı kurulu oyunun `_trophy` klasörüne kaydeder. Kilidi yeniden açmak kayıtları ve kupaları korur. Oynarken bir kupa kazanınca ekranın en üstünde, oyunun üstünde (tam ekranda da) bir kart belirir; oyunun klavyesini ya da faresini almaz.
-
-**Gelişmiş.** **⋯ → Gelişmiş** her oyunun ince ayarlarını tutar: iki kumanda çubuğu için ölü bölge; fareyle kamera (hassasiyet, dikey hız, tepki eğrisi, en küçük eğim, en yüksek hız, yumuşatma, kameranın durma süresi); klavye (**Yavaş Hareket** basılıyken eğim, bir tuşun çubuğu ya da tetiği sonuna kadar götürme süresi); shader önbelleği; ve oyunun tuşlarını ve ayarlarını paylaşmak için tek bir dosyaya kaydeden **Ayarları Dışa Aktar** / **Ayarları İçe Aktar**. Ayarlar → Gelişmiş, F12 ekran görüntülerinin nereye kaydedileceğini (varsayılan `~/Pictures/AnyPS5`) ve konsolun sistem fontlarının klasörünü seçer.
-
-**Yayın.** Launcher, oynanan oyunu konsoldaki Yayınla gibi Twitch'e, YouTube'a ya da herhangi bir RTMP / RTMPS sunucusuna canlı yayınlar. **Ayarlar → Yayın**'dan bir kez ayarla: servis (ya da özel bir `rtmp://` / `rtmps://` adresi), yayın anahtarı (gizli bir alana yazılır ya da panodan yapıştırılır), kalite (3 Mbit/s'de 720p60, 4,5'te 1080p30 ya da 6'da 1080p60), kendi seviyesiyle mikrofon, oyunun üstündeki CANLI rozeti ve izleyicilerin izlediği bağlantı. Oyun açıkken **⋯** panelinin en üstündeki **<oyun> yayınla** yayını başlatır (telefonda da **Yayına Başla** var); panel sonra yayın süresini, giden bit hızını, düşen kareleri, **İzleyici bağlantısını kopyala**'yı ve **Yayını durdur**'u gösterir. Görüntü her iki saniyede bir ana kareyle H.264 High, ses 160 kbit/s'de AAC 48 kHz stereo; yavaş bir bağlantıda yayın geride kalmak yerine kare düşürür, kopan bağlantı kendiliğinden yeniden kurulur. Anahtar Anahtar Zinciri'nde değil, `~/Library/Application Support/AnyPS5/Broadcast/keys.json` dosyasında (yalnızca kullanıcın okuyabilir) tutulur: uygulama ad hoc imzalı olduğundan Anahtar Zinciri her güncellemeden sonra yeniden sorardı.
-
-**Oyun kapanınca.** Hatayla kapanan bir oyunun nedeni ana ekranda ve günlükte düz bir dille yazılır: eksik modül, desteklenmeyen sistem fonksiyonu, GPU'nun durması ya da belleğin yetmemesi, motor hatası ya da çökme. Çökme raporu paneli kendiliğinden açılır; nedeni, Mac'i, motoru ve günlüğün sonunu gösterir: **Raporu Dışa Aktar** hepsini bu Mac'te tek dosyaya kaydeder ve hiçbir şey göndermez; adın, e-postan ve giriş anahtarların önce çıkarılır. Oyunun seçeneklerindeki **Ayrıntılı Günlük (İz)** zor bir hata için daha fazlasını kaydeder. Ayrıntılar [Sorun giderme](#sorun-giderme) bölümünde.
-
-**Motor sürümleri.** **Ayarlar → Motor**, bu Mac'te bulunan motorları listeler. Bu fork'tan derlenen launcher ne motor ne de kendi güncellemesini indirir, çünkü fork henüz sürüm yayımlamıyor. Birini her oyun için **Varsayılan Motor** yap ya da bir oyunun seçeneklerinden yalnızca o oyuna motor seç; aynı satır oyunun kilidini hangi motorun açtığını da söyler. **Motor Klasörü** kendi derlediğin bir motoru kullanır. Kendisi için seçilenden başka bir motorla açılmış oyun **Güncelle ve Oyna**'yı önerir: kilidi seçilen motorla yeniden açılır, kayıtları ve kupaları korunur. **Kullanılmayan Motorları Sil**, hiçbir oyunun kullanmadığı motorları siler.
-
-**Git'ten Güncelle.** **Motor Klasörü** olarak AnyPS5-ARM'ın bir git klonu da seçilebilir (derleme klasörü `build-mac` ile bir kez kurulmuş). Bu, AnyTogether'ın deposuyla çalışır; bu fork'un klonu yalnızca arm64 için derlenir ve Git'ten Güncelle bundan henüz motor yapamaz. **Git'ten Güncelle** `git pull --ff-only` yapar, alt modülleri günceller, `ninja relinker libs` ile derler ve derlemeden bir motor hazırlar. Bu motor **Kendi Derlemen** ve varsayılan motor olur. Önceki derlemeyle açılmış oyunlar için **Kurulu Tüm Oyunları Yeniden Bağla** çıkar. Xcode Command Line Tools, Git, CMake ve Ninja gerekir. Biri eksikse satır hangisinin eksik olduğunu söyler. Commit'lenmemiş değişiklikleri olan bir klon çekilmez.
-
-**Kişiselleştirme.** Ayarlar'dan tema, vurgu rengi, arka plan (tema animasyonu, kendi resmin ya da döngüdeki bir video), seçili oyunun ana ekrandaki görseli, animasyonlar, arayüz sesleri ve profil adı değiştirilir. **Cam** teması launcher penceresini saydam yapar: masaüstün ve arkadaki pencereler hafif bir renk tonunun altında bulanık görünür, duvar kağıdının renkleri parlar; yazılar her duvar kağıdında okunsun diye yumuşak koyu plakaların ve cam panellerin üstünde durur (macOS 26'da Apple'ın Liquid Glass'ı, önceki sürümlerde buzlu bir bulanıklık). **Ayarlar → Görünüm → Cam Saydamlığı** ne kadarının görüneceğini ayarlar (%0 tam opak), **Oyun Görselini Arkada Göster** seçili oyunun görselini masaüstünün üstüne serer; tam ekranda camın arkasına masaüstü resmi çizilir. macOS'un Erişilebilirlik ayarlarında **Saydamlığı azalt** açıkken pencere ve paneller düz renk olur. **Ayarlar → Görünüm → Temalar**, insanların Tema Hub'da paylaştığı temaları da listeler (bkz. [AnyTogether](#anytogether-1)).
-
-Launcher ok tuşları, Return ve Esc ile, oyun kumandasıyla (yön tuşları, ✕, ○, △) ya da fare ve trackpad ile kullanılır.
-
-**Kumandalar.** **Ayarlar → Kumandalar** bağlı kumandaları (DualSense, DualShock 4, Xbox, Switch Pro; DualShock 3 USB ile, launcher'ın kendi okuyucusuyla) USB ya da Bluetooth bilgisi ve şarjıyla listeler; en son kullanılan Oyuncu 1'dir. **Tuşları ve Çubukları Dene** kumandayı canlı çizer (çıkmak için ○ / B basılı tut ya da Esc), **Titreşimi Dene** titretir, **Işık Çubuğu** DualSense ya da DualShock 4'ü renklendirir, **Onay Tuşu** Japon konsollarındaki gibi ○ ile onaylatır, **Çubuk Ölü Bölgesi** kayan bir çubuğu launcher'da ve kendi ayarı olmayan oyunlarda gizler. Altındaki sorun giderici bir kumandanın neden görünmediğini söyler: kablo, Bluetooth eşleme, düzeni olmayan bir kumanda, düşük şarj, Steam'in kumanda desteği. Çökme raporları kumandaları listeler.
-
-**PS, Create ve kısayollar.** Launcher ilk açılışta tam ekran açılır, sonra bıraktığın gibi (F11, ⌃⌘F ya da **Ayarlar → Görünüm → Tam Ekran**). Alttaki ipuçları kumanda kullanırken kumandanın simgelerini, klavye ya da fare kullanırken tuşları gösterir. Kumandayla ‹ › değerli bir ayar ancak ✕'ten sonra değişir (değeri halkayla işaretlenir; ← → değiştirir, ✕ ya da ○ bitirir); ← kategorilere gider, L1 / R1 kategori değiştirir. Oyunun üstünde **PS** **hızlı menüyü** açar (Devam Et, Oyun Ayarları, Oyunu Kapat); basılı tutulursa **Oyun kapatılsın mı?** diye sorar; launcher'da basılı tutulursa **Profil Değiştir** (profillerle gelecek) ve **AnyPS5'ten Çık** çıkar. **Menü Açılınca Oyunu Duraklat** açıksa launcher önce oyunda 1. oyuncunun Options'ına basar; 1. oyuncu kumanda, klavye ya da telefon olsun fark etmez, basış başka oyuncu eklemez. **Create** son 30 sn, 1, 3 ya da 5 dakikayı kaydeder (Ayarlar → Davranış → Klipler, varsayılan kapalı, yalnız bellekte tutulur; satır ne kadar tuttuğunu gösterir); basılı tutulursa ekran görüntüsü alır, klipler kapalıyken basmak da alır. **Ayarlar → Kısayollar** Ana Ekran, Hızlı Menü, Ekran Görüntüsü, Klip Kaydet, Tam Ekran ve önceki / sonraki bölümü herhangi bir tuşa (⌃ ⌥ ⇧ ⌘) ve herhangi bir kumanda tuşuna ya da tuş kombinasyonuna, basma ya da basılı tutma olarak atar; çakışan reddedilir, **Varsayılanlara Dön** geri getirir, **Oyun Tuşları** bir oyunun kendi **Kontroller**'ine götürür.
-
-| Ana ekran | Oyun ayarları | Kilit açılıyor | Oyun kütüphanesi |
-|---|---|---|---|
-| ![Ana ekran](../screenshots/launcher-home.jpg) | ![Oyun ayarları](../screenshots/launcher-game-settings.jpg) | ![Kilit açılıyor](../screenshots/launcher-unlocking.jpg) | ![Oyun kütüphanesi](../screenshots/launcher-library.jpg) |
-
-[▶ Launcher'ın videosunu izle](../videos/launcher.mp4) (1:39)
-
-### AnyTogether
-
-[AnyTogether](https://anytogether.net), launcher'ın online evi: arkadaşlar, profiller, mesajlar, sesli partiler, birlikte oynama, etkinlikler, sıralamalar, bildirimler, Tema Hub ve topluluk uyumluluk listesi. İsteğe bağlıdır; giriş yapmadan launcher eskisi gibi çalışır. Sunucu açık kaynaktır ([AnyTogether](https://github.com/AnyTogether/AnyTogether), MIT); **Ayarlar → AnyTogether → Sunucu** launcher'ı kendi kurduğun bir sunucuya bağlar.
-
-**Giriş.** **Ayarlar → AnyTogether**: e-postanı ve gelen kodu yaz, launcher'ı web sitesinde onayla (orada passkey de çalışır) ya da AnyPS5 Remote uygulaması eşli ve giriş yapmışsa telefonda bir kez dokun. Şifre ve kayıt formu yok; ilk giriş hesabı açar.
-
-**Arkadaşlar, etkinlikler, sıralamalar ve bildirimler.** Üst çubuktaki **Arkadaşlar** paneli arkadaşlarını ve ne oynadıklarını, istekleri ve kullanıcı adıyla birini eklemeyi gösterir. Oradan **Etkinlikler**, arkadaşlarının neler açıp oynadığını gösterir (kupalar, platinler, ilk oyunlar, uzun oturumlar, dönüm noktaları); bir öğeye 🔥 👏 😮 ya da ❤️ ile tepki ver. **Sıralama**, kupa puanlarını arkadaşlar ya da herkes arasında sıralar; bir oyunun seçeneklerinde puan, oynama süresi ve tamamlama için kendi tablosu var. Üst çubuktaki zil okunmamış **bildirimleri** sayar (arkadaşlık istekleri, davetler, cevapsız aramalar, yokken gelen mesajlar) ve listeyi açar; yenisi küçük bir kartla da görünür. Genel sıralamada yalnızca kupaların (bir oyun için kütüphanen de) herkese açıkken görünürsün; değilse tablo nerede olacağını söyler.
-
-**Birlikte oyna: paylaşan.** Bir oyun açıkken **Arkadaşlar** panelini aç ve **Birlikte oyna**'yı seç. Arkadaşların paylaştığını görür ve izleyebilir: tarayıcıda, telefonda ya da kendi launcher'ında. Panelden arkadaşlarını davet et ya da **Arkadaşlar davetsiz girebilir**'i açık bırak; **En çok izleyici** kaç kişinin izleyebileceğini belirler (en çok 4; Mac her birine ayrı yayın gönderdiği için 3 ve üstünde her biri 540p alır). Her izleyici için **…, 2. (3., 4.) oyuncu olsun**'u seç: yerel co-op'taki gibi oyunu kendi koluyla oynar. Senin kolun 1. oyuncu kalır; izleyici onu asla alamaz. Kolu istediğin an geri alabilir (önce bütün tuşlar bırakılır) ya da birini çıkarabilirsin; **Birlikte oynamayı durdur** paylaşımı bitirir. Her izleyicinin satırı bağlantının doğrudan mı aktarıcı üzerinden mi olduğunu, gidiş-dönüş süresini ve görüntü boyutunu gösterir. macOS ekran kaydı iznini bir kez sorar. Yalnızca oyun gönderilir, ekranının geri kalanı gitmez.
-
-**Birlikte oyna: izleyen.** Launcher'da bir arkadaşı Arkadaşlar panelinden ya da davetinden **İzle**: oyunu sesiyle tam ekran açılır; izin verdiğinde kolun onun 2., 3. ya da 4. oyuncusu olur; PS tuşu çıkarır. Telefonda (AnyPS5 Remote 1.11 ve üstü) **İzle** Arkadaşlar'dadır; paylaşan sana kol verince ekrandaki kol görüntünün üstüne gelir, oyunun titreşimi ve ışık çubuğu da gelir. Tarayıcıda davetteki bağlantıyı ya da web sitesinde arkadaşın profilini aç: kol çalışır (tarayıcının görmesi için bir tuşa bir kez bas), klavye de çalışır (WASD sol analog, ok tuşları yön tuşları, I J K L şekil tuşları, Q / E L1 / R1, Z / C L2 / R2, Return Options).
-
-**Tema Hub.** **Ayarlar → Görünüm → Temalar**, insanların AnyTogether'ın Tema Hub'ında paylaştığı temaları listeler; tek basışla kurulur. Web sitesindeki [Tema Hub](https://anytogether.net/themes) aynı temaları beğenileriyle gösterir. Giriş yapmışken **Hub'da paylaş**, kullandığın temayı yükler (Tema Stüdyosu'nda yapılmış, en çok 50 MB); yeniden paylaşmak yeni bir sürüm gönderir. `anyps5://theme/<id>` bağlantıları bir Hub temasını launcher'da açar.
-
-**Nasıl çalıştı?** Bir oyunu oynadıktan sonra launcher **… nasıl çalıştı?** diye sorabilir: Hiç, Açılıyor, Menüler, Oyun içi ya da Oynanabilir. Tek dokunuş launcher ve motor sürümlerini, Mac modelini, macOS'u ve ortalama FPS'i içeren bir rapor gönderir (neyin gittiğini gösterir). **Oyunlardan sonra sorma** soruyu kapatır; oyunun seçeneklerinde **Nasıl çalışıyor?** satırı topluluğun o oyun için kararıyla durur. Bütün raporlar [topluluk uyumluluk listesini](https://anytogether.net/compatibility) oluşturur.
-
-### Proje hakkında
-
-Bu depo, [AnyPS5](https://github.com/boykopovar/AnyPS5)'in macOS fork'udur. AnyPS5 bir emülatör değildir. PS5 oyun dosyasını yerel bir programa dönüştürür. Sistem kütüphaneleri de yeniden yazılmıştır ve program bunlara normal paylaşımlı kütüphaneler gibi bağlanır. Bu fork bunu Apple silicon için olabildiğince az katmanla yapar:
-
-- **İşlemci:** Oyunun x86-64 kodu, uygulama hazırlanırken bir kere **native arm64** koduna çevrilir ([native mod](tr/NATIVE.md)). Rosetta 2 kullanılmaz.
-- **Grafik:** PS5 grafik sürücüsü, bu depodaki **Metal** sürücüsüyle çalışır.
-- **Dağıtım:** Sonuç, Finder'dan açılan normal bir **`.app`** olarak paketlenir.
-
-### Kaynak koddan derleme
-
-#### Gereksinimler
-
-- Apple silicon işlemcili bir Mac (M1 veya daha yenisi), macOS 15 veya üstü
-- Xcode komut satırı araçları: `xcode-select --install`
-- CMake, Ninja ve çeviricinin kullandığı LLVM: `brew install cmake ninja llvm`
-- **Sahip olduğun bir oyunun şifresi çözülmüş dump'ı**
-
-#### 1. Derleme
-
-```sh
-git clone --recursive https://github.com/hedibravofox/AnyPS5-ARM-native.git
-cd AnyPS5-ARM-native
-cmake -S . -B build-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release
-ninja -C build-arm64 all libs
-cmake -S tools/translator -B build-translator -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR=$(brew --prefix llvm)/lib/cmake/llvm
-ninja -C build-translator
-```
-
-Derleme şunları üretir:
-
-- sistem kütüphaneleri: `build-arm64/core/libs/libs/`
-- çevirici: `build-translator/`
-
-#### 2. Oyunu çevirme
-
-Dump klasöründe çalıştırılabilir dosya, oyunla gelen modüller ve oyunun verileri bulunur:
-
-```text
-MyGame/
-    eboot.bin        şifresi çözülmüş oyun dosyası
-    sce_module/      oyunla gelen modüller (libc.prx, ...)
-    sce_sys/         param.json, icon0.png, ...
-    ...              oyunun veri dosyaları
-```
-
-Oyun dosyasını ve oyunun modüllerini çevir. Dump yalnızca okunur; çevrilen parçalar `work` klasörüne yazılır:
-
-```sh
-python3 tools/package_native_title.py prepare --dump MyGame --work work
-python3 tools/package_native_title.py translate --work work --translator build-translator
-```
-
-Büyük bir oyun uzun sürer. `translate` kaldığı yerden devam eder.
-
-#### 3. Uygulama olarak paketleme
-
-```sh
-python3 tools/package_native_title.py link --work work --libs build-arm64/core/libs/libs --translator build-translator
-python3 tools/package_native_title.py bundle --work work --libs build-arm64/core/libs/libs --dump MyGame "My Game.app"
-python3 tools/package_native_title.py check "My Game.app"
-```
-
-Uygulama programı ve sistem kütüphanelerini içerir, oyunun verileri için dump'a bağlanır; `bundle --copy-game` verileri uygulamanın içine kopyalar. Adı ve simgesi `sce_sys/param.json` ile `icon0.png`'den alınır. Uygulama Apple tarafından onaylı değil: macOS açmayı reddederse, uygulamaya sağ tıklayıp bir kere **Aç**'ı seç. Adımların açıklaması [native mod](tr/NATIVE.md) sayfasında.
-
-#### 4. Oynama
-
-| Klavye / fare | PS5 tuşu |
-|---|---|
-| Yön tuşları | D-pad |
-| W A S D | Sol analog |
-| T F G H | Sağ analog |
-| Return veya Space | Çarpı (Cross) |
-| C | Daire (Circle) |
-| I | Üçgen (Triangle) |
-| Sol tık | Kare (Square) |
-| Q / E (veya Alt) | L1 / R1 |
-| Sağ tık | R2 |
-| Sol Shift / Sol Ctrl | L3 / R3 |
-| Escape | Options |
-| Backspace / Tab | Touchpad sol / sağ |
-| F11 | Tam ekran aç/kapat |
-
-SDL'in tanıdığı kollar (DualSense, DualShock, Xbox kolları gibi) kendiliğinden çalışır. Klavye ve fare tuşlarını değiştirmek için [INPUT_MAPPING.md](INPUT_MAPPING.md) dosyasına bak.
-
-#### Sorun giderme
-
-- **Log:** `~/Library/Logs/AnyPS5/<TITLE ID>.log`. Oyun kapanırsa sebebi bu dosyanın sonunda yazar. Desteklenmeyen bir durumda program sessizce devam etmez, her zaman bir hata mesajıyla kapanır.
-- **Çökme raporu:** Bir oyun hatayla ya da çökerek kapanınca launcher raporunu hemen sunar; oyunun seçeneklerinde **Son Oturumun Raporu** altında da durur. **Raporu Dışa Aktar**, günlüğü, macOS'un çökme raporunu, son kilit açmanın çıktısını, Mac'i, sürümleri ve oyunun ayarlarını `AnyPS5-<TITLE ID>-<tarih>.zip` (ya da `.txt`) olarak kaydeder. Ana klasörün, adların, e-posta adreslerin ve AnyTogether anahtarların dosyadan çıkarılır. Kapanan launcher'ın kendisiyse **Raporu kaydet** raporunu `~/Library/Logs/AnyPS5/Reports` içinde saklar ve dosyayı Finder'da gösterir. Hiçbir şey gönderilmez.
-- **Ayrıntılı günlük:** Oyunun seçeneklerinde **Ayrıntılı Günlük (İz)** ve (bir kerelik) **Ayrıntılı Günlükle Oyna** var. Oyunu `APS5_LOG_SYNC`, `APS5_LOG_TIMESTAMPS`, `APS5_TRACE_EXIT`, `APS5_TRACE_UNREADABLE`, `APS5_TRACE_MEMORY`, `APS5_SAVEDATA_TRACE`, `APS5_PROFILE_PRESENT` ve `MVK_CONFIG_LOG_LEVEL=3` ile başlatır. Oyun yavaşlar; 256 MB'ı geçen günlük baştan başlar, önceki kısmı `<TITLE ID>.trace-1.log` olarak kalır.
-- **Shader önbelleği:** `~/Library/Caches/org.anyps5.<title id>/shader_cache`. İlk açılışta shader'lar derlendiği için takılmalar olabilir; sonraki açılışlarda önbellekten yüklenir.
-- **Performans ölçümü:** Uygulamayı `open --env APS5_PROFILE_DRAW=1 "My Game.app"` ile başlat. Log dosyasına her 10 saniyede bir `[present]` satırı düşer; bu satırda çizilen kare sayısı ve kare başına GPU süresi yazar.
-
-#### Sınırlamalar
-
-- Yerel motorda şimdiye kadar az sayıda ticari oyun denendi ve bazıları yavaş çalışıyor.
-- Oyunlar henüz yazılmamış bir fonksiyona ya da GPU özelliğine takılıp durabilir. [Uyumluluk listesine](COMPATIBILITY.md#türkçe) bak.
-- Metal sürücüsünde geometry shader, mesh shader ve 64-bit float yok. Mesh shader çizimleri bir compute shader ve ardından bir geçiş vertex shader'ı olarak çalışır (`APS5_NO_MESH_EMULATION=1` bunları atlar); indirect olanların kayıtları CPU'da okunur ve her kayıt aynı yolla çizilir (`APS5_NO_INDIRECT_MESH_EMULATION=1` bunları atlar); geometry shader gerektiren çizimler atlanır, diğerlerini gerektiren shader'lar çalışmaz.
-- macOS sürümünün bilinen maliyetleri [TechnicalDebt.md](../dev/TechnicalDebt.md) dosyasında listelenir.
-
-### Belgeler
-
-- [Native mod: oyundan uygulama yapma](tr/NATIVE.md)
-- [Native arm64: tasarım](../dev/NATIVE_ARM64.md)
-- [macOS sürümü: motordaki değişiklikler](../dev/MACOS_PORT.md)
-- [Relinker kullanımı](USAGE.md)
-- [Tuş atamaları](INPUT_MAPPING.md)
-- [Mimari](../dev/ARCHITECTURE.md)
-- [Teknik borç](../dev/TechnicalDebt.md)
-- [Kod kuralları](../dev/CONVENTIONS.md)
-
-### Teşekkürler
-
-- [boykopovar/AnyPS5](https://github.com/boykopovar/AnyPS5): Bu fork'un temeli olan relinker, sistem kütüphaneleri ve shader derleyicisi.
-- [mugurc/AnyPS5 `macos-port`](https://github.com/mugurc/AnyPS5/tree/macos-port): Mach-O çıktısını ekleyen topluluk macOS sürümü; buraya birleştirildi.

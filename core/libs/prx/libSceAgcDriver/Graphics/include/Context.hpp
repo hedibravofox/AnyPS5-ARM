@@ -277,13 +277,10 @@ struct Context {
     bool nonSeamlessCubeMap = false;
     bool borderColorSwizzle = false;
     bool borderColorSwizzleFromImage = false;
-    VkSampleCountFlags mergedCoverageSampleCounts = 0;
     bool customBorderColor = false;
     std::uint32_t maxCustomBorderColorSamplers = 0;
     std::atomic<std::uint32_t>* customBorderColorSamplers = nullptr;
     std::optional<std::uint64_t> borderColorTable;
-    VkSampleCountFlags truncatedCoverageSampleCounts = 0;
-    bool mixedAttachmentSamples = false;
     bool conservativeRasterization = false;
     bool meshWave32 = false;
     bool pushDescriptor = false;

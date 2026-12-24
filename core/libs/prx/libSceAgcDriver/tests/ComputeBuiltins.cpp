@@ -50,7 +50,7 @@ std::vector<std::uint32_t> emit(IrShaderStage stage, const std::vector<StageInpu
     inputs.compute = &compute;
     CompiledBindingLayout bindings;
     bindings.layout = program.Metadata().bindings;
-    SpirvTargetOptions target{};
+    ShaderTargetOptions target{};
     target.vulkanVersion = 0x00401000u;
     target.spirvVersion = 0x00010300u;
     target.subgroupSize = 32u;

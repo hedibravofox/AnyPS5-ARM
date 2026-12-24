@@ -2,7 +2,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
 #include "Recompiler.hpp"
-#include "SpirvBackend/SpirvBufferFormat.hpp"
+#include "EmitterSupport/BufferFormatInfo.hpp"
 #include "VulkanTestDevice.hpp"
 #include "ExecutionHelpers.hpp"
 #include <algorithm>

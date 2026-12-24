@@ -23,7 +23,7 @@
 #include "Optimization/SrtWalker.hpp"
 #include "IntermediateRepresentation/IrBuilder.hpp"
 #include "IntermediateRepresentation/IrProgram.hpp"
-#include "SpirvBackend/SpirvAnalysis.hpp"
+#include "EmitterSupport/ProgramRequirements.hpp"
 #include "SpirvBackend/SpirvEmitter.hpp"
 #include "SpirvBackend/SpirvSpannedUniformity.hpp"
 #include "SavedExecMaskLoop.hpp"
@@ -8340,7 +8340,7 @@ void verifySingleLaneCrossLaneReads() {
         inputs.vertex = &vertex;
         CompiledBindingLayout bindings;
         bindings.layout = program.Metadata().bindings;
-        SpirvTargetOptions target{};
+        ShaderTargetOptions target{};
         target.vulkanVersion = 0x00401000u;
         target.spirvVersion = 0x00010300u;
         target.subgroupSize = 1u;
@@ -13685,7 +13685,7 @@ void verifyRuntimeImageSwitchDeduplication() {
         inputs.compute = &compute;
         CompiledBindingLayout bindings{};
         bindings.layout = program.Metadata().bindings;
-        SpirvTargetOptions target{};
+        ShaderTargetOptions target{};
         target.vulkanVersion = 0x00401000u;
         target.spirvVersion = 0x00010300u;
         target.subgroupSize = 32u;

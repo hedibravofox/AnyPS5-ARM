@@ -1,8 +1,8 @@
 #include "Optimization/DescriptorBindingBuilder.hpp"
 #include "Optimization/ResourceMaterializer.hpp"
 #include "RdnaDecoder/RdnaDescriptorFormat.hpp"
-#include "SpirvBackend/SpirvEmitterHelpers.hpp"
-#include "SpirvBackend/SpirvBufferFormat.hpp"
+#include "EmitterSupport/ImageDimensions.hpp"
+#include "EmitterSupport/BufferFormatInfo.hpp"
 #include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <atomic>
@@ -64,7 +64,7 @@ BufferWrittenCounts bufferWrittenCounts;
 bool NormalizedImageFormat(IrBufferFormat format) {
     if (format >= IrBufferFormat::Format8UNorm && format <= IrBufferFormat::Format32_32_32_32Float) {
         const auto type = GetFormatComponentType(format);
-        return type == SpirvFormatComponentType::Unorm || type == SpirvFormatComponentType::Snorm;
+        return type == FormatComponentType::Unorm || type == FormatComponentType::Snorm;
     }
     switch (format) {
         case IrBufferFormat::Format8Srgb:

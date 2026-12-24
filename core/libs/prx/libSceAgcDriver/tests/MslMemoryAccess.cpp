@@ -41,16 +41,17 @@ void Check(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-RecompileResult Compile(std::span<const std::uint32_t> code, bool coherentBufferAtomics) {
+constexpr std::array<std::uint32_t, 4> Descriptor{0x1000u, 0u, 2048u, 0x31016facu};
+
+RecompileResult Compile(std::span<const std::uint32_t> code, bool coherentBufferAtomics, std::span<const std::uint32_t> userData = Descriptor, std::uint32_t waveSize = 32u) {
     static constexpr std::array<std::uint32_t, 5> capabilities{
         spv::CapabilityShader, spv::CapabilityInt64, spv::CapabilityGroupNonUniform, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess,
     };
     static constexpr std::array<std::string_view, 3> extensions{"SPV_KHR_storage_buffer_storage_class", "SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
-    static constexpr std::array<std::uint32_t, 4> descriptor{0x1000u, 0u, 2048u, 0x31016facu};
     RecompileRequest request{};
     request.shader = {ShaderStage::Compute, 0x20000u, code, 0, {}};
-    request.context.waveSize = 32;
-    request.context.userData = descriptor;
+    request.context.waveSize = waveSize;
+    request.context.userData = userData;
     request.context.compute = ShaderComputeStageInfo{{64u, 1u, 1u}, 512u, {false, false, false}, false, 1u};
     request.target.vulkanVersion = 0x00403000u;
     request.target.spirvVersion = 0x00010600u;
@@ -149,6 +150,39 @@ void CheckLdsBounds() {
     RequireMslText(text, ReplaceText(text, "aps5_lds[512]", "aps5_lds[511]"), "the LDS array does not have the program's 512 dwords", guarded);
 }
 
+void CheckVectorSpans() {
+    constexpr std::array<std::uint32_t, 16> userData{0u, 0u, 0u, 0u, 0x1000u, 0u, 16u, 0x31016facu, 0x2000u, 0u, 0u, 0u, 0x3000u, 0u, 1024u, 0x31016facu};
+    for (const std::uint32_t components : {2u, 3u, 4u}) {
+        for (const std::uint32_t waveSize : {32u, 64u}) {
+            const auto name = "runtime buffer load x" + std::to_string(components) + " wave" + std::to_string(waveSize);
+            const std::uint32_t opcode = components == 4u ? 2u : components == 3u ? 3u : 1u;
+            const std::array<std::uint32_t, 13> code{
+                0xe0340000u, 0x80010200u, 0xbf8c3f70u, 0x7e140502u, 0x7e160503u, 0x34280084u, 0x34020084u,
+                0xe0301000u + (opcode << 18u), 0x80020401u, 0xbf8c3f70u, 0xe0701000u + (opcode << 18u), 0x80030414u, 0xbf810000u,
+            };
+            const auto source = MslSource(Compile(code, true, userData, waveSize), name);
+            const auto text = MslMain(source, name);
+            const std::string mask = components == 4u ? "0xfu" : components == 3u ? "0x7u" : "0x3u";
+            const auto call = ", 0u, " + mask + ", ";
+            const std::size_t loads = waveSize == 64u ? 2u : 1u;
+            RequireMslText(text, ReplaceText(text, call, ", 0u, 1u, "), name + " is split into one span lookup per component", [&](const std::string& body) {
+                std::size_t calls = 0;
+                for (auto at = body.find("aps5_bda_read(aps5_b, "); at != std::string::npos; at = body.find("aps5_bda_read(aps5_b, ", at + 1u)) {
+                    const auto line = body.substr(at, body.find('\n', at) - at);
+                    if (line.find(call) != std::string::npos) ++calls;
+                }
+                return calls == loads;
+            });
+            const auto begin = source.find("uint4 aps5_bda_read(");
+            Check(begin != std::string::npos, "the Metal text has no aps5_bda_read");
+            const auto read = source.substr(begin, source.find("\n}\n", begin) - begin);
+            RequireMslText(read, ReplaceText(read, "(last + 1u) * 4u - first * 4u", "4u"), "a vector load does not look up its whole span once", [](const std::string& body) {
+                return CountText(body, "aps5_bda_lookup(") == 1u && CountText(body, "aps5_bda_lookup(b, firstAddress, (last + 1u) * 4u - first * 4u, ") == 1u && body.find("aps5_bda_lookup(") < body.find("for (");
+            });
+        }
+    }
+}
+
 void CheckReportedStores() {
     struct Program {
         const char* name;
@@ -178,6 +212,7 @@ int main() {
         CheckFences();
         CheckAccessModes();
         CheckLdsBounds();
+        CheckVectorSpans();
         CheckReportedStores();
         std::puts("Metal memory access tests passed");
         return 0;

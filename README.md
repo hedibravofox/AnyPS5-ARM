@@ -8,30 +8,27 @@ This fork of [AnyTogether/AnyPS5-ARM](https://github.com/AnyTogether/AnyPS5-ARM)
 
 ## Where we stand
 
-| Part | Today | Goal |
-|---|---|---|
-| **Game code** | Translated once to arm64 | Reached; more instructions and functions are added as games need them |
-| **System libraries** | All built for arm64; some functions are still missing | Every function games use |
-| **Graphics** | A driver written for Vulkan, running on our own Vulkan layer over Metal | Metal directly |
-| **Shaders** | PS5 → Metal by default, SPIR-V where an operation is still missing | PS5 → Metal |
+The base is in place:
+- **Game code** is translated to arm64 once and runs as native Mac code.
+- **System libraries** all build for arm64. Some functions are still missing.
+- **Graphics** run on our own Metal driver, not on MoltenVK.
+- **Shaders** go from the PS5's format straight to Metal's language by default.
 
-The figures, counted from the source: **[progress page](https://hedibravofox.github.io/AnyPS5-ARM-native/)**.
+## Where we are heading
 
-### What we are working on
+Five steps, in this order. When two of them compete, the earlier one comes first.
 
-- **Shaders:** writing the operations still missing from the direct route to Metal's shading language, then removing SPIR-V.
-- **Graphics:** replacing the driver's Vulkan calls with Metal, one group at a time.
-- **Speed:** fewer pauses while shaders are compiled, and cheaper draws in scenes with thousands of them.
+| | Step | Today | Reached when |
+|---|---|---|---|
+| 1 | **Remove SPIR-V** | A shader that needs an operation the direct route cannot write yet still goes through SPIR-V | No shader goes through SPIR-V, and its code and libraries are gone |
+| 2 | **Direct Metal** | Our driver still works in Vulkan's terms, on a small Vulkan layer we wrote over Metal | The driver calls Metal itself, and no Vulkan is left |
+| 3 | **The app on this engine** | The launcher can make native apps; so far only small test programs have gone through it | A game goes from install to play in the launcher, without Rosetta |
+| 4 | **Remove Linux and Windows code** | The engine builds only for the Mac; leftovers for other systems are still in the source | Only code the Mac uses is left |
+| 5 | **Performance** | Waits for the steps before it | No fixed end: it builds on the simpler engine that steps 1 to 4 leave |
 
-### Tested games
+Steps 1 to 4 have begun. SPIR-V will go before every rare operation has a Metal version; a shader that needs a missing one then stops the program with an error that names it.
 
-| Game | Title ID | Mac |
-|---|---|---|
-| Hollow Knight: Voidheart Edition | PPSA34971 | MacBook Pro (M5 Pro) |
-| Minecraft | PPSA17221 | MacBook Pro (M5 Pro) |
-| Grand Theft Auto V | PPSA04263 | MacBook Pro (M5 Pro) |
-
-Details, and how to add a result: [compatibility list](docs/user/COMPATIBILITY.md).
+How far each step is, counted from the source: **[progress page](https://hedibravofox.github.io/AnyPS5-ARM-native/)**. What each step contains: [roadmap](docs/ROADMAP.md).
 
 ## Try it
 
@@ -56,7 +53,7 @@ Then follow **[native mode](docs/user/NATIVE.md)**, which builds the engine and 
 
 ## Contributing
 
-Read [CONTRIBUTING](CONTRIBUTING.md), the [conventions](docs/dev/CONVENTIONS.md) and, for AI agents, [AGENTS](AGENTS.md). What comes next is in the [roadmap](docs/ROADMAP.md).
+Read [CONTRIBUTING](CONTRIBUTING.md), the [conventions](docs/dev/CONVENTIONS.md) and, for AI agents, [AGENTS](AGENTS.md).
 
 ## Thanks
 

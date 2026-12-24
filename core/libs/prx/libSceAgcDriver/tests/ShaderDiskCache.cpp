@@ -2744,7 +2744,6 @@ void verifyNanSpeculationKey() {
 
 int main(int argc, char** argv) {
     try {
-        clearEnvironment("APS5_VERIFY_EXECUTION_VALUES");
         clearEnvironment("APS5_VERIFY_MSL_BINDINGS");
         if (argc == 2 && std::string_view(argv[1]) == "--housekeeping-safety") {
             const auto directory = ShaderDiskCache::EntryDirectory();

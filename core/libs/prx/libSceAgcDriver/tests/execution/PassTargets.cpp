@@ -135,64 +135,29 @@ struct Pass {
 
 class Route {
 public:
-    Route(const Context& context, bool described) : context(context), described(described) {
+    explicit Route(const Context& context) : context(context) {
         const VkPipelineLayoutCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &info, nullptr, &layout), "vkCreatePipelineLayout pass targets");
     }
     ~Route() {
         for (const auto pipeline : pipelines) context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, pipeline, nullptr);
-        for (const auto framebuffer : framebuffers) context.Function<PFN_vkDestroyFramebuffer>("vkDestroyFramebuffer")(context.device, framebuffer, nullptr);
-        for (const auto pass : passes) context.Function<PFN_vkDestroyRenderPass>("vkDestroyRenderPass")(context.device, pass, nullptr);
         context.Function<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout")(context.device, layout, nullptr);
     }
     Route(const Route&) = delete;
     Route& operator=(const Route&) = delete;
 
     void Begin(VkCommandBuffer commands, const Pass& pass) {
-        if (described) {
-            std::vector<PassTarget> colors;
-            for (const auto& slot : pass.colors) colors.push_back(Described(slot));
-            PassTargets targets;
-            targets.width = Side;
-            targets.height = Side;
-            targets.layers = pass.layers;
-            targets.samples = SamplesOf(pass);
-            targets.colors = colors;
-            targets.depth = Described(pass.depth);
-            targets.stencilLoad = pass.stencilLoad;
-            AgcDriver::Metal::BeginPass(commands, targets, VK_SUBPASS_CONTENTS_INLINE);
-            return;
-        }
-        const auto renderPass = RenderPassOf(pass);
-        std::vector<VkImageView> views;
-        std::vector<VkClearValue> clears;
-        const auto attach = [&](const Slot& slot) {
-            if (slot.target == nullptr) return;
-            views.push_back(slot.target->view);
-            clears.push_back(slot.clear);
-            if (slot.resolve == nullptr) return;
-            views.push_back(slot.resolve->view);
-            clears.push_back({});
-        };
-        for (const auto& slot : pass.colors) attach(slot);
-        attach(pass.depth);
-        VkFramebufferCreateInfo info{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-        info.renderPass = renderPass;
-        info.attachmentCount = static_cast<std::uint32_t>(views.size());
-        info.pAttachments = views.data();
-        info.width = Side;
-        info.height = Side;
-        info.layers = pass.layers;
-        VkFramebuffer framebuffer = VK_NULL_HANDLE;
-        Check(context.Function<PFN_vkCreateFramebuffer>("vkCreateFramebuffer")(context.device, &info, nullptr, &framebuffer), "vkCreateFramebuffer pass targets");
-        framebuffers.push_back(framebuffer);
-        VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-        begin.renderPass = renderPass;
-        begin.framebuffer = framebuffer;
-        begin.renderArea = {{0, 0}, {Side, Side}};
-        begin.clearValueCount = static_cast<std::uint32_t>(clears.size());
-        begin.pClearValues = clears.data();
-        AgcDriver::Metal::BeginRenderPass(commands, begin, VK_SUBPASS_CONTENTS_INLINE);
+        std::vector<PassTarget> colors;
+        for (const auto& slot : pass.colors) colors.push_back(Described(slot));
+        PassTargets targets;
+        targets.width = Side;
+        targets.height = Side;
+        targets.layers = pass.layers;
+        targets.samples = SamplesOf(pass);
+        targets.colors = colors;
+        targets.depth = Described(pass.depth);
+        targets.stencilLoad = pass.stencilLoad;
+        AgcDriver::Metal::BeginPass(commands, targets, VK_SUBPASS_CONTENTS_INLINE);
     }
 
     void DrawLeftHalf(VkCommandBuffer commands, const Pass& pass, const char* source, const char* entryPoint, std::uint32_t samples) {
@@ -229,8 +194,7 @@ public:
         rendering.pColorAttachmentFormats = formats.data();
         if (pass.depth.target != nullptr) rendering.depthAttachmentFormat = pass.depth.target->format;
         VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-        if (described) info.pNext = &rendering;
-        else info.renderPass = RenderPassOf(pass);
+        info.pNext = &rendering;
         info.stageCount = static_cast<std::uint32_t>(stages.size());
         info.pStages = stages.data();
         info.pViewportState = &viewports;
@@ -264,51 +228,8 @@ private:
         return ShaderRecompiler::PackMslModuleWords(program);
     }
 
-    VkRenderPass RenderPassOf(const Pass& pass) {
-        std::vector<VkAttachmentDescription> attachments;
-        const auto add = [&](const Slot& slot, const Target& target, VkAttachmentLoadOp load, VkAttachmentStoreOp store) {
-            VkAttachmentDescription made{};
-            made.format = target.format;
-            made.samples = static_cast<VkSampleCountFlagBits>(target.samples);
-            made.loadOp = load;
-            made.storeOp = store;
-            made.stencilLoadOp = &slot == &pass.depth ? pass.stencilLoad : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-            made.stencilStoreOp = &slot == &pass.depth ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
-            made.initialLayout = VK_IMAGE_LAYOUT_GENERAL;
-            made.finalLayout = VK_IMAGE_LAYOUT_GENERAL;
-            attachments.push_back(made);
-            return VkAttachmentReference{static_cast<std::uint32_t>(attachments.size() - 1), VK_IMAGE_LAYOUT_GENERAL};
-        };
-        const VkAttachmentReference unused{VK_ATTACHMENT_UNUSED, VK_IMAGE_LAYOUT_UNDEFINED};
-        std::vector<VkAttachmentReference> colors;
-        std::vector<VkAttachmentReference> resolves;
-        for (const auto& slot : pass.colors) {
-            colors.push_back(slot.target == nullptr ? unused : add(slot, *slot.target, slot.load, slot.store));
-            resolves.push_back(slot.resolve == nullptr ? unused : add(slot, *slot.resolve, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE));
-        }
-        const auto depth = pass.depth.target == nullptr ? unused : add(pass.depth, *pass.depth.target, pass.depth.load, pass.depth.store);
-        VkSubpassDescription subpass{};
-        subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-        subpass.colorAttachmentCount = static_cast<std::uint32_t>(colors.size());
-        subpass.pColorAttachments = colors.data();
-        subpass.pResolveAttachments = resolves.data();
-        if (pass.depth.target != nullptr) subpass.pDepthStencilAttachment = &depth;
-        VkRenderPassCreateInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-        info.attachmentCount = static_cast<std::uint32_t>(attachments.size());
-        info.pAttachments = attachments.data();
-        info.subpassCount = 1;
-        info.pSubpasses = &subpass;
-        VkRenderPass made = VK_NULL_HANDLE;
-        Check(context.Function<PFN_vkCreateRenderPass>("vkCreateRenderPass")(context.device, &info, nullptr, &made), "vkCreateRenderPass pass targets");
-        passes.push_back(made);
-        return made;
-    }
-
     Context context;
-    bool described;
     VkPipelineLayout layout = VK_NULL_HANDLE;
-    std::vector<VkRenderPass> passes;
-    std::vector<VkFramebuffer> framebuffers;
     std::vector<VkPipeline> pipelines;
 };
 
@@ -330,12 +251,12 @@ void Uniform(const std::vector<std::uint32_t>& values, std::uint32_t expected, c
     for (std::size_t i = 0; i < values.size(); ++i) Require(values[i] == expected, what + ": texel " + std::to_string(i) + " is " + std::to_string(values[i]) + ", not " + std::to_string(expected));
 }
 
-void Run(const Context& context, bool described) {
-    const std::string name = described ? "described pass, " : "render pass object, ";
+void Run(const Context& context) {
+    const std::string name = "described pass, ";
     constexpr std::uint32_t Red = 0xff0000ffu;
     constexpr std::uint32_t Blue = 0xffff0000u;
     Buffer buffer(context, static_cast<std::size_t>(Pixels) * 2 * sizeof(std::uint32_t), VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-    Route route(context, described);
+    Route route(context);
     const auto end = [](const CommandBatch& batch) { AgcDriver::Metal::EndRenderPass(batch.Handle()); };
     {
         const Target target(context, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, 1, 2);
@@ -438,8 +359,7 @@ int main() {
         const auto device = OpenVulkanTestDevice();
         if (device == nullptr) return VulkanTestSkipped;
         const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(*device);
-        Run(context, false);
-        Run(context, true);
+        Run(context);
         Refusals(context);
         return 0;
     } catch (const std::exception& error) {

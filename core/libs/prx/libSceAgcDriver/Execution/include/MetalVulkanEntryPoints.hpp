@@ -10,9 +10,6 @@
     X(vkBindBufferMemory) \
     X(vkBindImageMemory) \
     X(vkCmdBeginQuery) \
-    X(vkCmdBeginRenderPass) \
-    X(vkCmdBeginRendering) \
-    X(vkCmdBeginRenderingKHR) \
     X(vkCmdBindDescriptorSets) \
     X(vkCmdBindIndexBuffer) \
     X(vkCmdBindPipeline) \
@@ -41,9 +38,6 @@
     X(vkCmdDrawMeshTasksEXT) \
     X(vkCmdDrawMeshTasksIndirectEXT) \
     X(vkCmdEndQuery) \
-    X(vkCmdEndRenderPass) \
-    X(vkCmdEndRendering) \
-    X(vkCmdEndRenderingKHR) \
     X(vkCmdExecuteCommands) \
     X(vkCmdFillBuffer) \
     X(vkCmdPipelineBarrier) \
@@ -101,7 +95,6 @@
     X(vkCreateDescriptorSetLayout) \
     X(vkCreateDevice) \
     X(vkCreateFence) \
-    X(vkCreateFramebuffer) \
     X(vkCreateGraphicsPipelines) \
     X(vkCreateImage) \
     X(vkCreateImageView) \
@@ -109,7 +102,6 @@
     X(vkCreatePipelineCache) \
     X(vkCreatePipelineLayout) \
     X(vkCreateQueryPool) \
-    X(vkCreateRenderPass) \
     X(vkCreateSampler) \
     X(vkCreateSemaphore) \
     X(vkCreateShaderModule) \
@@ -120,7 +112,6 @@
     X(vkDestroyDescriptorSetLayout) \
     X(vkDestroyDevice) \
     X(vkDestroyFence) \
-    X(vkDestroyFramebuffer) \
     X(vkDestroyImage) \
     X(vkDestroyImageView) \
     X(vkDestroyInstance) \
@@ -128,7 +119,6 @@
     X(vkDestroyPipelineCache) \
     X(vkDestroyPipelineLayout) \
     X(vkDestroyQueryPool) \
-    X(vkDestroyRenderPass) \
     X(vkDestroySampler) \
     X(vkDestroySemaphore) \
     X(vkDestroyShaderModule) \

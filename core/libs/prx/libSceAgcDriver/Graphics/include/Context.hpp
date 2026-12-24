@@ -167,10 +167,6 @@ struct DeviceFunctions {
     PFN_vkCmdPushDescriptorSetKHR cmdPushDescriptorSet = nullptr;
     PFN_vkCmdDispatch cmdDispatch = nullptr;
     PFN_vkCmdDispatchIndirect cmdDispatchIndirect = nullptr;
-    PFN_vkCmdBeginRenderPass cmdBeginRenderPass = nullptr;
-    PFN_vkCmdEndRenderPass cmdEndRenderPass = nullptr;
-    PFN_vkCmdBeginRenderingKHR cmdBeginRendering = nullptr;
-    PFN_vkCmdEndRenderingKHR cmdEndRendering = nullptr;
     TrackedFunction<PFN_vkCmdSetViewport> cmdSetViewport;
     TrackedFunction<PFN_vkCmdSetScissor> cmdSetScissor;
     TrackedFunction<PFN_vkCmdSetColorWriteMaskEXT> cmdSetColorWriteMask;

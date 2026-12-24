@@ -1507,10 +1507,8 @@ VkResult VKAPI_CALL BeginCommandBuffer(VkCommandBuffer buffer, const VkCommandBu
     ResetBuffer(recording);
     if (info == nullptr || (info->flags & VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT) == 0 || info->pInheritanceInfo == nullptr) return VK_SUCCESS;
     recording.continuesPass = true;
-    if (info->pInheritanceInfo->renderPass != VK_NULL_HANDLE) {
-        const auto& pass = *As<RenderPass>(info->pInheritanceInfo->renderPass);
-        recording.continuesBarePass = pass.depth == VK_ATTACHMENT_UNUSED && std::ranges::all_of(pass.colors, [](std::uint32_t index) { return index == VK_ATTACHMENT_UNUSED; });
-    } else if (const auto* rendering = FindIn<VkCommandBufferInheritanceRenderingInfoKHR>(info->pInheritanceInfo->pNext, VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO_KHR)) {
+    if (info->pInheritanceInfo->renderPass != VK_NULL_HANDLE) throw std::runtime_error("Metal backend: a secondary command buffer names a render pass instead of target formats");
+    if (const auto* rendering = FindIn<VkCommandBufferInheritanceRenderingInfoKHR>(info->pInheritanceInfo->pNext, VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO_KHR)) {
         const std::span<const VkFormat> colors(rendering->pColorAttachmentFormats, rendering->colorAttachmentCount);
         recording.continuesBarePass = rendering->depthAttachmentFormat == VK_FORMAT_UNDEFINED && rendering->stencilAttachmentFormat == VK_FORMAT_UNDEFINED && std::ranges::all_of(colors, [](VkFormat format) { return format == VK_FORMAT_UNDEFINED; });
     }
@@ -1869,14 +1867,6 @@ bool SignedFormat(VkFormat format) {
     default:
         return false;
     }
-}
-
-void VKAPI_CALL CmdBeginRenderPass(VkCommandBuffer buffer, const VkRenderPassBeginInfo* begin, VkSubpassContents contents) {
-    BeginRenderPass(buffer, *begin, contents);
-}
-
-void VKAPI_CALL CmdEndRenderPass(VkCommandBuffer buffer) {
-    EndRenderPass(buffer);
 }
 
 VkResult VKAPI_CALL CreateQueryPool(VkDevice device, const VkQueryPoolCreateInfo* info, const VkAllocationCallbacks*, VkQueryPool* result) {
@@ -2645,8 +2635,6 @@ void RegisterCommandFunctions(const Register& use) {
     use("vkCmdCopyImage", reinterpret_cast<PFN_vkVoidFunction>(&CmdCopyImage));
     use("vkCmdClearColorImage", reinterpret_cast<PFN_vkVoidFunction>(&CmdClearColorImage));
     use("vkCmdClearDepthStencilImage", reinterpret_cast<PFN_vkVoidFunction>(&CmdClearDepthStencilImage));
-    use("vkCmdBeginRenderPass", reinterpret_cast<PFN_vkVoidFunction>(&CmdBeginRenderPass));
-    use("vkCmdEndRenderPass", reinterpret_cast<PFN_vkVoidFunction>(&CmdEndRenderPass));
     use("vkCmdBindVertexBuffers", reinterpret_cast<PFN_vkVoidFunction>(&CmdBindVertexBuffers));
     use("vkCmdBindIndexBuffer", reinterpret_cast<PFN_vkVoidFunction>(&CmdBindIndexBuffer));
     use("vkCmdDraw", reinterpret_cast<PFN_vkVoidFunction>(&CmdDraw));
@@ -2980,49 +2968,6 @@ void BeginPass(VkCommandBuffer buffer, const PassTargets& targets, VkSubpassCont
     RecordPass(buffer, targets, contents);
 }
 
-void BeginRenderPass(VkCommandBuffer buffer, const VkRenderPassBeginInfo& begin, VkSubpassContents contents) {
-    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->beginRenderPass != nullptr && hooks->beginRenderPass(buffer, begin, contents)) return;
-    const auto& pass = *As<RenderPass>(begin.renderPass);
-    const auto& framebuffer = *As<Framebuffer>(begin.framebuffer);
-    const bool fullArea = begin.renderArea.offset.x == 0 && begin.renderArea.offset.y == 0 && begin.renderArea.extent.width >= framebuffer.width && begin.renderArea.extent.height >= framebuffer.height;
-    const auto cleared = [&](VkAttachmentLoadOp load) {
-        if (load == VK_ATTACHMENT_LOAD_OP_CLEAR && !fullArea) throw MetalUnsupported("Metal backend: clearing a partial render area is not implemented");
-        return load;
-    };
-    PassTargets targets;
-    targets.width = framebuffer.width;
-    targets.height = framebuffer.height;
-    targets.layers = framebuffer.layers;
-    if (!pass.attachments.empty()) targets.samples = pass.attachments.front().samples;
-    std::vector<PassTarget> colors(pass.colors.size());
-    const auto target = [&](std::uint32_t index) {
-        const auto& attachment = pass.attachments.at(index);
-        PassTarget made{framebuffer.views.at(index), attachment.format, attachment.loadOp, attachment.storeOp};
-        if (begin.pClearValues != nullptr && index < begin.clearValueCount) made.clear = begin.pClearValues[index];
-        targets.samples = attachment.samples;
-        return made;
-    };
-    for (std::size_t i = 0; i < pass.colors.size(); ++i) {
-        if (pass.colors[i] == VK_ATTACHMENT_UNUSED) continue;
-        colors[i] = target(pass.colors[i]);
-        cleared(colors[i].load);
-        if (pass.resolves[i] == VK_ATTACHMENT_UNUSED) continue;
-        if (!fullArea) throw MetalUnsupported("Metal backend: resolving a partial render area is not implemented");
-        colors[i].resolve = framebuffer.views.at(pass.resolves[i]);
-    }
-    targets.colors = colors;
-    if (pass.depth != VK_ATTACHMENT_UNUSED) {
-        const auto& attachment = pass.attachments[pass.depth];
-        const auto pixel = PixelFormatOf(attachment.format);
-        targets.depth = target(pass.depth);
-        targets.stencilLoad = attachment.stencilLoadOp;
-        targets.stencilStore = attachment.stencilStoreOp;
-        if (pixel != MTLPixelFormatStencil8) cleared(targets.depth.load);
-        if (pixel == MTLPixelFormatStencil8 || pixel == MTLPixelFormatDepth32Float_Stencil8) cleared(targets.stencilLoad);
-    }
-    RecordPass(buffer, targets, contents);
-}
-
 void EndRenderPass(VkCommandBuffer buffer) {
     if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->endRenderPass != nullptr && hooks->endRenderPass(buffer)) return;
     As<CommandBuffer>(buffer)->openPass = nil;
@@ -3225,16 +3170,6 @@ void ExecuteCommands(VkCommandBuffer buffer, std::span<const VkCommandBuffer> se
         const std::shared_ptr<const std::vector<Command>> secondary = recorded.commands;
         Record(buffer, [secondary](Encoding& encoding) { EncodeCommands(encoding, *secondary); });
     }
-}
-
-void BeginRendering(VkCommandBuffer commands, const VkRenderingInfo& rendering) {
-    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->beginRendering != nullptr && hooks->beginRendering(commands, rendering)) return;
-    throw MetalUnsupported("Metal backend: vkCmdBeginRenderingKHR is not implemented");
-}
-
-void EndRendering(VkCommandBuffer commands) {
-    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->endRendering != nullptr && hooks->endRendering(commands)) return;
-    throw MetalUnsupported("Metal backend: vkCmdEndRenderingKHR is not implemented");
 }
 
 void DrawMeshTasks(VkCommandBuffer commands, std::uint32_t x, std::uint32_t y, std::uint32_t z) {

@@ -138,6 +138,7 @@ struct Copies {
     std::vector<std::uint64_t> modules;
     std::uint64_t number = 0;
     std::size_t turn = 0;
+    bool twin = true;
 };
 
 void Barrier(const Context& context, VkCommandBuffer commands) {
@@ -335,6 +336,7 @@ bool Before(VerifiedDraw& draw, VerifiedRecording& recording) {
     if (held > heldCopyPeak.load(std::memory_order_relaxed)) heldCopyPeak.store(held, std::memory_order_relaxed);
     copies->variants = draw.variants;
     copies->modules = draw.modules;
+    copies->twin = draw.twin;
     copies->program = draw.variants.empty() ? 0u : draw.variants.front();
     ToBuffer(draw, recording, *copies, *copies->pre);
     draw.state = copies;
@@ -355,6 +357,7 @@ void RecordReference(const Copies& copies) {
     copies.pre->Invalidate();
     for (const auto& again : copies.again) again->Invalidate();
     ReferenceRun run;
+    run.spirvAlone = !copies.twin;
     run.kind = ReferenceKind::Draw;
     run.number = copies.number;
     run.modules = copies.modules;
@@ -362,6 +365,7 @@ void RecordReference(const Copies& copies) {
     run.spirv = copies.spirv->Bytes();
     for (const auto& again : copies.again) run.again.push_back(again->Bytes());
     run.metal = copies.msl->Bytes();
+    if (run.spirvAlone) run.again.push_back(run.metal);
     run.targets = Targets(copies);
     reference->Record(run);
 }
@@ -387,6 +391,7 @@ void Compare(const std::shared_ptr<Copies>& copies) {
     copies->spirv->Invalidate();
     copies->msl->Invalidate();
     RecordReference(*copies);
+    if (!copies->twin) return;
     const auto spirvBytes = copies->spirv->Bytes();
     const auto mslBytes = copies->msl->Bytes();
     struct Difference {
@@ -457,7 +462,11 @@ bool Full() {
     return heldCopyBytes.load(std::memory_order_relaxed) >= HeldCopyLimit;
 }
 
-constexpr DrawVerifier Verifier{&Twin, &Before, &Between, &After, &Skip, &Full};
+bool WithoutTwin() {
+    return InstalledReferenceRecorder() != nullptr;
+}
+
+constexpr DrawVerifier Verifier{&Twin, &Before, &Between, &After, &Skip, &Full, &WithoutTwin};
 constexpr DrawVerifier Checker{nullptr, &Before, &Between, &After, &Skip, &Full};
 
 }

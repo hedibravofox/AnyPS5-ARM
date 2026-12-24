@@ -1695,6 +1695,7 @@ private:
         bool active = false;
         std::string element;
         std::string dword3;
+        std::string sampler;
     } table;
     std::uint32_t sampleModes = 0;
     std::uint32_t mirrorCount = 0;
@@ -3393,20 +3394,52 @@ static inline uint aps5_integer_half(uint value) {
         return name;
     }
 
-    template <typename Emit>
-    void TableModes(const IrValue& instruction, const ImageResource& base, const std::vector<ImageResource>& modes, bool runtimeKind, Emit emit) {
-        namespace Abi = ImageTableAbi;
+    std::string TableMap() {
         if (!faults || !faultBuffer) throw std::runtime_error("MSL emitter: an image table access without a fault buffer");
         if (!HasDescriptor(RuntimeAbi::Binding::ImageTableMap)) throw std::runtime_error("MSL emitter: an image table access without its map");
         tables = true;
-        const auto map = "APS5_BUFFER_0_" + UseBinding(RuntimeAbi::Binding::ImageTableMap, 0u) + "(0)";
+        return "APS5_BUFFER_0_" + UseBinding(RuntimeAbi::Binding::ImageTableMap, 0u) + "(0)";
+    }
+
+    void TableFault(const IrValue& instruction, const std::string& word, const std::string& poison, const std::string& condition) {
+        namespace Abi = ImageTableAbi;
+        const auto state = dma ? std::string("aps5_b") : "aps5_bda{aps5_fault, 0u, aps5_fault, " + Hex(static_cast<std::uint32_t>(program.Resources().stage)) + ", 0u}";
+            Line("if (" + condition + ") aps5_bda_fault(" + state + ", " + Decimal(static_cast<std::uint32_t>(BdaAbi::FaultReason::ImageTable)) + "u, (ulong(" + word + ".hi) << 32u) | ulong(" + word + ".lo), (" + poison + ") & " + Hex(~Abi::PoisonFlag) + ", " + Pc(instruction) + ");");
+    }
+
+    std::string SamplerEntry(const IrValue& instruction, const SamplerResource& sampler, const std::string& live) {
+        namespace Abi = ImageTableAbi;
+        const auto map = TableMap();
+        const auto name = Name(instruction) + "_ts";
+        const auto word = TableWord(instruction, sampler.source, sampler.table, 1u, map, name + "w");
+        const auto fault = [&](const std::string& poison, const std::string& condition) { TableFault(instruction, word, poison, live + " && " + condition); };
+        const auto at = [&](const std::string& index) { return map + "[" + index + "]"; };
+        fault(word + ".code", "aps5_table_poisoned(" + word + ".code)");
+        Line("const bool " + name + "_sel = !aps5_table_poisoned(" + word + ".code);");
+        Line("const uint " + name + "_rec = " + name + "_sel ? " + word + ".code : 0u;");
+        Line("const uint " + name + "_flags = " + at(name + "_rec + " + Hex(Abi::SamplerRecordFlags)) + ";");
+        Line("const uint " + name + "_element = " + at(name + "_rec + " + Hex(Abi::SamplerRecordElement)) + ";");
+        Line("const bool " + name + "_rejected = " + name + "_sel && aps5_table_poisoned(" + name + "_flags);");
+        fault(name + "_flags", name + "_rejected");
+        Line("const bool " + name + "_in = " + name + "_element + " + Hex(Abi::SamplerEntryElements) + " <= " + at(Hex(Abi::HeaderSamplerCount)) + ";");
+        fault(Hex(Abi::OutsideSnapshotPoison), name + "_sel && !" + name + "_rejected && !" + name + "_in");
+        Line("const bool " + name + "_checked = " + name + "_sel && !" + name + "_rejected && " + name + "_in;");
+        Line("const uint " + name + "_driver = " + at(name + "_checked ? " + at(Hex(Abi::HeaderSamplerFaults)) + " + (" + name + "_element >> 2u) : 0u") + ";");
+        Line("const bool " + name + "_driver_rejected = " + name + "_checked && aps5_table_poisoned(" + name + "_driver);");
+        fault(name + "_driver", name + "_driver_rejected");
+        table.active = true;
+        table.sampler = name + "_element";
+        return "(" + name + "_checked && !" + name + "_driver_rejected)";
+    }
+
+    template <typename Emit>
+    void TableModes(const IrValue& instruction, const ImageResource& base, const std::vector<ImageResource>& modes, bool runtimeKind, Emit emit, const SamplerResource* sampler = nullptr) {
+        namespace Abi = ImageTableAbi;
+        const auto map = TableMap();
         const auto name = Name(instruction) + "_t";
         const auto exec = Arg(instruction, instruction.ArgumentCount() - 1u);
-        const auto state = dma ? std::string("aps5_b") : "aps5_bda{aps5_fault, 0u, aps5_fault, " + Hex(static_cast<std::uint32_t>(program.Resources().stage)) + ", 0u}";
         const auto word = TableWord(instruction, base.source, base.table, 0u, map, name + "w");
-        const auto fault = [&](const std::string& poison, const std::string& condition) {
-            Line("if (" + condition + ") aps5_bda_fault(" + state + ", " + Decimal(static_cast<std::uint32_t>(BdaAbi::FaultReason::ImageTable)) + "u, (ulong(" + word + ".hi) << 32u) | ulong(" + word + ".lo), (" + poison + ") & " + Hex(~Abi::PoisonFlag) + ", " + Pc(instruction) + ");");
-        };
+        const auto fault = [&](const std::string& poison, const std::string& condition) { TableFault(instruction, word, poison, condition); };
         const auto at = [&](const std::string& index) { return map + "[" + index + "]"; };
         fault(word + ".code", exec + " && aps5_table_poisoned(" + word + ".code)");
         if (base.tableOperation == TableOperation::Unsupported || modes.empty()) return;
@@ -3424,8 +3457,10 @@ static inline uint aps5_integer_half(uint value) {
         Line("const bool " + name + "_driver_rejected = " + name + "_checked && aps5_table_poisoned(" + name + "_driver);");
         fault(name + "_driver", exec + " && " + name + "_driver_rejected");
         Line("const uint " + name + "_element = " + at(Hex(Abi::HeaderElementBase)) + " + " + name + "_entry;");
-        table = {true, name + "_element", name + "_dword3"};
-        Line("switch (" + name + "_checked && !" + name + "_driver_rejected ? ((" + name + "_flags >> " + Decimal(Abi::ModeShift) + "u) & " + Hex(Abi::ModeMask) + ") : 0xffffffffu) {");
+        table = {true, name + "_element", name + "_dword3", {}};
+        auto valid = name + "_checked && !" + name + "_driver_rejected";
+        if (sampler != nullptr) valid += " && " + SamplerEntry(instruction, *sampler, exec + " && " + name + "_sel");
+        Line("switch (" + valid + " ? ((" + name + "_flags >> " + Decimal(Abi::ModeShift) + "u) & " + Hex(Abi::ModeMask) + ") : 0xffffffffu) {");
         for (std::uint32_t index = 0u; index < modes.size(); ++index) {
             if (RdnaImageDimensionInfoFor(modes[index].dimension).multisampled != 0u) continue;
             if (runtimeKind && ResourceMaterializer::FlatImageMode(modes, index) != index) continue;
@@ -3545,7 +3580,7 @@ static inline uint aps5_integer_half(uint value) {
         const auto name = Name(instruction);
         const auto texture = Texture(image, memory.resource);
         const bool point = image.numericClass == IrTextureNumericClass::Uint || image.numericClass == IrTextureNumericClass::Sint || image.depthBits;
-        const auto sampler = Sampler(memory.sampler, point);
+        const auto sampler = Sampler(memory.sampler, image, point);
         const auto coordinate = SampleCoord(address, memory, 0u, info.spatialComponents, addressed.spatialComponents);
         Line("const float " + name + "_clamped = " + texture + ".calculate_clamped_lod(" + sampler + ", " + coordinate + ");");
         Line("const float " + name + "_unclamped = " + texture + ".calculate_unclamped_lod(" + sampler + ", " + coordinate + ");");
@@ -4386,7 +4421,17 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return "uint4(" + packed + ", 0u, 0u, 0u)";
     }
 
-    std::string Sampler(std::uint32_t sampler, bool point) {
+    std::string Sampler(std::uint32_t sampler, const ImageResource& image, bool point) {
+        if (program.Info().samplers.at(sampler).table != NoTable) {
+            constexpr auto binding = RuntimeAbi::Binding::SamplerTable;
+            if (!table.active || table.sampler.empty()) throw std::runtime_error("MSL emitter: a sampler table entry is used outside its table access");
+            if (!HasDescriptor(binding)) throw std::runtime_error("MSL emitter: a sampler table array was not allocated");
+            const auto number = BindingNumber(binding);
+            usesSet = true;
+            usedBindings.emplace(number, 0u);
+            imageKinds[number] = "sampler";
+            return "APS5_TABLE_0_" + Decimal(number) + "(aps5_image_0_" + Decimal(number) + ", " + table.sampler + " + " + Decimal((image.depthCompare ? 2u : 0u) + (point ? 1u : 0u)) + "u)";
+        }
         const auto kind = DescriptorBindingKind::Samplers;
         const auto& descriptors = program.Metadata().bindings.descriptors;
         const auto group = std::find_if(descriptors.begin(), descriptors.end(), [&](const auto& descriptor) { return descriptor.kind == kind; });
@@ -4470,7 +4515,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (memory.resource >= images.size() || memory.sampler >= samplers.size()) throw std::runtime_error("MSL emitter: an image sample names no image or sampler");
         const auto& base = images[memory.resource];
         const bool tabled = base.table != NoTable;
-        if (samplers[memory.sampler].table != NoTable) throw MslNotYet("sampler table");
+        const SamplerResource* tableSampler = samplers[memory.sampler].table != NoTable ? &samplers[memory.sampler] : nullptr;
         if (memory.dataBits != 32u && memory.dataBits != 16u) throw std::runtime_error("MSL emitter: an image sample is neither 16-bit nor 32-bit");
         const IrValue* address = instruction.Argument(2)->Resolve();
         if (address->Opcode() != IrOpcode::MakeImageAddress) throw std::runtime_error("MSL emitter: an image address was not constructed by MakeImageAddress");
@@ -4484,8 +4529,22 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
         if (tabled && std::ranges::any_of(cubeModes, [](std::uint32_t mode) { return mode != NoCubeMode; })) throw std::runtime_error("MSL emitter: an image table entry has a runtime cube kind");
         Line(Declare(instruction) + " = uint4(0);");
-        if (tabled) return TableModes(instruction, base, modes, runtimeKind, [&](const ImageResource& mode) { SampleImageMode(instruction, memory, *address, mode); });
-        if (modes.size() == 1u) return SampleImageMode(instruction, memory, *address, modes.front());
+        if (tabled) return TableModes(instruction, base, modes, runtimeKind, [&](const ImageResource& mode) { SampleImageMode(instruction, memory, *address, mode); }, tableSampler);
+        if (tableSampler != nullptr) {
+            const auto valid = SamplerEntry(instruction, *tableSampler, Arg(instruction, instruction.ArgumentCount() - 1u));
+            Line("if (" + valid + ") {");
+            ++indent;
+            SampleImageModes(instruction, memory, *address, modes, runtimeKind, cubeModes);
+            --indent;
+            Line("}");
+            table = {};
+            return;
+        }
+        SampleImageModes(instruction, memory, *address, modes, runtimeKind, cubeModes);
+    }
+
+    void SampleImageModes(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const std::vector<ImageResource>& modes, bool runtimeKind, const std::vector<std::uint32_t>& cubeModes) {
+        if (modes.size() == 1u) return SampleImageMode(instruction, memory, address, modes.front());
         const auto selector = PipelineSpecialization::ImageBase + memory.resource * PipelineSpecialization::ImageWords;
         dispatchSpecs.emplace(selector, 0u);
         Line("switch (" + Spec(selector) + ") {");
@@ -4496,15 +4555,15 @@ static inline float aps5_quantize(float texel, uint4 words) {
             if (cubeModes[index] != NoCubeMode) {
                 Line("if (" + RuntimeImageKindFlag(memory.resource, RuntimeAbi::ImageKindCube) + ") {");
                 ++indent;
-                SampleImageMode(instruction, memory, *address, modes[cubeModes[index]]);
+                SampleImageMode(instruction, memory, address, modes[cubeModes[index]]);
                 --indent;
                 Line("} else {");
                 ++indent;
-                SampleImageMode(instruction, memory, *address, modes[index]);
+                SampleImageMode(instruction, memory, address, modes[index]);
                 --indent;
                 Line("}");
             } else {
-                SampleImageMode(instruction, memory, *address, modes[index]);
+                SampleImageMode(instruction, memory, address, modes[index]);
             }
             Line("break;");
             --indent;
@@ -4691,7 +4750,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto scalar = ImageScalar(image.numericClass);
         const auto texture = Texture(image, memory.resource);
         const bool point = image.numericClass == IrTextureNumericClass::Uint || image.numericClass == IrTextureNumericClass::Sint || image.conversionFormat != IrBufferFormat::Invalid || image.depthBits;
-        const auto samplerExpression = Sampler(memory.sampler, point);
+        const auto samplerExpression = Sampler(memory.sampler, image, point);
         if (image.cube && image.dimension != RdnaImageDimension::Dim2DArray) throw std::runtime_error("MSL emitter: a cube image is not a 2D array");
         const bool lineCompare = image.depthCompare && !image.cube && info.coordinateComponents >= 2u && (image.remappedDepth1D || memory.imageDimension == RdnaImageDimension::Dim1D || memory.imageDimension == RdnaImageDimension::Dim1DArray);
         if (lineCompare) {

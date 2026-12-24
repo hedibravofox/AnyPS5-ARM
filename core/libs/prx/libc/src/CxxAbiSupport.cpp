@@ -69,9 +69,7 @@ void* APS5_VABI __cxa_demangle_nid_postfix(const char* mangled, char* buf, std::
     return result;
 }
 
-#ifdef __APPLE__
 extern "C" void _tlv_atexit(void (*)(void*), void*);
-#endif
 
 int APS5_VABI __cxa_thread_atexit_impl_nid_postfix(void (APS5_VABI *func)(void*), void* arg, void* dso) {
     struct ThreadAtexitContext {
@@ -88,16 +86,9 @@ int APS5_VABI __cxa_thread_atexit_impl_nid_postfix(void (APS5_VABI *func)(void*)
         delete context;
         destructor(object);
     };
-#ifdef __APPLE__
     (void)dso;
     _tlv_atexit(run, context);
     return 0;
-#else
-    const int result = __cxxabiv1::__cxa_thread_atexit(run, context, dso);
-    if (result != 0)
-        delete context;
-    return result;
-#endif
 }
 
 int APS5_VABI __cxa_thread_atexit_nid_postfix(void (APS5_VABI *func)(void*), void* arg, void* dso) {

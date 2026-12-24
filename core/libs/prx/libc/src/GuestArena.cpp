@@ -13,12 +13,10 @@
 #include <sstream>
 #include <string>
 #include <sys/mman.h>
-#ifdef __APPLE__
 #include <mach-o/dyld.h>
 #include <mach-o/getsect.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
-#endif
 #include <cstdio>
 #include <cstdlib>
 #include <iterator>
@@ -46,19 +44,10 @@ void noteAccess(const void* pointer, std::size_t bytes) {
 
 constexpr std::uintptr_t GuestArenaOffset = GuestArena::GuestAddressOffset;
 constexpr std::uintptr_t DefaultAllocationStart = 0x0000000200000000ull + GuestArenaOffset;
-#ifdef __APPLE__
 constexpr std::uintptr_t ArenaStart = DefaultAllocationStart;
-#else
-constexpr std::uintptr_t ArenaStart = GuestArenaOffset == 0 ? 0x10000ull : DefaultAllocationStart;
-#endif
 constexpr std::uintptr_t SystemReservedStart = 0x00000007FFFFC000ull + GuestArenaOffset;
 constexpr std::uintptr_t SystemReservedEnd = 0x0000001000000000ull + GuestArenaOffset;
 constexpr std::uintptr_t ApplicationAreaEnd = 0x000000FC00000000ull + GuestArenaOffset;
-
-#ifdef __EMSCRIPTEN__
-constexpr std::size_t EmscriptenArenaAlignment = std::size_t{1} << 32;
-constexpr std::size_t EmscriptenArenaBytes = std::size_t{8} << 30;
-#endif
 
 std::uintptr_t alignUp(std::uintptr_t value, std::size_t alignment) {
     return (value + alignment - 1) & ~(static_cast<std::uintptr_t>(alignment) - 1);
@@ -189,9 +178,6 @@ public:
         std::lock_guard lock(_lock);
         const auto start = reinterpret_cast<std::uintptr_t>(pointer);
         const auto end = start + bytes;
-#ifdef __EMSCRIPTEN__
-        NoteDirtyLocked(start, end);
-#endif
         _occupiedPrefixEnd = std::min(_occupiedPrefixEnd, std::max(_base, start));
         _occupiedDefaultPrefixEnd = std::min(_occupiedDefaultPrefixEnd, std::max(DefaultAllocationStart, start));
         auto it = _used.upper_bound(start);
@@ -214,14 +200,7 @@ public:
 
 private:
     Arena() {
-#if defined(__EMSCRIPTEN__)
-        void* const region = std::aligned_alloc(EmscriptenArenaAlignment, EmscriptenArenaBytes);
-        if (region == nullptr) throw std::runtime_error("guest arena: cannot reserve the guest range in WebAssembly memory");
-        _base = reinterpret_cast<std::uintptr_t>(region);
-        _end = _base + EmscriptenArenaBytes;
-#elif defined(__linux__) || defined(__APPLE__)
         SeedHostUsedRanges();
-#endif
     }
 
     void RecordMapperWindow(bool reserved, int error) {
@@ -231,31 +210,6 @@ private:
         _mapperEnd = MapperWindowStart + MapperWindowBytes;
     }
 
-#if defined(__linux__)
-    static std::vector<std::pair<std::uintptr_t, std::uintptr_t>> HostMappings() {
-        std::vector<std::pair<std::uintptr_t, std::uintptr_t>> mappings;
-        std::ifstream maps("/proc/self/maps");
-        if (!maps.is_open()) throw std::runtime_error("guest arena: cannot open /proc/self/maps");
-        std::string line;
-        while (std::getline(maps, line)) {
-            std::istringstream fields(line);
-            std::uintptr_t begin = 0, end = 0;
-            char dash = 0;
-            if (!(fields >> std::hex >> begin >> dash >> end) || dash != '-' || end <= begin) throw std::runtime_error("guest arena: malformed /proc/self/maps line: " + line);
-            mappings.emplace_back(begin, end);
-        }
-        return mappings;
-    }
-
-    static int ReserveNoReplace(std::uintptr_t address, std::size_t bytes) {
-        void* const wanted = reinterpret_cast<void*>(address);
-        void* const placed = mmap(wanted, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
-        if (placed == wanted) return 0;
-        if (placed == MAP_FAILED) return errno;
-        munmap(placed, bytes);
-        return EINVAL;
-    }
-#elif defined(__APPLE__)
     static std::vector<std::pair<std::uintptr_t, std::uintptr_t>> HostMappings(std::vector<std::pair<std::uintptr_t, std::uintptr_t>>* sealed = nullptr) {
         std::vector<std::pair<std::uintptr_t, std::uintptr_t>> mappings;
         mach_vm_address_t address = ArenaStart;
@@ -280,10 +234,7 @@ private:
         if (result == KERN_SUCCESS) return 0;
         return result == KERN_NO_SPACE ? EEXIST : ENOMEM;
     }
-#endif
 
-#if defined(__linux__) || defined(__APPLE__)
-#ifdef __APPLE__
     static void ReleaseReservedWindow() {
         const auto* window = getsegbyname("__APS5WIN");
         if (window == nullptr || window->vmsize == 0) return;
@@ -297,15 +248,10 @@ private:
         }
         throw std::runtime_error("guest arena: no main executable among the loaded images");
     }
-#endif
 
     void SeedHostUsedRanges() {
-#ifdef __APPLE__
         ReleaseReservedWindow();
         for (const auto& [begin, end] : HostMappings(&_sealedRegions)) {
-#else
-        for (const auto& [begin, end] : HostMappings()) {
-#endif
             if (end <= ArenaStart || begin >= ApplicationAreaEnd) continue;
             const auto first = std::max(begin, ArenaStart);
             const auto last = std::min(end, ApplicationAreaEnd);
@@ -356,47 +302,6 @@ private:
             _hostRegions.emplace_back(from, to);
         }
     }
-#endif
-
-#ifdef __EMSCRIPTEN__
-    void NoteDirtyLocked(std::uintptr_t start, std::uintptr_t end) {
-        auto it = _dirty.upper_bound(start);
-        if (it != _dirty.begin() && std::prev(it)->second >= start) --it;
-        while (it != _dirty.end() && it->first <= end) {
-            start = std::min(start, it->first);
-            end = std::max(end, it->second);
-            it = _dirty.erase(it);
-        }
-        _dirty.emplace(start, end);
-    }
-
-public:
-    void NoteDirty(const void* pointer, std::size_t bytes) {
-        std::lock_guard lock(_lock);
-        const auto start = reinterpret_cast<std::uintptr_t>(pointer);
-        NoteDirtyLocked(start, start + bytes);
-    }
-
-    void ZeroDirty(void* pointer, std::size_t bytes) {
-        std::lock_guard lock(_lock);
-        const auto start = reinterpret_cast<std::uintptr_t>(pointer);
-        const auto end = start + bytes;
-        auto it = _dirty.upper_bound(start);
-        if (it != _dirty.begin() && std::prev(it)->second > start) --it;
-        while (it != _dirty.end() && it->first < end) {
-            const auto [dirtyStart, dirtyEnd] = *it;
-            const auto first = std::max(dirtyStart, start);
-            const auto last = std::min(dirtyEnd, end);
-            std::memset(reinterpret_cast<void*>(first), 0, last - first);
-            it = _dirty.erase(it);
-            if (dirtyStart < first) _dirty.emplace(dirtyStart, first);
-            if (dirtyEnd > last) it = _dirty.emplace(last, dirtyEnd).first;
-        }
-    }
-
-private:
-    std::map<std::uintptr_t, std::uintptr_t> _dirty;
-#endif
 
     std::mutex _lock;
     std::map<std::uintptr_t, std::uintptr_t> _used;
@@ -509,9 +414,6 @@ public:
     bool HostRegionIndexActive() const { return _hostIndex.Active(); }
 
     void ReleaseHostRegion(const void* pointer, std::size_t bytes) {
-#ifdef __EMSCRIPTEN__
-        throw std::runtime_error("guest arena: host region release is unsupported in WebAssembly");
-#else
         Release(pointer, bytes);
         std::lock_guard lock(_lock);
         const auto start = reinterpret_cast<std::uintptr_t>(pointer);
@@ -527,7 +429,6 @@ public:
         }
         _hostRegions = std::move(kept);
         static_cast<void>(ReserveNoReplace(start, bytes));
-#endif
     }
 };
 
@@ -618,7 +519,6 @@ std::invalid_argument OutsideArena(const char* operation, const void* pointer, s
 }
 
 
-#if defined(__linux__) || defined(__APPLE__)
 namespace {
 int PosixProtection(std::uint32_t windowsProtection) {
     switch (windowsProtection) {
@@ -637,18 +537,11 @@ void* PlaceAt(void* pointer, std::size_t bytes, std::uint32_t protection) {
     return mmap(pointer, bytes, PosixProtection(protection), MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
 }
 }
-#endif
 
-#if defined(__linux__) || defined(__APPLE__)
 void GuestArenaSetProtection_nid_postfix(std::uintptr_t address, std::size_t bytes, std::uint32_t protection) {
     if (!Arena::Get().Contains(reinterpret_cast<void*>(address), bytes)) throw OutsideArena("set protection", reinterpret_cast<void*>(address), bytes);
-#if defined(__APPLE__) || defined(__linux__)
     if (const int error = GuestWriteWatch::GuestWriteWatchProtect_nid_postfix(reinterpret_cast<void*>(address), bytes, PosixProtection(protection)); error != 0)
         throw std::system_error(error, std::generic_category(), "guest arena protection failed");
-#else
-    if (mprotect(reinterpret_cast<void*>(address), bytes, PosixProtection(protection)) != 0)
-        throw std::system_error(errno, std::generic_category(), "guest arena protection failed");
-#endif
     noteAccess(reinterpret_cast<const void*>(address), bytes);
 }
 
@@ -669,25 +562,6 @@ void GuestArenaReset_nid_postfix(void* pointer, std::size_t bytes) {
     if (!Arena::Get().Contains(pointer, bytes)) throw OutsideArena("reset", pointer, bytes);
     if (PlaceAt(pointer, bytes, 0x01) == MAP_FAILED) throw std::system_error(errno, std::generic_category(), "guest arena reset failed");
 }
-#elif defined(__EMSCRIPTEN__)
-void GuestArenaSetProtection_nid_postfix(std::uintptr_t address, std::size_t bytes, std::uint32_t protection) {
-    static_cast<void>(protection);
-    if (!Arena::Get().Contains(reinterpret_cast<void*>(address), bytes)) throw OutsideArena("set protection", reinterpret_cast<void*>(address), bytes);
-}
-
-void GuestArenaCommit_nid_postfix(void* pointer, std::size_t bytes, std::uint32_t protection, std::size_t granule) {
-    static_cast<void>(protection);
-    static_cast<void>(granule);
-    if (!Arena::Get().Contains(pointer, bytes)) throw OutsideArena("commit", pointer, bytes);
-    Arena::Get().MarkUsedForCommit(pointer, bytes);
-    Arena::Get().ZeroDirty(pointer, bytes);
-}
-
-void GuestArenaReset_nid_postfix(void* pointer, std::size_t bytes) {
-    if (!Arena::Get().Contains(pointer, bytes)) throw OutsideArena("reset", pointer, bytes);
-    Arena::Get().NoteDirty(pointer, bytes);
-}
-#endif
 
 bool GuestArenaArmOwned_nid_no_patch(std::uintptr_t address, std::size_t bytes, std::uint64_t* words, std::size_t count, unsigned flags) {
     static_cast<void>(address);
@@ -777,7 +651,6 @@ bool GuestArenaBeginHostWrite_nid_postfix(void* pointer, std::size_t bytes) {
     static const bool unhooked = std::getenv("APS5_NO_HOST_WRITE_FLUSH") != nullptr;
     if (const auto hook = hostWriteHook.load(std::memory_order_acquire); hook != nullptr && !unhooked && pointer != nullptr && bytes != 0) hook(reinterpret_cast<std::uintptr_t>(pointer), bytes);
     TraceHostWrite(pointer, bytes);
-#ifdef __APPLE__
     const auto first = reinterpret_cast<std::uintptr_t>(pointer);
     if (bytes != 0 && bytes <= UINTPTR_MAX - first && GuestWriteWatch::GuestWriteWatchOverlaps_nid_postfix(first, bytes)) {
         for (auto cursor = first; cursor < first + bytes;) {
@@ -787,7 +660,6 @@ bool GuestArenaBeginHostWrite_nid_postfix(void* pointer, std::size_t bytes) {
             cursor = runEnd;
         }
     }
-#endif
     return GuestArenaBeginImportWrite_nid_postfix(pointer, bytes);
 }
 
@@ -797,12 +669,8 @@ bool GuestArenaBeginImportWrite_nid_postfix(void* pointer, std::size_t bytes) {
 }
 
 bool GuestArenaTryBeginHostWrite_nid_no_patch(void* pointer, std::size_t bytes) {
-#if defined(__APPLE__)
     if (const auto hook = hostWriteHook.load(std::memory_order_acquire); hook != nullptr && bytes != 0) hook(reinterpret_cast<std::uintptr_t>(pointer), bytes);
     return GuestWriteWatch::GuestWriteWatchTryBeginHostWrite_nid_postfix(pointer, bytes);
-#else
-    return GuestArenaBeginHostWrite_nid_postfix(pointer, bytes);
-#endif
 }
 
 

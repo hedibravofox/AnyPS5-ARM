@@ -1,4 +1,4 @@
-#if defined(__APPLE__) && defined(__aarch64__)
+#if defined(__aarch64__)
 #include <cstdint>
 #include <dlfcn.h>
 #include <libunwind.h>

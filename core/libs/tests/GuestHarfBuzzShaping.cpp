@@ -149,11 +149,7 @@ static void Check(const Api& api) {
     Require(refused && hb_buffer_get_length(buffer) == 1);
     rusage after{};
     getrusage(RUSAGE_SELF, &after);
-#ifdef __APPLE__
     Require(after.ru_maxrss - before.ru_maxrss < 64 * 1024 * 1024);
-#else
-    Require(after.ru_maxrss - before.ru_maxrss < 64 * 1024);
-#endif
     api.destroyBuffer(buffer);
     api.destroyFont(font);
     api.destroyFace(face);

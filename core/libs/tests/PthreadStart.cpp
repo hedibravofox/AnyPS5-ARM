@@ -83,10 +83,6 @@ int main() {
         if (result != &context) throw std::runtime_error("Thread return value was lost");
         if ((workerMxcsrInDtor.load() & 0x9fc0) != 0x9fc0)
             throw std::runtime_error("Guest thread MXCSR was not active during thread cleanup");
-#ifndef __APPLE__
-        if (context.incomingHostMxcsr != hostMxcsrBefore)
-            throw std::runtime_error("Worker thread did not start with the creator's host MXCSR");
-#endif
         if (workerMxcsrAfterReturn.load() != context.incomingHostMxcsr)
             throw std::runtime_error("Worker thread host MXCSR was not restored upon guest return");
     }
@@ -101,10 +97,6 @@ int main() {
         void* result = nullptr;
         if (scePthreadJoin(context.thread, &result) != 0) throw std::runtime_error("Thread join failed");
         GuestCpu::SetMxcsr(hostMxcsrBefore);
-#if !defined(__APPLE__)
-        if (context.incomingHostMxcsr != guestMxcsr)
-            throw std::runtime_error("Worker incoming MXCSR did not match creator MXCSR on POSIX");
-#endif
         if (workerMxcsrAfterReturn.load() != context.incomingHostMxcsr)
             throw std::runtime_error("Worker host MXCSR was not preserved from captured incoming state");
     }
@@ -120,10 +112,6 @@ int main() {
         void* result = nullptr;
         if (scePthreadJoin(context.thread, &result) != 0) throw std::runtime_error("Thread join failed");
         GuestCpu::SetMxcsr(hostMxcsrBefore);
-#if !defined(__APPLE__)
-        if (context.incomingHostMxcsr != guestMxcsr)
-            throw std::runtime_error("Worker incoming MXCSR did not match creator MXCSR on POSIX");
-#endif
         if (workerMxcsrAfterReturn.load() != context.incomingHostMxcsr)
             throw std::runtime_error("Worker host MXCSR was not preserved from captured incoming state upon explicit exit");
     }

@@ -11,9 +11,6 @@
 #include <exception>
 #include <limits>
 #include <stdexcept>
-#ifdef __linux__
-#include <sys/resource.h>
-#endif
 
 namespace {
 
@@ -25,17 +22,6 @@ constexpr std::size_t HalfPlusOne = static_cast<std::size_t>(std::numeric_limits
 constexpr std::size_t LastPlainFailure = Max - 0x1008f;
 
 int failures = 0;
-
-#ifdef __linux__
-int overcommitMode() {
-    int mode = -1;
-    if (std::FILE* file = std::fopen("/proc/sys/vm/overcommit_memory", "r")) {
-        if (std::fscanf(file, "%d", &mode) != 1) mode = -1;
-        std::fclose(file);
-    }
-    return mode;
-}
-#endif
 
 void report(const char* what, const char* detail) {
     std::fprintf(stderr, "%s: %s\n", what, detail);
@@ -229,19 +215,6 @@ int main() {
     std::fputs("skipped: AddressSanitizer cannot map the shadow of a 300 GiB commit under a 128 MiB RLIMIT_DATA, so the failed commit and arena release checks did not run\n", stderr);
 #else
     if (GuestArena::GuestArenaAvailable_nid_postfix()) {
-#ifdef __linux__
-        rlimit originalLimit{};
-        if (getrlimit(RLIMIT_DATA, &originalLimit) != 0) {
-            report("failed commit setup", "could not read RLIMIT_DATA");
-            return 1;
-        }
-        auto limited = originalLimit;
-        limited.rlim_cur = std::min(limited.rlim_cur, rlim_t{128} << 20);
-        if (setrlimit(RLIMIT_DATA, &limited) != 0) {
-            report("failed commit setup", "could not limit RLIMIT_DATA");
-            return 1;
-        }
-#endif
         constexpr std::size_t beyondCommitLimit = std::size_t{300} << 30;
         constexpr std::size_t probeBytes = std::size_t{100} << 30;
         void* before = GuestArena::GuestArenaAllocate_nid_postfix(probeBytes, 0x4000);
@@ -268,22 +241,8 @@ int main() {
                 ++failedCommits;
             }
         }
-#ifdef __linux__
-        if (setrlimit(RLIMIT_DATA, &originalLimit) != 0) report("failed commit cleanup", "could not restore RLIMIT_DATA");
-#endif
         if (committed) {
-#ifdef __linux__
-            int mode = overcommitMode();
-            if (mode == 1) {
-                std::fprintf(stderr, "skipped: the host can commit 300 GiB (vm.overcommit_memory=%d), so the failed commit and arena release checks did not run\n", mode);
-            } else {
-                char detail[64];
-                std::snprintf(detail, sizeof(detail), "committed 300 GiB with vm.overcommit_memory=%d", mode);
-                report("malloc(300 GiB)", detail);
-            }
-#else
             std::fputs("skipped: the host can commit 300 GiB, so the failed commit and arena release checks did not run\n", stderr);
-#endif
         } else {
             if (failedCommits != 10) report("failed heap commits", "did not return EINVAL for all ten attempts");
             void* after = nullptr;

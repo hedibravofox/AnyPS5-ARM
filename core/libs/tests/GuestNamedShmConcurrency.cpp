@@ -23,13 +23,9 @@ constexpr std::int64_t Page = 0x4000;
 constexpr int ReadWriteCreate = 0xa02;
 
 void RemoveHostObject(const std::string& hostName) {
-#ifdef __APPLE__
     std::error_code error;
     const auto directory = std::filesystem::canonical(std::filesystem::temp_directory_path(error), error);
     ::unlink((directory.string() + hostName).c_str());
-#else
-    ::shm_unlink(hostName.c_str());
-#endif
 }
 
 struct Object {

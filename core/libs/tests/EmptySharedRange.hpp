@@ -1,8 +1,6 @@
 #ifndef CORE_LIBS_TESTS_EMPTYSHAREDRANGE_HPP
 #define CORE_LIBS_TESTS_EMPTYSHAREDRANGE_HPP
 
-#ifdef __APPLE__
-
 #include "prx/libc/include/HostRegion.hpp"
 
 #include <cstddef>
@@ -18,7 +16,5 @@ inline std::uintptr_t FindEmptySharedRange(std::size_t bytes) {
     }
     return 0;
 }
-
-#endif
 
 #endif

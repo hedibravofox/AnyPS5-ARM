@@ -16,13 +16,8 @@ namespace {
 
 constexpr unsigned WindowId = 7;
 constexpr int StatusRunning = 1;
-#ifdef __APPLE__
 constexpr unsigned PasteModifier = KMOD_LGUI;
 constexpr unsigned WrongModifier = KMOD_LCTRL;
-#else
-constexpr unsigned PasteModifier = KMOD_LCTRL;
-constexpr unsigned WrongModifier = KMOD_LGUI;
-#endif
 
 std::string g_clipboard;
 bool g_clipboardAvailable = true;

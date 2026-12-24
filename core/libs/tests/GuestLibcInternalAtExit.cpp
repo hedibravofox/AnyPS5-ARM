@@ -14,9 +14,7 @@
 #include <dlfcn.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#ifdef __APPLE__
 #include <mach-o/dyld.h>
-#endif
 
 namespace {
 
@@ -94,15 +92,11 @@ void APS5_VABI QuickFirst() {
 }
 
 std::filesystem::path OwnExecutable() {
-#if defined(__APPLE__)
     std::uint32_t size = 0;
     _NSGetExecutablePath(nullptr, &size);
     std::vector<char> executable(size);
     Require(_NSGetExecutablePath(executable.data(), &size) == 0);
     return std::filesystem::canonical(executable.data());
-#else
-    return std::filesystem::read_symlink("/proc/self/exe");
-#endif
 }
 
 int RunChild(const std::filesystem::path& self, const char* mode) {

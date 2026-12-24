@@ -41,7 +41,6 @@ bool WriteAll(int descriptor, std::string_view piece) {
     return true;
 }
 
-#ifdef __APPLE__
 using StreamWrite = int (*)(void*, const char*, int);
 
 struct Hook {
@@ -79,7 +78,6 @@ int FilteredStreamWrite(void* cookie, const char* data, int size) {
     });
     return failed ? -1 : size;
 }
-#endif
 
 void FlushAtExit() {
     for (int standard = 1; standard <= 2; ++standard) {
@@ -110,7 +108,6 @@ void LogRepeatFilterWrite_nid_no_patch(int standard, int descriptor, const void*
 
 // Filters a host stream that writes to the log. A stream whose descriptor stops being the log is unhooked.
 void LogRepeatFilterHookStream_nid_no_patch(std::FILE* file, int standard) {
-#ifdef __APPLE__
     if (!FilterEnabled()) return;
     if (file == nullptr || file->_cookie != file || file->_write == nullptr || file->_write == FilteredStreamWrite) return;
     const std::lock_guard lock(HookMutex());
@@ -120,23 +117,15 @@ void LogRepeatFilterHookStream_nid_no_patch(std::FILE* file, int standard) {
         file->_write = FilteredStreamWrite;
         return;
     }
-#else
-    (void)file;
-    (void)standard;
-#endif
 }
 
 void LogRepeatFilterUnhookStream_nid_no_patch(std::FILE* file) {
-#ifdef __APPLE__
     const std::lock_guard lock(HookMutex());
     for (auto& hook : g_hooks) {
         if (hook.file != file) continue;
         if (file->_write == FilteredStreamWrite) file->_write = hook.original;
         hook = {};
     }
-#else
-    (void)file;
-#endif
 }
 
 }

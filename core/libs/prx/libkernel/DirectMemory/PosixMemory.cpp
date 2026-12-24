@@ -17,11 +17,9 @@
 #include <new>
 #include <stdexcept>
 #include <system_error>
-#if defined(__linux__) || defined(__APPLE__)
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#endif
 
 namespace {
 // FreeBSD/PS5 ABI values, independent of the host's errno and mmap constants.
@@ -66,7 +64,6 @@ public:
     int descriptor = -1;
 };
 
-#if defined(__linux__) || defined(__APPLE__)
 class ScopedDescriptor {
 public:
     explicit ScopedDescriptor(int value, bool duplicate) noexcept : descriptor(duplicate ? fcntl(value, F_DUPFD_CLOEXEC, 0) : value), error(descriptor < 0 ? errno : 0) {}
@@ -88,7 +85,6 @@ bool RegularFile(int descriptor) {
     struct stat status{};
     return ::fstat(descriptor, &status) == 0 && S_ISREG(status.st_mode);
 }
-#endif
 
 bool RoundLength(std::size_t length, std::size_t& rounded) {
     constexpr auto mask = PS5_PAGE_SIZE - 1;
@@ -152,12 +148,8 @@ void* Map(void* address, std::size_t length, int protection,
         if (fixedAnonymous && (start == 0 || (start & (PS5_PAGE_SIZE - 1)) != 0 ||
             rounded > std::numeric_limits<std::uintptr_t>::max() - start)) return failed(GuestInvalid);
         if (fixedAnonymous) GuestArena::GuestArenaRequireMapperAccess_nid_no_patch(address, rounded);
-#ifdef __linux__
-        if (fixedAnonymous && !GuestArena::GuestArenaFixedTarget_nid_no_patch(address, rounded)) return failed(GuestInvalid);
-#elif defined(__APPLE__)
         // macOS places guest mappings with host mmap outside the arena (MapPlaced); only page zero is refused.
         if (fixedAnonymous && start == 0) return failed(GuestInvalid);
-#endif
         if (!alignmentFits) return failed(GuestNoMemory);
         const int placement = fixedAnonymous ? GuestMapFixed : 0;
         void* mapped = address;
@@ -219,7 +211,6 @@ void* Map(void* address, std::size_t length, int protection,
     }
     const int sourceDescriptor = archive.descriptor >= 0 ? archive.descriptor : descriptor;
     const auto mappingOffset = archive.descriptor >= 0 ? std::int64_t{0} : offset;
-#if defined(__linux__) || defined(__APPLE__)
     const bool archiveBacked = archive.descriptor >= 0;
     const ScopedDescriptor pinnedDescriptor(sourceDescriptor, !archiveBacked);
     if (archiveBacked) archive.descriptor = -1;
@@ -232,11 +223,6 @@ void* Map(void* address, std::size_t length, int protection,
     if (kind == GuestShared && (protection & 2) != 0 && accessMode == O_RDONLY) return failed(GuestAccess);
     if (!File::IsSharedMemoryDescriptor_nid_no_patch(mappingDescriptor) && !RegularFile(mappingDescriptor)) return failed(GuestNotSupported);
     if (invalidFixedTarget()) return failed(GuestInvalid);
-#else
-    const int mappingDescriptor = sourceDescriptor;
-    if (!File::IsSharedMemoryDescriptor_nid_no_patch(mappingDescriptor)) return failed(GuestNotSupported);
-    if (invalidFixedTarget()) return failed(GuestInvalid);
-#endif
     if (!alignmentFits) return failed(GuestNoMemory);
     void* mapped = nullptr;
     try {

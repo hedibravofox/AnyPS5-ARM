@@ -9,11 +9,7 @@
 
 namespace {
 
-#if defined(__APPLE__)
 constexpr bool HostCatchesGuestExceptions = false;
-#else
-constexpr bool HostCatchesGuestExceptions = true;
-#endif
 
 void Require(bool condition, const char* message) {
     if (!condition) {

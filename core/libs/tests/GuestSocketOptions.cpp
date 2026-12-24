@@ -161,18 +161,6 @@ void ReconnectAfterARefusalFails() {
                 "a connect after a refused nonblocking one must fail with ECONNREFUSED (61), not start another attempt");
         Require(close_nid_postfix(failing) == 0, "close failed");
     }
-#ifdef __linux__
-    const int blocking = socket_nid_postfix(2, Stream, 0);
-    Require(blocking >= 0, "socket failed");
-    Require(connect_nid_postfix(blocking, refused.data(), refused.size()) == -1 && *__error_nid_postfix() == ErrorConnectionRefused,
-        "a blocking connect to a closed port must fail with ECONNREFUSED (61)");
-    const int reopened = socket_nid_postfix(2, Stream, 0);
-    Require(reopened >= 0 && bind_nid_postfix(reopened, refused.data(), refused.size()) == 0 && listen_nid_postfix(reopened, 4) == 0,
-        "listening again on the refused port failed");
-    Require(connect_nid_postfix(blocking, refused.data(), refused.size()) == -1 && *__error_nid_postfix() == ErrorConnectionRefused,
-        "a connect after an immediately refused one must fail with ECONNREFUSED (61), not reach the new listener");
-    Require(close_nid_postfix(blocking) == 0 && close_nid_postfix(reopened) == 0, "close failed");
-#endif
 }
 
 void BooleanOptionsReportTheirBit() {
@@ -559,11 +547,7 @@ void UnknownLevelsFollowFreeBsd() {
     Require(originalCount >= 1, "getgroups failed");
     std::uint32_t many[17]{};
     for (std::uint32_t index = 0; index < 17; ++index) many[index] = index;
-#if defined(__APPLE__)
     const int connectedTypes[]{Stream};
-#else
-    const int connectedTypes[]{Stream, SequencedPacket};
-#endif
     for (const int type : connectedTypes) {
         Require(setgroups_nid_postfix(17, many) == 0, "setgroups failed");
         int connected[2]{-1, -1};

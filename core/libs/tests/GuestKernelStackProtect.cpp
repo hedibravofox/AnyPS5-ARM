@@ -8,16 +8,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
-#if defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <sys/mman.h>
-#else
-#include <sys/mman.h>
-#include <sys/resource.h>
-#include <sys/wait.h>
-#include <unistd.h>
-#endif
 
 static constexpr int SCE_OK = 0;
 static constexpr std::uintptr_t Page = 0x4000;
@@ -33,7 +26,6 @@ struct PageState {
 };
 
 static PageState QueryPage(std::uintptr_t address) {
-#if defined(__APPLE__)
     mach_vm_address_t region = address;
     mach_vm_size_t size = 0;
     vm_region_basic_info_data_64_t info{};
@@ -43,22 +35,6 @@ static PageState QueryPage(std::uintptr_t address) {
     const bool readable = (info.protection & VM_PROT_READ) != 0;
     const bool writable = (info.protection & VM_PROT_WRITE) != 0;
     return {true, readable && writable, 1ull | (readable ? 2ull : 0) | (writable ? 4ull : 0) | ((info.protection & VM_PROT_EXECUTE) != 0 ? 8ull : 0)};
-#else
-    std::FILE* maps = std::fopen("/proc/self/maps", "r");
-    Require(maps != nullptr);
-    PageState state{false, false, 0};
-    char line[512];
-    while (std::fgets(line, sizeof(line), maps) != nullptr) {
-        unsigned long long low = 0;
-        unsigned long long high = 0;
-        char permissions[5] = {};
-        if (std::sscanf(line, "%llx-%llx %4s", &low, &high, permissions) != 3 || address < low || address >= high) continue;
-        state = {true, permissions[0] == 'r' && permissions[1] == 'w', 1ull | (permissions[0] == 'r' ? 2ull : 0) | (permissions[1] == 'w' ? 4ull : 0) | (permissions[2] == 'x' ? 8ull : 0)};
-        break;
-    }
-    std::fclose(maps);
-    return state;
-#endif
 }
 
 static void* MapHostPages() {
@@ -79,18 +55,6 @@ static void* APS5_VABI Worker(void* arg) {
     Require(sceKernelIsStack(&local, &start, &end) == SCE_OK);
     const auto low = (reinterpret_cast<std::uintptr_t>(start) + Page - 1) & ~(Page - 1);
     Require(low + GuardBytes + Page < reinterpret_cast<std::uintptr_t>(&local));
-#ifdef __linux__
-    std::uintptr_t hostGuard = 0;
-    for (auto cursor = low; cursor >= Page && low - cursor <= 4 * 1024 * 1024; cursor -= Page) {
-        const auto page = QueryPage(cursor);
-        if (!page.mapped) break;
-        if (!page.writable) { hostGuard = cursor; break; }
-    }
-    Require(hostGuard != 0);
-    const auto hostGuardBefore = QueryPage(hostGuard).raw;
-    Require(mprotect_nid_postfix(reinterpret_cast<void*>(hostGuard), Page, 3) == -1);
-    Require(QueryPage(hostGuard).raw == hostGuardBefore);
-#endif
     auto* guard = reinterpret_cast<volatile unsigned char*>(low);
     Require(mprotect_nid_postfix(const_cast<unsigned char*>(guard), GuardBytes, 0) == 0);
     Require(mprotect_nid_postfix(const_cast<unsigned char*>(guard), GuardBytes, 3) == 0);
@@ -108,11 +72,7 @@ static void* APS5_VABI Worker(void* arg) {
     if (outside >= Page) {
         const int straddle = mprotect_nid_postfix(reinterpret_cast<void*>(outside - Page), 2 * Page, 3);
         Require(QueryPage(below).raw == belowBefore);
-#ifndef __linux__
         Require(straddle == 0);
-#else
-        (void)straddle;
-#endif
     }
     const auto stackBytes = reinterpret_cast<std::uintptr_t>(end) - reinterpret_cast<std::uintptr_t>(start);
     Require(mprotect_nid_postfix(start, stackBytes, 0xc2) == 0);
@@ -204,91 +164,10 @@ static void ProtectStack(std::uintptr_t skippedBytes) {
     reinterpret_cast<volatile unsigned char*>(low)[0] = 6;
 }
 
-#if defined(__linux__)
-static int ProtectUnlimitedStack() {
-    int local = 0;
-    void* start = nullptr;
-    void* end = nullptr;
-    Require(sceKernelIsStack(&local, &start, &end) == SCE_OK);
-    const auto low = (reinterpret_cast<std::uintptr_t>(start) + Page - 1) & ~(Page - 1);
-    const auto high = reinterpret_cast<std::uintptr_t>(end);
-    if (high - low < (std::uintptr_t{1} << 40)) {
-        std::puts("skipped the unlimited main stack check, the reported stack is smaller than 1 TiB");
-        return 0;
-    }
-    alarm(5);
-    Require(mprotect_nid_postfix(reinterpret_cast<void*>(low), high - low, 3) == 0);
-    reinterpret_cast<volatile unsigned char*>(low)[0] = 9;
-    return 0;
-}
-
-static int ProtectMainStackBottom(std::initializer_list<int> protections, std::uint64_t raw) {
-    int local = 0;
-    void* start = nullptr;
-    void* end = nullptr;
-    Require(sceKernelIsStack(&local, &start, &end) == SCE_OK);
-    const auto low = (reinterpret_cast<std::uintptr_t>(start) + Page - 1) & ~(Page - 1);
-    if (QueryPage(low + GuardBytes + 0x100000).mapped) {
-        std::puts("skipped the main stack bottom checks, the stack is mapped within 1 MiB of its bottom");
-        return 0;
-    }
-    for (const int protection : protections) {
-        Require(mprotect_nid_postfix(reinterpret_cast<void*>(low), GuardBytes, protection) == 0);
-        void* startAfter = nullptr;
-        void* endAfter = nullptr;
-        Require(sceKernelIsStack(&local, &startAfter, &endAfter) == SCE_OK && startAfter == start && endAfter == end);
-    }
-    for (const auto offset : {GuardBytes, GuardBytes + 0x40000}) reinterpret_cast<volatile unsigned char*>(low + offset)[0] = 8;
-    Require(QueryPage(low).raw == raw);
-    return 0;
-}
-
-static bool OvercommitStrict() {
-    std::FILE* setting = std::fopen("/proc/sys/vm/overcommit_memory", "r");
-    if (setting == nullptr) return false;
-    const bool strict = std::fgetc(setting) == '2';
-    std::fclose(setting);
-    return strict;
-}
-
-static bool ChildPasses(const char* mode, bool unlimitedStack) {
-    const pid_t child = fork();
-    Require(child >= 0);
-    if (child == 0) {
-        rlimit limit{};
-        if (unlimitedStack && getrlimit(RLIMIT_STACK, &limit) == 0) limit.rlim_cur = RLIM_INFINITY;
-        if (!unlimitedStack || setrlimit(RLIMIT_STACK, &limit) == 0) execl("/proc/self/exe", "/proc/self/exe", mode, static_cast<char*>(nullptr));
-        std::_Exit(127);
-    }
-    int status = 0;
-    Require(waitpid(child, &status, 0) == child);
-    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
-}
-
-static void ProtectMainStacks() {
-    for (const char* mode : {"--read-only-bottom", "--reprotect-bottom"}) Require(ChildPasses(mode, false));
-    rlimit limit{};
-    Require(getrlimit(RLIMIT_STACK, &limit) == 0);
-    if (limit.rlim_max != RLIM_INFINITY || OvercommitStrict()) {
-        std::puts("skipped the unlimited main stack check, the stack limit cannot be raised or overcommit is strict");
-        return;
-    }
-    Require(ChildPasses("--unlimited-stack", true));
-}
-#endif
-
 int main(int argc, char** argv) {
-#if defined(__linux__)
-    if (argc > 1 && std::strcmp(argv[1], "--unlimited-stack") == 0) return ProtectUnlimitedStack();
-    if (argc > 1 && std::strcmp(argv[1], "--read-only-bottom") == 0) return ProtectMainStackBottom({1}, 3);
-    if (argc > 1 && std::strcmp(argv[1], "--reprotect-bottom") == 0) return ProtectMainStackBottom({0, 3}, 7);
-    ProtectMainStacks();
-    ProtectStack(0);
-#else
     (void)argc;
     (void)argv;
     ProtectStack(0);
-#endif
     std::atomic<bool> passed{false};
     Pthread thread = nullptr;
     Require(scePthreadCreate(&thread, nullptr, Worker, &passed, nullptr) == SCE_OK);

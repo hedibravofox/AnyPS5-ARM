@@ -13,9 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#ifdef __APPLE__
 #include <exception>
-#endif
 #include <stdexcept>
 #include <thread>
 #include <typeinfo>
@@ -95,7 +93,6 @@ static void OnTerminate() {
     std::_Exit(1);
 }
 
-#ifdef __APPLE__
 // macOS binds each library's throw to the host C++ runtime (two-level namespace: the guest libc's __cxa_throw does not
 // interpose it), so the exception that escapes the alarm thread reaches the host terminate handler.
 static void OnHostTerminate() {
@@ -112,7 +109,6 @@ static void OnHostTerminate() {
     std::fprintf(stderr, "unexpected termination at expiry\n");
     std::_Exit(1);
 }
-#endif
 
 static int UnblockPendingDefault() {
     const GuestSignalSet alarmSet{{1u << 13, 0, 0, 0}};
@@ -305,9 +301,7 @@ int main(int argc, char** argv) {
 
     Require(signal_nid_postfix(14, OnAlarm) == ignore, "SIGALRM handler was not installed");
     _ZSt13set_terminatePFvvE_nid_postfix(OnTerminate);
-#ifdef __APPLE__
     std::set_terminate(OnHostTerminate);
-#endif
     const GuestItimerval handled{{0, 250000}, {0, 50000}};
     Require(setitimer_nid_postfix(0, &handled, nullptr) == 0, "arming the handled timer failed");
     std::this_thread::sleep_for(std::chrono::seconds(2));

@@ -7,7 +7,7 @@
 namespace AgcDriver::Graphics {
 
 bool ShaderStoresThroughAddresses(const ShaderRecompiler::RecompileResult& program) {
-    return program.facts.storesThroughAddresses;
+    return program.msl.empty() || program.facts.storesThroughAddresses;
 }
 
 void ShaderResources::prepareAddressBindings(std::span<const CompiledShader> shaders, std::span<const GuestMemorySnapshot> snapshots) {

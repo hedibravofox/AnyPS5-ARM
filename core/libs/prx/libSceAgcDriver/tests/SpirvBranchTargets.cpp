@@ -3,7 +3,6 @@
 #include "SpirvBackend/SpirvEmitter.hpp"
 #include "IntermediateRepresentation/IrProgram.hpp"
 #include "Optimization/ShaderStageInputInfo.hpp"
-#include "SpirvBackend/SpirvOptimizer.hpp"
 #include <spirv/unified1/spirv.hpp>
 #include <array>
 #include <cstdint>

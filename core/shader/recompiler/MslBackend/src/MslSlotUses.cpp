@@ -1,5 +1,6 @@
 #include "MslBackend/MslSlotUses.hpp"
 #include "PipelineSpecialization.hpp"
+#include "RuntimeAbi.hpp"
 
 #include <algorithm>
 #include <array>
@@ -97,6 +98,7 @@ public:
         Match();
         Block(0, tokens.size(), {});
         uses.uses.assign(found.begin(), found.end());
+        uses.complete = true;
     }
 
     MslSlotUses uses;
@@ -398,6 +400,23 @@ private:
 
 MslSlotUses CollectMslSlotUses(std::string_view source) {
     return SlotReader(source).uses;
+}
+
+MslSlotDifference CompareMslSlots(const MslReachedSlots& reached, std::span<const std::uint32_t> bindings, bool pushData) {
+    const std::set<std::uint32_t> expected(bindings.begin(), bindings.end());
+    MslSlotDifference difference;
+    for (const auto binding : expected) {
+        if (!std::ranges::binary_search(reached.bindings, binding)) difference.missing.push_back(binding);
+    }
+    for (const auto binding : reached.bindings) {
+        if (expected.contains(binding)) continue;
+        const auto kind = binding % static_cast<std::uint32_t>(RuntimeAbi::Binding::Count);
+        const bool shaderData = binding < RuntimeAbi::ImageStorageTableBinding && (kind == static_cast<std::uint32_t>(RuntimeAbi::Binding::FlattenedSrt) || kind == static_cast<std::uint32_t>(RuntimeAbi::Binding::ShaderData));
+        (shaderData ? difference.unusedShaderData : difference.extra).push_back(binding);
+    }
+    difference.uncertain = reached.uncertain;
+    difference.pushData = reached.readsPushData != pushData;
+    return difference;
 }
 
 MslReachedSlots ReachedMslSlots(const MslSlotUses& uses, const std::map<std::uint32_t, std::uint32_t>& values) {

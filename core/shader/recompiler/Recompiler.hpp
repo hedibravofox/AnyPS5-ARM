@@ -3,6 +3,7 @@
 
 #include "RuntimeAbi.hpp"
 #include "ShaderModuleFacts.hpp"
+#include "MslBackend/MslSlotUses.hpp"
 #include "PipelineSpecialization.hpp"
 #include "ImageOverwrite.hpp"
 #include "prx/libc/include/general/AtomicSharedPtr.hpp"
@@ -1019,6 +1020,7 @@ struct CompiledShaderArtifact {
     std::uint32_t emittedSpirvWords = 0;
     std::string mslRefusal;
     ShaderModuleFacts facts;
+    MslSlotUses mslSlots;
     std::uint32_t memoryOffsetDword = 0;
     std::uint32_t shaderDataDwords = 0;
     std::uint32_t imageMetadataDword = 0;

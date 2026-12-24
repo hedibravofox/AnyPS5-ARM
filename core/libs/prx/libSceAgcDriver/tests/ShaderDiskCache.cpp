@@ -80,6 +80,7 @@ void requireSameArtifact(const CompiledShaderArtifact& left, const CompiledShade
     const std::string prefix = std::string(what) + ": ";
     require(left.spirv == right.spirv, prefix + "SPIR-V differs");
     require(left.msl == right.msl, prefix + "MSL differs");
+    require(left.mslSlots == right.mslSlots, prefix + "MSL slot uses differ");
     require(left.emittedSpirvWords == right.emittedSpirvWords, prefix + "SPIR-V word counts differ");
     require(left.atomicLockTable == right.atomicLockTable, prefix + "atomic lock table flags differ");
     require(left.meshWindowBuffer == right.meshWindowBuffer, prefix + "mesh window buffer flags differ");
@@ -184,6 +185,7 @@ RecompileResult sampleResult() {
     words[0] = 0x07230203u;
     result.spirv = std::move(words);
     result.msl = std::vector<std::uint32_t>(600u, 0x20202020u);
+    result.mslSlots = {true, {{3u, false, {{7u, MslFixedTest::Below, 2u}, {9u, MslFixedTest::NotEqual, 0u}}}, {MslPushDataUse, true, {}}}, {{7u, 1u}, {9u, 0xffffffffu}}};
     result.emittedSpirvWords = 1234u;
     result.atomicLockTable = true;
     result.bindings = {sampleBinding(1), sampleBinding(2)};

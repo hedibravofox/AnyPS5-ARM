@@ -81,6 +81,20 @@ void SuppliedLater() {
     Require(ReachedMslSlots(CollectMslSlotUses(source), {}).bindings == Slots{1u, 2u}, "a value that only the dispatch supplies decides about a slot");
 }
 
+void Compared() {
+    const auto reached = ReachedMslSlots(CollectMslSlotUses("void f() { APS5_BUFFER_0_1(0); APS5_BUFFER_0_5(0); APS5_BUFFER_0_61(0); if ((APS5_SPEC_1 & 1u) != 0u) { APS5_BUFFER_0_7(0); } }"), {{1u, 0u}});
+    const auto difference = CompareMslSlots(reached, Slots{0u, 1u}, true);
+    Require(difference == MslSlotDifference{{0u}, {5u}, {61u}, {7u}, true} && !difference.Equal(), "a missing, an extra and an uncertain slot are not told apart");
+    const auto unused = CompareMslSlots({{1u, 61u, 62u}, {}, true}, Slots{1u}, true);
+    Require(unused.Equal() && unused.unusedShaderData == Slots{61u, 62u}, "unused shader data counts as a difference");
+    const auto pixel = CompareMslSlots({{66u, 126u, 127u}, {}, true}, Slots{66u}, true);
+    Require(pixel.Equal() && pixel.unusedShaderData == Slots{126u, 127u}, "unused shader data of a pixel program counts as a difference");
+    const auto tables = CompareMslSlots({{260u, 261u}, {}, false}, Slots{}, false);
+    Require(tables.extra == Slots{260u, 261u}, "an extra image table counts as shader data");
+    Require(!CompareMslSlots({{1u}, {}, false}, Slots{1u, 61u}, false).Equal(), "missing shader data does not count as a difference");
+    Require(!CompareMslSlots({{1u}, {}, false}, Slots{1u}, true).Equal(), "missing push data does not count as a difference");
+}
+
 void Broken() {
     bool threw = false;
     try {
@@ -101,6 +115,7 @@ int main() {
         Choices();
         Uncertain();
         SuppliedLater();
+        Compared();
         Broken();
         std::puts("MSL slot use tests passed");
         return 0;

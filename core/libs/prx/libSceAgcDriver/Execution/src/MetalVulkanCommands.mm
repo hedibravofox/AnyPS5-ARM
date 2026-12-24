@@ -2905,87 +2905,122 @@ void DispatchIndirect(VkCommandBuffer commands, VkBuffer arguments, std::uint64_
     });
 }
 
-void BeginRenderPass(VkCommandBuffer buffer, const VkRenderPassBeginInfo& beginInfo, VkSubpassContents contents) {
-    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->beginRenderPass != nullptr && hooks->beginRenderPass(buffer, beginInfo, contents)) return;
-    const auto* begin = &beginInfo;
+static void Attach(MTLRenderPassAttachmentDescriptor* attachment, const PassTarget& target, VkAttachmentLoadOp load, VkAttachmentStoreOp store) {
+    const auto* view = As<ImageView>(target.view);
+    attachment.texture = view->attachment != nil ? view->attachment : view->texture;
+    attachment.level = 0;
+    attachment.slice = 0;
+    if (view->image->type == VK_IMAGE_TYPE_3D) attachment.depthPlane = view->range.baseArrayLayer;
+    attachment.loadAction = LoadOf(load);
+    attachment.storeAction = StoreOf(store);
+}
+
+static MTLClearColor ClearColorOf(VkFormat format, const VkClearColorValue& value) {
+    if (IntegerFormat(format) && SignedFormat(format)) return MTLClearColorMake(value.int32[0], value.int32[1], value.int32[2], value.int32[3]);
+    if (IntegerFormat(format)) return MTLClearColorMake(value.uint32[0], value.uint32[1], value.uint32[2], value.uint32[3]);
+    return MTLClearColorMake(value.float32[0], value.float32[1], value.float32[2], value.float32[3]);
+}
+
+static void RecordPass(VkCommandBuffer buffer, const PassTargets& targets, VkSubpassContents contents) {
     const AutoreleaseScope released;
-    const auto& pass = *As<RenderPass>(begin->renderPass);
-    const auto& framebuffer = *As<Framebuffer>(begin->framebuffer);
-    const bool fullArea = begin->renderArea.offset.x == 0 && begin->renderArea.offset.y == 0 && begin->renderArea.extent.width >= framebuffer.width && begin->renderArea.extent.height >= framebuffer.height;
+    if (contents != VK_SUBPASS_CONTENTS_INLINE && contents != VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS) throw MetalUnsupported("Metal backend: render pass contents " + std::to_string(static_cast<int>(contents)) + " are not implemented");
+    PassInfo info;
+    if (targets.colors.size() > info.colors.size()) throw MetalUnsupported("Metal backend: a pass with " + std::to_string(targets.colors.size()) + " color targets");
+    info.width = targets.width;
+    info.height = targets.height;
+    info.colorCount = static_cast<std::uint32_t>(targets.colors.size());
     MTLRenderPassDescriptor* descriptor = [MTLRenderPassDescriptor renderPassDescriptor];
-    descriptor.renderTargetWidth = framebuffer.width;
-    descriptor.renderTargetHeight = framebuffer.height;
-    if (framebuffer.layers > 1) descriptor.renderTargetArrayLength = framebuffer.layers;
-    descriptor.defaultRasterSampleCount = pass.attachments.empty() ? 1 : static_cast<NSUInteger>(pass.attachments.front().samples);
-    const auto attach = [&](MTLRenderPassAttachmentDescriptor* target, std::uint32_t index, VkAttachmentLoadOp load) {
-        const auto* view = As<ImageView>(framebuffer.views.at(index));
-        target.texture = view->attachment != nil ? view->attachment : view->texture;
-        target.level = 0;
-        target.slice = 0;
-        if (view->image->type == VK_IMAGE_TYPE_3D) {
-            target.depthPlane = view->range.baseArrayLayer;
-        }
-        target.loadAction = LoadOf(load);
-        if (target.loadAction == MTLLoadActionClear && !fullArea) throw MetalUnsupported("Metal backend: clearing a partial render area is not implemented");
-        target.storeAction = StoreOf(pass.attachments[index].storeOp);
-    };
-    for (std::size_t i = 0; i < pass.colors.size(); ++i) {
-        const auto index = pass.colors[i];
-        if (index == VK_ATTACHMENT_UNUSED) continue;
+    descriptor.renderTargetWidth = targets.width;
+    descriptor.renderTargetHeight = targets.height;
+    if (targets.layers > 1) descriptor.renderTargetArrayLength = targets.layers;
+    descriptor.defaultRasterSampleCount = targets.samples;
+    bool bare = true;
+    for (std::size_t i = 0; i < targets.colors.size(); ++i) {
+        const auto& target = targets.colors[i];
+        if (target.view == VK_NULL_HANDLE) continue;
         auto* color = descriptor.colorAttachments[i];
-        attach(color, index, pass.attachments[index].loadOp);
-        if (pass.resolves[i] != VK_ATTACHMENT_UNUSED) {
-            if (!fullArea) throw MetalUnsupported("Metal backend: resolving a partial render area is not implemented");
-            const auto* resolve = As<ImageView>(framebuffer.views.at(pass.resolves[i]));
+        Attach(color, target, target.load, target.store);
+        if (target.resolve != VK_NULL_HANDLE) {
+            if (IntegerFormat(target.format)) throw MetalUnsupported("Metal backend: resolving integer color attachments is not implemented");
+            const auto* resolve = As<ImageView>(target.resolve);
             color.resolveTexture = resolve->attachment != nil ? resolve->attachment : resolve->texture;
             color.resolveLevel = 0;
             color.resolveSlice = 0;
             color.storeAction = color.storeAction == MTLStoreActionStore ? MTLStoreActionStoreAndMultisampleResolve : MTLStoreActionMultisampleResolve;
         }
-        if (pass.attachments[index].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) {
-            const auto& value = begin->pClearValues[index].color;
-            const auto format = pass.attachments[index].format;
-            if (IntegerFormat(format) && SignedFormat(format)) {
-                color.clearColor = MTLClearColorMake(value.int32[0], value.int32[1], value.int32[2], value.int32[3]);
-            } else if (IntegerFormat(format)) {
-                color.clearColor = MTLClearColorMake(value.uint32[0], value.uint32[1], value.uint32[2], value.uint32[3]);
-            } else {
-                color.clearColor = MTLClearColorMake(value.float32[0], value.float32[1], value.float32[2], value.float32[3]);
-            }
-        }
+        if (target.load == VK_ATTACHMENT_LOAD_OP_CLEAR) color.clearColor = ClearColorOf(target.format, target.clear.color);
+        info.colors[i] = target.format;
+        info.samples = targets.samples;
+        bare = false;
     }
-    if (pass.depth != VK_ATTACHMENT_UNUSED) {
-        const auto& attachment = pass.attachments[pass.depth];
-        const auto pixel = PixelFormatOf(attachment.format);
+    if (targets.depth.view != VK_NULL_HANDLE) {
+        const auto pixel = PixelFormatOf(targets.depth.format);
         if (pixel != MTLPixelFormatStencil8) {
-            attach(descriptor.depthAttachment, pass.depth, attachment.loadOp);
-            if (attachment.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) descriptor.depthAttachment.clearDepth = begin->pClearValues[pass.depth].depthStencil.depth;
+            Attach(descriptor.depthAttachment, targets.depth, targets.depth.load, targets.depth.store);
+            if (targets.depth.load == VK_ATTACHMENT_LOAD_OP_CLEAR) descriptor.depthAttachment.clearDepth = targets.depth.clear.depthStencil.depth;
         }
         if (pixel == MTLPixelFormatStencil8 || pixel == MTLPixelFormatDepth32Float_Stencil8) {
-            attach(descriptor.stencilAttachment, pass.depth, attachment.stencilLoadOp);
-            descriptor.stencilAttachment.storeAction = StoreOf(attachment.stencilStoreOp);
-            if (attachment.stencilLoadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) descriptor.stencilAttachment.clearStencil = begin->pClearValues[pass.depth].depthStencil.stencil;
+            Attach(descriptor.stencilAttachment, targets.depth, targets.stencilLoad, targets.stencilStore);
+            if (targets.stencilLoad == VK_ATTACHMENT_LOAD_OP_CLEAR) descriptor.stencilAttachment.clearStencil = targets.depth.clear.depthStencil.stencil;
         }
-    }
-    if (contents != VK_SUBPASS_CONTENTS_INLINE && contents != VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS) throw MetalUnsupported("Metal backend: render pass contents " + std::to_string(static_cast<int>(contents)) + " are not implemented");
-    PassInfo info;
-    info.width = framebuffer.width;
-    info.height = framebuffer.height;
-    info.colorCount = static_cast<std::uint32_t>(std::min<std::size_t>(pass.colors.size(), info.colors.size()));
-    for (std::uint32_t i = 0; i < info.colorCount; ++i) {
-        info.colors[i] = pass.colors[i] == VK_ATTACHMENT_UNUSED ? VK_FORMAT_UNDEFINED : pass.attachments[pass.colors[i]].format;
-        if (pass.colors[i] != VK_ATTACHMENT_UNUSED) info.samples = pass.attachments[pass.colors[i]].samples;
-    }
-    if (pass.depth != VK_ATTACHMENT_UNUSED) {
-        info.depth = pass.attachments[pass.depth].format;
-        info.samples = pass.attachments[pass.depth].samples;
+        info.depth = targets.depth.format;
+        info.samples = targets.samples;
+        bare = false;
     }
     auto& recording = *As<CommandBuffer>(buffer);
     if (recording.activeQuery != nullptr) AttachVisibility(descriptor, *recording.activeQuery);
     recording.openPass = descriptor;
-    recording.openPassBare = pass.depth == VK_ATTACHMENT_UNUSED && std::ranges::all_of(pass.colors, [](std::uint32_t index) { return index == VK_ATTACHMENT_UNUSED; });
+    recording.openPassBare = bare;
     recording.barePassSamples = 0;
     Record(buffer, PassBeginRecord{descriptor, info});
+}
+
+void BeginPass(VkCommandBuffer buffer, const PassTargets& targets, VkSubpassContents contents) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->beginPass != nullptr && hooks->beginPass(buffer, targets, contents)) return;
+    RecordPass(buffer, targets, contents);
+}
+
+void BeginRenderPass(VkCommandBuffer buffer, const VkRenderPassBeginInfo& begin, VkSubpassContents contents) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->beginRenderPass != nullptr && hooks->beginRenderPass(buffer, begin, contents)) return;
+    const auto& pass = *As<RenderPass>(begin.renderPass);
+    const auto& framebuffer = *As<Framebuffer>(begin.framebuffer);
+    const bool fullArea = begin.renderArea.offset.x == 0 && begin.renderArea.offset.y == 0 && begin.renderArea.extent.width >= framebuffer.width && begin.renderArea.extent.height >= framebuffer.height;
+    const auto cleared = [&](VkAttachmentLoadOp load) {
+        if (load == VK_ATTACHMENT_LOAD_OP_CLEAR && !fullArea) throw MetalUnsupported("Metal backend: clearing a partial render area is not implemented");
+        return load;
+    };
+    PassTargets targets;
+    targets.width = framebuffer.width;
+    targets.height = framebuffer.height;
+    targets.layers = framebuffer.layers;
+    if (!pass.attachments.empty()) targets.samples = pass.attachments.front().samples;
+    std::vector<PassTarget> colors(pass.colors.size());
+    const auto target = [&](std::uint32_t index) {
+        const auto& attachment = pass.attachments.at(index);
+        PassTarget made{framebuffer.views.at(index), attachment.format, attachment.loadOp, attachment.storeOp};
+        if (begin.pClearValues != nullptr && index < begin.clearValueCount) made.clear = begin.pClearValues[index];
+        targets.samples = attachment.samples;
+        return made;
+    };
+    for (std::size_t i = 0; i < pass.colors.size(); ++i) {
+        if (pass.colors[i] == VK_ATTACHMENT_UNUSED) continue;
+        colors[i] = target(pass.colors[i]);
+        cleared(colors[i].load);
+        if (pass.resolves[i] == VK_ATTACHMENT_UNUSED) continue;
+        if (!fullArea) throw MetalUnsupported("Metal backend: resolving a partial render area is not implemented");
+        colors[i].resolve = framebuffer.views.at(pass.resolves[i]);
+    }
+    targets.colors = colors;
+    if (pass.depth != VK_ATTACHMENT_UNUSED) {
+        const auto& attachment = pass.attachments[pass.depth];
+        const auto pixel = PixelFormatOf(attachment.format);
+        targets.depth = target(pass.depth);
+        targets.stencilLoad = attachment.stencilLoadOp;
+        targets.stencilStore = attachment.stencilStoreOp;
+        if (pixel != MTLPixelFormatStencil8) cleared(targets.depth.load);
+        if (pixel == MTLPixelFormatStencil8 || pixel == MTLPixelFormatDepth32Float_Stencil8) cleared(targets.stencilLoad);
+    }
+    RecordPass(buffer, targets, contents);
 }
 
 void EndRenderPass(VkCommandBuffer buffer) {

@@ -215,27 +215,6 @@ bool HasStencil(VkFormat format) {
     return format == VK_FORMAT_D16_UNORM_S8_UINT || format == VK_FORMAT_D24_UNORM_S8_UINT || format == VK_FORMAT_D32_SFLOAT_S8_UINT || format == VK_FORMAT_S8_UINT;
 }
 
-Framebuffer::Framebuffer(const Context& context, VkRenderPass renderPass, std::span<const VkImageView> targets, VkExtent2D extent, std::uint32_t layers) : context(context) {
-    // Cached objects outlive their device's teardown; they must not keep its buffer pool alive past it.
-    this->context.bufferPool.reset();
-    Require(extent.width != 0 && extent.height != 0 && extent.width <= context.limits.maxFramebufferWidth && extent.height <= context.limits.maxFramebufferHeight, "framebuffer extent exceeds device limits");
-    Require(layers != 0 && layers <= context.limits.maxFramebufferLayers, "framebuffer layers exceed device limits");
-    views.assign(targets.begin(), targets.end());
-    if (renderPass == VK_NULL_HANDLE) return;
-    VkFramebufferCreateInfo framebufferInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-    framebufferInfo.renderPass = renderPass;
-    framebufferInfo.attachmentCount = static_cast<std::uint32_t>(targets.size());
-    framebufferInfo.pAttachments = targets.empty() ? nullptr : targets.data();
-    framebufferInfo.width = extent.width;
-    framebufferInfo.height = extent.height;
-    framebufferInfo.layers = layers;
-    Check(NativeFunction<PFN_vkCreateFramebuffer>(context, "vkCreateFramebuffer")(context.device, &framebufferInfo, nullptr, &framebuffer), "vkCreateFramebuffer");
-}
-
-Framebuffer::~Framebuffer() {
-    if (framebuffer) NativeFunction<PFN_vkDestroyFramebuffer>(context, "vkDestroyFramebuffer")(context.device, framebuffer, nullptr);
-}
-
 void ValidateDepthBounds(const Context& context, const State& state) {
     Require(!state.depthBoundsTest || !context.depthBounds || context.depthRangeUnrestricted || (state.minDepthBounds >= 0.0f && state.minDepthBounds <= 1.0f && state.maxDepthBounds >= 0.0f && state.maxDepthBounds <= 1.0f), "depth bounds outside [0, 1] require VK_EXT_depth_range_unrestricted");
 }
@@ -1232,12 +1211,10 @@ void RequireBarycentricText(const ShaderRecompiler::RecompileResult& vertex, con
     ShaderRecompiler::RequireMetalText(ShaderRecompiler::IrShaderStage::Pixel, pixel.ModuleHash().low, pixelAddress, !pixel.mslRefusal.empty() ? std::string_view(pixel.mslRefusal) : "with emulated barycentrics");
 }
 
-Pipeline::Pipeline(const Context& context, const State& state, const VertexInputLayout& vertexInput, const ShaderResources& resources, std::span<const CompiledShader> shaders, VkImageLayout attachmentLayout) : Pipeline(context, state, vertexInput, resources.SetLayouts(), shaders, attachmentLayout) {}
+Pipeline::Pipeline(const Context& context, const State& state, const VertexInputLayout& vertexInput, const ShaderResources& resources, std::span<const CompiledShader> shaders) : Pipeline(context, state, vertexInput, resources.SetLayouts(), shaders) {}
 
-Pipeline::Pipeline(const Context& context, const State& state, const VertexInputLayout& vertexInput, const PipelineSetLayouts& resources, std::span<const CompiledShader> shaders, VkImageLayout attachmentLayout) : context(context), _modules(shaders.size()), attachments(state.colors.size() + (state.depth ? 1u : 0u)), colorAttachments(state.colors.size()), depthBounds(state.depth.has_value() && state.depthBoundsTest && context.depthBounds && !state.rasterizerDiscard), depthBias(state.depth.has_value() && state.depthBias), dynamicColorWriteMask(context.dynamicColorWriteMask && !AvoidsInterlockEpilog(context, shaders) && !state.rasterizerDiscard), staticDiscard(state.rasterizerDiscard), dynamicRendering(context.graphicsPipelineLibrary) {
+Pipeline::Pipeline(const Context& context, const State& state, const VertexInputLayout& vertexInput, const PipelineSetLayouts& resources, std::span<const CompiledShader> shaders) : context(context), _modules(shaders.size()), attachments(state.colors.size() + (state.depth ? 1u : 0u)), depthBounds(state.depth.has_value() && state.depthBoundsTest && context.depthBounds && !state.rasterizerDiscard), depthBias(state.depth.has_value() && state.depthBias), dynamicColorWriteMask(context.dynamicColorWriteMask && !AvoidsInterlockEpilog(context, shaders) && !state.rasterizerDiscard), staticDiscard(state.rasterizerDiscard), fixedPushSlots(context.graphicsPipelineLibrary) {
     PerformanceTimer timing("Vulkan.GraphicsPipeline");
-    for (const auto& color : state.colors) boundAttachments.push_back(color.partialWriteMask == 0u);
-    if (state.depth) boundAttachments.push_back(true);
     sampleLocationsEnabled = ValidateSampleLocations(context, state);
     const auto host = HostSampleLocationsFor(context, state);
     sampleLocationGrid = host.grid;
@@ -1292,8 +1269,8 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         }
     }
     const auto pushStages = PushConstantStages(shaders);
-    Require(pushStages == 0 || context.limits.maxPushConstantsSize >= PushBlockBytes(dynamicRendering), "graphics push constant range exceeds device limit");
-    if (dynamicRendering) {
+    Require(pushStages == 0 || context.limits.maxPushConstantsSize >= PushBlockBytes(fixedPushSlots), "graphics push constant range exceeds device limit");
+    if (fixedPushSlots) {
         for (const auto& shader : shaders) Require(shader.program->pushConstants.empty() || (shader.pushConstantOffset >= PipelinePushSlotBytes) == (shader.stage == ShaderRecompiler::ShaderStage::Fragment), "a stage's push constants lie outside its push constant slot");
     }
     try {
@@ -1363,8 +1340,8 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         layoutInfo.flags = pixelLds || meshWindow || !resources.split ? 0 : VK_PIPELINE_LAYOUT_CREATE_INDEPENDENT_SETS_BIT_EXT;
         layoutInfo.setLayoutCount = meshWindow ? 4u : emulated || pixelLds ? 3u : resources.split ? 2u : 1u;
         layoutInfo.pSetLayouts = setLayouts.data();
-        layoutInfo.pushConstantRangeCount = dynamicRendering ? static_cast<std::uint32_t>(slots.size()) : pushStages != 0 ? 1 : 0;
-        layoutInfo.pPushConstantRanges = dynamicRendering ? slots.data() : pushStages != 0 ? &push : nullptr;
+        layoutInfo.pushConstantRangeCount = fixedPushSlots ? static_cast<std::uint32_t>(slots.size()) : pushStages != 0 ? 1 : 0;
+        layoutInfo.pPushConstantRanges = fixedPushSlots ? slots.data() : pushStages != 0 ? &push : nullptr;
         Check(NativeFunction<PFN_vkCreatePipelineLayout>(context, "vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &layout), "vkCreatePipelineLayout graphics");
         if (emulated) {
             const auto index = static_cast<std::size_t>(emulatedMesh - shaders.begin());
@@ -1374,71 +1351,29 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
             Check(NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, context.pipelineCache, 1, &computeInfo, nullptr, &computePipeline), "vkCreateComputePipelines emulated mesh");
             stages.erase(stages.begin() + static_cast<std::ptrdiff_t>(index));
         }
-        std::vector<VkAttachmentDescription> colors;
-        std::vector<VkAttachmentReference> references(state.blends.size(), VkAttachmentReference{VK_ATTACHMENT_UNUSED, attachmentLayout});
+        colorFormats.assign(state.blends.size(), VK_FORMAT_UNDEFINED);
+        colorSlots.assign(state.blends.size(), ~0u);
         for (std::uint32_t index = 0; index < state.colors.size(); ++index) {
-            if (state.colors[index].partialWriteMask != 0u) continue;
-            VkAttachmentDescription color{};
-            color.format = state.colors[index].format;
-            color.samples = state.mergedCoverage || state.truncatedCoverage ? VK_SAMPLE_COUNT_1_BIT : static_cast<VkSampleCountFlagBits>(state.samples);
-            color.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-            color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-            color.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-            color.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-            color.initialLayout = attachmentLayout;
-            color.finalLayout = attachmentLayout;
-            references.at(state.colors[index].exportIndex) = {static_cast<std::uint32_t>(colors.size()), attachmentLayout};
-            colors.push_back(color);
+            const auto& color = state.colors[index];
+            if (color.partialWriteMask != 0u) continue;
+            colorFormats.at(color.exportIndex) = color.format;
+            colorSlots.at(color.exportIndex) = index;
         }
-        VkSubpassDescription subpass{};
-        subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-        subpass.colorAttachmentCount = static_cast<std::uint32_t>(references.size());
-        subpass.pColorAttachments = references.empty() ? nullptr : references.data();
-        const VkAttachmentReference depthReference{static_cast<std::uint32_t>(colors.size()), VK_IMAGE_LAYOUT_GENERAL};
-        if (state.depth) {
-            VkAttachmentDescription depth{};
-            depth.format = HostDepthFormat(context, state.depth->format);
-            depth.samples = static_cast<VkSampleCountFlagBits>(state.samples);
-            depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-            depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-            depth.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-            depth.stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
-            depth.initialLayout = VK_IMAGE_LAYOUT_GENERAL;
-            depth.finalLayout = VK_IMAGE_LAYOUT_GENERAL;
-            colors.push_back(depth);
-            subpass.pDepthStencilAttachment = &depthReference;
-        }
-        std::vector<VkFormat> renderingColors(state.blends.size(), VK_FORMAT_UNDEFINED);
-        for (const auto& color : state.colors) {
-            if (color.partialWriteMask == 0u) renderingColors.at(color.exportIndex) = color.format;
-        }
+        depthFormat = state.depth ? HostDepthFormat(context, state.depth->format) : VK_FORMAT_UNDEFINED;
+        if (state.depth || (boundColor && !state.mergedCoverage && !state.truncatedCoverage)) passSamples = static_cast<std::uint32_t>(state.samples);
         VkPipelineRenderingCreateInfoKHR rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR};
-        rendering.colorAttachmentCount = static_cast<std::uint32_t>(renderingColors.size());
-        rendering.pColorAttachmentFormats = renderingColors.empty() ? nullptr : renderingColors.data();
-        const std::vector<VkSampleCountFlagBits> mergedColorSamples(renderingColors.size(), VK_SAMPLE_COUNT_1_BIT);
+        rendering.colorAttachmentCount = static_cast<std::uint32_t>(colorFormats.size());
+        rendering.pColorAttachmentFormats = colorFormats.empty() ? nullptr : colorFormats.data();
+        const std::vector<VkSampleCountFlagBits> mergedColorSamples(colorFormats.size(), VK_SAMPLE_COUNT_1_BIT);
         VkAttachmentSampleCountInfoNV attachmentSamples{VK_STRUCTURE_TYPE_ATTACHMENT_SAMPLE_COUNT_INFO_NV};
         attachmentSamples.colorAttachmentCount = static_cast<std::uint32_t>(mergedColorSamples.size());
         attachmentSamples.pColorAttachmentSamples = mergedColorSamples.empty() ? nullptr : mergedColorSamples.data();
         if (state.truncatedCoverage) attachmentSamples.depthStencilAttachmentSamples = static_cast<VkSampleCountFlagBits>(state.samples);
         if (state.mergedCoverage || state.truncatedCoverage) rendering.pNext = &attachmentSamples;
         if (state.depth) {
-            rendering.depthAttachmentFormat = HostDepthFormat(context, state.depth->format);
+            rendering.depthAttachmentFormat = depthFormat;
             if (HasStencil(state.depth->format)) rendering.stencilAttachmentFormat = rendering.depthAttachmentFormat;
         }
-        if (dynamicRendering) {
-            depthFormat = state.depth ? HostDepthFormat(context, state.depth->format) : VK_FORMAT_UNDEFINED;
-            colorSlots.assign(state.blends.size(), ~0u);
-            for (std::uint32_t index = 0; index < state.colors.size(); ++index) {
-                if (state.colors[index].partialWriteMask == 0u) colorSlots.at(state.colors[index].exportIndex) = index;
-            }
-            this->attachmentLayout = attachmentLayout;
-        }
-        VkRenderPassCreateInfo passInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-        passInfo.attachmentCount = static_cast<std::uint32_t>(colors.size());
-        passInfo.pAttachments = colors.empty() ? nullptr : colors.data();
-        passInfo.subpassCount = 1;
-        passInfo.pSubpasses = &subpass;
-        if (!dynamicRendering) Check(NativeFunction<PFN_vkCreateRenderPass>(context, "vkCreateRenderPass")(context.device, &passInfo, nullptr, &renderPass), "vkCreateRenderPass");
         VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
         input.vertexBindingDescriptionCount = static_cast<std::uint32_t>(vertexInput.bindings.size());
         input.pVertexBindingDescriptions = vertexInput.bindings.data();
@@ -1574,15 +1509,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         pipelineInfo.pColorBlendState = &blend;
         pipelineInfo.pDynamicState = &dynamic;
         pipelineInfo.layout = layout;
-        pipelineInfo.renderPass = renderPass;
-        if (staticDiscard) {
-            rendering.pNext = nullptr;
-            rendering.colorAttachmentCount = 0;
-            rendering.pColorAttachmentFormats = nullptr;
-            rendering.depthAttachmentFormat = VK_FORMAT_UNDEFINED;
-            rendering.stencilAttachmentFormat = VK_FORMAT_UNDEFINED;
-        }
-        if (dynamicRendering) pipelineInfo.pNext = &rendering;
+        pipelineInfo.pNext = &rendering;
         timing.Mark("modules_and_state");
         if (prebuilding && !libraries) {
             for (const auto module : _modules) NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, module, nullptr);
@@ -1640,7 +1567,6 @@ Pipeline::~Pipeline() {
 }
 
 void Pipeline::release() noexcept {
-    framebuffers.clear();
     if (optimized != nullptr) optimized->Release();
     optimized.reset();
     if (pipeline) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, pipeline, nullptr);
@@ -1648,7 +1574,6 @@ void Pipeline::release() noexcept {
     if (twin) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, twin, nullptr);
     if (secondChannel) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, secondChannel, nullptr);
     if (computePipeline) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, computePipeline, nullptr);
-    if (renderPass) NativeFunction<PFN_vkDestroyRenderPass>(context, "vkDestroyRenderPass")(context.device, renderPass, nullptr);
     if (layout) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, layout, nullptr);
     if (meshBuffersLayout) NativeFunction<PFN_vkDestroyDescriptorSetLayout>(context, "vkDestroyDescriptorSetLayout")(context.device, meshBuffersLayout, nullptr);
     if (emptySetLayout) NativeFunction<PFN_vkDestroyDescriptorSetLayout>(context, "vkDestroyDescriptorSetLayout")(context.device, emptySetLayout, nullptr);
@@ -1660,7 +1585,6 @@ void Pipeline::release() noexcept {
     twin = VK_NULL_HANDLE;
     secondChannel = VK_NULL_HANDLE;
     computePipeline = VK_NULL_HANDLE;
-    renderPass = VK_NULL_HANDLE;
     layout = VK_NULL_HANDLE;
     meshBuffersLayout = VK_NULL_HANDLE;
     emptySetLayout = VK_NULL_HANDLE;
@@ -1670,14 +1594,11 @@ void Pipeline::release() noexcept {
 void Pipeline::Abandon() noexcept {
     if (optimized != nullptr) optimized->released.store(true);
     optimized.reset();
-    for (auto& entry : framebuffers) entry.framebuffer->Abandon();
-    framebuffers.clear();
     pipeline = VK_NULL_HANDLE;
     backFaces = VK_NULL_HANDLE;
     twin = VK_NULL_HANDLE;
     secondChannel = VK_NULL_HANDLE;
     computePipeline = VK_NULL_HANDLE;
-    renderPass = VK_NULL_HANDLE;
     layout = VK_NULL_HANDLE;
     _modules.clear();
 }
@@ -1688,108 +1609,36 @@ void Pipeline::DispatchMesh(VkCommandBuffer commands, std::uint32_t groups, std:
     RecordDispatch(context, commands, groups, instances, 1);
 }
 
-void Framebuffer::Abandon() noexcept {
-    framebuffer = VK_NULL_HANDLE;
-}
-
 VkPipelineLayout Pipeline::Layout() const {
     return layout;
 }
 
-std::shared_ptr<Framebuffer> Pipeline::AcquireFramebuffer(std::span<const VkImageView> targets, std::span<const std::shared_ptr<void>> owners, VkExtent2D extent, std::uint32_t layers) {
-    Require(targets.size() == attachments && owners.size() == colorAttachments, "render targets do not match the pipeline's attachments");
-    bool resident = true;
-    for (const auto& owner : owners) resident = resident && owner != nullptr;
-    const auto depthReleases = attachments > colorAttachments ? DepthSurfacesReleased() : 0u;
-    if (resident) {
-        std::erase_if(framebuffers, [&](const CachedFramebuffer& entry) {
-            if (entry.framebuffer.use_count() != 1) return false;
-            if (entry.depthReleases != depthReleases) return true;
-            for (std::size_t i = 0; i < entry.owners.size(); ++i) {
-                if (entry.owned[i] && entry.owners[i].expired()) return true;
-            }
-            return false;
-        });
-        for (auto it = framebuffers.begin(); it != framebuffers.end(); ++it) {
-            if (it->extent.width != extent.width || it->extent.height != extent.height || it->layers != layers || it->depthReleases != depthReleases || !std::equal(it->views.begin(), it->views.end(), targets.begin(), targets.end())) continue;
-            // View handles are recycled once a StorageTexture is destroyed, so the owners must be the
-            // very objects the views were made for.
-            bool same = true;
-            for (std::size_t i = 0; i < owners.size() && same; ++i) same = it->owned[i] == (owners[i] != nullptr) && it->ownerPointers[i] == owners[i].get() && !it->owners[i].owner_before(owners[i]) && !owners[i].owner_before(it->owners[i]);
-            if (!same) continue;
-            std::rotate(it, std::next(it), framebuffers.end());
-            return framebuffers.back().framebuffer;
-        }
-    }
-    std::vector<VkImageView> boundViews;
-    for (std::size_t i = 0; i < targets.size(); ++i) {
-        if (boundAttachments[i]) boundViews.push_back(targets[i]);
-    }
-    auto framebuffer = std::make_shared<Framebuffer>(context, renderPass, renderPass == VK_NULL_HANDLE ? targets : std::span<const VkImageView>(boundViews), extent, layers);
-    if (!resident) return framebuffer;
-    // Beyond the bound the least recently used unreferenced entry goes.
-    constexpr std::size_t bound = 8;
-    while (framebuffers.size() >= bound) {
-        const auto victim = std::find_if(framebuffers.begin(), framebuffers.end(), [](const CachedFramebuffer& entry) { return entry.framebuffer.use_count() == 1; });
-        if (victim == framebuffers.end()) break;
-        framebuffers.erase(victim);
-    }
-    CachedFramebuffer entry;
-    entry.views.assign(targets.begin(), targets.end());
-    entry.owners.assign(owners.begin(), owners.end());
-    for (const auto& owner : owners) {
-        entry.owned.push_back(owner != nullptr);
-        entry.ownerPointers.push_back(owner.get());
-    }
-    entry.extent = extent;
-    entry.layers = layers;
-    entry.depthReleases = depthReleases;
-    entry.framebuffer = framebuffer;
-    framebuffers.push_back(std::move(entry));
-    return framebuffer;
+void Pipeline::CheckTargets(std::span<const VkImageView> targets, VkExtent2D extent, std::uint32_t layers) const {
+    Require(targets.size() == attachments, "render targets do not match the pipeline's attachments");
+    Require(extent.width != 0 && extent.height != 0 && extent.width <= context.limits.maxFramebufferWidth && extent.height <= context.limits.maxFramebufferHeight, "render target extent exceeds device limits");
+    Require(layers != 0 && layers <= context.limits.maxFramebufferLayers, "render target layers exceed device limits");
 }
 
-void Pipeline::Begin(CommandState& recording, const Framebuffer& framebuffer, VkExtent2D extent, const State& state, const State* masked, bool secondaryContents) const {
-    const auto commands = recording.Commands();
-    if (dynamicRendering) {
-        const auto views = framebuffer.Views();
-        Require(views.size() == attachments, "render targets do not match the pipeline's attachments");
-        InlineList<VkRenderingAttachmentInfoKHR, 8> colorStorage;
-        for (std::size_t slot = 0; slot < colorSlots.size(); ++slot) colorStorage.EmplaceBack(VkRenderingAttachmentInfoKHR{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR});
-        auto colors = colorStorage.Span();
-        for (std::size_t slot = 0; slot < colorSlots.size(); ++slot) {
-            if (colorSlots[slot] == ~0u) continue;
-            colors[slot].imageView = views[colorSlots[slot]];
-            colors[slot].imageLayout = attachmentLayout;
-            colors[slot].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-            colors[slot].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        }
-        VkRenderingAttachmentInfoKHR depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
-        if (depthFormat != VK_FORMAT_UNDEFINED) {
-            depth.imageView = views.back();
-            depth.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-            depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-            depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        }
-        VkRenderingInfoKHR rendering{VK_STRUCTURE_TYPE_RENDERING_INFO_KHR};
-        rendering.renderArea = {{0, 0}, extent};
-        rendering.layerCount = state.renderLayers;
-        if (secondaryContents) rendering.flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT;
-        const bool outputs = !state.rasterizerDiscard;
-        rendering.colorAttachmentCount = outputs ? static_cast<std::uint32_t>(colors.size()) : 0u;
-        rendering.pColorAttachments = outputs && !colors.empty() ? colors.data() : nullptr;
-        if (outputs && depthFormat != VK_FORMAT_UNDEFINED) rendering.pDepthAttachment = &depth;
-        if (outputs && depthFormat != VK_FORMAT_UNDEFINED && HasStencil(depthFormat)) rendering.pStencilAttachment = &depth;
-        RecordBeginRendering(context, commands, &rendering);
-        if (!secondaryContents) Continue(recording, state, masked);
-        return;
+std::vector<VkImageView> Pipeline::BoundViews(std::span<const VkImageView> targets) const {
+    Require(targets.size() == attachments, "render targets do not match the pipeline's attachments");
+    std::vector<VkImageView> views;
+    for (const auto slot : colorSlots) {
+        if (slot != ~0u) views.push_back(targets[slot]);
     }
-    VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-    begin.renderPass = renderPass;
-    begin.framebuffer = framebuffer.Handle();
-    begin.renderArea = {{0, 0}, extent};
-    RecordBeginRenderPass(context, commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
-    Continue(recording, state, masked);
+    if (depthFormat != VK_FORMAT_UNDEFINED) views.push_back(targets.back());
+    return views;
+}
+
+void Pipeline::Begin(CommandState& recording, std::span<const VkImageView> targets, VkExtent2D extent, const State& state, const State* masked, bool secondaryContents) const {
+    CheckTargets(targets, extent, state.renderLayers);
+    InlineList<Metal::PassTarget, 8> colors;
+    for (std::size_t slot = 0; slot < colorSlots.size(); ++slot) {
+        colors.EmplaceBack(colorSlots[slot] == ~0u ? Metal::PassTarget{} : Metal::PassTarget{targets[colorSlots[slot]], colorFormats[slot]});
+    }
+    Metal::PassTargets pass{.width = extent.width, .height = extent.height, .layers = state.renderLayers, .samples = passSamples, .colors = colors.Span()};
+    if (depthFormat != VK_FORMAT_UNDEFINED) pass.depth = {targets.back(), depthFormat};
+    RecordBeginPass(context, recording.Commands(), pass, secondaryContents ? VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS : VK_SUBPASS_CONTENTS_INLINE);
+    if (!secondaryContents) Continue(recording, state, masked);
 }
 
 void Pipeline::setViewports(CommandState& recording, const State& state) const {
@@ -1880,7 +1729,7 @@ void Pipeline::ContinueBackFaces(CommandState& recording, const State& state, co
 
 void Pipeline::PushConstants(VkCommandBuffer commands, VkShaderStageFlags stages, std::span<const std::byte, PipelinePushConstantBytes> bytes) const {
     if (stages == 0) return;
-    if (dynamicRendering) {
+    if (fixedPushSlots) {
         RecordPushConstants(context, commands, layout, pushStagesOf(context), 0, PipelinePushSlotBytes, bytes.data());
         RecordPushConstants(context, commands, layout, VK_SHADER_STAGE_FRAGMENT_BIT, PipelinePushSlotBytes, PipelinePushSlotBytes, bytes.data() + PipelinePushSlotBytes);
         return;
@@ -2177,7 +2026,7 @@ std::shared_ptr<Pipeline> CachedPipeline(const Context& context, const State& st
     static const bool disabled = std::getenv("APS5_NO_PIPELINE_CACHE") != nullptr;
     if (created != nullptr) *created = false;
     if (storeHash != nullptr) *storeHash = 0;
-    if (disabled) return std::make_shared<Pipeline>(context, state, vertexInput, resources, shaders, attachmentLayout);
+    if (disabled) return std::make_shared<Pipeline>(context, state, vertexInput, resources, shaders);
     auto& store = Pipelines();
     struct PipelineKeyStorage {};
     auto& storage = HostThreadLocal<std::vector<std::byte>, PipelineKeyStorage>();
@@ -2188,7 +2037,7 @@ std::shared_ptr<Pipeline> CachedPipeline(const Context& context, const State& st
         std::lock_guard lock(store.mutex);
         ++store.uncached;
         ++store.totals.uncached;
-        return std::make_shared<Pipeline>(context, state, vertexInput, resources, shaders, attachmentLayout);
+        return std::make_shared<Pipeline>(context, state, vertexInput, resources, shaders);
     }
     const auto hash = hashKey(key);
     // The store's entry of the key, or nullptr with `found` telling a miss (the key is new) from a
@@ -2227,7 +2076,7 @@ std::shared_ptr<Pipeline> CachedPipeline(const Context& context, const State& st
             // A different configuration with the same hash keeps the resident entry; this one stays private.
             ++store.uncached;
             ++store.totals.uncached;
-            return std::make_shared<Pipeline>(context, state, vertexInput, resources, shaders, attachmentLayout);
+            return std::make_shared<Pipeline>(context, state, vertexInput, resources, shaders);
         }
         buildKey.assign(key.begin(), key.end());
         if (const auto found = store.builds.find(buildKey); found != store.builds.end()) buildMutex = found->second.lock();
@@ -2263,7 +2112,7 @@ std::shared_ptr<Pipeline> CachedPipeline(const Context& context, const State& st
     // Built outside the mutex: a draw that finds its pipeline resident is not held behind another
     // thread's build (the journal replay builds here too), and a device's driver compiles in
     // parallel when several threads build at once.
-    auto pipeline = std::make_shared<Pipeline>(context, state, vertexInput, resources, shaders, attachmentLayout);
+    auto pipeline = std::make_shared<Pipeline>(context, state, vertexInput, resources, shaders);
     const bool replaying = PipelineJournalReplaying();
     {
         std::lock_guard lock(store.mutex);

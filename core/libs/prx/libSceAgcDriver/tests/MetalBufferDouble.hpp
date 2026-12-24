@@ -217,6 +217,13 @@ auto ObservedFunction(const TMember& member) {
     else return member;
 }
 
+using PassObserver = void (*)(const AgcDriver::Metal::PassTargets& targets, VkSubpassContents contents);
+
+inline PassObserver& BegunPassObserver() {
+    static thread_local PassObserver observer = nullptr;
+    return observer;
+}
+
 template<typename TFunction, typename... TArguments>
 bool RouteUnobservedCommand(PFN_vkGetDeviceProcAddr fallback, const char* name, VkCommandBuffer commands, TArguments... arguments) {
     if (InRoutedCommand() || !RoutedCommands(commands)) return false;
@@ -521,6 +528,7 @@ const AgcDriver::Metal::TestHooks* MockBufferHooks() {
             return true;
         },
         .beginPass = +[](VkCommandBuffer commands, const AgcDriver::Metal::PassTargets& targets, VkSubpassContents contents) {
+            if (BegunPassObserver() != nullptr) BegunPassObserver()(targets, contents);
             VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
             begin.renderArea.extent = {targets.width, targets.height};
             return RouteUnobservedCommand<PFN_vkCmdBeginRenderPass>(Proc, "vkCmdBeginRenderPass", commands, &begin, contents);

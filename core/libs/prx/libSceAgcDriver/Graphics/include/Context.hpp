@@ -559,12 +559,8 @@ inline VkShaderModule CreateShaderModule(const Context& context, const std::uint
 }
 
 inline void EndRenderPass(const Context& context, VkCommandBuffer commands) {
-    if (context.graphicsPipelineLibrary) {
-        Metal::EndRendering(commands);
-    }
-    else {
-        Metal::EndRenderPass(commands);
-    }
+    static_cast<void>(context);
+    Metal::EndRenderPass(commands);
 }
 
 std::uint32_t ImageTableCapacity(const Context& context);

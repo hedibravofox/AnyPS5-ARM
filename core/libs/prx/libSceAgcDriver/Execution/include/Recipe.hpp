@@ -60,9 +60,9 @@ enum class RecipeOutcome { Recorded, Rebuild };
 
 // What a recorded draw needs to record again from its draw-cache hit without looking anything up
 // (design_cpu_final M8, step 8b): the resource-cache template the draw's stages were served with
-// (weak, as a dispatch recipe's), its pipeline and framebuffer (weak, R10: the pipeline store owns
-// the pipeline and destroys it with its device (ClearCachedPipelines), the pipeline owns its
-// framebuffer list; a recipe outlives a device replacement in the draw cache, so an owning
+// (weak, as a dispatch recipe's), its pipeline (weak, R10: the pipeline store owns
+// the pipeline and destroys it with its device (ClearCachedPipelines);
+// a recipe outlives a device replacement in the draw cache, so an owning
 // reference would destroy the objects against a dead VkDevice), the resident targets (weak: a hit
 // proves them on the stored objects while they are still Cached()) with their attachment views,
 // and the per-draw derivations of the compiled stages and the state: the vertex input layout, the
@@ -78,7 +78,6 @@ struct DrawRecipe {
     std::weak_ptr<Graphics::ShaderResources> templateRef;
     Graphics::ResourceCache::Key key;
     std::weak_ptr<Graphics::Pipeline> pipeline;
-    std::weak_ptr<Graphics::Framebuffer> framebuffer;
     std::vector<std::weak_ptr<Graphics::StorageTexture>> targets;
     std::vector<MultisampleAttachment> multisampleAttachments;
     std::vector<VkImageView> targetViews;

@@ -87,22 +87,4 @@ ExecutionValues ComputeExecutionValues(const IrProgram& program, const ShaderSta
     return values;
 }
 
-std::string DescribeExecutionValueDifferences(const ExecutionValues& computed, const ExecutionValues& emitted) {
-    std::string text;
-    const auto compare = [&](const char* name, std::uint32_t left, std::uint32_t right) {
-        if (left == right) return;
-        if (!text.empty()) text += ", ";
-        text += std::string(name) + " computed " + std::to_string(left) + " emitted " + std::to_string(right);
-    };
-    compare("fullSubgroups", computed.fullSubgroups, emitted.fullSubgroups);
-    compare("windowSelects", computed.windowSelects, emitted.windowSelects);
-    compare("functionLdsBuffer", computed.functionLdsBuffer, emitted.functionLdsBuffer);
-    compare("meshWindowBuffer", computed.meshWindowBuffer, emitted.meshWindowBuffer);
-    compare("splitStateLanes", computed.splitStateLanes, emitted.splitStateLanes);
-    compare("scratchPoolSlotDwords", computed.scratchPoolSlotDwords, emitted.scratchPoolSlotDwords);
-    compare("anySubgroupSize", computed.anySubgroupSize, emitted.anySubgroupSize);
-    compare("missingFloat64", computed.missingFloat64, emitted.missingFloat64);
-    return text;
-}
-
 }

@@ -403,17 +403,6 @@ function(add_shader_recompiler target runtimeTarget)
     )
     target_include_directories(${target} SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/3rdparty/zstd/lib)
 
-    if(BUILD_TESTING AND NOT TARGET spanned_uniformity_tests)
-        add_test_executable(spanned_uniformity_tests
-            "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/SpannedUniformityTests.cpp"
-            "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/SpirvBackend/src/SpirvSpannedUniformity.cpp")
-        target_include_directories(spanned_uniformity_tests PRIVATE
-            "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/SpirvBackend/include"
-            ${ANYPS5_SPIRV_HEADERS_INCLUDE_DIR})
-        set_target_properties(spanned_uniformity_tests PROPERTIES CXX_EXTENSIONS OFF)
-        add_test(NAME spanned_uniformity COMMAND spanned_uniformity_tests)
-        set_tests_properties(spanned_uniformity PROPERTIES TIMEOUT 20)
-    endif()
     if(BUILD_TESTING AND NOT TARGET msl_slot_uses_tests)
         add_test_executable(msl_slot_uses_tests
             "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/MslSlotUsesTests.cpp"

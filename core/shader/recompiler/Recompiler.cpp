@@ -1522,23 +1522,6 @@ void attachSubstitutes(CompiledVariant& variant) {
 
 }
 
-SharedSpirv InternSpirv(std::vector<std::uint32_t> words) {
-    SharedSpirv spirv(std::move(words));
-    const auto hash = spirv.ContentHash();
-    static std::mutex mutex;
-    static std::unordered_map<std::uint64_t, std::vector<SharedSpirv::Weak>> interned;
-    std::lock_guard lock(mutex);
-    const auto bucket = hash.low ^ (hash.high * 0x9e3779b97f4a7c15ull);
-    auto& candidates = interned[bucket];
-    std::erase_if(candidates, [](const SharedSpirv::Weak& candidate) { return candidate.Expired(); });
-    for (const auto& weak : candidates) {
-        const auto candidate = weak.Lock();
-        if (candidate.ContentHash() == hash && candidate == spirv) return candidate;
-    }
-    candidates.push_back(spirv.Weaken());
-    return spirv;
-}
-
 MeshOutputBudget MeshBarycentricOutputBudget(const MeshConfiguration& mesh, const MeshTargetLimits& limits, const MeshOutputUse& use) {
     const auto alignUp = [](std::uint64_t value, std::uint64_t granularity) { return granularity <= 1u ? value : (value + granularity - 1u) / granularity * granularity; };
     MeshOutputBudget budget;

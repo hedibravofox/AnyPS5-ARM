@@ -24,7 +24,6 @@ struct ExecutionValues {
 
 [[nodiscard]] bool WindowSelectsAllowed(const IrProgram& program, std::uint32_t laneCount);
 [[nodiscard]] ExecutionValues ComputeExecutionValues(const IrProgram& program, const ShaderStageInputInfo& inputInfo, const ShaderTargetOptions& target);
-[[nodiscard]] std::string DescribeExecutionValueDifferences(const ExecutionValues& computed, const ExecutionValues& emitted);
 
 }
 

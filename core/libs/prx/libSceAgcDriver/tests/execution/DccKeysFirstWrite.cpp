@@ -1165,9 +1165,7 @@ int main(int argc, char** argv) {
     RunMipKeyOffsets();
     try {
         setenv("APS5_PROFILE_DRAW", "1", 1);
-#ifdef __APPLE__
         setenv("APS5_DEFER_UNWATCHED_WRITEBACK", "1", 1);
-#endif
         std::optional<GuestBlock> block;
         std::optional<GuestBlock> watched;
         std::optional<GuestBlock> untracked;

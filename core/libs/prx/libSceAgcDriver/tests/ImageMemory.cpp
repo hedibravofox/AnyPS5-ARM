@@ -1136,16 +1136,12 @@ void MemoryAccountingRanges() {
     Clean();
 }
 
-#ifdef __APPLE__
 extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
     return MockBufferHooks<nullptr>();
 }
-#endif
 
 int main(int argc, char** argv) {
-#ifdef __APPLE__
     const MockNativeProcScope natives(DeviceProc);
-#endif
     try {
         if (argc == 2 && std::strcmp(argv[1], "--memory-accounting") == 0) {
             Expect(MemoryAccounting::Enabled(), "memory accounting is not enabled");

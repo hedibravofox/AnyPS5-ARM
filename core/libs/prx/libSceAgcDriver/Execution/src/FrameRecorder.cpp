@@ -25,14 +25,8 @@
 #include <utility>
 #include <unistd.h>
 extern char** environ;
-#ifdef __linux__
-#include "prx/libc/include/specifics/linux/HostMapping.hpp"
-#include <sys/uio.h>
-#endif
-#ifdef __APPLE__
 #include "prx/libc/include/specifics/macos/HostMapping.hpp"
 #include <crt_externs.h>
-#endif
 
 namespace AgcDriver {
 namespace {
@@ -64,11 +58,7 @@ std::string jsonString(std::string_view text) {
 }
 
 std::vector<std::pair<std::string, std::string>> captureEnvironment() {
-#if defined(__APPLE__)
     char** entries = *_NSGetEnviron();
-#else
-    char** entries = environ;
-#endif
     std::vector<std::pair<std::string, std::string>> result;
     for (; entries != nullptr && *entries != nullptr; ++entries) {
         const std::string_view entry = *entries;
@@ -96,7 +86,6 @@ std::uint64_t flipValue(std::int64_t value) {
     return static_cast<std::uint64_t>(value);
 }
 
-#if defined(__linux__) || defined(__APPLE__)
 std::uint32_t windowsProtection(const HostMapping::Mapping& mapping) {
     if (mapping.executable) return mapping.writable ? 0x40u : mapping.readable ? 0x20u : 0x10u;
     if (mapping.writable) return 0x04u;
@@ -105,17 +94,8 @@ std::uint32_t windowsProtection(const HostMapping::Mapping& mapping) {
 
 bool pageReadable(std::uint64_t address) {
     char byte = 0;
-#ifdef __APPLE__
     mach_vm_size_t copied = 0;
     return mach_vm_read_overwrite(mach_task_self(), address, 1, reinterpret_cast<mach_vm_address_t>(&byte), &copied) == KERN_SUCCESS && copied == 1;
-#else
-    iovec local{&byte, 1};
-    iovec remote{reinterpret_cast<void*>(static_cast<std::uintptr_t>(address)), 1};
-    const auto read = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
-    if (read == 1) return true;
-    if (read < 0 && errno == EFAULT) return false;
-    throw std::runtime_error(std::string("frame capture: cannot probe a file mapping with process_vm_readv: ") + (read < 0 ? std::strerror(errno) : "nothing was read"));
-#endif
 }
 
 std::uint64_t fileBackedEnd(const HostMapping::Mapping& mapping) {
@@ -132,7 +112,6 @@ std::uint64_t fileBackedEnd(const HostMapping::Mapping& mapping) {
     }
     return mapping.start + unreadable * page;
 }
-#endif
 
 std::uint64_t contentHash(std::span<const std::byte> bytes) {
     std::uint64_t hash = 0xcbf29ce484222325ull;
@@ -566,11 +545,9 @@ void FrameRecorder::settleTrapped(Range& range) {
     if (!range.trapped) return;
     GuestMemory::FlushGpuWrites(range.address, static_cast<std::size_t>(range.bytes));
     range.readable = GuestMemory::Accessible(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(range.address)), static_cast<std::size_t>(range.bytes));
-#ifdef __APPLE__
     bool trapped = false;
     GuestWriteWatch::GuestWriteWatchReadTraps_nid_postfix(static_cast<std::uintptr_t>(range.address), static_cast<std::size_t>(range.bytes), [](void* context, std::uintptr_t, std::uintptr_t) { *static_cast<bool*>(context) = true; }, &trapped);
     range.readable = range.readable && !trapped;
-#endif
 }
 
 void FrameRecorder::snapshot(const Range& range) {
@@ -742,7 +719,6 @@ std::string FrameRecorder::header() const {
 }
 
 std::vector<FrameRecorder::Range> FrameRecorder::committedRanges() {
-#if defined(__linux__) || defined(__APPLE__)
     std::uintptr_t base = 0;
     std::size_t size = 0;
     GuestArena::GuestArenaRange_nid_postfix(&base, &size);
@@ -789,9 +765,6 @@ std::vector<FrameRecorder::Range> FrameRecorder::committedRanges() {
         });
     }
     return result;
-#else
-    throw std::runtime_error("frame capture: guest memory capture is implemented on Windows, Linux and macOS only");
-#endif
 }
 
 }

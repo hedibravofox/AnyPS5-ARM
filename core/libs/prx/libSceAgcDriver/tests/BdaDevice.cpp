@@ -106,12 +106,10 @@ public:
             application.apiVersion = VK_API_VERSION_1_1;
             VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
             info.pApplicationInfo = &application;
-#ifdef __APPLE__
             const char* portability = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
             info.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
             info.enabledExtensionCount = 1;
             info.ppEnabledExtensionNames = &portability;
-#endif
             Check(function<PFN_vkCreateInstance>("vkCreateInstance")(&info, nullptr, &instance), "vkCreateInstance");
             std::uint32_t count = 0;
             const auto enumerate = function<PFN_vkEnumeratePhysicalDevices>("vkEnumeratePhysicalDevices");
@@ -227,13 +225,10 @@ private:
 
 }
 
-#ifdef __APPLE__
 extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
     return MockBufferHooks<nullptr>();
 }
-#endif
 
-#ifdef __APPLE__
 struct DeferredFreeFixture {
     const AgcDriver::Graphics::Context& context;
     AgcDriver::Graphics::Context deferring;
@@ -371,7 +366,6 @@ void RunMetalDeferredFreeTests(const AgcDriver::Graphics::Context& context) {
     for (std::size_t index = 0; index < page; ++index) Require(hostPage[index] == std::byte{0xc3}, "the in-flight fill into a released host import did not land");
     std::cout << "Metal deferred frees passed\n";
 }
-#endif
 
 int main(int argc, char** argv) {
     try {
@@ -396,13 +390,8 @@ int main(int argc, char** argv) {
             return 77;
         }
         if (deferredFrees) {
-#ifdef __APPLE__
             RunMetalDeferredFreeTests(device->GetContext());
             return 0;
-#else
-            std::cout << "skipped, the Metal deferred free test runs on macOS\n";
-            return 77;
-#endif
         }
         if (importFailures) {
             if (device->GetContext().hostImportAlignment == 0) {

@@ -606,16 +606,12 @@ void WalksAgree() {
 
 }
 
-#ifdef __APPLE__
 extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
     return MockBufferHooks<nullptr>();
 }
-#endif
 
 int main() {
-#ifdef __APPLE__
     const MockNativeProcScope natives(mockProc);
-#endif
     try {
         for (const auto mode : Modes) {
             Configuration(mode);

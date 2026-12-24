@@ -67,18 +67,9 @@ std::span<const std::uint32_t> Program(const Color& color) {
 class LowBlock {
 public:
     LowBlock() {
-#if defined(__APPLE__)
         data = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(BlockBytes, 65536));
         constexpr std::uint32_t ReadWriteProtection = 0x04;
         if (data != nullptr) GuestArena::GuestArenaCommit_nid_postfix(data, BlockBytes, ReadWriteProtection, BlockBytes);
-#else
-        constexpr std::uintptr_t FirstHint = std::uintptr_t{1} << 32u;
-        for (std::uintptr_t hint = FirstHint; data == nullptr && hint < GcnAddressLimit; hint += std::uintptr_t{1} << 32u) {
-            void* mapped = mmap(reinterpret_cast<void*>(hint), BlockBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-            if (mapped != MAP_FAILED) data = static_cast<std::uint8_t*>(mapped);
-        }
-        if (data != nullptr && AgcDriver::GuestMemory::WriteWatched()) GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(data, BlockBytes);
-#endif
         if (data == nullptr) return;
         std::memset(data, 0, BlockBytes);
         GuestAllocations::Mutation().Add(data, BlockBytes, true, true, true);
@@ -89,13 +80,8 @@ public:
         if (data == nullptr) return;
         AgcDriver::Graphics::StorageTexture::FlushPending(Address(), BlockBytes, nullptr, "test release");
         GuestAllocations::Mutation().Remove(data);
-#if defined(__APPLE__)
         GuestArena::GuestArenaReset_nid_postfix(data, BlockBytes);
         GuestArena::GuestArenaRelease_nid_postfix(data, BlockBytes);
-#else
-        munmap(data, BlockBytes);
-        if (AgcDriver::GuestMemory::WriteWatched()) GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(data, BlockBytes);
-#endif
     }
 
     LowBlock(const LowBlock&) = delete;

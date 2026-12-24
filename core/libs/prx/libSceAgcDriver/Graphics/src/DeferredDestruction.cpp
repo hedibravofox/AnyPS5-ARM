@@ -2,10 +2,8 @@
 #include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/SyncObjects.hpp"
-#ifdef __APPLE__
 #include "prx/libSceAgcDriver/Execution/include/MetalImages.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalTestHooks.hpp"
-#endif
 #include <cstring>
 #include <mutex>
 #include <stdexcept>
@@ -88,7 +86,6 @@ VKAPI_ATTR void VKAPI_CALL deferredFreeMemory(VkDevice device, VkDeviceMemory me
     MemoryAccounting::Free(reinterpret_cast<PFN_vkFreeMemory>(resolverFor(device)(device, "vkFreeMemory")), device, memory, allocator);
 }
 
-#ifdef __APPLE__
 VKAPI_ATTR void VKAPI_CALL deferringNativeFreeMemory(VkDevice device, VkDeviceMemory memory, const VkAllocationCallbacks* allocator) {
     if (memory == VK_NULL_HANDLE) return;
     if (const auto* hooks = Metal::ActiveTestHooks(); hooks != nullptr && hooks->deviceFunction != nullptr) {
@@ -101,7 +98,6 @@ VKAPI_ATTR void VKAPI_CALL deferringNativeFreeMemory(VkDevice device, VkDeviceMe
     static const auto free = reinterpret_cast<PFN_vkFreeMemory>(Metal::NativeDeviceFunction("vkFreeMemory"));
     MemoryAccounting::Free(free, device, memory, allocator);
 }
-#endif
 
 VkResult trackSubmit(PFN_vkQueueSubmit submit, VkQueue queue, std::uint32_t count, const VkSubmitInfo* submits, VkFence fence) {
     auto& state = registry();
@@ -153,7 +149,6 @@ VKAPI_ATTR void VKAPI_CALL trackedDestroyFence(VkDevice device, VkFence fence, c
     destroy(device, fence, allocator);
 }
 
-#ifdef __APPLE__
 bool deferring() {
     auto& state = registry();
     std::lock_guard lock(state.mutex);
@@ -165,8 +160,6 @@ VKAPI_ATTR VkResult VKAPI_CALL trackedNativeQueueSubmit(VkQueue queue, std::uint
     if (!deferring()) return submit(queue, count, submits, fence);
     return trackSubmit(submit, queue, count, submits, fence);
 }
-
-#endif
 
 PFN_vkVoidFunction trackedSubmissionProc(VkDevice device, const char* name) {
     const bool submit = std::strcmp(name, "vkQueueSubmit") == 0;
@@ -277,9 +270,7 @@ PFN_vkGetDeviceProcAddr TrackSubmissionsForDeferredDestruction() {
 }
 
 bool IsDeferredMemoryFree(PFN_vkFreeMemory freeMemory) {
-#ifdef __APPLE__
     if (freeMemory == &deferringNativeFreeMemory) return true;
-#endif
     return freeMemory == &deferredFreeMemory;
 }
 
@@ -291,7 +282,6 @@ bool DeferMemoryFree(VkDevice device, VkDeviceMemory memory) {
     return memory != VK_NULL_HANDLE && defer(device, memory, &Deferred::memory);
 }
 
-#ifdef __APPLE__
 PFN_vkFreeMemory DeferringNativeFreeMemory() {
     return &deferringNativeFreeMemory;
 }
@@ -303,7 +293,6 @@ PFN_vkQueueSubmit TrackedNativeQueueSubmit() {
 void ForgetSubmittedFence(VkFence fence) {
     forgetFence(fence);
 }
-#endif
 
 std::size_t DeferredObjects(VkDevice device) {
     auto& state = registry();

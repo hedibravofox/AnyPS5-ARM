@@ -19,19 +19,13 @@
 #include <array>
 #include <limits>
 #include <string>
-#ifdef __APPLE__
 #include <pthread.h>
 #include <pthread/qos.h>
-#endif
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <string>
-#if defined(__linux__)
-#include <sys/syscall.h>
-#include <unistd.h>
-#endif
 
 namespace AgcDriver::DriverDetail {
 
@@ -93,11 +87,7 @@ void SetDrawThreadFlag(std::uint8_t bit, bool on) {
 }
 
 std::uint64_t CurrentThreadId() {
-#if defined(__linux__)
-    return static_cast<std::uint64_t>(::syscall(SYS_gettid));
-#else
     return 0;
-#endif
 }
 }
 
@@ -342,7 +332,6 @@ void DrawFinisher::Enqueue(Job job, Pending held) {
 void DrawFinisher::run() {
     NameDriverThread("draw-finish");
     PerformanceTrace::BindThread("draw finisher");
-    ReserveFinisherCore();
     for (;;) {
         Job* job = nullptr;
         bool failed = false;
@@ -631,7 +620,6 @@ void DrawPipeline::run() {
         ~CommitterScope() { committerPipeline = nullptr; }
     } const committerScope{this};
     SampleCurrentThread("draw committer");
-#ifdef __APPLE__
     // APS5_TRACE_QOS: the committer's QoS class before and after it takes the workers' priority.
     const auto traceQos = [](const char* when) {
         if (std::getenv("APS5_TRACE_QOS") == nullptr) return;
@@ -641,18 +629,14 @@ void DrawPipeline::run() {
         std::fprintf(stderr, "[qos] draw committer %s: QoS 0x%x\n", when, static_cast<unsigned>(qos));
     };
     traceQos("at start");
-#endif
     // The committer records every pipelined draw: it takes the queue workers' priority.
     try {
         RaiseWorkerThreadPriority("draw committer");
     } catch (...) {
         Driver::Get().ReportFailure(std::current_exception());
     }
-#ifdef __APPLE__
     traceQos("raised");
-#endif
     PerformanceTrace::BindThread("draw committer");
-    ReserveCommitterCore();
     StartCommitterSampler();
     static const bool timed = std::getenv("APS5_PROFILE_DRAW") != nullptr || std::getenv("APS5_PIPELINE_STATS") != nullptr;
     Commit* commit = nullptr;

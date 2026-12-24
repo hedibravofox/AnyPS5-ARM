@@ -1,8 +1,6 @@
 #ifndef CORE_LIBS_PRX_LIBSCEAGCDRIVER_EXECUTION_INCLUDE_DRIVER_DRIVERMEMORY_HPP
 #define CORE_LIBS_PRX_LIBSCEAGCDRIVER_EXECUTION_INCLUDE_DRIVER_DRIVERMEMORY_HPP
 
-#ifdef __APPLE__
-
 #include <cstdint>
 
 namespace AgcDriver::DriverDetail {
@@ -18,7 +16,5 @@ constexpr std::uint64_t RetargetPs5DriverMemory(std::uint64_t address) {
 }
 
 }
-
-#endif
 
 #endif

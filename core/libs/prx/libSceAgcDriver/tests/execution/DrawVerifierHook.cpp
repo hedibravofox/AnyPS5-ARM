@@ -6,9 +6,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "DepthFastClearHarness.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef __APPLE__
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
-#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -140,13 +138,11 @@ bool Before(VerifiedDraw& draw, VerifiedRecording& recording) {
     Expect(draw.extent.width == Width && draw.extent.height == Height, "the verified draw's extent differs from the draw's");
     Expect(draw.variants.size() == 2, "the verified draw does not name its two programs");
     auto copies = std::make_shared<Copies>();
-#ifdef __APPLE__
     AgcDriver::Metal::ViewImage found;
     Expect(AgcDriver::Metal::VulkanOnMetalViewImage(draw.attachments.front(), found), "the color attachment's view has no image");
     Expect(found.extent.width >= Width && found.extent.height >= Height && found.samples == 1, "the color attachment's image is smaller than the target or multisampled");
     copies->image = found.image;
     copies->range = found.range;
-#endif
     copies->pre = MakeBuffer(draw, recording);
     copies->first = MakeBuffer(draw, recording);
     copies->kept = MakeBuffer(draw, recording);
@@ -224,10 +220,6 @@ bool Filled(Buffer& buffer, std::uint32_t value) {
 
 int main() {
     try {
-#ifndef __APPLE__
-        std::puts("skipped, the attachment view query is Metal's");
-        return VulkanTestSkipped;
-#else
         InstallDrawVerifier(&Verifier);
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
@@ -269,7 +261,6 @@ int main() {
         Expect(calls.before == 1 && calls.after == 1, "a draw ran the verifier after it was removed");
         std::puts("draw verifier hook tests passed");
         return 0;
-#endif
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

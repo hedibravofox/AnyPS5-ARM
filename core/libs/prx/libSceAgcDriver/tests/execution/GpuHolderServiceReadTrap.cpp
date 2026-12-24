@@ -11,10 +11,8 @@
 #include <stdexcept>
 #include <thread>
 
-#if defined(__linux__) || defined(__APPLE__)
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -24,7 +22,6 @@ void Require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-#if defined(__linux__) || defined(__APPLE__)
 constexpr std::size_t Pages = 64;
 
 std::atomic<unsigned> resolves{0};
@@ -89,18 +86,12 @@ int HelperReadsTrappedPagesForTheGpuMutexHolder() {
     std::cout << "GPU holder service read trap test passed\n";
     return 0;
 }
-#endif
 
 }
 
 int main() {
     try {
-#if defined(__linux__) || defined(__APPLE__)
         return HelperReadsTrappedPagesForTheGpuMutexHolder();
-#else
-        std::cout << "skipped, the read trap resolver this test drives exists on Linux and macOS\n";
-        return Skipped;
-#endif
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

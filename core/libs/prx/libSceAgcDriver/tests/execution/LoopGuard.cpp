@@ -72,10 +72,6 @@ bool Finishes(const char* limit) {
 
 int main() {
     try {
-#ifndef __APPLE__
-        std::puts("skipped, the loop guard belongs to the Metal backend");
-        return VulkanTestSkipped;
-#endif
         if (!OpenVulkanTestDevice()) return VulkanTestSkipped;
         Require(Finishes("0"), "loop guard: a loop is given up without a limit");
         Require(Finishes("65536"), "loop guard: the default limit gives up a loop of 1000 rounds");

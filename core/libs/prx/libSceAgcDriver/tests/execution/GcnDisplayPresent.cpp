@@ -12,10 +12,8 @@
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
 #include <SDL_vulkan.h>
-#ifdef __APPLE__
 #include <SDL_metal.h>
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
-#endif
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -174,26 +172,17 @@ void CheckScreenshot(const std::filesystem::path& path, const std::vector<std::b
 }
 
 bool MetalBackend() {
-#ifdef __APPLE__
     return true;
-#else
-    return false;
-#endif
 }
 
 std::pair<std::uint32_t, std::uint32_t> DrawableSize(SDL_Window* window) {
     int width = 0;
     int height = 0;
-#ifdef __APPLE__
     if (MetalBackend()) SDL_Metal_GetDrawableSize(window, &width, &height);
     else SDL_Vulkan_GetDrawableSize(window, &width, &height);
-#else
-    SDL_Vulkan_GetDrawableSize(window, &width, &height);
-#endif
     return {width > 0 ? static_cast<std::uint32_t>(width) : 0u, height > 0 ? static_cast<std::uint32_t>(height) : 0u};
 }
 
-#ifdef __APPLE__
 void* MetalLayerOf(void* context) {
     static SDL_MetalView view = nullptr;
     if (view == nullptr) view = SDL_Metal_CreateView(static_cast<SDL_Window*>(context));
@@ -202,21 +191,13 @@ void* MetalLayerOf(void* context) {
 }
 
 constexpr auto WindowMetalLayer = &MetalLayerOf;
-#else
-constexpr void* (*WindowMetalLayer)(void*) = nullptr;
-#endif
 
 void RequireOnScreen(SDL_Window* window, const char* what) {
-#ifdef __APPLE__
     if (!MetalBackend()) return;
     const auto frames = AgcDriver::Metal::VulkanOnMetalPresentedFrames();
     const auto size = DrawableSize(window);
     Require(frames.count != 0, std::string(what) + ": no frame reached the window's Metal layer");
     Require(frames.width == size.first && frames.height == size.second, std::string(what) + ": the last frame on the Metal layer is " + std::to_string(frames.width) + "x" + std::to_string(frames.height) + ", the window's drawable is " + std::to_string(size.first) + "x" + std::to_string(size.second));
-#else
-    static_cast<void>(window);
-    static_cast<void>(what);
-#endif
 }
 
 int Run(bool fileTrigger) {
@@ -230,9 +211,6 @@ int Run(bool fileTrigger) {
     SetEnvironment("APS5_SCREENSHOT_TRIGGER", fileTrigger ? trigger.string() : "");
 
     SDL_SetMainReady();
-#ifdef __linux__
-    SDL_SetHint(SDL_HINT_VIDEODRIVER, "wayland,x11");
-#endif
     const auto noDisplay = [](const char* error) {
         if (std::getenv("ANYPS5_REQUIRE_DISPLAY") != nullptr) throw std::runtime_error(error);
         std::printf("skipped, no display: %s\n", error);

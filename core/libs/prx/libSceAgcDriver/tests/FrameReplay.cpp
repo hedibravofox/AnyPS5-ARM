@@ -149,9 +149,7 @@ Layout allocate(std::size_t bytes = BlockBytes, std::size_t registrationBytes = 
     auto* const block = static_cast<std::byte*>(above == 0 ? GuestArena::GuestArenaAllocate_nid_postfix(bytes, 65536) : GuestArena::GuestArenaAllocateAtOrAbove_nid_postfix(above, bytes, 65536));
     check(block != nullptr, "cannot allocate guest memory");
     GuestArena::GuestArenaCommit_nid_postfix(block, bytes, 0x04, bytes);
-#if defined(__linux__) || defined(__APPLE__)
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, bytes);
-#endif
     {
         GuestAllocations::Mutation mutation;
         const auto piece = registrationBytes == 0 ? bytes : registrationBytes;
@@ -332,9 +330,7 @@ void testSubpageRanges(const std::filesystem::path& tool) {
     auto* const loose = static_cast<std::byte*>(GuestArena::GuestArenaAllocate_nid_postfix(LooseBytes, 65536));
     check(loose != nullptr, "cannot allocate the guest block of the sub-page ranges");
     GuestArena::GuestArenaCommit_nid_postfix(loose, LooseBytes, 0x04, LooseBytes);
-#if defined(__linux__) || defined(__APPLE__)
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(loose, LooseBytes);
-#endif
     loose[First] = std::byte{0x5a};
     std::memset(loose + Shared, 0x6e, 0x10);
     std::memset(loose + Second, 0x3c, 0x30);
@@ -1173,12 +1169,10 @@ void testMultisampleDepth(const std::filesystem::path& tool, bool faultsOnly) {
     replay(1);
     replay(2);
     replay(3);
-#if defined(__linux__) || defined(__APPLE__)
     const auto refusedLog = capture / "multisample depth unwatched.log";
     const auto refused = std::system(("APS5_NO_WRITE_WATCH=1 \"" + tool.string() + "\" \"" + capture.string() + "\" --strict > /dev/null 2> \"" + refusedLog.string() + "\"").c_str());
     const auto refusal = readFile(refusedLog);
     check(refused != 0 && std::string(reinterpret_cast<const char*>(refusal.data()), refusal.size()).find("write watch does not cover") != std::string::npos, "the replay accepted a watched range without the guest write watch");
-#endif
 }
 
 void testMultisampleDepthPasses(const std::filesystem::path& tool) {

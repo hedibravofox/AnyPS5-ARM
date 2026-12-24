@@ -4,7 +4,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#ifdef __APPLE__
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -17,11 +16,9 @@
 #include <string>
 #include <thread>
 #include <vector>
-#endif
 
 namespace AgcDriver {
 
-#if defined(__APPLE__)
 namespace {
 
 // Debug aid: APS5_SAMPLE_WORKER=<file> samples the registered threads (queue 0's worker, the draw
@@ -47,25 +44,14 @@ std::thread samplerThread;
 std::atomic<bool> stopping{false};
 
 int Walk(const SampledThread& thread, std::uintptr_t* pcs) {
-#if defined(__aarch64__)
     arm_thread_state64_t state{};
     mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
     constexpr thread_state_flavor_t flavor = ARM_THREAD_STATE64;
-#else
-    x86_thread_state64_t state{};
-    mach_msg_type_number_t count = x86_THREAD_STATE64_COUNT;
-    constexpr thread_state_flavor_t flavor = x86_THREAD_STATE64;
-#endif
     if (thread_suspend(thread.port) != KERN_SUCCESS) return 0;
     int depth = 0;
     if (thread_get_state(thread.port, flavor, reinterpret_cast<thread_state_t>(&state), &count) == KERN_SUCCESS) {
-#if defined(__aarch64__)
         pcs[depth++] = static_cast<std::uintptr_t>(arm_thread_state64_get_pc(state));
         auto frame = static_cast<std::uintptr_t>(arm_thread_state64_get_fp(state));
-#else
-        pcs[depth++] = static_cast<std::uintptr_t>(state.__rip);
-        auto frame = static_cast<std::uintptr_t>(state.__rbp);
-#endif
         while (depth < SampleDepth && frame >= thread.stackLow && frame + 16 <= thread.stackHigh && (frame & 7) == 0) {
             const auto* words = reinterpret_cast<const std::uintptr_t*>(frame);
             if (words[1] == 0) break;
@@ -181,12 +167,5 @@ void StopWorkerSampler() {
 
 // The draw committer registers itself through SampleCurrentThread.
 void StartCommitterSampler() {}
-#else
-bool ReadableStackRegion(std::uint64_t, std::uint64_t&, std::uint64_t&) { return false; }
-void StartWorkerSampler(std::uint32_t) {}
-void StartCommitterSampler() {}
-void StopWorkerSampler() {}
-void SampleCurrentThread(const char*) {}
-#endif
 
 }

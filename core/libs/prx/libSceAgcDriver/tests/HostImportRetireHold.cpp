@@ -561,11 +561,9 @@ void ParkedImportsStayPinned() {
 
 }
 
-#ifdef __APPLE__
 extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
     return MockBufferHooks<mockProc>();
 }
-#endif
 
 int main() {
     setenv("APS5_RELEASE_ON_UNLOCK", "1", 1);

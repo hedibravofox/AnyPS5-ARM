@@ -500,9 +500,7 @@ Outcome Run(const Case& test) {
 
 int main(int argc, char** argv) {
     try {
-#ifdef __APPLE__
         setenv("APS5_DEFER_UNWATCHED_WRITEBACK", "1", 1);
-#endif
         Require(argc == 1 || (argc == 2 && std::string_view(argv[1]) == "--pending-identity"), "store over untracked: unknown test argument");
         {
             const auto device = OpenVulkanTestDevice();

@@ -8,11 +8,9 @@
 #include <vulkan/vulkan.h>
 #include "prx/libc/include/PrimedSharedMutex.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
-#ifdef __APPLE__
 #include "prx/libSceAgcDriver/Execution/include/MetalCompute.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalImages.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalRender.hpp"
-#endif
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -412,11 +410,7 @@ struct Context {
     class ComputeBinder {
     public:
         void operator()(VkCommandBuffer commands, VkPipeline pipeline) const {
-#ifdef __APPLE__
             Metal::BindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-#else
-            bind(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-#endif
         }
 
     private:
@@ -563,28 +557,16 @@ inline Context WithBorderColorTable(const Context& context, std::optional<std::u
 }
 
 inline VkShaderModule CreateShaderModule(const Context& context, const std::uint32_t* code, std::size_t bytes, const char* operation) {
-#ifdef __APPLE__
     const auto create = reinterpret_cast<PFN_vkCreateShaderModule>(Metal::NativeDeviceFunction("vkCreateShaderModule"));
-#else
-    const auto create = context.Function<PFN_vkCreateShaderModule>("vkCreateShaderModule");
-#endif
     return CreateShaderModule(create, context.device, context.graphicsPipelineLibrary, code, bytes, operation);
 }
 
 inline void EndRenderPass(const Context& context, VkCommandBuffer commands) {
     if (context.graphicsPipelineLibrary) {
-#ifdef __APPLE__
         Metal::EndRendering(commands);
-#else
-        context.Resolved(&DeviceFunctions::cmdEndRendering, "vkCmdEndRenderingKHR")(commands);
-#endif
     }
     else {
-#ifdef __APPLE__
         Metal::EndRenderPass(commands);
-#else
-        context.Resolved(&DeviceFunctions::cmdEndRenderPass, "vkCmdEndRenderPass")(commands);
-#endif
     }
 }
 

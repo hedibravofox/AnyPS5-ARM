@@ -114,12 +114,10 @@ public:
             application.apiVersion = VK_API_VERSION_1_1;
             VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
             info.pApplicationInfo = &application;
-#ifdef __APPLE__
             const char* portability = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
             info.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
             info.enabledExtensionCount = 1;
             info.ppEnabledExtensionNames = &portability;
-#endif
             Check(function<PFN_vkCreateInstance>("vkCreateInstance")(&info, nullptr, &instance), "vkCreateInstance");
             std::uint32_t count = 0;
             const auto enumerate = function<PFN_vkEnumeratePhysicalDevices>("vkEnumeratePhysicalDevices");
@@ -214,11 +212,7 @@ public:
     explicit ReservedSurface(std::size_t bytes) : size(bytes) {
         block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(size, BlockBytes));
         Require(block != nullptr, "partially resident snapshot: cannot reserve the guest surface");
-#ifdef __APPLE__
         GuestAllocations::Mutation().Add(block, size, false, false, false);
-#else
-        GuestAllocations::Mutation().Add(block, size, true, true, true);
-#endif
     }
 
     ~ReservedSurface() {
@@ -232,11 +226,7 @@ public:
 
     void Commit(std::size_t offset, std::size_t bytes) {
         const auto map = [&] { Require(mmap(block + offset, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED, "partially resident snapshot: cannot commit a page"); };
-#ifdef __APPLE__
         GuestAllocations::Mutation().Protect(block + offset, bytes, true, true, true, map);
-#else
-        map();
-#endif
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block + offset, bytes);
         GuestAllocations::GuestAllocationsInvalidate_nid_postfix(reinterpret_cast<std::uintptr_t>(block + offset), bytes);
         for (std::size_t page = 0; page < bytes; page += 4096) static_cast<void>(static_cast<volatile const std::uint8_t*>(block)[offset + page]);
@@ -245,12 +235,8 @@ public:
     void Decommit(std::size_t offset, std::size_t bytes, [[maybe_unused]] bool registered = true) {
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block + offset, bytes);
         const auto unmap = [&] { Require(mmap(block + offset, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) != MAP_FAILED, "partially resident snapshot: cannot decommit a page"); };
-#ifdef __APPLE__
         if (registered) GuestAllocations::Mutation().Protect(block + offset, bytes, false, false, false, unmap);
         else unmap();
-#else
-        unmap();
-#endif
         GuestAllocations::GuestAllocationsInvalidate_nid_postfix(reinterpret_cast<std::uintptr_t>(block + offset), bytes);
     }
 

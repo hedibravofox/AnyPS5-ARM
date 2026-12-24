@@ -149,9 +149,7 @@ PFN_vkVoidFunction VKAPI_CALL captureProc(VkDevice, const char* name) {
 
 SamplerCapture createSampler(const Context& context, const GuestSamplerResource& resource, const std::optional<BorderComponentMapping>& borderMapping = std::nullopt) {
     samplerCapture = {};
-#ifdef __APPLE__
     const MockNativeProcScope natives(context.deviceProc);
-#endif
     const Sampler sampler(context, resource, borderMapping);
     Require(sampler.Handle() != VK_NULL_HANDLE, "sampler test did not create a sampler");
     return samplerCapture;

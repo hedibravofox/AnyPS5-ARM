@@ -3246,7 +3246,7 @@ void ResolvePreparedGraphics(const ShaderSnapshot& front, const std::shared_ptr<
             prepared.rectangleRequested |= newRequest;
         }
         const auto& prepared = transaction.Read(front);
-        if (!prepared.rectangleRequested) {
+        if (!prepared.rectangleRequested || target.omitSpirv) {
             transaction.Commit();
             return;
         }

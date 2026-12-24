@@ -1331,6 +1331,10 @@ int ReferenceChild(const std::string& mode, const std::string& path) {
     const bool record = mode == "record";
     if (record) setenv("APS5_VERIFY_MSL", "1", 1);
     else unsetenv("APS5_VERIFY_MSL");
+    if (mode == "check") {
+        setenv("ANYPS5_TEXT_ALONE", "1", 1);
+        for (const char* name : {"APS5_VERIFY_MSL_BINDINGS", "APS5_VERIFY_EXECUTION_VALUES", "APS5_DUMP_SPIRV"}) unsetenv(name);
+    }
     setenv("APS5_SYNC_DISPATCH", "1", 1);
     setenv(record ? "APS5_RECORD_REFERENCE" : "APS5_CHECK_REFERENCE", path.c_str(), 1);
     const auto device = OpenVulkanTestDevice();
@@ -1350,7 +1354,7 @@ int ReferenceChild(const std::string& mode, const std::string& path) {
     Require(CoveredPixels(0, false) > 100, "the tessellated draw drew nothing");
     if (mode == "check" && TessellationTextRequested()) {
         const auto routes = ShaderRecompiler::ShaderRouteSummary();
-        Require(routes.ends_with(", on SPIR-V 0"), "a stage of the checked draw ran as SPIR-V: " + routes);
+        Require(routes.starts_with("SPIR-V modules written 0 ") && routes.ends_with(", on SPIR-V 0"), "a stage of the checked draw was written or ran as SPIR-V: " + routes);
     }
     return 0;
 }

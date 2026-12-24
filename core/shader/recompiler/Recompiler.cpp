@@ -1058,7 +1058,7 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
             result.spirv = spirvEmitter.Emit(program, inputInfo, bindings, targetOptions, &emitted);
         }
     };
-    const bool textFirst = request.target.mslModules && request.target.omitSpirv && !registration && stage == IrShaderStage::Compute;
+    const bool textFirst = request.target.mslModules && request.target.omitSpirv && !registration;
     if (textFirst) {
         writeText();
         if (result.msl.empty()) writeSpirv();
@@ -1139,7 +1139,7 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
     }
 
     result.preparedVertexInputs = !result.vertexInputs.empty() && inputInfo.vertex != nullptr && inputInfo.vertex->fetchEmbedded;
-    if (result.preparedVertexInputs) PrepareVertexInputSpecialization(result);
+    if (result.preparedVertexInputs && !result.spirv.empty()) PrepareVertexInputSpecialization(result);
     result.atomicLockTable = result.facts.declaresAtomicLockTable || declaresAtomicLockTable(result.spirv.Words());
     result.emittedSpirvWords = static_cast<std::uint32_t>(result.spirv.size());
     return {request.layout, {}, std::move(static_cast<CompiledBindingLayout&>(bindings)), std::move(result)};

@@ -24,8 +24,8 @@ version="$(toolkit_release_version "$root")"
 # in tools/release/release-signing.pub.
 "$root/tools/release/embed_keys.sh" --check --swift-only
 
-swift build --package-path "$source" -c release --arch arm64 --arch x86_64 --product AnyPS5
-products="$(swift build --package-path "$source" -c release --arch arm64 --arch x86_64 --show-bin-path)"
+swift build --package-path "$source" -c release --arch arm64 --product AnyPS5
+products="$(swift build --package-path "$source" -c release --arch arm64 --show-bin-path)"
 binary="$products/AnyPS5"
 # WebRTC (party voice) is a framework beside the executable in the build; the app carries it in
 # Contents/Frameworks.
@@ -43,9 +43,9 @@ toolkit="$app/Contents/Resources/toolkit"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/licenses"
 cp "$binary" "$app/Contents/MacOS/AnyPS5"
 mkdir -p "$app/Contents/Frameworks"
-ditto "$webrtc" "$app/Contents/Frameworks/WebRTC.framework"
+ditto --arch arm64 "$webrtc" "$app/Contents/Frameworks/WebRTC.framework"
 for name in LiveKitWebRTC RustLiveKitUniFFI; do
-    ditto "$(find "$products" -maxdepth 2 -name "$name.framework" -type d | head -n 1)" "$app/Contents/Frameworks/$name.framework"
+    ditto --arch arm64 "$(find "$products" -maxdepth 2 -name "$name.framework" -type d | head -n 1)" "$app/Contents/Frameworks/$name.framework"
 done
 otool -l "$app/Contents/MacOS/AnyPS5" | grep -q "@executable_path/../Frameworks" ||
     install_name_tool -add_rpath "@executable_path/../Frameworks" "$app/Contents/MacOS/AnyPS5"

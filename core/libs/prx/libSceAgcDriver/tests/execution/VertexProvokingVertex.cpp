@@ -1,14 +1,18 @@
 #include "prx/libSceAgcDriver/Execution/include/Driver/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Submit/include/Dcb.hpp"
+#include "prx/libc/include/GuestAllocations.hpp"
 #include "VulkanTestDevice.hpp"
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <iostream>
+#include <new>
 #include <span>
 #include <string>
 #include <utility>
@@ -35,7 +39,18 @@ alignas(256) constexpr std::array<std::uint32_t, 13> VertexCode{
     0xf80008cfu, 0x13121110u, 0xf800020fu, 0x17161514u, 0xbf810000u,
 };
 alignas(256) constexpr std::array<std::uint32_t, 7> FlatPixelCode{0xc8120002u, 0xc8160102u, 0xc81a0202u, 0xc81e0302u, 0xf800180fu, 0x07060504u, 0xbf810000u};
+alignas(256) constexpr std::array<std::uint32_t, 7> WeightPixelCode{0xc80a0002u, 0x7e0602f2u, 0xf800180fu, 0x03020100u, 0xbf810000u, 0xbf810000u, 0xbf810000u};
+alignas(256) constexpr std::array<std::uint16_t, 8> ListIndices{0, 1, 2, 1, 2, 3, 0, 0};
+alignas(256) constexpr std::array<std::uint16_t, 8> StripIndices{0, 1, 2, 3, 0, 0, 0, 0};
+constexpr std::size_t RecordBytes = 65536;
+std::uint32_t* Records = nullptr;
 alignas(16) std::array<std::uint32_t, 4> Descriptor{};
+
+struct DrawMode {
+    std::span<const std::uint16_t> indices{};
+    bool indirect = false;
+    bool weights = false;
+};
 
 struct Header {
     Shader shader{};
@@ -44,6 +59,7 @@ struct Header {
 
 Header VertexHeader{};
 Header PixelHeader{};
+Header WeightHeader{};
 
 void Register(Header& header, const std::uint32_t* code, std::size_t size, std::uint8_t type) {
     header.shader.file_header = 0x34333231u;
@@ -60,13 +76,13 @@ void Write(std::vector<std::uint32_t>& commands, std::uint32_t opcode, std::uint
     commands.insert(commands.end(), {0xc0010000u | (opcode << 8u), offset, value});
 }
 
-Image Draw(std::span<const std::array<float, 8>> vertices, std::uint32_t primitive, bool last) {
+Image Draw(std::span<const std::array<float, 8>> vertices, std::uint32_t primitive, bool last, const DrawMode& mode = {}) {
     Pixels.fill(std::byte{0});
     const auto data = reinterpret_cast<std::uintptr_t>(vertices.data());
     Descriptor = {static_cast<std::uint32_t>(data), static_cast<std::uint32_t>(data >> 32u) | (32u << 16u), static_cast<std::uint32_t>(vertices.size()), 0x01016facu};
     const auto color = reinterpret_cast<std::uintptr_t>(Pixels.data());
     const auto vertex = reinterpret_cast<std::uintptr_t>(VertexCode.data());
-    const auto pixel = reinterpret_cast<std::uintptr_t>(FlatPixelCode.data());
+    const auto pixel = reinterpret_cast<std::uintptr_t>(mode.weights ? WeightPixelCode.data() : FlatPixelCode.data());
     const auto table = reinterpret_cast<std::uintptr_t>(Descriptor.data());
     const std::vector<std::pair<std::uint32_t, std::uint32_t>> context{
         {0x2d5, 0x2000},
@@ -98,7 +114,21 @@ Image Draw(std::span<const std::array<float, 8>> vertices, std::uint32_t primiti
     Write(commands, 0x79, 0x242, primitive);
     for (const auto& [offset, value] : context) Write(commands, 0x69, offset, value);
     for (const auto& [offset, value] : shaders) Write(commands, 0x76, offset, value);
-    commands.insert(commands.end(), {0xc0012d00u, static_cast<std::uint32_t>(vertices.size()), 2u});
+    const auto count = static_cast<std::uint32_t>(mode.indices.empty() ? vertices.size() : mode.indices.size());
+    const auto indices = reinterpret_cast<std::uintptr_t>(mode.indices.data());
+    if (mode.indirect) {
+        const auto records = reinterpret_cast<std::uintptr_t>(Records);
+        const std::array<std::uint32_t, 5> record{count, 1u, 0u, 0u, 0u};
+        std::copy(record.begin(), record.end(), Records);
+        commands.insert(commands.end(), {0xc0021100u, 1u, static_cast<std::uint32_t>(records), static_cast<std::uint32_t>(records >> 32u)});
+    }
+    if (!mode.indices.empty()) commands.insert(commands.end(), {0xc0002a00u, 0u});
+    if (mode.indirect && !mode.indices.empty()) {
+        commands.insert(commands.end(), {0xc0012600u, static_cast<std::uint32_t>(indices), static_cast<std::uint32_t>(indices >> 32u), 0xc0001300u, count});
+        commands.insert(commands.end(), {0xc0032500u, 0u, 0u, 0u, 0u});
+    } else if (mode.indirect) commands.insert(commands.end(), {0xc0032400u, 0u, 0u, 0u, 2u});
+    else if (!mode.indices.empty()) commands.insert(commands.end(), {0xc0042700u, count, static_cast<std::uint32_t>(indices), static_cast<std::uint32_t>(indices >> 32u), count, 0u});
+    else commands.insert(commands.end(), {0xc0012d00u, count, 2u});
     Packet packet{commands.data(), static_cast<std::uint32_t>(commands.size()), 0, {}};
     Require(sceAgcDriverSubmitDcb(&packet) == 0, "vertex draw submission failed");
     AgcDriverWaitIdle_nid_postfix();
@@ -121,14 +151,35 @@ void CheckFlat(const Image& image, std::span<const std::pair<std::uint32_t, std:
     }
 }
 
-void FlatInputs(std::span<const std::array<float, 8>> vertices, std::uint32_t primitive, const std::string& name) {
+void FlatInputs(std::span<const std::array<float, 8>> vertices, std::uint32_t primitive, const std::string& name, const DrawMode& draw = {}) {
     for (const auto last : {false, true, false}) {
-        const auto image = Draw(vertices, primitive, last);
+        const auto image = Draw(vertices, primitive, last, draw);
         const std::string mode = name + (last ? ", last provoking vertex" : ", first provoking vertex");
         CheckFlat(image, Inside, last ? std::array<unsigned, 4>{0u, 0u, 255u, 255u} : std::array<unsigned, 4>{255u, 0u, 0u, 255u}, mode + ", triangle 0 (the color of vertex " + (last ? "2" : "0") + ")");
         CheckFlat(image, SecondInside, last ? std::array<unsigned, 4>{255u, 255u, 0u, 255u} : std::array<unsigned, 4>{0u, 255u, 0u, 255u}, mode + ", triangle 1 (the color of its " + (last ? "last" : "first") + " vertex)");
         Require(Channel(image, 48, 48, 3) == 0, mode + ": the draw wrote outside its triangles");
     }
+}
+
+
+void Weights(std::span<const std::array<float, 8>> vertices, std::uint32_t primitive, const std::string& name, bool second) {
+    const DrawMode draw{{}, false, true};
+    const auto first = Draw(vertices, primitive, false, draw);
+    const auto last = Draw(vertices, primitive, true, draw);
+    const auto check = [&](std::span<const std::pair<std::uint32_t, std::uint32_t>> pixels, unsigned firstFlat) {
+        for (const auto& [x, y] : pixels) {
+            const auto at = name + ": pixel (" + std::to_string(x) + ", " + std::to_string(y) + ") ";
+            Require(Channel(first, x, y, 2) == firstFlat && Channel(last, x, y, 2) == 255u - firstFlat, at + "takes its flat input from the wrong vertex: " + std::to_string(Channel(first, x, y, 2)) + " with the first provoking vertex, " + std::to_string(Channel(last, x, y, 2)) + " with the last");
+            for (std::uint32_t channel = 0; channel < 2; ++channel) {
+                const auto a = static_cast<int>(Channel(first, x, y, channel));
+                const auto b = static_cast<int>(Channel(last, x, y, channel));
+                Require(a > 8 && a < 247 && std::abs(a - b) <= 1, at + "has weight " + std::to_string(channel) + " of " + std::to_string(a) + " with the first provoking vertex and " + std::to_string(b) + " with the last");
+            }
+        }
+    };
+    check(Inside, 255u);
+    if (second) check(SecondInside, 0u);
+    Require(Channel(first, 13, 28, 0) != Channel(first, 13, 28, 1), name + ": the two weights are equal, so an exchange would not show");
 }
 
 }
@@ -145,8 +196,24 @@ int main() {
         }
         Register(VertexHeader, VertexCode.data(), sizeof(VertexCode), 2);
         Register(PixelHeader, FlatPixelCode.data(), sizeof(FlatPixelCode), 1);
+        Register(WeightHeader, WeightPixelCode.data(), sizeof(WeightPixelCode), 1);
+        Records = static_cast<std::uint32_t*>(::operator new(RecordBytes, std::align_val_t{RecordBytes}));
+        {
+            GuestAllocations::Mutation mutation;
+            mutation.Add(Records, RecordBytes, true, true, true);
+        }
+        const auto listIndices = std::span(ListIndices).first(6);
+        const auto stripIndices = std::span(StripIndices).first(4);
         FlatInputs(ListVertices, 4u, "triangle list");
         FlatInputs(StripVertices, 6u, "triangle strip");
+        FlatInputs(StripVertices, 4u, "indexed triangle list", {listIndices});
+        FlatInputs(StripVertices, 6u, "indexed triangle strip", {stripIndices});
+        FlatInputs(ListVertices, 4u, "indirect triangle list", {{}, true});
+        FlatInputs(StripVertices, 4u, "indexed indirect triangle list", {listIndices, true});
+        FlatInputs(StripVertices, 6u, "indirect triangle strip", {{}, true});
+        FlatInputs(StripVertices, 6u, "indexed indirect triangle strip", {stripIndices, true});
+        Weights(ListVertices, 4u, "triangle list with barycentrics", true);
+        Weights(StripVertices, 6u, "triangle strip with barycentrics", false);
         AgcDriverShutdown_nid_postfix();
         std::puts("vertex-program triangles take flat inputs from vertex 0 with the first provoking vertex and from vertex 2 with the last, and the second triangle from its first and last vertex, in a triangle list and a triangle strip");
         return 0;

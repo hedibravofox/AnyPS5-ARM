@@ -350,7 +350,34 @@ bool LastVertexPatches(const State& state, std::span<const CompiledShader> shade
     if (state.rectList || state.stages.path != ShaderPath::Vertex || state.stages.mesh || state.stages.tessellation) return false;
     if (shaders.size() != 2u || shaders[0].stage != ShaderRecompiler::ShaderStage::Vertex || shaders[1].stage != ShaderRecompiler::ShaderStage::Fragment || shaders[0].program == nullptr || shaders[1].program == nullptr) return false;
     if (!ReadsProvokingVertex(*shaders[1].program) || WritesProvokingVertexBuiltIn(*shaders[0].program)) return false;
+    const auto& inputs = shaders[1].program->fragmentParameters;
+    const bool readsFirstVertex = std::any_of(inputs.begin(), inputs.end(), [](const ShaderRecompiler::FragmentParameter& input) { return input.flat && input.custom; });
+    if (InstalledDrawVerifier() == nullptr && !readsFirstVertex && !shaders[0].program->msl.empty() && !shaders[1].program->msl.empty()) return false;
     return (state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && (!state.primitiveRestart || !primitiveListRestart)) || (state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP && (!state.primitiveRestart || !indexed));
+}
+
+bool RewritesLastVertex(const State& state, std::span<const CompiledShader> shaders, bool provokingVertexLast) {
+    if (state.provokingVertexMode != VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT || provokingVertexLast) return false;
+    if (state.topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST || state.rectList || state.quadList || state.stages.path != ShaderPath::Vertex || state.stages.mesh || state.stages.tessellation) return false;
+    return !BarycentricPatches(state, shaders) && ReadsProvokingVertex(shaders);
+}
+
+std::optional<ShaderRecompiler::RecompileResult> LastVertexFirstPixel(const State& state, const ShaderRecompiler::RecompileResult& pixel) {
+    if (pixel.msl.empty() || !ShaderRecompiler::MslModuleReadsBarycentrics(pixel.msl.Words())) return std::nullopt;
+    Require(state.topology != VK_PRIMITIVE_TOPOLOGY_LINE_LIST && state.topology != VK_PRIMITIVE_TOPOLOGY_LINE_STRIP, "last provoking vertex is unsupported for lines whose pixel shader reads barycentrics");
+    static std::mutex mutex;
+    static auto& built = *new std::map<std::pair<std::uint64_t, std::uint64_t>, ShaderRecompiler::SharedSpirv>;
+    const auto hash = pixel.msl.ContentHash();
+    auto result = pixel;
+    std::lock_guard lock(mutex);
+    auto found = built.find({hash.low, hash.high});
+    if (found == built.end()) {
+        auto program = ShaderRecompiler::UnpackMslModuleWords(pixel.msl.Words());
+        program.source.insert(0, "#define APS5_MSL_LAST_VERTEX_FIRST 1\n");
+        found = built.emplace(std::pair{hash.low, hash.high}, ShaderRecompiler::SharedSpirv(ShaderRecompiler::PackMslModuleWords(program))).first;
+    }
+    result.msl = found->second;
+    return result;
 }
 
 bool RectListCorners(const State& state, std::span<const CompiledShader> shaders) {

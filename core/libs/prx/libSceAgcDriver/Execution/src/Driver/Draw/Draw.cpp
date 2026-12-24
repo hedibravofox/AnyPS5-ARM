@@ -1179,6 +1179,10 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
         return lastData[shapeKey % lastData.size()].exchange(data, std::memory_order_relaxed) == data;
     };
     const bool shapeNeedsEntry = shapeRefresh && registerKey && shapeKey != 0 && drawDataHits() && !drawParameters.indirect && dataEntry != nullptr && dataStagesCompiled != 0 && refreshSeenTwice();
+    if (drawParameters.indirect && !indirectCpu && Graphics::RewritesLastVertex(graphics, stages, localDevice->ProvokingVertexLast()) && !Graphics::LastVertexPatches(graphics, stages, localDevice->ProvokingVertexLast(), Graphics::BarycentricPatchStages(localDevice->Target()), localDevice->PrimitiveListRestart(), drawParameters.indexed)) {
+        indirectCpu = Graphics::IndirectDrawPath::ProvokingVertex;
+        if (EmptyIndirectSkip()) CpuIndirectPrograms()[programs.front().binary.codeAddress] = true;
+    }
     cacheDrawStages(stageEntries, drawHit, drawParameters, indirectCpu, programs, stageCaptures, vertexInfos, decodeReads, verifyHit, matched, stageData, fresh, drawKey, registerKey, decode, phaseTiming, reused, entry, shapeKey, shapeNeedsEntry, &tail.relocationPending);
     timing.Mark("shader_compile_and_link");
 

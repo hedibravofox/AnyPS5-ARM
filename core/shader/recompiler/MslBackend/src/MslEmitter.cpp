@@ -1601,6 +1601,8 @@ public:
             if (!usesPosition) result.source += std::string("\n#if APS5_MSL_DEPTH16\n") + (Parameters().empty() ? "" : ", ") + "float4 aps5_position [[position]]\n#endif\n";
             result.source += ")\n{\n    aps5_pixel_out aps5_out = {};\n";
             if (!mergeTextures.empty()) result.source += "    constant aps5_set0_slots& aps5_set0 = reinterpret_cast<constant aps5_set0_slots&>(aps5_merges);\n" + MslMergeDeclarations(*inputInfo.pixel);
+            if (usesBarycentric) result.source += "#ifdef APS5_MSL_LAST_VERTEX_FIRST\n    aps5_barycentric = aps5_barycentric.yzx;\n#endif\n";
+            if (usesLinearBarycentric) result.source += "#ifdef APS5_MSL_LAST_VERTEX_FIRST\n    aps5_linear_barycentric = aps5_linear_barycentric.yzx;\n#endif\n";
             result.source += SampleInputs();
             if (!writesDepth) result.source += "#if APS5_MSL_DEPTH16\n    aps5_out.depth = aps5_position.z;\n#endif\n";
             if (readsHelper || writesFromPixels) result.source += "    const bool aps5_helper = simd_is_helper_thread();\n";

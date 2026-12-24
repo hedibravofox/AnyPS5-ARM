@@ -12576,6 +12576,16 @@ void LastVertexPatchTests() {
         return LastVertexPatches(state, shaders, provokingVertexLast, tessellation, primitiveListRestart, indexed);
     };
     Require(patches(base), "an observed last provoking vertex on a device without provokingVertexLast did not take the tessellation patches");
+    const std::vector<std::uint32_t> text{1u};
+    vertex.msl = ShaderRecompiler::SharedSpirv(text);
+    Require(patches(base), "a draw whose pixel shader has no Metal text did not take the tessellation patches");
+    fragment.msl = ShaderRecompiler::SharedSpirv(text);
+    Require(!patches(base) && RewritesLastVertex(base, shaders, false) && !RewritesLastVertex(base, shaders, true), "a draw with Metal text in both stages did not take the index rewrite");
+    fragment.fragmentParameters = {{0, 0, true, false, true}};
+    Require(patches(base), "a flat input that is also read at the first vertex did not take the tessellation patches");
+    fragment.fragmentParameters = {{0, 0, true, false}};
+    vertex.msl = ShaderRecompiler::SharedSpirv();
+    fragment.msl = ShaderRecompiler::SharedSpirv();
     Require(!patches(base, true), "a device with provokingVertexLast took the tessellation patches");
     Require(!patches(base, false, false), "a device without tessellation took the tessellation patches");
     auto state = base;

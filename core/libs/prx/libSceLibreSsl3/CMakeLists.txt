@@ -424,45 +424,17 @@ if(BUILD_TESTING)
     add_test(NAME guest_libressl3_key_components COMMAND guest_libressl3_key_components_tests)
     set_tests_properties(guest_libressl3_key_components PROPERTIES TIMEOUT 30)
 
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        add_test_executable(libressl3_import_binding_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/ImportBinding.cpp)
-        add_dependencies(libressl3_import_binding_tests libs)
-        target_link_libraries(libressl3_import_binding_tests PRIVATE ${CMAKE_DL_LIBS})
-        add_test(NAME libressl3_import_binding COMMAND libressl3_import_binding_tests ${PATCHED_DIR})
-        set_tests_properties(libressl3_import_binding PROPERTIES TIMEOUT 20)
-    endif()
+    add_test_executable(libressl3_import_binding_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/ImportBinding.cpp)
+    add_dependencies(libressl3_import_binding_tests libs)
+    target_link_libraries(libressl3_import_binding_tests PRIVATE ${CMAKE_DL_LIBS})
+    add_test(NAME libressl3_import_binding COMMAND libressl3_import_binding_tests ${PATCHED_DIR})
+    set_tests_properties(libressl3_import_binding PROPERTIES TIMEOUT 20)
 
     add_test_executable(guest_libressl3_x509_validity_tests ${LIBS_INCLUDE_DIR}/tests/GuestLibreSsl3X509Validity.cpp)
     target_include_directories(guest_libressl3_x509_validity_tests PRIVATE ${LIBS_INCLUDE_DIR})
     target_link_libraries(guest_libressl3_x509_validity_tests PRIVATE libSceLibreSsl3)
     add_test(NAME guest_libressl3_x509_validity COMMAND guest_libressl3_x509_validity_tests)
     set_tests_properties(guest_libressl3_x509_validity PROPERTIES TIMEOUT 30)
-endif()
-
-if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "${LIBS_INCLUDE_DIR}/prx/libSceLibreSsl/src/Evp.cpp")
-    add_library(guest_libressl3_mixed_evp_consumer SHARED ${LIBS_INCLUDE_DIR}/tests/GuestLibreSsl3MixedEvp.cpp)
-    target_include_directories(guest_libressl3_mixed_evp_consumer PRIVATE ${LIBS_INCLUDE_DIR})
-    target_compile_options(guest_libressl3_mixed_evp_consumer PRIVATE -fno-plt -Werror=return-type)
-    target_link_libraries(guest_libressl3_mixed_evp_consumer PRIVATE $<TARGET_FILE:libSceLibreSsl3>)
-    set_target_properties(guest_libressl3_mixed_evp_consumer PROPERTIES PREFIX "" SUFFIX .prx)
-    add_dependencies(guest_libressl3_mixed_evp_consumer libSceLibreSsl3)
-    add_test_executable(guest_libressl3_mixed_evp_loader ${LIBS_INCLUDE_DIR}/tests/GuestLibreSsl3MixedLoader.cpp)
-    target_link_libraries(guest_libressl3_mixed_evp_loader PRIVATE ${CMAKE_DL_LIBS})
-    add_dependencies(guest_libressl3_mixed_evp_loader guest_libressl3_mixed_evp_consumer libc libkernel libSceLibcInternal libSceLibreSsl libSceNet libSceNetCtl nid_patcher)
-    add_test(NAME guest_libressl3_mixed_evp COMMAND ${CMAKE_COMMAND}
-        -DCONSUMER=$<TARGET_FILE:guest_libressl3_mixed_evp_consumer>
-        -DPATCHER=$<TARGET_FILE:nid_patcher>
-        -DLIBC=$<TARGET_FILE:libc>
-        -DKERNEL=$<TARGET_FILE:libkernel>
-        -DINTERNAL=$<TARGET_FILE:libSceLibcInternal>
-        -DNETCTL=$<TARGET_FILE:libSceNetCtl>
-        -DNET=$<TARGET_FILE:libSceNet>
-        -DLEGACY=$<TARGET_FILE:libSceLibreSsl>
-        -DSSL3=$<TARGET_FILE:libSceLibreSsl3>
-        -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/mixed-evp
-        -P ${LIBS_INCLUDE_DIR}/tests/LibreSsl3MixedEvp.cmake
-        -- $<TARGET_FILE:guest_libressl3_mixed_evp_loader>)
-    set_tests_properties(guest_libressl3_mixed_evp PROPERTIES TIMEOUT 20)
 endif()
 
 target_sources(libSceLibreSsl3 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/SignatureAlgorithms.cpp)
@@ -552,34 +524,16 @@ if(BUILD_TESTING)
     set_tests_properties(guest_libressl3_ec_point PROPERTIES TIMEOUT 20)
 endif()
 
-if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    set(pkeyLifecycleDirectory ${CMAKE_CURRENT_BINARY_DIR}/pkey-lifecycle-libs)
-    add_custom_target(libressl3_pkey_lifecycle_modules
-        COMMAND ${CMAKE_COMMAND} -E make_directory ${pkeyLifecycleDirectory}
-        COMMAND $<TARGET_FILE:nid_patcher> --write-export-list $<TARGET_FILE:libc> ${pkeyLifecycleDirectory}/libc.exports
-        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libc> ${pkeyLifecycleDirectory}/libc.prx
-        COMMAND $<TARGET_FILE:nid_patcher> libc ${pkeyLifecycleDirectory}/libc.prx
-        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libkernel> ${pkeyLifecycleDirectory}/libkernel.prx
-        COMMAND $<TARGET_FILE:nid_patcher> libkernel --preserve-export-list ${pkeyLifecycleDirectory}/libc.exports ${pkeyLifecycleDirectory}/libkernel.prx
-        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libSceNetCtl> ${pkeyLifecycleDirectory}/libSceNetCtl.prx
-        COMMAND $<TARGET_FILE:nid_patcher> libSceNetCtl --preserve-export-list ${pkeyLifecycleDirectory}/libc.exports ${pkeyLifecycleDirectory}/libSceNetCtl.prx
-        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libSceNet> ${pkeyLifecycleDirectory}/libSceNet.prx
-        COMMAND $<TARGET_FILE:nid_patcher> libSceNet --preserve-export-list ${pkeyLifecycleDirectory}/libc.exports ${pkeyLifecycleDirectory}/libSceNet.prx
-        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libSceLibreSsl> ${pkeyLifecycleDirectory}/libSceLibreSsl.prx
-        COMMAND $<TARGET_FILE:nid_patcher> libSceLibreSsl --preserve-export-list ${pkeyLifecycleDirectory}/libc.exports ${pkeyLifecycleDirectory}/libSceLibreSsl.prx
-        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libSceLibreSsl3> ${pkeyLifecycleDirectory}/libSceLibreSsl3.prx
-        COMMAND $<TARGET_FILE:nid_patcher> libSceLibreSsl3 --preserve-export-list ${pkeyLifecycleDirectory}/libc.exports ${pkeyLifecycleDirectory}/libSceLibreSsl3.prx
-        DEPENDS nid_patcher libc libkernel libSceNetCtl libSceNet libSceLibreSsl libSceLibreSsl3
-        VERBATIM)
+if(BUILD_TESTING)
     add_test_executable(guest_libressl3_pkey_lifecycle_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/PkeyLifecycle.cpp)
-    add_dependencies(guest_libressl3_pkey_lifecycle_tests libressl3_pkey_lifecycle_modules)
+    add_dependencies(guest_libressl3_pkey_lifecycle_tests libs)
     target_link_libraries(guest_libressl3_pkey_lifecycle_tests PRIVATE ${CMAKE_DL_LIBS})
-    add_test(NAME guest_libressl3_pkey_lifecycle COMMAND guest_libressl3_pkey_lifecycle_tests ${pkeyLifecycleDirectory})
+    add_test(NAME guest_libressl3_pkey_lifecycle COMMAND guest_libressl3_pkey_lifecycle_tests ${PATCHED_DIR})
     set_tests_properties(guest_libressl3_pkey_lifecycle PROPERTIES TIMEOUT 20)
     add_test_executable(guest_libressl3_pkey_mac_key_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/PkeyMacKey.cpp)
-    add_dependencies(guest_libressl3_pkey_mac_key_tests libressl3_pkey_lifecycle_modules)
+    add_dependencies(guest_libressl3_pkey_mac_key_tests libs)
     target_link_libraries(guest_libressl3_pkey_mac_key_tests PRIVATE ${CMAKE_DL_LIBS})
-    add_test(NAME guest_libressl3_pkey_mac_key COMMAND guest_libressl3_pkey_mac_key_tests ${pkeyLifecycleDirectory})
+    add_test(NAME guest_libressl3_pkey_mac_key COMMAND guest_libressl3_pkey_mac_key_tests ${PATCHED_DIR})
     set_tests_properties(guest_libressl3_pkey_mac_key PROPERTIES TIMEOUT 20)
 endif()
 

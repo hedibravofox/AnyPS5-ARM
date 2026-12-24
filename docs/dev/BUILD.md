@@ -487,18 +487,6 @@ Set `APS5_THREAD_PRIORITY=high` to raise the AGC driver's queue workers and the 
 
 The shader recompilation logic in [core/shader/recompiler](../../core/shader/recompiler) is isolated from the rest of the project and is a pure function of its input data, designed for integration into any other project. The current CMake target also includes cache support and links a supplied runtime target, glslang, and optionally SPIRV-Tools.
 
-## Register context tests
-
-The x86-64 register capture and restore tests can be built separately, without submodules or the prx libraries:
-
-```sh
-cmake -S core/libs/tests/register_context -B build/register-context -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64
-cmake --build build/register-context
-ctest --test-dir build/register-context --output-on-failure
-```
-
-They are x86-64 programs, so Apple silicon runs them through Rosetta. They cover the unwinder's register transfer, not the complete runtime or guest exception handling.
-
 
 ## Build inspection tools
 

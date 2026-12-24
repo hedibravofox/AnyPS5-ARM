@@ -71,13 +71,6 @@ if(NOT ANYPS5_SPIRV_HEADERS_INCLUDE_DIR)
     message(FATAL_ERROR "ANYPS5_USE_SYSTEM_DEPS: SPIRV-Headers::SPIRV-Headers exposes no INTERFACE_INCLUDE_DIRECTORIES")
 endif()
 
-find_program(ANYPS5_GLSLANG_STANDALONE_EXECUTABLE NAMES glslang glslangValidator)
-if(NOT ANYPS5_GLSLANG_STANDALONE_EXECUTABLE)
-    message(FATAL_ERROR "ANYPS5_USE_SYSTEM_DEPS: the glslang compiler (glslang or glslangValidator) was not found; install the glslang tools package")
-endif()
-add_executable(glslang-standalone IMPORTED GLOBAL)
-set_target_properties(glslang-standalone PROPERTIES IMPORTED_LOCATION "${ANYPS5_GLSLANG_STANDALONE_EXECUTABLE}")
-
 set(ANYPS5_SYSTEM_DEPS_STAMP "")
 list(APPEND ANYPS5_SYSTEM_DEPS_PACKAGES VulkanHeaders SPIRV-Headers)
 foreach(_package IN LISTS ANYPS5_SYSTEM_DEPS_PACKAGES)

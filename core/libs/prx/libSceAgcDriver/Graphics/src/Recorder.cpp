@@ -14,7 +14,6 @@
 #include "prx/libc/include/HostThreadSlot.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ThreadScratch.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/CommandCheckpoints.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DrawStageTimingKeys.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BdaResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ReferenceStorage.hpp"
@@ -27,7 +26,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
-#include "prx/libSceAgcDriver/Execution/include/SubmissionSnapshots.hpp"
 #include "prx/libSceAgcDriver/Graphics/shaders/MeshArguments_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/StagingCopyBack_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/StagingCopyBackBound_msl.h"
@@ -44,7 +42,6 @@
 #include "prx/libc/include/GuestWriteHistory.hpp"
 #include <dlfcn.h>
 #include "prx/libSceAgcDriver/Graphics/shaders/DispatchArguments_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/StorePageGather_msl.h"
 #include "BdaAbi.hpp"
 #include <algorithm>
 #include <array>
@@ -1280,9 +1277,8 @@ void FlushForAccess(std::uint64_t address, std::size_t bytes) {
     // publish is all FlushPending would do (one registry scan, not two).
     bool stored = false;
     std::size_t images = 0, evicted = 0;
-    const bool deferred = StorageTexture::DeferToMirror(address, bytes);
-    const bool kept = !deferred && !HookFlushCpuBlocks() && StorageTexture::AccessKeptByCpu(address, bytes, &images, &evicted);
-    if (deferred || kept || (images == 0 && !HookFlushCpuBlocks())) {
+    const bool kept = !HookFlushCpuBlocks() && StorageTexture::AccessKeptByCpu(address, bytes, &images, &evicted);
+    if (kept || (images == 0 && !HookFlushCpuBlocks())) {
         stored = StorageTexture::WaitForFlushing(address, bytes);
         published = StorageTexture::PublishShadowsOnly(address, bytes, scope, "memory access", waited);
         if (kept && HookSyncProfiled()) CountRecordedStoreSkip(RecordedStoreKey(), evicted);
@@ -1308,195 +1304,6 @@ void FlushForAccess(std::uint64_t address, std::size_t bytes) {
     }
 }
 
-}
-
-static bool CheckpointMarkersEnabled() {
-    static const bool enabled = std::getenv("APS5_GPU_CHECKPOINTS") != nullptr;
-    return enabled;
-}
-
-struct CheckpointMarkerDevice {
-    VkDevice device = VK_NULL_HANDLE;
-    PFN_vkCmdWriteBufferMarkerAMD write = nullptr;
-    PFN_vkDestroyBuffer destroyBuffer = nullptr;
-    PFN_vkFreeMemory freeMemory = nullptr;
-    PFN_vkUnmapMemory unmapMemory = nullptr;
-    VkBuffer buffer = VK_NULL_HANDLE;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
-    const void* mapping = nullptr;
-};
-
-static CheckpointMarkerDevice& CheckpointMarkerState() {
-    static CheckpointMarkerDevice state;
-    return state;
-}
-
-static bool PrepareCheckpointMarker(const Context& context) {
-    if (!CheckpointMarkersEnabled()) return false;
-    auto& state = CheckpointMarkerState();
-    if (state.device == context.device && state.buffer != VK_NULL_HANDLE) return state.write != nullptr;
-    if (state.device != VK_NULL_HANDLE && state.device != context.device) return false;
-    if (context.device == VK_NULL_HANDLE || context.deviceProc == nullptr) return false;
-    auto write = reinterpret_cast<PFN_vkCmdWriteBufferMarkerAMD>(context.deviceProc(context.device, "vkCmdWriteBufferMarkerAMD"));
-    if (write == nullptr) return false;
-    auto destroyBuffer = reinterpret_cast<PFN_vkDestroyBuffer>(context.deviceProc(context.device, "vkDestroyBuffer"));
-    auto freeMemory = reinterpret_cast<PFN_vkFreeMemory>(context.deviceProc(context.device, "vkFreeMemory"));
-    auto unmapMemory = reinterpret_cast<PFN_vkUnmapMemory>(context.deviceProc(context.device, "vkUnmapMemory"));
-    if (destroyBuffer == nullptr || freeMemory == nullptr || unmapMemory == nullptr) return false;
-    if (state.buffer == VK_NULL_HANDLE) {
-        auto createBuffer = reinterpret_cast<PFN_vkCreateBuffer>(context.deviceProc(context.device, "vkCreateBuffer"));
-        auto getRequirements = reinterpret_cast<PFN_vkGetBufferMemoryRequirements>(context.deviceProc(context.device, "vkGetBufferMemoryRequirements"));
-        auto allocateMemory = reinterpret_cast<PFN_vkAllocateMemory>(context.deviceProc(context.device, "vkAllocateMemory"));
-        auto bindMemory = reinterpret_cast<PFN_vkBindBufferMemory>(context.deviceProc(context.device, "vkBindBufferMemory"));
-        auto mapMemory = reinterpret_cast<PFN_vkMapMemory>(context.deviceProc(context.device, "vkMapMemory"));
-        if (createBuffer == nullptr || getRequirements == nullptr || allocateMemory == nullptr || bindMemory == nullptr || mapMemory == nullptr) return false;
-        VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bufferInfo.size = 2 * sizeof(std::uint32_t);
-        bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        VkBuffer buffer = VK_NULL_HANDLE;
-        if (createBuffer(context.device, &bufferInfo, nullptr, &buffer) != VK_SUCCESS || buffer == VK_NULL_HANDLE) return false;
-        VkMemoryRequirements requirements{};
-        getRequirements(context.device, buffer, &requirements);
-        std::uint32_t memoryType = context.memory.memoryTypeCount;
-        const VkMemoryPropertyFlags flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        for (std::uint32_t i = 0; i < context.memory.memoryTypeCount; ++i) {
-            if ((requirements.memoryTypeBits & (1u << i)) != 0 && (context.memory.memoryTypes[i].propertyFlags & flags) == flags) {
-                memoryType = i;
-                break;
-            }
-        }
-        if (memoryType >= context.memory.memoryTypeCount) {
-            auto destroyBuffer = reinterpret_cast<PFN_vkDestroyBuffer>(context.deviceProc(context.device, "vkDestroyBuffer"));
-            if (destroyBuffer != nullptr) destroyBuffer(context.device, buffer, nullptr);
-            return false;
-        }
-        VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        allocation.allocationSize = requirements.size;
-        allocation.memoryTypeIndex = memoryType;
-        VkDeviceMemory memory = VK_NULL_HANDLE;
-        if (allocateMemory(context.device, &allocation, nullptr, &memory) != VK_SUCCESS || memory == VK_NULL_HANDLE) {
-            auto destroyBuffer = reinterpret_cast<PFN_vkDestroyBuffer>(context.deviceProc(context.device, "vkDestroyBuffer"));
-            if (destroyBuffer != nullptr) destroyBuffer(context.device, buffer, nullptr);
-            return false;
-        }
-        if (bindMemory(context.device, buffer, memory, 0) != VK_SUCCESS) {
-            auto destroyBuffer = reinterpret_cast<PFN_vkDestroyBuffer>(context.deviceProc(context.device, "vkDestroyBuffer"));
-            auto freeMemory = reinterpret_cast<PFN_vkFreeMemory>(context.deviceProc(context.device, "vkFreeMemory"));
-            if (destroyBuffer != nullptr) destroyBuffer(context.device, buffer, nullptr);
-            if (freeMemory != nullptr) freeMemory(context.device, memory, nullptr);
-            return false;
-        }
-        void* mapping = nullptr;
-        if (mapMemory(context.device, memory, 0, bufferInfo.size, 0, &mapping) != VK_SUCCESS || mapping == nullptr) {
-            auto destroyBuffer = reinterpret_cast<PFN_vkDestroyBuffer>(context.deviceProc(context.device, "vkDestroyBuffer"));
-            auto freeMemory = reinterpret_cast<PFN_vkFreeMemory>(context.deviceProc(context.device, "vkFreeMemory"));
-            if (destroyBuffer != nullptr) destroyBuffer(context.device, buffer, nullptr);
-            if (freeMemory != nullptr) freeMemory(context.device, memory, nullptr);
-            return false;
-        }
-        std::memset(mapping, 0, bufferInfo.size);
-        state.buffer = buffer;
-        state.memory = memory;
-        state.mapping = mapping;
-    }
-    state.device = context.device;
-    state.write = write;
-    state.destroyBuffer = destroyBuffer;
-    state.freeMemory = freeMemory;
-    state.unmapMemory = unmapMemory;
-    return state.write != nullptr && state.buffer != VK_NULL_HANDLE;
-}
-
-bool BatchBeginTokensEnabled() {
-    static const bool enabled = std::getenv("APS5_GPU_CHECKPOINT_BATCHES") != nullptr && std::getenv("APS5_GPU_CHECKPOINTS") != nullptr;
-    return enabled;
-}
-
-constexpr VkDeviceSize CheckpointMarkerSerialOffset = 0;
-constexpr VkDeviceSize CheckpointMarkerTokenOffset = sizeof(std::uint32_t);
-
-void WriteCheckpointMarker(const Context& context, VkCommandBuffer commands, std::uint64_t token, std::uint32_t queue) {
-    if (!CheckpointMarkersEnabled()) return;
-    if (queue != 0) return;
-    if (commands == VK_NULL_HANDLE || token == 0) return;
-    try {
-        if (!PrepareCheckpointMarker(context)) return;
-        auto& state = CheckpointMarkerState();
-        state.write(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, state.buffer, CheckpointMarkerTokenOffset, static_cast<std::uint32_t>(token));
-    } catch (...) {
-    }
-}
-
-void WriteNvCheckpointToken(const Context& context, VkCommandBuffer commands, std::uint64_t token, std::uint32_t queue) {
-    if (!CheckpointMarkersEnabled()) return;
-    if (queue != 0) return;
-    if (commands == VK_NULL_HANDLE || token == 0) return;
-    try {
-        if (context.device == VK_NULL_HANDLE || context.deviceProc == nullptr) return;
-        auto setCheckpoint = reinterpret_cast<PFN_vkCmdSetCheckpointNV>(context.deviceProc(context.device, "vkCmdSetCheckpointNV"));
-        if (setCheckpoint == nullptr) return;
-        EmitNvCheckpointToken(commands, static_cast<AgcDriver::FaultToken>(token), setCheckpoint);
-        NoteRecordedCheckpoint(commands, static_cast<AgcDriver::FaultToken>(token));
-    } catch (...) {
-    }
-}
-
-void WriteCheckpointSerial(const Context& context, VkCommandBuffer commands, std::uint64_t serial, std::uint32_t queue) {
-    if (!CheckpointMarkersEnabled()) return;
-    if (queue != 0) return;
-    if (commands == VK_NULL_HANDLE || serial == 0) return;
-    try {
-        if (!PrepareCheckpointMarker(context)) return;
-        auto& state = CheckpointMarkerState();
-        state.write(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, state.buffer, CheckpointMarkerSerialOffset, static_cast<std::uint32_t>(serial));
-    } catch (...) {
-    }
-}
-
-std::uint32_t LastCheckpointMarkerSerial() noexcept {
-    const void* mapping = CheckpointMarkerState().mapping;
-    if (mapping == nullptr) return 0;
-    std::uint32_t serial = 0;
-    std::memcpy(&serial, static_cast<const char*>(mapping) + CheckpointMarkerSerialOffset, sizeof(serial));
-    return serial;
-}
-
-std::uint32_t LastCheckpointMarkerToken() noexcept {
-    const void* mapping = CheckpointMarkerState().mapping;
-    if (mapping == nullptr) return 0;
-    std::uint32_t token = 0;
-    std::memcpy(&token, static_cast<const char*>(mapping) + CheckpointMarkerTokenOffset, sizeof(token));
-    return token;
-}
-
-void WriteCheckpointSentinel(const Context& context, VkCommandBuffer commands) {
-    if (!CheckpointMarkersEnabled()) return;
-    if (commands == VK_NULL_HANDLE) return;
-    try {
-        if (!PrepareCheckpointMarker(context)) return;
-        auto& state = CheckpointMarkerState();
-        state.write(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, state.buffer, CheckpointMarkerSerialOffset, 0);
-        state.write(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, state.buffer, CheckpointMarkerTokenOffset, 0);
-    } catch (...) {
-    }
-}
-
-void ResetCheckpointSnapshots() noexcept {
-    AgcDriver::SubmissionSnapshots::DeviceSnapshots().Reset();
-}
-
-void TeardownCheckpointMarkers() noexcept {
-    ResetCheckpointSnapshots();
-    auto& state = CheckpointMarkerState();
-    if (state.device == VK_NULL_HANDLE) return;
-    try {
-        if (state.mapping != nullptr && state.unmapMemory != nullptr) state.unmapMemory(state.device, state.memory);
-        if (state.buffer != VK_NULL_HANDLE && state.destroyBuffer != nullptr) state.destroyBuffer(state.device, state.buffer, nullptr);
-        if (state.memory != VK_NULL_HANDLE && state.freeMemory != nullptr) state.freeMemory(state.device, state.memory, nullptr);
-    } catch (...) {
-    }
-    state = CheckpointMarkerDevice{};
 }
 
 struct Recorder::ProgressWatcher {
@@ -1640,8 +1447,6 @@ Recorder::~Recorder() {
     }
     if (dispatchArgumentPipeline != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, dispatchArgumentPipeline, nullptr);
     if (dispatchArgumentLayout != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, dispatchArgumentLayout, nullptr);
-    if (storePageGatherPipeline != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, storePageGatherPipeline, nullptr);
-    if (storePageGatherLayout != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, storePageGatherLayout, nullptr);
     for (const auto fence : spare) DestroyFence(context, fence);
     spare.clear();
     for (auto prologue : sparePrologues) NativeFunction<PFN_vkFreeCommandBuffers>(context, "vkFreeCommandBuffers")(context.device, context.pool, 1, &prologue);
@@ -2503,19 +2308,6 @@ void Recorder::ensureOpen() {
             for (auto& slot : retention) slot = {};
             ++retentionEpoch;
         }
-        open->predictedSerial = submissions + 1;
-        try {
-            if (open->queue == 0) {
-                WriteCheckpointSerial(context, open->commands, open->predictedSerial, open->queue);
-                if (BatchBeginTokensEnabled()) {
-                    const AgcDriver::FaultToken beginToken = AgcDriver::ClaimBatchBeginToken(AgcDriver::FaultTokenRing::Instance(), open->predictedSerial);
-                    NoteFaultToken(beginToken);
-                    WriteCheckpointMarker(context, open->commands, beginToken, open->queue);
-                    WriteNvCheckpointToken(context, open->commands, beginToken, open->queue);
-                }
-            } else WriteCheckpointSentinel(context, open->commands);
-        } catch (...) {
-        }
         if (PerformanceTrace::Recording()) {
             static std::atomic<std::uint64_t> traceIds{0};
             open->traceId = traceIds.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -2753,9 +2545,9 @@ namespace {
 
 constexpr std::uint32_t MaxTimedRanges = 512;
 constexpr std::size_t CommandClasses = static_cast<std::size_t>(Recorder::CommandClass::Count);
-constexpr const char* CommandClassNames[CommandClasses] = {"dispatch-lead", "dispatch-trail", "indirect-args", "label-run", "fill", "fill-clear", "copy", "staging-in", "staging-out", "draw", "storage-upload", "storage-writeback", "dcc-clear", "dcc-keys", "present-blit", "shadow-publish", "template-refresh", "input-mirror", "mirror-publish"};
-constexpr const char* BarrierScopes[CommandClasses] = {"Graphics.Barrier.dispatch-lead", "Graphics.Barrier.dispatch-trail", "Graphics.Barrier.indirect-args", "Graphics.Barrier.label-run", "Graphics.Barrier.fill", "Graphics.Barrier.fill-clear", "Graphics.Barrier.copy", "Graphics.Barrier.staging-in", "Graphics.Barrier.staging-out", "Graphics.Barrier.draw", "Graphics.Barrier.storage-upload", "Graphics.Barrier.storage-writeback", "Graphics.Barrier.dcc-clear", "Graphics.Barrier.dcc-keys", "Graphics.Barrier.present-blit", "Graphics.Barrier.shadow-publish", "Graphics.Barrier.template-refresh", "Graphics.Barrier.input-mirror", "Graphics.Barrier.mirror-publish"};
-constexpr const char* BarrierMergedScopes[CommandClasses] = {"Graphics.BarrierMerged.dispatch-lead", "Graphics.BarrierMerged.dispatch-trail", "Graphics.BarrierMerged.indirect-args", "Graphics.BarrierMerged.label-run", "Graphics.BarrierMerged.fill", "Graphics.BarrierMerged.fill-clear", "Graphics.BarrierMerged.copy", "Graphics.BarrierMerged.staging-in", "Graphics.BarrierMerged.staging-out", "Graphics.BarrierMerged.draw", "Graphics.BarrierMerged.storage-upload", "Graphics.BarrierMerged.storage-writeback", "Graphics.BarrierMerged.dcc-clear", "Graphics.BarrierMerged.dcc-keys", "Graphics.BarrierMerged.present-blit", "Graphics.BarrierMerged.shadow-publish", "Graphics.BarrierMerged.template-refresh", "Graphics.BarrierMerged.input-mirror", "Graphics.BarrierMerged.mirror-publish"};
+constexpr const char* CommandClassNames[CommandClasses] = {"dispatch-lead", "dispatch-trail", "indirect-args", "label-run", "fill", "fill-clear", "copy", "staging-in", "staging-out", "draw", "storage-upload", "storage-writeback", "dcc-clear", "dcc-keys", "present-blit", "shadow-publish", "template-refresh", "input-mirror"};
+constexpr const char* BarrierScopes[CommandClasses] = {"Graphics.Barrier.dispatch-lead", "Graphics.Barrier.dispatch-trail", "Graphics.Barrier.indirect-args", "Graphics.Barrier.label-run", "Graphics.Barrier.fill", "Graphics.Barrier.fill-clear", "Graphics.Barrier.copy", "Graphics.Barrier.staging-in", "Graphics.Barrier.staging-out", "Graphics.Barrier.draw", "Graphics.Barrier.storage-upload", "Graphics.Barrier.storage-writeback", "Graphics.Barrier.dcc-clear", "Graphics.Barrier.dcc-keys", "Graphics.Barrier.present-blit", "Graphics.Barrier.shadow-publish", "Graphics.Barrier.template-refresh", "Graphics.Barrier.input-mirror"};
+constexpr const char* BarrierMergedScopes[CommandClasses] = {"Graphics.BarrierMerged.dispatch-lead", "Graphics.BarrierMerged.dispatch-trail", "Graphics.BarrierMerged.indirect-args", "Graphics.BarrierMerged.label-run", "Graphics.BarrierMerged.fill", "Graphics.BarrierMerged.fill-clear", "Graphics.BarrierMerged.copy", "Graphics.BarrierMerged.staging-in", "Graphics.BarrierMerged.staging-out", "Graphics.BarrierMerged.draw", "Graphics.BarrierMerged.storage-upload", "Graphics.BarrierMerged.storage-writeback", "Graphics.BarrierMerged.dcc-clear", "Graphics.BarrierMerged.dcc-keys", "Graphics.BarrierMerged.present-blit", "Graphics.BarrierMerged.shadow-publish", "Graphics.BarrierMerged.template-refresh", "Graphics.BarrierMerged.input-mirror"};
 // [barriers] counters by class (relaxed: only reported) and the [gputime] totals, which the
 // presenter's thread adds to without the GPU mutex (AddGpuTiming).
 std::atomic<std::uint64_t> classBarriers[CommandClasses]{};
@@ -3116,52 +2908,6 @@ bool Recorder::RecordDispatchArguments(VkCommandBuffer commands, VkDeviceAddress
     return true;
 }
 
-void Recorder::RecordStorePageGather(VkCommandBuffer commands, const StorePageGather& gather) {
-    namespace Abi = ShaderRecompiler::BdaAbi;
-    struct Parameters {
-        VkDeviceAddress fault;
-        VkDeviceAddress pages;
-        VkDeviceAddress targets;
-        std::uint64_t base;
-        std::uint32_t count;
-        std::uint32_t slots;
-        std::uint32_t writtenCountWord;
-        std::uint32_t writtenSlotsWord;
-        std::uint32_t writtenListWord;
-        std::uint32_t overflowWord;
-    };
-    static_assert(sizeof(Parameters) == 56);
-    if (storePageGatherPipeline == VK_NULL_HANDLE) {
-        VkShaderModule module = VK_NULL_HANDLE;
-        try {
-            const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(Parameters)};
-            VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-            layoutInfo.pushConstantRangeCount = 1;
-            layoutInfo.pPushConstantRanges = &push;
-            if (storePageGatherLayout == VK_NULL_HANDLE) Check(NativeFunction<PFN_vkCreatePipelineLayout>(context, "vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &storePageGatherLayout), "vkCreatePipelineLayout store page gather");
-            module = CreateInternalShader(context, STORE_PAGE_GATHER_MSL, {256, 1, 1}, "vkCreateShaderModule store page gather");
-            VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-            pipelineInfo.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-            pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-            pipelineInfo.stage.module = module;
-            pipelineInfo.stage.pName = "main";
-            pipelineInfo.layout = storePageGatherLayout;
-            Check(NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, context.pipelineCache, 1, &pipelineInfo, nullptr, &storePageGatherPipeline), "vkCreateComputePipelines store page gather");
-            NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, module, nullptr);
-        } catch (...) {
-            if (module != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, module, nullptr);
-            throw;
-        }
-    }
-    recordBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-    context.BindComputePipeline(commands, storePageGatherPipeline);
-    const Parameters parameters{gather.fault, gather.pages, gather.targets, gather.base, gather.count, gather.slots, Abi::WrittenCountWord, Abi::WrittenSlotsWord, Abi::WrittenListWord, Abi::StorePageOverflowWord};
-    RecordPushConstants(context, commands, storePageGatherLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(parameters), &parameters);
-    RecordDispatch(context, commands, 64, 1, 1);
-    recordBarrier(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-    CountBarriers(CommandClass::StagingOut, 2);
-}
-
 std::unique_ptr<Buffer> Recorder::TakeStorePagePool(std::size_t bytes) {
     std::lock_guard lock(storePagePoolsMutex);
     const auto found = std::find_if(storePagePools.begin(), storePagePools.end(), [&](const auto& pool) { return pool->Bytes().size() == bytes; });
@@ -3226,12 +2972,6 @@ void Recorder::NoteDrawTraceToken(std::uint64_t token) noexcept {
     } catch (...) {
         AgcDriver::CaptureTrace::Log("draw-token-note-failed token=%llu", static_cast<unsigned long long>(token));
     }
-}
-
-void Recorder::NoteFaultToken(AgcDriver::FaultToken token) noexcept {
-    if (token == 0 || open == nullptr) return;
-    if (open->firstToken == 0) open->firstToken = token;
-    open->lastToken = token;
 }
 
 bool Recorder::gpuSampleCounter() {
@@ -5372,13 +5112,6 @@ void Recorder::Submit() {
     submission.pCommandBuffers = submitted.data();
     // The timeline reaches this batch's serial when it completes (see WaitSerial).
     const std::uint64_t serial = submissions + 1;
-    if (CheckpointMarkersEnabled() && batch->queue == 0 && batch->predictedSerial != 0) {
-        Require(batch->predictedSerial == serial, "Recorder::Submit submit serial mismatch");
-        try {
-            if (const auto snapshot = GuestBufferMemory::TrySnapshotAddressSpace(); snapshot.has_value()) AgcDriver::SubmissionSnapshots::DeviceSnapshots().NoteSubmit(serial, snapshot->first, snapshot->second, AgcDriver::SubmitBracket{serial, CompletedThrough(), batch->firstToken, batch->lastToken});
-        } catch (...) {
-        }
-    }
     std::string tokensStr = "[";
     for (std::size_t i = 0; i < batch->drawTraceTokens.size(); ++i) {
         if (i > 0) tokensStr += ",";

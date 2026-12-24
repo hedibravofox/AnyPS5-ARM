@@ -14,9 +14,6 @@ target_include_directories(libSceNKWebKitRequirements PRIVATE ${LIBS_INCLUDE_DIR
     ${CMAKE_BINARY_DIR}/3rdparty/libpsl)
 set_target_properties(libSceNKWebKitRequirements PROPERTIES CXX_EXTENSIONS OFF)
 target_link_libraries(libSceNKWebKitRequirements PRIVATE sqlite3 zlibstatic jpeg_turbo LibXml2 psl wpe_key_unicode)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_link_options(libSceNKWebKitRequirements PRIVATE LINKER:--exclude-libs,ALL)
-endif()
 
 if(BUILD_TESTING)
     add_test_executable(guest_nk_req_sqlite_tests ${LIBS_INCLUDE_DIR}/tests/GuestNKWebKitSqlite.cpp)

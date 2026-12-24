@@ -48,9 +48,6 @@ target_sources(libSceLibreSsl3 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/X509CmpTi
 target_sources(libSceLibreSsl3 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/AesCcm.cpp)
 target_sources(libSceLibreSsl3 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/ChaCha.cpp)
 target_link_libraries(libSceLibreSsl3 PRIVATE mbedcrypto)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_link_options(libSceLibreSsl3 PRIVATE LINKER:--exclude-libs,ALL)
-endif()
 target_sources(libSceLibreSsl3 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/X509VerifyParam.cpp)
 
 target_sources(libSceLibreSsl3 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/EcPointAffine.cpp)
@@ -114,7 +111,6 @@ if(BUILD_TESTING)
     add_test(NAME guest_libressl3_asn1_values COMMAND guest_libressl3_asn1_values_tests)
     set_tests_properties(guest_libressl3_asn1_values PROPERTIES TIMEOUT 20)
 endif()
-
 
 target_sources(libSceLibreSsl3 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Sha512_256.cpp)
 target_sources(libSceLibreSsl3 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/ExtraDigests.cpp)

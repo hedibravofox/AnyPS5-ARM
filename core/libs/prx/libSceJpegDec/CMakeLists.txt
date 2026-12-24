@@ -33,11 +33,7 @@ if(BUILD_TESTING)
     add_test(NAME guest_jpeg_dec_delete_nid COMMAND guest_jpeg_dec_delete_tests ${JPEG_DEC_DELETE_MODULE_DIR}/libSceJpegDec.prx nid)
     add_test(NAME guest_jpeg_dec_delete_stream_nid COMMAND guest_jpeg_dec_delete_tests ${JPEG_DEC_DELETE_MODULE_DIR}/libSceJpegDec.prx nid continuation)
     set_tests_properties(guest_jpeg_dec_delete guest_jpeg_dec_delete_stream guest_jpeg_dec_delete_nid guest_jpeg_dec_delete_stream_nid PROPERTIES TIMEOUT 20)
-    if(APPLE)
-        set(JPEG_DEC_DELETE_PATH DYLD_LIBRARY_PATH)
-    else()
-        set(JPEG_DEC_DELETE_PATH LD_LIBRARY_PATH)
-    endif()
+    set(JPEG_DEC_DELETE_PATH DYLD_LIBRARY_PATH)
     set_tests_properties(guest_jpeg_dec_delete guest_jpeg_dec_delete_stream PROPERTIES ENVIRONMENT_MODIFICATION
         "${JPEG_DEC_DELETE_PATH}=path_list_prepend:$<TARGET_FILE_DIR:libSceJpegDec>")
     set_tests_properties(guest_jpeg_dec_delete_nid guest_jpeg_dec_delete_stream_nid PROPERTIES ENVIRONMENT_MODIFICATION

@@ -20,9 +20,7 @@
 #include <utility>
 #include <vector>
 extern "C" int kill(int, int);
-#ifdef __APPLE__
 #include <mach-o/dyld.h>
-#endif
 
 extern char** environ;
 
@@ -232,17 +230,12 @@ static void CheckSpawn() {
 }
 
 static std::filesystem::path OwnExecutablePath() {
-#if defined(__APPLE__)
     std::uint32_t size = 0;
     _NSGetExecutablePath(nullptr, &size);
     std::vector<char> executable(size);
     std::error_code error;
     if (_NSGetExecutablePath(executable.data(), &size) != 0) return {};
     return std::filesystem::canonical(executable.data(), error);
-#else
-    std::error_code error;
-    return std::filesystem::read_symlink("/proc/self/exe", error);
-#endif
 }
 
 struct ChildEnvironment {

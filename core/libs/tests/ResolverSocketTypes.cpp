@@ -78,16 +78,6 @@ void ResolveService(const char* node) {
 }
 
 int main() {
-#ifdef __linux__
-    for (const char* node : {"127.0.0.1", "::1"}) {
-        GuestResolver::AddressInfo hints{};
-        hints.flags = 4;
-        hints.protocol = node[0] == ':' ? 58 : 1;
-        auto* result = reinterpret_cast<GuestResolver::AddressInfo*>(1);
-        Require(getaddrinfo_nid_postfix(node, nullptr, &hints, &result) == 4 && !result,
-            "raw-only host results did not fail with EAI_FAIL and clear output");
-    }
-#endif
     for (const char* node : {"127.0.0.1", "::1"}) {
         ResolveService(node);
         for (const char* service : {static_cast<const char*>(nullptr), "0", "27910", "65535"})

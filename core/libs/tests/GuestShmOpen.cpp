@@ -57,7 +57,6 @@ static void RequireError(const char* path, int flags, int error) {
     Require(shm_open_nid_postfix(path, flags, 0600) == -1);
     Require(*__error_nid_postfix() == error);
 }
-#ifdef __APPLE__
 // On macOS a named object is a host file in the temporary directory until shm_unlink, as /dev/shm on Linux.
 static void CheckNamed() {
     const char* const name = "/anyps5-shm";
@@ -108,7 +107,6 @@ static void CheckNamed() {
     Require(recreated >= 0 && close_nid_postfix(recreated) == 0);
     Require(shm_unlink_nid_postfix(name) == 0);
 }
-#endif
 int main() {
     *__error_nid_postfix() = 13;
     const int first = shm_open_nid_postfix(anonymous, 0x100202, 0600);
@@ -127,49 +125,6 @@ int main() {
     Require(pread_nid_postfix(first, &last, 1, 0x3fff) == 1 && last == 0);
     Require(pread_nid_postfix(first, &last, 1, 0x4000) == 0);
     Require(pread_nid_postfix(second, back, sizeof(back), 0) == 0);
-#ifndef __APPLE__
-    // macOS maps no shared guest file views (file-backed guest mmap is Linux and Windows only).
-    auto* view = static_cast<volatile char*>(mmap_nid_postfix(nullptr, 0x4000, 3, 0x1, first, 0));
-    Require(view != reinterpret_cast<void*>(static_cast<std::uintptr_t>(-1)));
-    Require(view[0x1000] == 'a' && view[0x3fff] == 0);
-    view[0x2000] = 'm';
-    Require(pread_nid_postfix(first, &last, 1, 0x2000) == 1 && last == 'm');
-    Require(munmap_nid_postfix(const_cast<char*>(view), 0x4000) == 0);
-    const unsigned char code[] = {0xb8, 0x2a, 0, 0, 0, 0xc3};
-    Require(pwrite_nid_disambig1_nid_postfix(first, code, sizeof(code), 0) == static_cast<std::int64_t>(sizeof(code)));
-    void* executable = mmap_nid_postfix(nullptr, 0x4000, 5, 0x1, first, 0);
-    Require(executable != reinterpret_cast<void*>(static_cast<std::uintptr_t>(-1)));
-    int (*function)();
-    std::memcpy(&function, &executable, sizeof(function));
-    Require(function() == 42);
-    Require(munmap_nid_postfix(executable, 0x4000) == 0);
-#endif
-#ifdef __linux__
-    // A shared-memory write does not grow the object; macOS and Windows back it with a temporary file.
-    Require(pwrite_nid_disambig1_nid_postfix(third, text, sizeof(text), 0) == 0);
-#endif
-#ifndef __APPLE__
-    // The private views read the 'm' written through the shared view above.
-    const unsigned char privateCode[] = {0xb8, 0x07, 0, 0, 0, 0xc3};
-    Require(pwrite_nid_disambig1_nid_postfix(first, privateCode, sizeof(privateCode), 0x3000) == static_cast<std::int64_t>(sizeof(privateCode)));
-    auto* copy = static_cast<volatile char*>(mmap_nid_postfix(nullptr, 0x4000, 3, 0x2, first, 0));
-    Require(copy != reinterpret_cast<void*>(static_cast<std::uintptr_t>(-1)));
-    Require(copy[0x1000] == 'a' && copy[0x2000] == 'm');
-    copy[0x1000] = 'P';
-    Require(copy[0x1000] == 'P');
-    Require(pread_nid_postfix(first, &last, 1, 0x1000) == 1 && last == 'a');
-    Require(munmap_nid_postfix(const_cast<char*>(copy), 0x4000) == 0);
-    auto* readable = static_cast<const volatile char*>(mmap_nid_postfix(nullptr, 0x4000, 1, 0x2, first, 0));
-    Require(readable != reinterpret_cast<void*>(static_cast<std::uintptr_t>(-1)) && readable[0x2000] == 'm');
-    Require(munmap_nid_postfix(const_cast<char*>(readable), 0x4000) == 0);
-    void* privateExecutable = mmap_nid_postfix(nullptr, 0x4000, 5, 0x2, first, 0);
-    Require(privateExecutable != reinterpret_cast<void*>(static_cast<std::uintptr_t>(-1)));
-    int (*privateFunction)();
-    const void* privateEntry = static_cast<const unsigned char*>(privateExecutable) + 0x3000;
-    std::memcpy(&privateFunction, &privateEntry, sizeof(privateFunction));
-    Require(privateFunction() == 7);
-    Require(munmap_nid_postfix(privateExecutable, 0x4000) == 0);
-#endif
     Require(ftruncate_nid_postfix(third, 0x4000) == 0);
     Require(pwrite_nid_disambig1_nid_postfix(third, text, sizeof(text), 0) == static_cast<std::int64_t>(sizeof(text)));
     VnodeCalls(first);
@@ -191,7 +146,5 @@ int main() {
     RequireInvalid("/anyps5-shm", 0x1);
     RequireInvalid("/anyps5-shm", 0x202 | 0x8);
     RequireInvalid("", 0x202);
-#ifdef __APPLE__
     CheckNamed();
-#endif
 }

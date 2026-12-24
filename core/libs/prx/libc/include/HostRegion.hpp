@@ -1,8 +1,6 @@
 #ifndef PRX_LIBC_INCLUDE_HOSTREGION_HPP
 #define PRX_LIBC_INCLUDE_HOSTREGION_HPP
 
-#ifdef __APPLE__
-
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
@@ -54,7 +52,5 @@ inline void* MapUnused(std::uintptr_t address, std::size_t bytes, int protection
 }
 
 }
-
-#endif
 
 #endif

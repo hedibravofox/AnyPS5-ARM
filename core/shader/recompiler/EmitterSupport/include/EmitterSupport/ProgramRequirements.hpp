@@ -52,6 +52,7 @@ struct ProgramRequirements {
 [[nodiscard]] bool IsSplittableBufferAtomic64(const IrValue* inst);
 [[nodiscard]] ProgramRequirements AnalyzeProgramRequirements(const IrProgram& program);
 [[nodiscard]] bool IsIntegerFloat64Opcode(IrOpcode opcode);
+[[nodiscard]] bool VertexBarrierOrdersNothing(const IrProgram& program, const IrValue& barrier);
 inline constexpr std::uint32_t FunctionLdsDwordLimit = 8192u;
 inline constexpr std::uint32_t PixelFunctionStorageDwords = 4096u;
 inline constexpr std::uint32_t PixelFunctionLdsDescriptorSet = 2u;

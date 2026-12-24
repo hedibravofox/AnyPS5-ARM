@@ -8,7 +8,6 @@
 #include <stdexcept>
 #include <string>
 
-#if defined(__APPLE__)
 #include <fcntl.h>
 #include <limits.h>
 #include <sys/stat.h>
@@ -51,19 +50,6 @@ static int DoFstat(int fd, NativeStat* st) {
 static int DoLstat(const std::filesystem::path& p, NativeStat* st) {
     return StatAt(p, st, AT_SYMLINK_NOFOLLOW);
 }
-#else
-#include <sys/stat.h>
-using NativeStat = struct stat;
-static int DoStat(const std::filesystem::path& p, NativeStat* st) {
-    return ::stat(p.c_str(), st);
-}
-static int DoFstat(int fd, NativeStat* st) {
-    return ::fstat(fd, st);
-}
-static int DoLstat(const std::filesystem::path& p, NativeStat* st) {
-    return ::lstat(p.c_str(), st);
-}
-#endif
 
 static void CopyNativeStat(const NativeStat& st, FileStat* sb) {
     *sb = FileStat{};
@@ -75,30 +61,14 @@ static void CopyNativeStat(const NativeStat& st, FileStat* sb) {
     sb->st_rdev = static_cast<std::uint32_t>(st.st_rdev);
     sb->st_blksize = static_cast<std::uint32_t>(st.st_blksize);
     sb->st_blocks = static_cast<std::int64_t>(st.st_blocks);
-#if defined(__APPLE__)
     sb->st_atim.tv_sec = static_cast<std::int64_t>(st.st_atimespec.tv_sec);
     sb->st_atim.tv_nsec = static_cast<std::int64_t>(st.st_atimespec.tv_nsec);
     sb->st_mtim.tv_sec = static_cast<std::int64_t>(st.st_mtimespec.tv_sec);
     sb->st_mtim.tv_nsec = static_cast<std::int64_t>(st.st_mtimespec.tv_nsec);
     sb->st_ctim.tv_sec = static_cast<std::int64_t>(st.st_ctimespec.tv_sec);
     sb->st_ctim.tv_nsec = static_cast<std::int64_t>(st.st_ctimespec.tv_nsec);
-#else
-    sb->st_atim.tv_sec = static_cast<std::int64_t>(st.st_atim.tv_sec);
-    sb->st_atim.tv_nsec = static_cast<std::int64_t>(st.st_atim.tv_nsec);
-    sb->st_mtim.tv_sec = static_cast<std::int64_t>(st.st_mtim.tv_sec);
-    sb->st_mtim.tv_nsec = static_cast<std::int64_t>(st.st_mtim.tv_nsec);
-    sb->st_ctim.tv_sec = static_cast<std::int64_t>(st.st_ctim.tv_sec);
-    sb->st_ctim.tv_nsec = static_cast<std::int64_t>(st.st_ctim.tv_nsec);
-#endif
-#if defined(__APPLE__)
     sb->st_birthtim.tv_sec = static_cast<std::int64_t>(st.st_birthtimespec.tv_sec);
     sb->st_birthtim.tv_nsec = static_cast<std::int64_t>(st.st_birthtimespec.tv_nsec);
-#elif defined(__linux__) || defined(__EMSCRIPTEN__)
-    sb->st_birthtim = sb->st_ctim;
-#else
-    sb->st_birthtim.tv_sec = static_cast<std::int64_t>(st.st_birthtim.tv_sec);
-    sb->st_birthtim.tv_nsec = static_cast<std::int64_t>(st.st_birthtim.tv_nsec);
-#endif
     if ((sb->st_mode & 0170000) == 0040000) sb->st_blksize = 0x10000;
 }
 

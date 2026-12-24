@@ -246,17 +246,11 @@ std::vector<GuestKinfoProc> GuestThreadRecords() {
 
 std::vector<GuestVmEntry> GuestVmEntries() {
     std::vector<GuestVmEntry> entries;
-#ifdef __APPLE__
     // macOS maps guest memory with host mmap outside the arena: the entries are the registered allocations.
     std::vector<std::pair<std::uintptr_t, std::uintptr_t>> used;
     for (const auto& range : GuestAllocations::GuestAllocationsAcquireAll_nid_postfix()) used.emplace_back(range->address, range->address + range->bytes);
     std::sort(used.begin(), used.end());
     for (const auto& [start, end] : used) {
-#else
-    std::uintptr_t start = 0;
-    std::uintptr_t end = 0;
-    for (std::uintptr_t cursor = 0; GuestArena::GuestArenaNextUsed_nid_no_patch(cursor, &start, &end); cursor = end) {
-#endif
         GuestVmEntry entry{};
         entry.structSize = sizeof(entry);
         entry.type = VmEntryDefaultType;

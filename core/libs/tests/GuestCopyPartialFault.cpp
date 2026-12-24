@@ -34,11 +34,7 @@ constexpr unsigned char Written = 0x3c;
 // kernel, so a protection change takes effect on whole 16 KiB pages there.
 std::size_t ProtectionPage() {
     const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
-#if defined(__APPLE__)
     return page < 16384 ? 16384 : page;
-#else
-    return page;
-#endif
 }
 
 struct Pages {

@@ -8,9 +8,6 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
-#ifdef __linux__
-#include <unistd.h>
-#endif
 
 namespace {
 
@@ -23,10 +20,6 @@ void Require(bool value, const char* what) {
 void Set(const char* name, const char* value) {
     Require((value != nullptr ? ::setenv(name, value, 1) : ::unsetenv(name)) == 0, "environment change");
 }
-
-#ifdef __linux__
-const char* Argument(const char* text) { return std::strcmp(text, "-") == 0 ? nullptr : text; }
-#endif
 
 constexpr int Throws = -100;
 
@@ -103,50 +96,6 @@ void RequireNeighbours() {
     SetBoth(nullptr, nullptr);
 }
 
-#ifdef __linux__
-int Notices(const std::string& path) {
-    std::ifstream stream(path);
-    const std::string text((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
-    int count = 0;
-    for (std::size_t at = text.find("=auto: "); at != std::string::npos; at = text.find("=auto: ", at + 1)) ++count;
-    return count;
-}
-
-int ParseExpected(const char* text) { return std::strcmp(text, "throws") == 0 ? Throws : std::atoi(text); }
-
-int RunHostCase(char** argument) {
-    char path[] = "/tmp/anyps5_date_time_format_XXXXXX";
-    const int file = ::mkstemp(path);
-    Require(file >= 0, "temporary file");
-    std::fflush(stderr);
-    Require(::dup2(file, 2) >= 0, "redirect stderr");
-    SetBoth(Argument(argument[1]), Argument(argument[2]));
-    Set("LC_ALL", Argument(argument[3]));
-    Set("LC_TIME", Argument(argument[4]));
-    Set("LANG", Argument(argument[5]));
-    const int expectedDate = ParseExpected(argument[6]);
-    const int expectedTime = ParseExpected(argument[7]);
-    const int expectedNotices = std::atoi(argument[8]);
-    Require(DateFormat() == expectedDate, "date format of the host case");
-    Require(TimeFormat() == expectedTime, "time format of the host case");
-    Require(DateFormat() == expectedDate && TimeFormat() == expectedTime, "second query agrees");
-    Set("LC_ALL", nullptr);
-    Set("LC_TIME", nullptr);
-    Set("LANG", "en_US.UTF-8");
-    Require(DateFormat() == expectedDate && TimeFormat() == expectedTime, "a later change of the host does not change the answer");
-    std::fflush(stderr);
-    const int notices = Notices(path);
-    ::unlink(path);
-    ::close(file);
-    if (notices != expectedNotices) {
-        std::fprintf(stdout, "expected %d notices, found %d\n", expectedNotices, notices);
-        return 1;
-    }
-    return 0;
-}
-
-#endif
-
 }
 
 int main(int argc, char** argv) {
@@ -156,11 +105,6 @@ int main(int argc, char** argv) {
         RequireNeighbours();
         return 0;
     }
-#ifdef __linux__
-    Require(argc == 9, "arguments: date time LC_ALL LC_TIME LANG expectedDate expectedTime notices");
-    return RunHostCase(argv);
-#else
     static_cast<void>(argv);
     return 2;
-#endif
 }

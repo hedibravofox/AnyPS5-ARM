@@ -5,17 +5,9 @@
 #include "prx/libc/include/Api.hpp"
 #include <sched.h>
 #include <unistd.h>
-#ifdef __linux__
-#include <sys/uio.h>
-#elif defined(__APPLE__)
 #include <crt_externs.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
-#endif
-#if defined(__linux__) && defined(__x86_64__)
-#include <asm/prctl.h>
-#include <sys/syscall.h>
-#endif
 
 #include <sys/wait.h>
 #include "SceTypes.hpp"
@@ -54,13 +46,9 @@
 #include <system_error>
 #include <vector>
 #include <sys/resource.h>
-#ifdef __APPLE__
 #include <sys/sysctl.h>
-#endif
-#ifdef __APPLE__
 #include <crt_externs.h>
 #include <mach/mach.h>
-#endif
 
 extern char** environ;
 namespace {
@@ -103,20 +91,8 @@ bool StoreGuestId(std::uint32_t* output) {
     const GuestArena::HostWrite guard(output, sizeof(*output));
     if (!guard.Open()) return false;
     constexpr std::uint32_t zero = 0;
-#if defined(__linux__)
-    iovec local{const_cast<std::uint32_t*>(&zero), sizeof(zero)};
-    iovec remote{output, sizeof(zero)};
-    const int saved = errno;
-    const auto copied = ::process_vm_writev(::getpid(), &local, 1, &remote, 1, 0);
-    if (copied < 0 && errno == EFAULT) errno = saved;
-    return copied == static_cast<ssize_t>(sizeof(zero));
-#elif defined(__APPLE__)
     return ::mach_vm_write(::mach_task_self(), reinterpret_cast<mach_vm_address_t>(output),
         reinterpret_cast<vm_offset_t>(const_cast<std::uint32_t*>(&zero)), sizeof(zero)) == KERN_SUCCESS;
-#else
-    *output = zero;
-    return true;
-#endif
 }
 
 bool GuestRange(const void* pointer, std::size_t bytes) {
@@ -128,21 +104,9 @@ bool ReadGuest(void* destination, const void* source, std::size_t bytes) {
     if (bytes == 0) return true;
     if (!GuestRange(source, bytes)) return false;
     GuestArena::GuestArenaPrepareHostRead_nid_no_patch(source, bytes);
-#if defined(__linux__)
-    iovec local{destination, bytes};
-    iovec remote{const_cast<void*>(source), bytes};
-    const int saved = errno;
-    const auto copied = ::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0);
-    if (copied < 0 && errno != EFAULT) throw std::runtime_error("credentials: process_vm_readv failed with errno " + std::to_string(errno));
-    errno = saved;
-    return copied >= 0 && static_cast<std::size_t>(copied) == bytes;
-#elif defined(__APPLE__)
     mach_vm_size_t copied = 0;
     return ::mach_vm_read_overwrite(::mach_task_self(), reinterpret_cast<mach_vm_address_t>(source), bytes,
         reinterpret_cast<mach_vm_address_t>(destination), &copied) == KERN_SUCCESS && copied == bytes;
-#else
-    throw std::runtime_error("credentials: checked guest reads are not implemented on this host");
-#endif
 }
 
 bool WriteGuest(void* destination, const void* source, std::size_t bytes) {
@@ -150,20 +114,8 @@ bool WriteGuest(void* destination, const void* source, std::size_t bytes) {
     if (!GuestRange(destination, bytes)) return false;
     const GuestArena::HostWrite guard(destination, bytes);
     if (!guard.Open()) return false;
-#if defined(__linux__)
-    iovec local{const_cast<void*>(source), bytes};
-    iovec remote{destination, bytes};
-    const int saved = errno;
-    const auto copied = ::process_vm_writev(::getpid(), &local, 1, &remote, 1, 0);
-    if (copied < 0 && errno != EFAULT) throw std::runtime_error("credentials: process_vm_writev failed with errno " + std::to_string(errno));
-    errno = saved;
-    return copied >= 0 && static_cast<std::size_t>(copied) == bytes;
-#elif defined(__APPLE__)
     return ::mach_vm_write(::mach_task_self(), reinterpret_cast<mach_vm_address_t>(destination),
         reinterpret_cast<vm_offset_t>(source), static_cast<mach_msg_type_number_t>(bytes)) == KERN_SUCCESS;
-#else
-    throw std::runtime_error("credentials: checked guest writes are not implemented on this host");
-#endif
 }
 
 std::atomic<std::uint32_t> gpoBits{0};
@@ -173,25 +125,11 @@ constexpr std::array<std::uint8_t, 16> openPsId{'A', 'n', 'y', 'P', 'S', '5', 'O
 class ProcessArguments {
 public:
     ProcessArguments() {
-#if defined(__APPLE__)
         // macOS has no /proc; the C runtime keeps the arguments.
         const int count = *_NSGetArgc();
         char** values = *_NSGetArgv();
         for (int index = 0; index < count; ++index)
             arguments.push_back(values[index]);
-#else
-        std::ifstream stream("/proc/self/cmdline", std::ios::binary);
-        if (!stream)
-            throw std::runtime_error("Cannot read process arguments");
-        std::string argument;
-        while (std::getline(stream, argument, '\0')) {
-            if (stream.eof())
-                throw std::runtime_error("Unterminated process argument");
-            arguments.push_back(argument);
-        }
-        if (stream.bad() || !stream.eof())
-            throw std::runtime_error("Reading process arguments failed");
-#endif
         if (arguments.empty() || arguments.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
             throw std::runtime_error("Invalid process argument count");
         for (const auto& argument : arguments)
@@ -486,12 +424,10 @@ int APS5_VABI getresgid_nid_postfix(std::uint32_t* rgid, std::uint32_t* egid, st
     return 0;
 }
 
-#ifndef __EMSCRIPTEN__
 void APS5_VABI exit_nid_postfix(int code) {
     LibcLogExit_nid_no_patch("the title called exit", code, __builtin_return_address(0));
     LibcExit_nid_no_patch(code);
 }
-#endif
 
 [[noreturn]] void APS5_VABI _exit_nid_postfix(int status) {
     LibcLogExit_nid_no_patch("the title called _exit", status, __builtin_return_address(0));
@@ -509,11 +445,7 @@ static GuestResourceUsage ResourceUsage(const struct rusage& native) {
     result.ru_utime.tv_usec = static_cast<std::int64_t>(native.ru_utime.tv_usec);
     result.ru_stime.tv_sec = static_cast<std::int64_t>(native.ru_stime.tv_sec);
     result.ru_stime.tv_usec = static_cast<std::int64_t>(native.ru_stime.tv_usec);
-#ifdef __APPLE__
     result.ru_maxrss = static_cast<std::int64_t>(native.ru_maxrss) / 1024;
-#else
-    result.ru_maxrss = static_cast<std::int64_t>(native.ru_maxrss);
-#endif
     result.ru_ixrss = static_cast<std::int64_t>(native.ru_ixrss);
     result.ru_idrss = static_cast<std::int64_t>(native.ru_idrss);
     result.ru_isrss = static_cast<std::int64_t>(native.ru_isrss);
@@ -554,25 +486,6 @@ int WaitProcess_nid_no_patch(int pid, int* status, int options, GuestResourceUsa
     } else if (WIFSIGNALED(encoded) || WIFSTOPPED(encoded)) {
         const int hostSignal = WIFSIGNALED(encoded) ? WTERMSIG(encoded) : WSTOPSIG(encoded);
         int guestSignal = hostSignal;
-#ifndef __APPLE__
-        switch (hostSignal) {
-        case 7: guestSignal = 10; break;
-        case 10: guestSignal = 30; break;
-        case 12: guestSignal = 31; break;
-        case 17: guestSignal = 20; break;
-        case 18: guestSignal = 19; break;
-        case 19: guestSignal = 17; break;
-        case 20: guestSignal = 18; break;
-        case 23: guestSignal = 16; break;
-        case 29: guestSignal = 23; break;
-        case 31: guestSignal = 12; break;
-        case 16:
-        case 30:
-            NotImplemented_nid_no_patch("waitpid: a child stopped or died with a signal without a guest equivalent");
-            return -1;
-        default: break;
-        }
-#endif
         encoded = WIFSTOPPED(encoded) ? ((encoded & ~0xff00) | (guestSignal << 8)) : ((encoded & ~0x7f) | guestSignal);
     }
     if (status != nullptr && !WriteGuest(status, &encoded, sizeof(encoded))) {
@@ -652,50 +565,9 @@ int ExecProgram(const char* file, char* const* arguments, char* const* environme
     std::string program;
     if (!ExecProgramFound(file, search, error, program)) return fail(error);
     const auto target = ExecConvertedTarget(program);
-#if defined(__linux__)
-    const int descriptor = ::open(target.c_str(), O_RDONLY | O_CLOEXEC);
-    if (descriptor < 0) throw std::system_error(errno, std::generic_category(), "exec: opening the converted executable");
-    std::array<unsigned char, 20> header{};
-    if (::pread(descriptor, header.data(), header.size(), 0) != static_cast<ssize_t>(header.size()) || header[0] != 0x7f ||
-        header[1] != 'E' || header[2] != 'L' || header[3] != 'F' || header[4] != 2 || header[5] != 1 ||
-        (header[7] != 0 && header[7] != 3) || header[17] != 0 || (header[16] != 2 && header[16] != 3) || header[18] != 62 ||
-        header[19] != 0) {
-        ::close(descriptor);
-        return fail(errnoNoExec);
-    }
-    if (::access(target.c_str(), X_OK) != 0) {
-        ::close(descriptor);
-        return fail(errnoAccess);
-    }
-    std::vector<std::string> merged;
-    if (!implicitEnvironment)
-        for (std::size_t index = 0; entries[index] != nullptr; ++index) merged.emplace_back(entries[index]);
-    for (std::size_t index = 0; environ[index] != nullptr; ++index) {
-        const std::string_view entry = environ[index];
-        const std::size_t separator = entry.find('=');
-        const std::string_view name = separator == std::string_view::npos ? entry : entry.substr(0, separator);
-        bool overridden = false;
-        for (const auto& guest : merged) {
-            const std::size_t guestSeparator = guest.find('=');
-            if ((guestSeparator == std::string::npos ? std::string_view(guest) : std::string_view(guest).substr(0, guestSeparator)) == name) {
-                overridden = true;
-                break;
-            }
-        }
-        if (!overridden) merged.emplace_back(environ[index]);
-    }
-    std::vector<char*> replacement;
-    for (auto& entry : merged) replacement.push_back(entry.data());
-    replacement.push_back(nullptr);
-    fexecve(descriptor, arguments, replacement.data());
-    const int replaced = errno;
-    ::close(descriptor);
-    throw std::system_error(replaced, std::generic_category(), "exec: replacing the executable");
-#else
     static_cast<void>(target);
     NotImplemented_nid_no_patch("exec: process replacement on this host");
     return -1;
-#endif
 }
 
 int APS5_VABI execvp_nid_postfix(const char* file, char* const* arguments) {
@@ -750,17 +622,10 @@ int APS5_VABI execlp_nid_postfix(const char* file, const char* arg, ...) {
 }
 
 int APS5_VABI sceKernelGetCurrentCpu(void) {
-#if defined(__APPLE__)
     std::size_t cpu = 0;
     if (const int error = ::pthread_cpu_number_np(&cpu); error != 0)
         throw std::system_error(error, std::generic_category(), "Reading current processor");
     const auto index = static_cast<unsigned>(cpu);
-#else
-    const int cpu = ::sched_getcpu();
-    if (cpu < 0)
-        throw std::system_error(errno, std::generic_category(), "Reading current processor");
-    const auto index = static_cast<unsigned>(cpu);
-#endif
     return GuestCpuFromHost(index, scePthreadSelf()->affinity.load(std::memory_order_relaxed));
 }
 
@@ -940,7 +805,7 @@ int APS5_VABI sysarch(int operation, void* parameters) {
     const bool i386 = operation == i386GetFsBase || operation == i386GetGsBase;
     if (!i386 && operation != getFsBase && operation != getGsBase && operation != setGsBase && operation != i386SetGsBase)
         NotImplemented_nid_no_patch(("sysarch: operation " + std::to_string(operation)).c_str());
-#if (defined(__linux__) || defined(__APPLE__)) && defined(__x86_64__)
+#if defined(__x86_64__)
     if (parameters == nullptr) {
         *__error_nid_postfix() = guestFault;
         return -1;
@@ -958,21 +823,12 @@ int APS5_VABI sysarch(int operation, void* parameters) {
             *__error_nid_postfix() = guestInvalid;
             return -1;
         }
-#if defined(__APPLE__)
         GuestGsSet_nid_no_patch(base);
-#else
-        if (::syscall(SYS_arch_prctl, ARCH_SET_GS, base) != 0) throw std::system_error(errno, std::generic_category(), "sysarch: setting the GS base");
-#endif
         return 0;
     }
     const bool fs = operation == getFsBase || operation == i386GetFsBase;
-#if defined(__APPLE__)
     if (fs) NotImplemented_nid_no_patch(("sysarch: operation " + std::to_string(operation)).c_str());
     base = GuestGsGet_nid_no_patch();
-#else
-    if (::syscall(SYS_arch_prctl, fs ? ARCH_GET_FS : ARCH_GET_GS, &base) != 0)
-        throw std::system_error(errno, std::generic_category(), "sysarch: reading a segment base");
-#endif
     if (i386) {
         const auto low = static_cast<std::uint32_t>(base);
         if (!GuestCopyOut_nid_no_patch(parameters, &low, sizeof(low))) {
@@ -1015,7 +871,6 @@ int APS5_VABI getrusage_nid_postfix(int who, GuestResourceUsage* usage) {
         return 0;
     }
     struct rusage native{};
-#ifdef __APPLE__
     if (who == 0) {
         if (::getrusage(RUSAGE_SELF, &native) != 0)
             throw std::system_error(errno, std::generic_category(), "getrusage: getrusage failed");
@@ -1032,10 +887,6 @@ int APS5_VABI getrusage_nid_postfix(int who, GuestResourceUsage* usage) {
         native.ru_stime.tv_sec = info.system_time.seconds;
         native.ru_stime.tv_usec = info.system_time.microseconds;
     }
-#else
-    if (::getrusage(who == 0 ? RUSAGE_SELF : RUSAGE_THREAD, &native) != 0)
-        throw std::system_error(errno, std::generic_category(), "getrusage: getrusage failed");
-#endif
     result = ResourceUsage(native);
     if (!WriteGuest(usage, &result, sizeof(result))) {
         *__error_nid_postfix() = guestFault;
@@ -1069,14 +920,12 @@ int APS5_VABI getrlimit_nid_postfix(int resource, GuestResourceLimit* limit) {
             rlimit native{};
             if (::getrlimit(RLIMIT_NOFILE, &native) != 0)
                 throw std::system_error(errno, std::generic_category(), "getrlimit: getrlimit failed");
-#ifdef __APPLE__
             // The macOS hard limit reads as unlimited, but no process may open more than kern.maxfilesperproc.
             int perProcess = 0;
             std::size_t length = sizeof(perProcess);
             if (::sysctlbyname("kern.maxfilesperproc", &perProcess, &length, nullptr, 0) == 0 && perProcess > 0)
                 native.rlim_max = std::min<rlim_t>(native.rlim_max, static_cast<rlim_t>(perProcess));
             native.rlim_cur = std::min(native.rlim_cur, native.rlim_max);
-#endif
             guestOpenFileLimit = GuestResourceLimit{toGuestLimit(native.rlim_cur), toGuestLimit(native.rlim_max)};
         }
         result = *guestOpenFileLimit;
@@ -1160,9 +1009,7 @@ int APS5_VABI getdtablesize_nid_postfix(void) {
 
     constexpr std::int64_t ConsoleMaxFilesPerProc = 12555;
     std::int64_t tableSize = std::min(limit.rlim_cur, ConsoleMaxFilesPerProc);
-#if !defined(__EMSCRIPTEN__)
     tableSize = std::min(tableSize, static_cast<std::int64_t>(::getdtablesize()));
-#endif
     if (tableSize > std::numeric_limits<int>::max())
         return std::numeric_limits<int>::max();
     return static_cast<int>(tableSize);

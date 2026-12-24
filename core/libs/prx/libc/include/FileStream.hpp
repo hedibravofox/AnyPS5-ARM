@@ -22,10 +22,6 @@
 #include <type_traits>
 #include <sys/stat.h>
 #include <unistd.h>
-#if defined(__GLIBC__)
-#include <stdio_ext.h>
-extern "C" int _IO_switch_to_get_mode(std::FILE* stream);
-#endif
 extern "C" int DuplicateHostDescriptor_nid_no_patch(int descriptor);
 extern "C" void LibcRegisterClosedDescriptors_nid_no_patch(void* (*begin)(int descriptor), void (*end)(void* closing));
 extern "C" void* BeginClosingDescriptor_nid_no_patch(int descriptor);
@@ -327,9 +323,7 @@ public:
         seekableCache = -1;
         const int error = errno;
         try {
-#ifndef __EMSCRIPTEN__
             if (::fileno(previous) == 1 && KeepHostStandardOutput_nid_no_patch() < 0) errno = error;
-#endif
             if (::fileno(previous) == 2 && KeepHostStandardError_nid_no_patch() < 0) errno = error;
         } catch (const std::system_error&) {
             errno = error;
@@ -356,10 +350,8 @@ public:
         while (!__atomic_compare_exchange_n(&_guest.flags, &old, next, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
     }
     void DropFailedUnbufferedWrite() {
-#ifdef __APPLE__
         auto* h = LoadHandleAtomic_nid_no_patch();
         if (h && (h->_flags & __SNBF) != 0) ::fpurge(h);
-#endif
     }
 
     void SyncStatus() {
@@ -373,13 +365,8 @@ public:
         pushbackLive = false;
         auto* h = LoadHandleAtomic_nid_no_patch();
         if (!h) return;
-#if defined(__APPLE__)
         const bool endOfFile = feof_unlocked(h) != 0;
         const bool error = ferror_unlocked(h) != 0;
-#else
-        const bool endOfFile = feof_unlocked(h) != 0;
-        const bool error = ferror_unlocked(h) != 0;
-#endif
         PublishStatus(endOfFile, error || guestError);
     }
 
@@ -391,39 +378,14 @@ public:
     }
 
     bool OpenForReading() {
-#if defined(__GLIBC__)
-        return ::__freadable(GetHandle()) != 0;
-#elif defined(__APPLE__)
         return (GetHandle()->_flags & (__SRD | __SRW)) != 0;
-#else
-        return true;
-#endif
     }
 
     bool OpenForWriting() {
-#if defined(__GLIBC__)
-        return ::__fwritable(GetHandle()) != 0;
-#elif defined(__APPLE__)
         return (GetHandle()->_flags & (__SWR | __SRW)) != 0;
-#else
-        return true;
-#endif
     }
 
     bool SwitchToReadingUnlocked(bool reportMode = true) {
-#if defined(__GLIBC__)
-        auto* native = GetHandle();
-        if (!::__freadable(native)) {
-            if (reportMode) errno = 9;
-            guestError = true;
-            SyncUnlockedStatus();
-            return false;
-        }
-        if (!::__fwriting(native)) return true;
-        const bool switched = ::_IO_switch_to_get_mode(native) == 0;
-        SyncUnlockedStatus();
-        return switched;
-#elif defined(__APPLE__)
         if (!OpenForReading()) {
             if (reportMode) errno = 9;
             guestError = true;
@@ -431,9 +393,6 @@ public:
             return false;
         }
         return true;
-#else
-        return true;
-#endif
     }
 
     bool SwitchToWriting(bool reportMode = true) {

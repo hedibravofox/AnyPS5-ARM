@@ -221,16 +221,9 @@ void TestSocketpairBounds() {
     for (const int proto : badProtocols) {
         Require(socketpair_nid_postfix(AfUnix, SockStream, proto, fds) == -1 && GetErrno() == PosixEprotonosupport);
         Require(socketpair_nid_postfix(AfUnix, SockDgram, proto, fds) == -1 && GetErrno() == PosixEprotonosupport);
-#if !defined(__APPLE__)
-        Require(socketpair_nid_postfix(AfUnix, SockSeqpacket, proto, fds) == -1 && GetErrno() == PosixEprotonosupport);
-#endif
     }
 
-#if !defined(__APPLE__)
-    const int validTypes[] = {SockStream, SockDgram, SockSeqpacket};
-#else
     const int validTypes[] = {SockStream, SockDgram};
-#endif
     for (const int type : validTypes) {
         {
             Require(socketpair_nid_postfix(AfUnix, type, 0, fds) == 0);

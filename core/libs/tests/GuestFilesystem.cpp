@@ -29,9 +29,6 @@
 #include <vector>
 #include <sys/mman.h>
 #include <unistd.h>
-#ifdef __linux__
-#include <sys/inotify.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -277,44 +274,6 @@ static void TestRelinkedModuleNameCase() {
     std::filesystem::remove_all(root);
 }
 
-#ifdef __linux__
-static int DirectoryOpens(int watch) {
-    alignas(inotify_event) char buffer[4096];
-    int opens = 0;
-    for (ssize_t size; (size = read(watch, buffer, sizeof buffer)) > 0;) {
-        for (char* event = buffer; event < buffer + size; event += sizeof(inotify_event) + reinterpret_cast<inotify_event*>(event)->len)
-            if (reinterpret_cast<inotify_event*>(event)->mask & IN_OPEN) ++opens;
-    }
-    return opens;
-}
-
-static void TestMissingPathListsDirectoryOnce() {
-    const auto root = std::filesystem::path("anyps5-missing-listing-" +
-        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-    Require(std::filesystem::create_directories(root));
-    { std::ofstream file(root / "present.txt"); file << "present"; }
-    const int watch = inotify_init1(IN_NONBLOCK);
-    Require(watch >= 0 && inotify_add_watch(watch, root.c_str(), IN_OPEN | IN_CLOSE_NOWRITE) >= 0);
-    const auto missing = (root / "Missing.txt").generic_string();
-    FileStat status{};
-    Require(sceKernelStat(missing.c_str(), &status) == static_cast<int>(0x80020002u) && DirectoryOpens(watch) == 1);
-    Require(sceKernelCheckReachability(missing.c_str()) == static_cast<int>(0x80020002u) && DirectoryOpens(watch) == 1);
-    Require(sceKernelOpen(missing.c_str(), 0, 0) == static_cast<int>(0x80020002u) && DirectoryOpens(watch) == 1);
-    close(watch);
-    { std::ofstream file(root / "plugin.prx.guest.prx"); file << "lower"; }
-    { std::ofstream file(root / "Plugin.prx.guest.prx"); file << "upper"; }
-    bool ambiguous = false;
-    try {
-        sceKernelStat((root / "PLUGIN.prx").generic_string().c_str(), &status);
-
-    } catch (const std::runtime_error&) {
-        ambiguous = true;
-    }
-    Require(ambiguous);
-    std::filesystem::remove_all(root);
-}
-#endif
-
 static void CheckNmount() {
     char fstype[] = "fstype";
     char fspath[] = "fspath";
@@ -414,9 +373,6 @@ int main() {
     TestParentTraversal();
     TestRelinkedModuleNames();
     TestRelinkedModuleNameCase();
-#ifdef __linux__
-    TestMissingPathListsDirectoryOnce();
-#endif
     Require(chmod_nid_postfix(nullptr, 0600) == -1 && *__error_nid_postfix() == 14);
     Require(sceKernelChmod_nid_postfix(nullptr, 0600) == static_cast<int>(0x8002000eu));
     Require(chmod_nid_postfix("", 0600) == -1 && *__error_nid_postfix() == 2);
@@ -1225,7 +1181,6 @@ int main() {
         Require(close_nid_postfix(directoryShared) == 0 && close_nid_postfix(directoryOther) == 0);
         const int directoryExclusive = open_nid_postfix(rootName.c_str(), SCE_KERNEL_O_RDONLY | exclusiveNonblocking, 0);
         Require(directoryExclusive >= 0 && close_nid_postfix(directoryExclusive) == 0);
-#ifdef __APPLE__
         for (const int lock : {SCE_KERNEL_O_SHLOCK, SCE_KERNEL_O_EXLOCK}) {
             const int seed = open_nid_postfix(lockedName.c_str(), SCE_KERNEL_O_WRONLY, 0);
             Require(seed >= 0 && write_nid_postfix(seed, "sample", 6) == 6 && close_nid_postfix(seed) == 0);
@@ -1234,15 +1189,6 @@ int main() {
             Require(write_nid_postfix(fd, "x", 1) == -1 && *__error_nid_postfix() == 9);
             Require(close_nid_postfix(fd) == 0);
         }
-#else
-        bool truncateThrew = false;
-        try {
-            open_nid_postfix(lockedName.c_str(), SCE_KERNEL_O_RDONLY | SCE_KERNEL_O_TRUNC | SCE_KERNEL_O_SHLOCK, 0);
-        } catch (const std::runtime_error&) {
-            truncateThrew = true;
-        }
-        Require(truncateThrew);
-#endif
         constexpr int readTruncateShared = SCE_KERNEL_O_RDONLY | SCE_KERNEL_O_TRUNC | SCE_KERNEL_O_SHLOCK;
         const int probe = open_nid_postfix(lockedName.c_str(), SCE_KERNEL_O_RDONLY, 0);
         Require(probe >= 0 && close_nid_postfix(probe) == 0);

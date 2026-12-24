@@ -36,18 +36,8 @@
 #include <thread>
 #include <vector>
 
-#if defined(__linux__)
-#include <csignal>
-#include <fcntl.h>
-#include <sys/resource.h>
-#include <sys/stat.h>
-#include <sys/statvfs.h>
-#include <sys/wait.h>
-#include <unistd.h>
-#elif defined(__APPLE__)
 #include <sys/stat.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -613,9 +603,6 @@ int MappingLifecycle(const char* path) {
     Check(shared.address != MapFailed && std::memcmp(shared.address, expected.data(), MapPage * 3) == 0);
     const int upgrade = mprotect_nid_postfix(shared.address, MapPage, 3);
     const int upgradeError = upgrade == 0 ? 0 : *__error_nid_postfix();
-#ifndef __APPLE__
-    Check(upgrade == -1 && upgradeError == 13);
-#endif
     Check(mprotect_nid_postfix(shared.address, MapPage, 0) == 0);
     Check(mprotect_nid_postfix(shared.address, MapPage, 1) == 0);
     Check(sceKernelPread(fd, shared.address, 1, 0) == static_cast<std::int64_t>(SCE_KERNEL_ERROR_EFAULT));
@@ -742,27 +729,6 @@ void MappingHostWrites(const char* path) {
     Check(munmap_nid_postfix(mapping.address, MapPage) == 0 && sceKernelClose(fd) == 0);
 }
 
-#if defined(__linux__)
-std::int64_t MappingPartialRead(const char* path) {
-    const int fd = sceKernelOpen(path, SCE_KERNEL_O_RDONLY, 0);
-    Check(fd >= 0);
-    const auto mapping = TryMapping(fd, MapPage * 2, 3, 2, 0);
-    Check(mapping.address != MapFailed);
-    auto* bytes = static_cast<char*>(mapping.address);
-    Check(mprotect_nid_postfix(bytes + MapPage, MapPage, 1) == 0);
-    const auto read = sceKernelRead(fd, bytes + MapPage - 77, 154);
-    if (read > 0) {
-        Check(read == 77 && std::memcmp(bytes + MapPage - 77, AppArchiveFixture::Pattern(77).data(), 77) == 0);
-        Check(sceKernelLseek(fd, 0, 1) == read);
-    } else {
-        Check(read == static_cast<std::int64_t>(SCE_KERNEL_ERROR_EFAULT));
-        Check(sceKernelLseek(fd, 0, 1) == 0);
-    }
-    Check(sceKernelClose(fd) == 0 && munmap_nid_postfix(mapping.address, MapPage * 2) == 0);
-    return read;
-}
-#endif
-
 class MappingTemporaryDirectory {
 public:
     explicit MappingTemporaryDirectory(const std::filesystem::path& directory) {
@@ -786,106 +752,8 @@ private:
 };
 
 std::size_t MappingHandleCount() {
-#if defined(__linux__)
-    return static_cast<std::size_t>(std::distance(std::filesystem::directory_iterator("/proc/self/fd"), std::filesystem::directory_iterator{}));
-#else
     return 0;
-#endif
 }
-
-#if defined(__linux__)
-class MappingDescriptorLimit {
-public:
-    MappingDescriptorLimit() {
-        Check(getrlimit(RLIMIT_NOFILE, &saved) == 0);
-        Check(saved.rlim_cur >= 1 && fcntl(STDIN_FILENO, F_GETFD) >= 0);
-        auto limit = saved;
-        limit.rlim_cur = 1;
-        Check(setrlimit(RLIMIT_NOFILE, &limit) == 0);
-    }
-    ~MappingDescriptorLimit() {
-        Check(setrlimit(RLIMIT_NOFILE, &saved) == 0);
-    }
-private:
-    rlimit saved{};
-};
-
-void MappingStorageLimit() {
-    const auto path = "/app0/Mapped/" + std::to_string(BigSize) + ".bin";
-    const int fd = sceKernelOpen(path.c_str(), SCE_KERNEL_O_RDONLY, 0);
-    Check(fd >= 0 && sceKernelLseek(fd, 39, 0) == 39);
-    rlimit saved{};
-    Check(getrlimit(RLIMIT_FSIZE, &saved) == 0);
-    auto limited = saved;
-    limited.rlim_cur = MapPage;
-    const auto previousSignal = std::signal(SIGXFSZ, SIG_IGN);
-    Check(previousSignal != SIG_ERR && setrlimit(RLIMIT_FSIZE, &limited) == 0);
-    const auto mapping = TryMapping(fd, 1, 3, 2, MapPage * 4);
-    Check(mapping.address != MapFailed);
-    const auto initialFailure = TryMapping(fd, MapPage * 2, 1, 2, MapPage);
-    Check(initialFailure.address == MapFailed && initialFailure.error == 27);
-    const auto before = MappingHandleCount();
-    for (int iteration = 0; iteration < 3; ++iteration) {
-        const auto failure = TryMapping(fd, MapPage * 2, 1, 2, MapPage);
-        Check(failure.address == MapFailed && failure.error == 27);
-    }
-    Check(MappingHandleCount() == before);
-    Check(setrlimit(RLIMIT_FSIZE, &saved) == 0 && std::signal(SIGXFSZ, previousSignal) != SIG_ERR);
-    Check(sceKernelLseek(fd, 0, 1) == 39 && sceKernelClose(fd) == 0);
-    const auto expected = AppArchiveFixture::Pattern(BigSize);
-    Check(std::memcmp(mapping.address, expected.data() + MapPage * 4, MapPage) == 0);
-    Check(munmap_nid_postfix(mapping.address, MapPage) == 0);
-    const int retry = sceKernelOpen(path.c_str(), SCE_KERNEL_O_RDONLY, 0);
-    Check(retry >= 0);
-    const auto restored = TryMapping(retry, MapPage * 2, 1, 2, MapPage);
-    Check(restored.address != MapFailed && sceKernelClose(retry) == 0);
-    Check(munmap_nid_postfix(restored.address, MapPage * 2) == 0);
-}
-
-void MappingStorageIndependence(const std::filesystem::path& root) {
-    const auto verify = [] {
-        const auto name = std::to_string(BigSize) + ".bin";
-        for (const int kind : {1, 2}) {
-            for (const bool upgrade : {false, true}) {
-                const int archive = sceKernelOpen(("/app0/Mapped/" + name).c_str(), SCE_KERNEL_O_RDONLY, 0);
-                const int plain = sceKernelOpen(("/app0/Reference/" + name).c_str(), SCE_KERNEL_O_RDONLY, 0);
-                Check(archive >= 0 && plain >= 0);
-                const auto reference = TryMapping(plain, MapPage, upgrade ? 1 : 5, kind, 0);
-                Check(reference.address != MapFailed);
-                const auto mapping = TryMapping(archive, MapPage, upgrade ? 1 : 5, kind, 0);
-                Check(mapping.address != MapFailed);
-                if (upgrade) {
-                    Check(mprotect_nid_postfix(reference.address, MapPage, 5) == 0);
-                    Check(mprotect_nid_postfix(mapping.address, MapPage, 5) == 0);
-                }
-                Check(std::memcmp(mapping.address, reference.address, MapPage) == 0);
-                Check(sceKernelClose(archive) == 0 && sceKernelClose(plain) == 0);
-                Check(munmap_nid_postfix(mapping.address, MapPage) == 0 && munmap_nid_postfix(reference.address, MapPage) == 0);
-            }
-        }
-    };
-    {
-        MappingTemporaryDirectory temporary(root / "missing-backing-directory");
-        verify();
-    }
-    for (const auto* candidate : {"/dev/shm", "/run/lock"}) {
-        struct statvfs status{};
-        if (statvfs(candidate, &status) != 0 || (status.f_flag & ST_NOEXEC) == 0) continue;
-        const auto directory = std::filesystem::path(candidate) /
-            ("anyps5-archive-map-storage-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-        std::error_code error;
-        if (!std::filesystem::create_directory(directory, error)) continue;
-        {
-            MappingTemporaryDirectory temporary(directory);
-            verify();
-        }
-        Check(std::filesystem::is_empty(directory) && std::filesystem::remove(directory));
-        std::puts("archive executable mappings passed with noexec temporary storage");
-        return;
-    }
-    std::puts("no writable noexec temporary filesystem available; missing-directory backing independence passed");
-}
-#endif
 
 void MappingFailures(const std::filesystem::path& root, bool damaged) {
     MappingFixture(root);
@@ -899,26 +767,10 @@ void MappingFailures(const std::filesystem::path& root, bool damaged) {
     MappingTemporaryDirectory temporary(damaged ? directory : root / "missing");
     const int fd = sceKernelOpen(("/app0/Mapped/" + std::to_string(BigSize) + ".bin").c_str(), SCE_KERNEL_O_RDONLY, 0);
     Check(fd >= 0 && sceKernelLseek(fd, 27, 0) == 27);
-#if defined(__linux__)
-    const int reference = damaged ? -1 : sceKernelOpen(("/app0/Reference/" + std::to_string(BigSize) + ".bin").c_str(), SCE_KERNEL_O_RDONLY, 0);
-    Check(damaged || reference >= 0);
-#endif
     const auto failedMapping = [&] {
-#if defined(__linux__)
-        if (!damaged) {
-            MappingDescriptorLimit limit;
-            const auto actual = TryMapping(fd, MapPage, 1, 2, 0);
-            const auto expected = TryMapping(reference, MapPage, 1, 2, 0);
-            Check(actual.address == expected.address && actual.error == expected.error);
-            return actual;
-        }
-#endif
         return TryMapping(fd, MapPage, 1, 2, 0);
     };
     int expectedError = 5;
-#if defined(__linux__)
-    if (!damaged) expectedError = 24;
-#endif
     const auto initialFailure = failedMapping();
     Check(initialFailure.address == MapFailed && initialFailure.error == expectedError);
     const auto checkKernelFailure = [&] {
@@ -926,16 +778,7 @@ void MappingFailures(const std::filesystem::path& root, bool damaged) {
         Check(sceKernelMmap(nullptr, MapPage, 1, 2, fd, 0, &output) == SceKernelError(expectedError));
         Check(output == reinterpret_cast<void*>(MapPage));
     };
-#if defined(__linux__)
-    if (!damaged) {
-        MappingDescriptorLimit limit;
-        checkKernelFailure();
-    } else {
-        checkKernelFailure();
-    }
-#else
     checkKernelFailure();
-#endif
     Check(std::filesystem::is_empty(directory));
     const auto before = MappingHandleCount();
     for (int iteration = 0; iteration < 8; ++iteration) {
@@ -956,9 +799,6 @@ void MappingFailures(const std::filesystem::path& root, bool damaged) {
         Check(sceKernelClose(fd) == 0);
     }
     Check(std::filesystem::is_empty(directory));
-#if defined(__linux__)
-    if (reference >= 0) Check(sceKernelClose(reference) == 0);
-#endif
 }
 
 void MappingDescriptorReplacement() {
@@ -1034,9 +874,6 @@ int MappingTailProtections(const char* directory) {
     auto* tail = static_cast<char*>(mapping.address) + MapPage;
     const int upgrade = mprotect_nid_postfix(tail, MapPage, 3);
     const int upgradeError = upgrade == 0 ? 0 : *__error_nid_postfix();
-#ifndef __APPLE__
-    Check(upgrade == -1 && upgradeError == 13);
-#endif
     Check(mprotect_nid_postfix(tail, MapPage, 0) == 0 && mprotect_nid_postfix(tail, MapPage, 1) == 0);
     Check(tail[76] == AppArchiveFixture::Pattern(MapPage + 77).back() && tail[77] == 0);
     Check(sceKernelClose(fd) == 0 && munmap_nid_postfix(mapping.address, MapPage * 2) == 0);
@@ -1052,18 +889,6 @@ void MappingEndOfFile(const char* directory) {
         Check(mapping.address != MapFailed);
         const auto* bytes = static_cast<const volatile char*>(mapping.address);
         for (std::size_t offset = 3; offset < 4096; ++offset) Check(bytes[offset] == 0);
-#if defined(__linux__)
-        const auto child = fork();
-        Check(child >= 0);
-        if (child == 0) {
-            const rlimit coreLimit{0, 0};
-            if (setrlimit(RLIMIT_CORE, &coreLimit) != 0) _exit(1);
-            std::signal(SIGBUS, SIG_DFL);
-            _exit(bytes[4096]);
-        }
-        int status = 0;
-        Check(waitpid(child, &status, 0) == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGBUS);
-#endif
         Check(munmap_nid_postfix(mapping.address, MapPage) == 0);
     }
     Check(sceKernelClose(fd) == 0);
@@ -1093,19 +918,10 @@ void Mappings(const std::filesystem::path& root) {
     MappingFixture(root);
     MappingBackingWindows();
     MappingReadDestinations();
-#if defined(__linux__)
-    MappingStorageLimit();
-    MappingStorageIndependence(root);
-#endif
     MappingDescriptorReplacement();
     MappingConcurrent();
     MappingRanges();
     MappingProtections();
-#if defined(__linux__)
-    const auto archivePartial = MappingPartialRead(("/app0/Mapped/" + std::to_string(BigSize) + ".bin").c_str());
-    const auto plainPartial = MappingPartialRead(("/app0/Reference/" + std::to_string(BigSize) + ".bin").c_str());
-    Check(archivePartial == plainPartial);
-#endif
     constexpr std::array directories{"Mapped", "Reference"};
     std::array<int, directories.size()> lifecycleUpgradeErrors{};
     std::array<int, directories.size()> tailUpgradeErrors{};

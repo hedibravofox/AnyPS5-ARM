@@ -24,11 +24,7 @@ std::uint32_t TruncateThroughXmm_nid_no_patch(double value) {
 #else
 extern "C" std::uint32_t APS5_VABI TruncateThroughXmm_nid_no_patch(double value);
 
-#if defined(__APPLE__)
 #define APS5_TEST_ASM_CALL(name) "    call " APS5_ASM_SYMBOL(name) "\n"
-#else
-#define APS5_TEST_ASM_CALL(name) "    call " name "@PLT\n"
-#endif
 
 asm(".text\n"
     APS5_ASM_FUNCTION("TruncateThroughXmm_nid_no_patch")

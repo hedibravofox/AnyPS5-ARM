@@ -8,10 +8,8 @@
 #include <sys/resource.h>
 #include <fcntl.h>
 #include <unistd.h>
-#ifdef __APPLE__
 #include <net/if.h>
 #include <net/route.h>
-#endif
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
@@ -28,20 +26,16 @@
 #include <thread>
 #include <vector>
 
-#ifdef __APPLE__
 struct NetCtlDefaultRoute {
     char name[IF_NAMESIZE];
     in_addr gateway;
     std::uint32_t metric;
 };
-#endif
 
 
 extern "C" {
 
-#ifdef __APPLE__
 std::size_t NetCtlDefaultRoutes_nid_no_patch(const char*, std::size_t, NetCtlDefaultRoute*, std::size_t);
-#endif
 void NetCtlSetStunServers_nid_no_patch(const sockaddr_in*, std::size_t, int);
 
 }
@@ -649,7 +643,6 @@ void CheckNatDiscovery(in_addr address) {
 
 }
 
-#ifdef __APPLE__
 void AppendRoute(std::vector<char>& table, std::uint32_t destination, std::uint32_t gateway, int flags, unsigned short index) {
     rt_msghdr header{};
     header.rtm_msglen = static_cast<unsigned short>(sizeof(header) + 2 * sizeof(sockaddr_in) + sizeof(std::uint32_t));
@@ -700,12 +693,9 @@ void CheckDefaultRoutes() {
     Require(ntohl(first[0].gateway.s_addr) == 0x0A000001);
     Require(NetCtlDefaultRoutes_nid_no_patch(table.data(), 0, nullptr, 0) == 0);
 }
-#endif
 
 int main() {
-#ifdef __APPLE__
     CheckDefaultRoutes();
-#endif
     constexpr int invalidId = static_cast<int>(0x80412105);
     Require(sceNetCtlCheckCallback() == 0);
     auto* const unwritable = reinterpret_cast<int*>(0x10);

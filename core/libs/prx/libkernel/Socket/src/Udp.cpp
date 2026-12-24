@@ -1,14 +1,9 @@
-#ifdef __APPLE__
 #define _DARWIN_UNLIMITED_SELECT
-#endif
 #include "prx/libkernel/include/Api.hpp"
 #include "prx/libc/include/HostArguments.hpp"
 #include "prx/libc/include/Api.hpp"
 #include <sys/socket.h>
 #include <sys/ioctl.h>
-#ifdef __linux__
-#include <linux/sockios.h>
-#endif
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <time.h>
@@ -19,17 +14,11 @@
 #include <sys/select.h>
 #include <unistd.h>
 #include <cerrno>
-#ifdef __APPLE__
 #include <sys/select.h>
-#endif
-#ifdef __linux__
-#include <sys/uio.h>
-#elif defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <netinet/tcp_fsm.h>
 #include <cstddef>
-#endif
 #include "SceTypes.hpp"
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/GuestArena.hpp"
@@ -73,7 +62,6 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#ifdef __APPLE__
 #include <sys/event.h>
 // <sys/event.h> names the host's kqueue constants with macros that would replace the guest constants
 // of the same names from Equeue.hpp; keep the host values used here under names of their own.
@@ -103,7 +91,6 @@ constexpr std::uint16_t HOST_EV_EOF = EV_EOF;
 #undef EV_ERROR
 #undef EV_EOF
 #include <sys/param.h>
-#endif
 
 namespace {
 using NativeSocket = int;
@@ -146,15 +133,8 @@ struct Socket : KernelSocketPoll::NativeOwner {
     bool sendShut = false;
     bool localAddressCleared = false;
     bool connectStarted = false;
-#if defined(__APPLE__)
     bool connecting = false;
     int connectFailure = 0;
-#endif
-#ifdef __linux__
-    bool connectPending = false;
-    int connectsInHost = 0;
-    int connectFailure = 0;
-#endif
     std::uint32_t inode = 0;
     std::weak_ptr<Socket> peer;
     bool externalPeer = false;
@@ -387,7 +367,6 @@ int Disconnect(Socket& socket) {
     sockaddr_storage local{};
     socklen_t localSize = sizeof(local);
     if (::getsockname(socket.value, reinterpret_cast<sockaddr*>(&local), &localSize) != 0) return Fail(NativeError());
-#if defined(__APPLE__)
     sockaddr unspecified{};
     unspecified.sa_family = AF_UNSPEC;
     if (::connect(socket.value, &unspecified, sizeof(unspecified)) != 0) {
@@ -395,15 +374,6 @@ int Disconnect(Socket& socket) {
         peerSize = sizeof(peer);
         if (::getpeername(socket.value, reinterpret_cast<sockaddr*>(&peer), &peerSize) == 0 || errno != ENOTCONN) return Fail(error);
     }
-#else
-    sockaddr unspecified{};
-    unspecified.sa_family = AF_UNSPEC;
-    if (::connect(socket.value, &unspecified, sizeof(unspecified)) != 0) {
-        const int error = NativeError();
-        peerSize = sizeof(peer);
-        if (::getpeername(socket.value, reinterpret_cast<sockaddr*>(&peer), &peerSize) == 0 || errno != ENOTCONN) return Fail(error);
-    }
-#endif
     sockaddr_storage current{};
     socklen_t currentSize = sizeof(current);
     if (::getsockname(socket.value, reinterpret_cast<sockaddr*>(&current), &currentSize) != 0) return Fail(NativeError());
@@ -418,7 +388,6 @@ int Disconnect(Socket& socket) {
     socket.localAddressCleared = true;
     return 0;
 }
-#ifdef __APPLE__
 bool DroppedTcpConnection(const Socket& socket) {
     if (socket.type != 1 || (socket.family != 2 && socket.family != 28)) return false;
     const int saved = errno;
@@ -430,8 +399,6 @@ bool DroppedTcpConnection(const Socket& socket) {
     errno = saved;
     return dropped;
 }
-#endif
-#if defined(__APPLE__)
 // FreeBSD (and Linux) send to the local host when a datagram's destination is INADDR_ANY or its
 // v4-mapped form; Winsock refuses it, and macOS answers EHOSTUNREACH.
 void LoopbackForUnspecifiedInet(sockaddr_storage& native) {
@@ -448,7 +415,6 @@ void LoopbackForUnspecifiedInet(sockaddr_storage& native) {
         bytes[15] = 1;
     }
 }
-#endif
 bool ZeroPortConnect(Socket& socket, const void* address, std::uint32_t length) {
     if (!address || (socket.type != 1 && socket.type != 2) || (socket.family != 2 && socket.family != 28)) return false;
     const auto* bytes = static_cast<const unsigned char*>(address);
@@ -475,7 +441,6 @@ bool GuestReadable(const void* pointer, std::uint64_t length) {
 bool SourceFaults(const void* pointer, std::uint64_t length) {
     return !GuestReadable(pointer, length);
 }
-#ifdef __APPLE__
 // macOS takes only a datagram's address record off the queue when recvfrom cannot copy the data out,
 // and the next receive reads the data without its sender. FreeBSD (and Linux) drop the whole datagram
 // with EFAULT. A buffer that is not writable is found before the receive, which then drops the datagram.
@@ -502,7 +467,6 @@ void DropFaultedDatagram(const Socket& socket, int flags) {
     char probe[1];
     ::recv(socket.value, probe, sizeof(probe), MSG_DONTWAIT);
 }
-#endif
 bool ReportAddress(void* address, std::uint32_t* addressLength, const void* name, std::uint32_t size) {
     return (address == nullptr || GuestCopyOut_nid_no_patch(address, name, size)) && GuestCopyOut_nid_no_patch(addressLength, &size, sizeof(size));
 }
@@ -599,16 +563,10 @@ bool GuestSockets::WaitAny(const std::vector<Interest>& interests, std::uint64_t
         if (now >= deadlineNanos) return true;
         remaining = deadlineNanos - now;
     }
-#if defined(__APPLE__)
     // macOS has no ppoll: poll takes the timeout in whole milliseconds, rounded up so it is not early.
     const int timeout = deadlineNanos != 0 ? static_cast<int>(std::min<std::uint64_t>((remaining + 999999) / 1000000, INT_MAX)) : -1;
     if (::poll(entries.data(), static_cast<nfds_t>(entries.size()), timeout) < 0 && errno != EINTR)
         throw std::runtime_error("equeue wait: poll failed, guest errno " + std::to_string(NativeError()));
-#else
-    timespec timeout{static_cast<time_t>(remaining / 1000000000), static_cast<long>(remaining % 1000000000)};
-    if (::ppoll(entries.data(), entries.size(), deadlineNanos != 0 ? &timeout : nullptr, nullptr) < 0 && errno != EINTR)
-        throw std::runtime_error("equeue wait: ppoll failed, guest errno " + std::to_string(NativeError()));
-#endif
     DrainWaker(waker);
     return true;
 }
@@ -691,7 +649,6 @@ constexpr PollFlag RequestFlags[] = {
 constexpr PollFlag StatusFlags[] = {{0x8, POLLERR}, {0x10, POLLHUP}, {GuestPollInvalid, POLLNVAL}};
 template <typename Descriptor>
 bool UrgentPending(Descriptor descriptor) {
-#ifdef __APPLE__
     const int value = static_cast<int>(descriptor);
     if (value < 0) return false;
     constexpr int MaskBits = static_cast<int>(sizeof(std::int32_t) * CHAR_BIT);
@@ -705,10 +662,6 @@ bool UrgentPending(Descriptor descriptor) {
     bits[value / MaskBits] = static_cast<std::int32_t>(std::uint32_t{1} << (value % MaskBits));
     timeval none{};
     return ::select(value + 1, nullptr, nullptr, reinterpret_cast<fd_set*>(bits), &none) > 0;
-#else
-    static_cast<void>(descriptor);
-    return false;
-#endif
 }
 std::shared_ptr<Socket> Find(int descriptor) {
     std::lock_guard lock(socketsMutex);
@@ -727,7 +680,6 @@ constexpr short GuestPollWritable = 0x4;
 constexpr short GuestPollVnodeReady = GuestPollReadable | GuestPollWritable;
 constexpr short GuestPollHangUp = 0x10;
 constexpr short GuestPollError = 0x8;
-#if defined(__APPLE__)
 short ClosedStreamEvents(int descriptor, short revents, short requested) {
     if ((revents & (POLLHUP | POLLERR)) != POLLHUP) return revents;
     const auto socket = Find(descriptor);
@@ -748,26 +700,9 @@ short UnrequestedHangUp(int descriptor, int value) {
     if (::poll(&probe, 1, 0) <= 0) return 0;
     return ClosedStreamEvents(descriptor, static_cast<short>(probe.revents & (POLLHUP | POLLERR)), 0);
 }
-#endif
-#ifdef __linux__
-bool NeverConnectedStream(Socket& socket) {
-    if (socket.type != 1 || (socket.family != 2 && socket.family != 28)) return false;
-    {
-        std::lock_guard lock(socket.modeMutex);
-        if (socket.connectStarted) return false;
-    }
-    const int saved = errno;
-    tcp_info info{};
-    socklen_t size = sizeof(info);
-    const bool closed = ::getsockopt(socket.value, IPPROTO_TCP, TCP_INFO, &info, &size) == 0 && info.tcpi_state == TCP_CLOSE;
-    errno = saved;
-    return closed;
-}
-#endif
 [[noreturn]] void ThrowReadEndWritable(int descriptor) {
     throw std::runtime_error("poll: POLLOUT on the read end of pipe descriptor " + std::to_string(descriptor) + " is not supported");
 }
-#ifdef __APPLE__
 struct UrgentQueue {
     int descriptor;
     ~UrgentQueue() { ::close(descriptor); }
@@ -825,7 +760,6 @@ int PollUrgentSockets(std::vector<pollfd>& native, const std::vector<std::size_t
     for (std::size_t i = 0; i < native.size(); ++i) native[i].revents = waited[i].revents;
     return 0;
 }
-#endif
 bool IsPipe(int descriptor, short events) {
     struct stat status{};
     if (::fstat(descriptor, &status) != 0 || !S_ISFIFO(status.st_mode)) return false;
@@ -988,27 +922,9 @@ int UnsupportedLevelError(const Socket& socket, int level, int option, bool set)
     const bool ownFamily = socket.family == 2 && level == 0;
     return ownProtocol || ownFamily ? 42 : 22;
 }
-#ifdef __linux__
-bool HostConnecting(NativeSocket native) {
-    tcp_info info{};
-    socklen_t size = sizeof(info);
-    return ::getsockopt(native, IPPROTO_TCP, TCP_INFO, &info, &size) == 0 && info.tcpi_state == TCP_SYN_SENT;
-}
-#endif
 bool SendBeforeConnect(Socket& socket) {
     if (socket.type != 1) return false;
     std::lock_guard lock(socket.modeMutex);
-#ifdef __linux__
-    if (socket.connectPending) {
-        if (socket.connectsInHost > 0) return true;
-        pollfd entry{socket.value, POLLOUT, 0};
-        int ready;
-        do ready = ::poll(&entry, 1, 0); while (ready < 0 && errno == EINTR);
-        if (ready < 0) throw std::runtime_error("send: polling a pending connect failed, errno " + std::to_string(errno));
-        if (ready == 0) return true;
-        socket.connectPending = false;
-    }
-#endif
     return !socket.connectStarted;
 }
 bool LocalDatagram(const Socket& socket) {
@@ -1056,9 +972,7 @@ int WaitForTransfer(Socket& socket, bool send, int flags, int receiver = -1) {
     }
 }
 int NativePair(int type, NativeSocket (&pair)[2]) {
-#ifdef __APPLE__
     if (type == 5) throw std::runtime_error("socketpair: SOCK_SEQPACKET is not supported on macOS");
-#endif
     const int nativeType = type == 1 ? SOCK_STREAM : type == 2 ? SOCK_DGRAM : SOCK_SEQPACKET;
     int native[2];
     if (::socketpair(AF_UNIX, nativeType, 0, native)) return NativeError();
@@ -1067,12 +981,10 @@ int NativePair(int type, NativeSocket (&pair)[2]) {
     return 0;
 }
 int QueuedBytes(const Socket& socket, int& count) {
-#ifdef __APPLE__
     if (socket.type == 2) {
         socklen_t size = sizeof(count);
         return ::getsockopt(socket.value, SOL_SOCKET, SO_NREAD, &count, &size);
     }
-#endif
     return ::ioctl(socket.value, FIONREAD, &count);
 }
 int UnnamedAddress(void* address, std::uint32_t* length) {
@@ -1121,14 +1033,7 @@ int GuestSockets::Stat(int descriptor, FileStat* status) {
 
 namespace {
 std::int64_t ListenQueueLength(NativeSocket socket) {
-#ifdef __linux__
-    tcp_info info{};
-    socklen_t length = sizeof(info);
-    if (getsockopt(socket, IPPROTO_TCP, TCP_INFO, &info, &length) == 0 && length >= offsetof(tcp_info, tcpi_unacked) + sizeof(info.tcpi_unacked))
-        return info.tcpi_unacked;
-#else
     (void)socket;
-#endif
     return 1;
 }
 }
@@ -1150,34 +1055,18 @@ bool GuestSockets::Ready(int descriptor, bool write, std::int64_t* data, bool* e
         *eof = true;
         return true;
     }
-#if defined(__APPLE__)
     pollfd entry{socket->value, static_cast<short>(write ? POLLOUT : POLLIN), 0};
     if (::poll(&entry, 1, 0) <= 0) return false;
     if (!write && socket->type == 1 && (entry.revents & POLLIN)) {
         char byte;
         if (::recv(socket->value, &byte, 1, MSG_PEEK | MSG_DONTWAIT) == 0) entry.revents |= POLLHUP;
     }
-#else
-#ifdef POLLRDHUP
-    pollfd entry{socket->value, static_cast<short>(write ? POLLOUT : (POLLIN | POLLRDHUP)), 0};
-    if (::poll(&entry, 1, 0) <= 0) return false;
-    if (!write && (entry.revents & POLLRDHUP)) entry.revents |= POLLHUP;
-#else
-    // macOS has no POLLRDHUP; a peer's shutdown shows as POLLHUP.
-    pollfd entry{socket->value, static_cast<short>(write ? POLLOUT : POLLIN), 0};
-    if (::poll(&entry, 1, 0) <= 0) return false;
-#endif
-#endif
     *eof = (entry.revents & (POLLHUP | POLLERR)) != 0;
     *data = 0;
     if (write) {
         int size = 0;
         socklen_t length = sizeof(size);
         if (getsockopt(socket->value, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<char*>(&size), &length) == 0) *data = size;
-#ifdef __linux__
-        int queued = 0;
-        if (*data > 0 && ::ioctl(socket->value, SIOCOUTQ, &queued) == 0) *data = std::max<std::int64_t>(0, *data - queued);
-#endif
     } else if (Listening(*socket)) {
         *data = ListenQueueLength(socket->value);
     } else {
@@ -1199,17 +1088,6 @@ bool GuestSockets::PipeReadState(int descriptor, std::int64_t* data, bool* eof) 
 }
 
 bool GuestSockets::PipeWriteState(int descriptor, std::int64_t* data, bool* eof, bool* writable) {
-#if defined(__linux__)
-    if (!IsPipe(descriptor, 0) || (::fcntl(descriptor, F_GETFL) & O_ACCMODE) == O_RDONLY) return false;
-    pollfd entry{descriptor, POLLOUT, 0};
-    int queued = 0;
-    const int capacity = ::fcntl(descriptor, F_GETPIPE_SZ);
-    if (::poll(&entry, 1, 0) < 0 || ::ioctl(descriptor, FIONREAD, &queued) != 0 || capacity < 0)
-        throw std::runtime_error("kevent: querying pipe descriptor " + std::to_string(descriptor) + " failed");
-    *eof = (entry.revents & POLLERR) != 0;
-    *writable = (entry.revents & POLLOUT) != 0;
-    *data = *eof ? 0 : std::max<std::int64_t>(0, capacity - queued);
-#elif defined(__APPLE__)
     if (!IsPipe(descriptor, 0) || (::fcntl(descriptor, F_GETFL) & O_ACCMODE) == O_RDONLY) return false;
     char path[MAXPATHLEN];
     if (::fcntl(descriptor, F_GETPATH, path) >= 0) NotImplemented_nid_no_patch(__func__);
@@ -1238,10 +1116,6 @@ bool GuestSockets::PipeWriteState(int descriptor, std::int64_t* data, bool* eof,
     *eof = count > 0 && (ready.flags & HOST_EV_EOF) != 0;
     *writable = count > 0 && !*eof;
     *data = *writable ? ready.data : 0;
-#else
-    if (!IsPipe(descriptor, 0) || (::fcntl(descriptor, F_GETFL) & O_ACCMODE) == O_RDONLY) return false;
-    NotImplemented_nid_no_patch("kevent: EVFILT_WRITE on a pipe on macOS");
-#endif
     return true;
 }
 
@@ -1279,11 +1153,7 @@ int GuestSockets::Poll(KernelSocketPoll::Entry* entries, int count, int timeoutM
     }
     for (int index = 0; index < count; ++index)
         if (shutReader(index)) timeoutMilliseconds = 0;
-#ifdef __APPLE__
     const bool waitsForUrgent = std::any_of(entries, entries + count, [](const auto& entry) { return (entry.events & KernelSocketPoll::Urgent) != 0; });
-#else
-    constexpr bool waitsForUrgent = false;
-#endif
     const int step = waitsForUrgent ? 1 : SocketCloseCheckMilliseconds;
     std::vector<bool> urgent(waitsForUrgent ? held.size() : 0);
     const auto probeUrgent = [&] {
@@ -1648,7 +1518,6 @@ int APS5_VABI socketpair_nid_postfix(int family, int type, int protocol, int* de
         return Fail(12);
     }
 }
-#if defined(__APPLE__)
 // FreeBSD 11.4's tcp_usr_connect answers any connect after a dropped attempt with ECONNREFUSED. A
 // stream socket remembers that its nonblocking connect is pending; the next connect reads the host
 // SO_ERROR and, once the attempt failed, answers ECONNREFUSED from then on. Winsock left the socket
@@ -1685,7 +1554,6 @@ static int NoteConnectError(Socket& socket) {
     socket.connecting = host == EINPROGRESS || (socket.connecting && host == EALREADY);
     return error;
 }
-#endif
 int APS5_VABI connect_nid_postfix(int descriptor, const void* address, std::uint32_t length) {
     if (const int error = AddressLengthError(address, length)) return Fail(error);
     std::array<unsigned char, 255> addressCopy;
@@ -1711,65 +1579,22 @@ int APS5_VABI connect_nid_postfix(int descriptor, const void* address, std::uint
         reinterpret_cast<sockaddr_in6&>(native).sin6_addr = in6addr_loopback;
     if (socket->type == 1 && Multicast(native) && !PeerConnected(*socket)) return Fail(47);
     if (ZeroPortConnect(*socket, address, length)) return -1;
-#if defined(__APPLE__)
     if (socket->type == 1 && socket->family != GuestUnix) {
         if (const int failure = ConnectFailure(*socket)) return Fail(failure);
     }
-#endif
     std::unique_lock lock(socket->modeMutex);
-#ifdef __linux__
-    if (socket->type == 1 && socket->connectFailure) return Fail(socket->connectFailure);
-    const bool retried = socket->type == 1 && socket->connectStarted;
-#endif
     socket->options.reportedError = 0;
     socket->connectStarted = true;
-#ifdef __linux__
-    if (socket->type == 1) {
-        socket->connectPending = true;
-        ++socket->connectsInHost;
-    }
-#endif
     if (socket->type != 2) lock.unlock();
-#ifdef __linux__
-    if (socket->type == 1) {
-        if (const auto hook = g_connectStartForTests.load()) hook(descriptor);
-    }
-#endif
     if (::connect(socket->value, reinterpret_cast<sockaddr*>(&native), size)) {
-#if defined(__APPLE__)
         if (errno == EISCONN && DroppedTcpConnection(*socket)) return Fail(61);
         if (socket->type == 1 && socket->family != GuestUnix) return Fail(NoteConnectError(*socket));
-#endif
-#ifdef __linux__
-        const int host = errno;
-        int error = ConnectError();
-        if (socket->type == 1) {
-            std::lock_guard ended(socket->modeMutex);
-            --socket->connectsInHost;
-            socket->connectPending = host == EINPROGRESS || host == EALREADY || host == EINTR || socket->connectsInHost > 0 || HostConnecting(socket->value);
-            if (host == ECONNREFUSED || host == ECONNABORTED || host == ETIMEDOUT || host == ECONNRESET) {
-                socket->connectFailure = GuestSockets::GuestErrorFromHost(ECONNREFUSED);
-                if (retried) error = socket->connectFailure;
-            }
-        }
-        return Fail(error);
-#else
         return Fail(ConnectError());
-#endif
     }
-#if defined(__APPLE__)
     if (socket->type == 1) {
         std::lock_guard connected(socket->modeMutex);
         socket->connecting = false;
     }
-#endif
-#ifdef __linux__
-    if (socket->type == 1) {
-        std::lock_guard connected(socket->modeMutex);
-        --socket->connectsInHost;
-        socket->connectPending = socket->connectsInHost > 0;
-    }
-#endif
     if (socket->type == 2) socket->localAddressCleared = false;
     return 0;
 }
@@ -1920,7 +1745,6 @@ int APS5_VABI bind_nid_postfix(int descriptor, const void* address, std::uint32_
 }
 namespace {
 bool AlreadyShut(NativeSocket socket, int how) {
-#ifdef __APPLE__
     if (errno != ENOTCONN) return false;
     sockaddr_storage peer{};
     socklen_t size = sizeof(peer);
@@ -1929,11 +1753,6 @@ bool AlreadyShut(NativeSocket socket, int how) {
         return false;
     }
     return how != SHUT_RDWR || ::shutdown(socket, SHUT_WR) == 0 || errno == ENOTCONN;
-#else
-    (void)socket;
-    (void)how;
-    return false;
-#endif
 }
 }
 
@@ -2121,12 +1940,9 @@ static std::int64_t SendToWithoutSignal(int descriptor, const void* buffer, std:
         if (ConnectedDatagramDestination(*socket, native)) return Fail(SourceFaults(buffer, length) ? 14 : 56);
         if (const auto answered = ZeroPortSend(*socket, native, length); answered != NotAnswered)
             return socket->type == 2 && SourceFaults(buffer, length) ? Fail(14) : answered;
-#if defined(__APPLE__)
         LoopbackForUnspecifiedInet(native);
-#endif
         result = static_cast<int>(::sendto(socket->value, static_cast<const char*>(buffer), static_cast<int>(length), SocketSendFlags(*socket, flags),
             reinterpret_cast<sockaddr*>(&native), size));
-#ifdef __APPLE__
         // macOS refuses an address on a connected datagram socket (EISCONN) where Linux sends to it; an address
         // naming the connected peer is sent there, as on Linux.
         if (result < 0 && errno == EISCONN) {
@@ -2148,7 +1964,6 @@ static std::int64_t SendToWithoutSignal(int descriptor, const void* buffer, std:
             else
                 errno = EISCONN;
         }
-#endif
     }
     if (result >= 0) return result;
     const int error = SendError(*socket);
@@ -2190,7 +2005,6 @@ std::int64_t APS5_VABI recvfrom_nid_postfix(int descriptor, void* buffer, std::u
         return 0;
     }
     std::uint64_t limit = length;
-#ifdef __APPLE__
     if (DestinationFaults(buffer, length)) {
         // Only the bytes the receive would copy have to be writable: peek at them first. Nothing pending
         // answers as the receive would (EAGAIN on a non-blocking socket).
@@ -2203,14 +2017,11 @@ std::int64_t APS5_VABI recvfrom_nid_postfix(int descriptor, void* buffer, std::u
             return Fail(14);
         }
     }
-#endif
     std::int64_t result = ::recvfrom(socket->value, static_cast<char*>(buffer), static_cast<int>(limit),
         NativeReceiveFlags(flags, socket->type), reinterpret_cast<sockaddr*>(&native), &size);
     if (result < 0) {
         const int error = NativeError();
-#ifdef __APPLE__
         if (error == 14) DropFaultedDatagram(*socket, flags);
-#endif
         return Fail(error);
     }
     if (!addressLength) return result;
@@ -2452,16 +2263,6 @@ std::int64_t APS5_VABI sendmsg_nid_postfix(int descriptor, const GuestMsghdr* me
     const auto socket = SignallingSocket(descriptor, flags);
     return SignalBrokenPipe(socket, SendMessageWithoutSignal(descriptor, message, flags));
 }
-#if defined(__linux__)
-static bool Transferred(ssize_t copied, std::size_t bytes, const char* call, int saved) {
-    if (copied >= 0) return static_cast<std::size_t>(copied) == bytes;
-    if (errno == EFAULT) {
-        errno = saved;
-        return false;
-    }
-    throw std::runtime_error(std::string("recvmsg: ") + call + " failed with errno " + std::to_string(errno));
-}
-#endif
 static bool GuestRange(const void* pointer, std::size_t bytes) {
     const auto start = reinterpret_cast<std::uintptr_t>(pointer);
     return start != 0 && bytes <= UINTPTR_MAX - start;
@@ -2470,37 +2271,17 @@ static bool ReadGuest(void* destination, const void* source, std::size_t bytes) 
     if (bytes == 0) return true;
     if (!GuestRange(source, bytes)) return false;
     GuestArena::GuestArenaPrepareHostRead_nid_no_patch(source, bytes);
-#if defined(__linux__)
-    iovec local{destination, bytes};
-    iovec remote{const_cast<void*>(source), bytes};
-    const int saved = errno;
-    return Transferred(::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0), bytes, "process_vm_readv", saved);
-#elif defined(__APPLE__)
     mach_vm_size_t copied = 0;
     return ::mach_vm_read_overwrite(::mach_task_self(), reinterpret_cast<mach_vm_address_t>(source), bytes,
         reinterpret_cast<mach_vm_address_t>(destination), &copied) == KERN_SUCCESS && copied == bytes;
-#else
-    std::memcpy(destination, source, bytes);
-    return true;
-#endif
 }
 static bool WriteGuest(void* destination, const void* source, std::size_t bytes) {
     if (bytes == 0) return true;
     if (!GuestRange(destination, bytes)) return false;
     const GuestArena::HostWrite guard(destination, bytes);
     if (!guard.Open()) return false;
-#if defined(__linux__)
-    iovec local{const_cast<void*>(source), bytes};
-    iovec remote{destination, bytes};
-    const int saved = errno;
-    return Transferred(::process_vm_writev(::getpid(), &local, 1, &remote, 1, 0), bytes, "process_vm_writev", saved);
-#elif defined(__APPLE__)
     return ::mach_vm_write(::mach_task_self(), reinterpret_cast<mach_vm_address_t>(destination),
         reinterpret_cast<vm_offset_t>(source), static_cast<mach_msg_type_number_t>(bytes)) == KERN_SUCCESS;
-#else
-    std::memcpy(destination, source, bytes);
-    return true;
-#endif
 }
 static std::vector<unsigned char> ArrivalTimestamps(const Socket& socket, int keptFlags) {
     std::vector<unsigned char> records;
@@ -2798,7 +2579,6 @@ static bool PollDataQueued(std::uintptr_t value, bool pipe, short host, int lowW
     return queued >= static_cast<decltype(queued)>(type == SOCK_STREAM ? lowWater : 1);
 }
 
-#ifdef __APPLE__
 static bool SocketErrorPending(NativeSocket descriptor) {
     char probe = 0;
     ssize_t received = 0;
@@ -2807,7 +2587,6 @@ static bool SocketErrorPending(NativeSocket descriptor) {
     } while (received < 0 && errno == EINTR);
     return received < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != ENOTCONN;
 }
-#endif
 
 static int PollDescriptors(GuestPollDescriptor* descriptors, std::uint32_t count, int timeout) {
     if (timeout < -1) return Fail(22);
@@ -2881,9 +2660,6 @@ static int PollDescriptors(GuestPollDescriptor* descriptors, std::uint32_t count
         request.fd = static_cast<decltype(request.fd)>(value);
         for (const auto& flag : RequestFlags)
             if (entry.events & flag.guest) request.events = static_cast<short>(request.events | flag.native);
-#ifdef __linux__
-        if (entry.events & GuestPollReadBand) request.events = static_cast<short>(request.events | POLLPRI);
-#endif
         native.push_back(request);
         owners.push_back(i);
         held.push_back(std::move(owner));
@@ -2949,14 +2725,7 @@ static int PollDescriptors(GuestPollDescriptor* descriptors, std::uint32_t count
             return;
         }
         const short host = native[i].revents;
-#if defined(__APPLE__)
         if (!pipe) native[i].revents = ClosedStreamEvents(entry.descriptor, native[i].revents, native[i].events);
-#elif defined(__linux__)
-        if (!pipe && guestAt[i] && NeverConnectedStream(*guestAt[i])) {
-            native[i].revents = static_cast<short>(native[i].revents & ~(POLLHUP | POLLOUT | POLLWRNORM));
-            if (host && !native[i].revents) readinessDropped = true;
-        }
-#endif
         short revents = native[i].revents;
         if (!pipe && (entry.events & GuestPollPriority) && (revents & NativePollPriority) == 0 && UrgentPending(native[i].fd)) {
             revents = static_cast<short>(revents | NativePollPriority | POLLRDBAND);
@@ -2966,9 +2735,6 @@ static int PollDescriptors(GuestPollDescriptor* descriptors, std::uint32_t count
                 entry.revents = static_cast<short>(entry.revents | flag.guest);
         for (const auto& flag : StatusFlags)
             if (revents & flag.native) entry.revents = static_cast<short>(entry.revents | flag.guest);
-#ifdef __linux__
-        if (!pipe && (entry.events & GuestPollReadBand) && (revents & POLLPRI)) entry.revents = static_cast<short>(entry.revents | GuestPollReadBand);
-#endif
         Socket* const socket = pipe ? nullptr : guestAt[i];
         const bool stream = socket && socket->type == 1;
         if ((pipe || stream) && (entry.revents & GuestPollError)) entry.revents = static_cast<short>((entry.revents & ~GuestPollError) | GuestPollHangUp);
@@ -2981,11 +2747,7 @@ static int PollDescriptors(GuestPollDescriptor* descriptors, std::uint32_t count
                 entry.revents = static_cast<short>((entry.revents & ~GuestPollHangUp) | (entry.events & GuestPollWritable));
             const bool receiveShut = !pipe && (entry.revents & GuestPollReadable) && (socket ? ReceiveEnded(*socket)
                 : (static_cast<const KernelSocketPoll::NativeOwner*>(held[i].get())->shutdownFlags.load() & KernelSocketPoll::ReceiveShut) != 0);
-#if defined(__APPLE__)
             const bool errorPending = !pipe && (entry.revents & GuestPollReadable) && ((host & POLLERR) != 0 || SocketErrorPending(native[i].fd));
-#else
-            const bool errorPending = !pipe && (host & POLLERR) != 0;
-#endif
             if ((entry.revents & GuestPollReadable) && !errorPending) {
                 int lowWater = 1;
                 if (socket) {
@@ -3007,24 +2769,18 @@ static int PollDescriptors(GuestPollDescriptor* descriptors, std::uint32_t count
         const auto left = std::chrono::duration_cast<std::chrono::microseconds>(deadline - std::chrono::steady_clock::now()).count();
         return poll_nid_postfix(descriptors, count, static_cast<int>(std::max<long long>(0, (left + 999) / 1000)));
     };
-#ifdef __APPLE__
     bool waitsForUrgent = false;
     for (std::size_t i = 0; i < socketCount && !waitsForUrgent; ++i) {
         waitsForUrgent = (descriptors[owners[i]].events & GuestPollPriority) != 0;
     }
-#else
-    constexpr bool waitsForUrgent = false;
-#endif
     const bool fastSlices = !kqueues.empty() || waitsForUrgent;
     const bool sliced = fastSlices || !held.empty();
     const int step = fastSlices ? 1 : SocketCloseCheckMilliseconds;
     const auto anyUrgentPending = [&]() -> bool {
-#ifdef __APPLE__
         for (std::size_t i = 0; i < socketCount; ++i) {
             const auto& entry = descriptors[owners[i]];
             if ((entry.events & GuestPollPriority) != 0 && (native[i].revents & NativePollPriority) == 0 && UrgentPending(native[i].fd)) return true;
         }
-#endif
         return false;
     };
     for (;;) {
@@ -3062,10 +2818,8 @@ static int PollDescriptors(GuestPollDescriptor* descriptors, std::uint32_t count
         if (!native.empty()) {
             for (auto& request : native) request.revents = 0;
             if (::poll(native.data(), static_cast<nfds_t>(native.size()), slice) < 0) return Fail(NativeError());
-#ifdef __APPLE__
             for (std::size_t i = 0; i < socketCount; ++i)
                 if (native[i].events == 0) native[i].revents = static_cast<short>(native[i].revents | UnrequestedHangUp(descriptors[owners[i]].descriptor, native[i].fd));
-#endif
         } else if (!ready && !checkedReady && !urgent) {
             const auto wake = std::chrono::steady_clock::now() + std::chrono::milliseconds(1);
             PreciseSleepUntil(timeout < 0 ? wake : std::min(deadline, wake));

@@ -4,10 +4,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <typeinfo>
-#ifdef __APPLE__
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
 struct TypeRecord { const void* const* vtable; const char* name; const TypeRecord* base; };
 struct Vtable {
@@ -27,7 +25,6 @@ extern const Vtable _ZTVSt14overflow_error_nid_postfix;
 
 static void Require(bool value) { if (!value) std::abort(); }
 
-#ifdef __APPLE__
 static const char* expectedName = nullptr;
 
 static void ExitWithThrownType() {
@@ -48,7 +45,6 @@ static bool TerminateSeesType(void (*call)(), const char* name) {
     Require(waitpid(child, &status, 0) == child);
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
-#endif
 
 int main() {
     const auto& type = _ZTISt14overflow_error_nid_postfix;
@@ -101,19 +97,7 @@ int main() {
 
     const auto plainOverflow = [] { LibcThrowOverflowError_nid_no_patch("arith overflow"); };
     const auto primeOverflow = [] { _ZNSt3__112__next_primeEm_nid_postfix(LargestPrime + 1); };
-#ifdef __APPLE__
     Require(TerminateSeesType(plainOverflow, type.name));
     Require(TerminateSeesType(primeOverflow, type.name));
-#else
-    for (auto call : {+plainOverflow, +primeOverflow}) {
-        const std::type_info* caught = nullptr;
-        try {
-            call();
-        } catch (...) {
-            caught = __cxa_current_exception_type_nid_postfix();
-        }
-        Require(caught != nullptr && caught->name() != nullptr && std::strcmp(caught->name(), type.name) == 0);
-    }
-#endif
     return 0;
 }

@@ -16,14 +16,10 @@
 #include "prx/libkernel/KernelErrors.hpp"
 #include "prx/libkernel/Module/EhFrame.hpp"
 #include <dlfcn.h>
-#ifdef __APPLE__
 #include <mach-o/dyld.h>
 #include <mach-o/getsect.h>
 #include <mach-o/loader.h>
 #include "prx/libc/include/specifics/linux/ElfTypes.hpp"
-#else
-#include <link.h>
-#endif
 #include <mutex>
 #include <unistd.h>
 #include <unordered_map>
@@ -71,7 +67,6 @@ std::uint64_t PageSpan(std::uint64_t address, std::uint64_t size) {
     return ((address + size + pageMask) & ~pageMask) - (address & ~pageMask);
 }
 
-#if defined(__APPLE__)
 struct MachImage {
     const mach_header_64* header;
     std::uintptr_t slide;
@@ -223,147 +218,6 @@ bool SystemImage(const GuestImage& image) {
     if (!::dladdr(header, &symbol) || symbol.dli_fname == nullptr) return true;
     return !std::string_view(symbol.dli_fname).ends_with(GuestModuleSuffix);
 }
-#else
-template<typename TInfo>
-struct ImageSearch {
-    std::uintptr_t address;
-    TInfo* info;
-    bool found;
-};
-
-bool Contains(const dl_phdr_info& image, std::uintptr_t begin, std::uint64_t size) {
-    for (std::uint16_t i = 0; i < image.dlpi_phnum; ++i) {
-        const auto& header = image.dlpi_phdr[i];
-        if (header.p_type != PT_LOAD) continue;
-        const std::uintptr_t start = image.dlpi_addr + header.p_vaddr;
-        if (begin >= start && begin - start <= header.p_memsz && size <= header.p_memsz - (begin - start)) return true;
-    }
-    return false;
-}
-
-struct FrameTableCache {
-    std::mutex mutex;
-    unsigned long long unloads = 0;
-    std::unordered_map<std::uintptr_t, EhFrame::Tables> tables;
-};
-
-EhFrame::Tables FrameTables(const dl_phdr_info& image, std::uintptr_t header) {
-    static auto& cache = *new FrameTableCache();
-    std::lock_guard lock(cache.mutex);
-    if (cache.unloads != image.dlpi_subs) {
-        cache.tables.clear();
-        cache.unloads = image.dlpi_subs;
-    }
-    if (const auto found = cache.tables.find(header); found != cache.tables.end()) return found->second;
-    const auto contains = [&](std::uintptr_t begin, std::uint64_t size) { return Contains(image, begin, size); };
-    return cache.tables.emplace(header, EhFrame::ReadTables(contains, header, Caller)).first->second;
-}
-
-std::string ImageName(const dl_phdr_info& image) {
-    std::string path = image.dlpi_name ? image.dlpi_name : "";
-    if (path.empty()) {
-        char executable[4096];
-        const auto length = ::readlink("/proc/self/exe", executable, sizeof(executable) - 1);
-        if (length < 0) throw std::runtime_error("sceKernelGetModuleInfoFromAddr: cannot resolve the executable path");
-        path.assign(executable, static_cast<std::size_t>(length));
-    }
-    return ModuleName(path.substr(path.find_last_of('/') + 1));
-}
-
-template<typename TInfo>
-void Fill(const dl_phdr_info& image, TInfo& info) {
-    SetName(info, ImageName(image));
-    if constexpr (Extended<TInfo>) info.tls_index = ToU32(image.dlpi_tls_modid, "TLS module index");
-    for (std::uint16_t i = 0; i < image.dlpi_phnum; ++i) {
-        const auto& header = image.dlpi_phdr[i];
-        const std::uintptr_t address = image.dlpi_addr + header.p_vaddr;
-        if (header.p_type == PT_LOAD && info.segment_count < std::size(info.segments)) {
-            auto& segment = info.segments[info.segment_count++];
-            segment.address = address;
-            segment.size = ToU32(header.p_memsz, "segment size");
-            segment.prot = ((header.p_flags & PF_R) ? ProtRead : 0) | ((header.p_flags & PF_W) ? ProtWrite : 0) | ((header.p_flags & PF_X) ? ProtExecute : 0);
-        } else if constexpr (Extended<TInfo>) {
-            if (header.p_type == PT_TLS) {
-                info.tls_init_addr = address;
-                info.tls_init_size = ToU32(header.p_filesz, "TLS image size");
-                info.tls_size = ToU32(header.p_memsz, "TLS size");
-                info.tls_align = ToU32(header.p_align, "TLS alignment");
-            } else if (header.p_type == PT_GNU_EH_FRAME) {
-                const auto tables = FrameTables(image, address);
-                info.eh_frame_hdr_addr = address;
-                info.eh_frame_hdr_size = ToU32(header.p_memsz, "eh_frame_hdr size");
-                info.eh_frame_addr = tables.frames;
-                info.eh_frame_size = ToU32(tables.framesSize + TerminatorSize, "eh_frame size");
-            } else if (header.p_type == PT_DYNAMIC) {
-                for (const auto* entry = reinterpret_cast<const ElfW(Dyn)*>(address); entry->d_tag != DT_NULL; ++entry) {
-                    if (entry->d_tag == DT_INIT) info.init_proc_addr = image.dlpi_addr + entry->d_un.d_ptr;
-                    else if (entry->d_tag == DT_FINI) info.fini_proc_addr = image.dlpi_addr + entry->d_un.d_ptr;
-                }
-            }
-        }
-    }
-    if constexpr (Extended<TInfo>) info.ref_count = 1;
-}
-
-template<typename TInfo>
-int FindImage(dl_phdr_info* image, std::size_t, void* data) {
-    auto& search = *static_cast<ImageSearch<TInfo>*>(data);
-    if (!Contains(*image, search.address, 1)) return 0;
-    Fill(*image, *search.info);
-    search.found = true;
-    return 1;
-}
-
-int CollectGuestImage(dl_phdr_info* image, std::size_t, void* data) {
-    const std::string_view name = image->dlpi_name ? image->dlpi_name : "";
-    if (!name.empty() && !name.ends_with(".prx")) return 0;
-    for (std::uint16_t i = 0; i < image->dlpi_phnum; ++i) {
-        const auto& header = image->dlpi_phdr[i];
-        if (header.p_type != PT_LOAD) continue;
-        static_cast<std::vector<std::uintptr_t>*>(data)->push_back(image->dlpi_addr + header.p_vaddr);
-        return 0;
-    }
-    return 0;
-}
-
-std::vector<GuestImage> GuestImages() {
-    std::vector<std::uintptr_t> addresses;
-    dl_iterate_phdr(CollectGuestImage, &addresses);
-    std::vector<GuestImage> images;
-    for (const auto address : addresses) {
-        Dl_info symbol{};
-        link_map* native = nullptr;
-        if (!dladdr1(reinterpret_cast<const void*>(address), &symbol, reinterpret_cast<void**>(&native), RTLD_DL_LINKMAP) || !native)
-            throw std::runtime_error("sceKernelGetModuleList: no link map for a loaded image");
-        images.push_back({native, address});
-    }
-    return images;
-}
-
-int AddGuestSegmentBytes(dl_phdr_info* image, std::size_t, void* data) {
-    const std::string_view name = image->dlpi_name ? image->dlpi_name : "";
-    if (!name.empty() && !name.ends_with(GuestModuleSuffix)) return 0;
-    constexpr auto allAccess = PF_R | PF_W | PF_X;
-    for (std::uint16_t i = 0; i < image->dlpi_phnum; ++i) {
-        const auto& header = image->dlpi_phdr[i];
-        if (header.p_type != PT_LOAD || header.p_offset == 0 || (header.p_flags & allAccess) == allAccess) continue;
-        *static_cast<std::uint64_t*>(data) += PageSpan(header.p_vaddr, header.p_memsz);
-    }
-    return 0;
-}
-
-std::uint64_t GuestSegmentBytes() {
-    std::uint64_t bytes = 0;
-    dl_iterate_phdr(AddGuestSegmentBytes, &bytes);
-    return bytes;
-}
-
-bool SystemImage(const GuestImage& image) {
-    const auto* name = static_cast<const link_map*>(image.native)->l_name;
-    const std::string_view path = name ? name : "";
-    return !path.empty() && !path.ends_with(GuestModuleSuffix);
-}
-#endif
 
 template<typename TInfo>
 int FillModuleInfo(KernelModule handle, TInfo* info, bool titleOnly) {
@@ -376,14 +230,7 @@ int FillModuleInfo(KernelModule handle, TInfo* info, bool titleOnly) {
         if (titleOnly && SystemImage(image)) return SCE_KERNEL_ERROR_EPERM;
         TInfo result{};
         result.st_size = sizeof(TInfo);
-#if defined(__APPLE__)
         if (!Fill(image.address, result)) return SCE_KERNEL_ERROR_ESRCH;
-#else
-        ImageSearch<TInfo> search{image.address, &result, false};
-        dl_iterate_phdr(FindImage<TInfo>, &search);
-        if (!search.found) return SCE_KERNEL_ERROR_ESRCH;
-        if constexpr (std::is_same_v<TInfo, ModuleInfoEx>) result.id = handle;
-#endif
         if (!GuestCopyOut_nid_no_patch(info, &result, sizeof(result))) return SCE_KERNEL_ERROR_EFAULT;
         return 0;
     }
@@ -419,21 +266,10 @@ int APS5_VABI sceKernelGetModuleInfoFromAddr(std::uint64_t address, int flags, M
     }
     if (!info) return SCE_KERNEL_ERROR_EFAULT;
     ModuleInfoEx result{};
-#if defined(__APPLE__)
     Dl_info symbol{};
     const bool found = Fill(static_cast<std::uintptr_t>(address), result) &&
         ::dladdr(reinterpret_cast<const void*>(address), &symbol) != 0 && symbol.dli_fbase != nullptr;
     const GuestImage image{nullptr, found ? reinterpret_cast<std::uintptr_t>(symbol.dli_fbase) : 0};
-#else
-    Dl_info symbol{};
-    link_map* native = nullptr;
-    ImageSearch<ModuleInfoEx> search{static_cast<std::uintptr_t>(address), &result, false};
-    if (dladdr1(reinterpret_cast<const void*>(address), &symbol, reinterpret_cast<void**>(&native), RTLD_DL_LINKMAP) && native)
-        dl_iterate_phdr(FindImage<ModuleInfoEx>, &search);
-    const bool found = search.found;
-    if (found) result.id = ModuleIdForImage_nid_no_patch(native);
-    const GuestImage image{native, 0};
-#endif
     if (!found || (flags == 2 && SystemImage(image))) {
         ModuleInfoEx empty{};
         if (!GuestCopyOut_nid_no_patch(info, &empty, sizeof(empty))) return SCE_KERNEL_ERROR_EFAULT;
@@ -474,13 +310,7 @@ std::int32_t APS5_VABI sceKernelGetLibkernelTextLocation_nid_postfix(void** addr
     const auto images = GuestImages();
     if (images.empty()) throw std::runtime_error("sceKernelGetLibkernelTextLocation: the main program is not loaded");
     ModuleInfo info{};
-#if defined(__APPLE__)
     const bool found = Fill(images.front().address, info);
-#else
-    ImageSearch<ModuleInfo> search{images.front().address, &info, false};
-    dl_iterate_phdr(FindImage<ModuleInfo>, &search);
-    const bool found = search.found;
-#endif
     if (!found || info.segment_count == 0)
         throw std::runtime_error("sceKernelGetLibkernelTextLocation: the main program has no segments");
     void* localAddress = reinterpret_cast<void*>(static_cast<std::uintptr_t>(info.segments[0].address));

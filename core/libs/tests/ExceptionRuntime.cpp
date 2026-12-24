@@ -17,9 +17,6 @@
 #include <pthread.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#ifdef __linux__
-#include <sys/prctl.h>
-#endif
 
 thread_local int destroyed = 0;
 struct Guard {
@@ -164,9 +161,6 @@ void CheckDefaultTerminateMessage() {
     if (child == 0) {
         close(channel[0]);
         dup2(channel[1], 2);
-#ifdef __linux__
-        assert(prctl(PR_SET_DUMPABLE, 0) == 0);
-#endif
         throw std::runtime_error(message);
     }
     close(channel[1]);

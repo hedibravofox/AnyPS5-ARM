@@ -10,11 +10,7 @@ namespace {
 bool IsPasteShortcut(const SDL_KeyboardEvent& key) {
     const unsigned modifiers = key.keysym.mod;
     if ((modifiers & KMOD_ALT) != 0) return false;
-#ifdef __APPLE__
     const bool command = (modifiers & KMOD_GUI) != 0;
-#else
-    const bool command = (modifiers & KMOD_CTRL) != 0;
-#endif
     if (command && key.keysym.sym == SDLK_v) return true;
     return (modifiers & KMOD_SHIFT) != 0 && !command && key.keysym.scancode == SDL_SCANCODE_INSERT;
 }

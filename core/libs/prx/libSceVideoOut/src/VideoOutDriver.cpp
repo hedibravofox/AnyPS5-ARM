@@ -17,11 +17,9 @@
 #include "SDL.h"
 #include "SDL_metal.h"
 #include <unordered_map>
-#ifdef __APPLE__
 #include "SDL_syswm.h"
 #include <objc/message.h>
 #include <objc/runtime.h>
-#endif
 #include "prx/libc/include/HostThread.hpp"
 #include "prx/libSceVideoOut/include/MainThread.hpp"
 #include "prx/libSceVideoOut/include/PadInput.hpp"
@@ -144,7 +142,6 @@ void* windowMetalLayer(void* context) {
     });
 }
 
-#ifdef __APPLE__
 // macOS hands a fully covered window's layer a drawable only about once a second, which would hold every flip.
 bool windowOccluded(SDL_Window* window) {
     SDL_SysWMinfo info{};
@@ -154,18 +151,13 @@ bool windowOccluded(SDL_Window* window) {
     const auto state = reinterpret_cast<unsigned long (*)(void*, SEL)>(objc_msgSend)(static_cast<void*>(info.info.cocoa.window), sel_registerName("occlusionState"));
     return (state & OcclusionStateVisible) == 0;
 }
-#endif
 
 void windowDrawableSize(void* context, std::uint32_t* width, std::uint32_t* height) {
     OnMainThread([&] {
         static const bool presentOccluded = std::getenv("APS5_PRESENT_OCCLUDED") != nullptr;
-#ifdef __APPLE__
         // The device is created from the first query, which needs the real size.
         static std::atomic<bool> created{false};
         const bool hidden = created.exchange(true) && !presentOccluded && windowOccluded(static_cast<SDL_Window*>(context));
-#else
-        const bool hidden = false;
-#endif
         if (hidden || (SDL_GetWindowFlags(static_cast<SDL_Window*>(context)) & SDL_WINDOW_MINIMIZED) != 0) {
             *width = 0;
             *height = 0;
@@ -382,9 +374,6 @@ VideoOutDriver::VideoOutDriver() {
     OnMainThread([] {
         SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
         SDL_SetHint(SDL_HINT_IME_SUPPORT_EXTENDED_TEXT, "1");
-#ifdef __linux__
-        SDL_SetHint(SDL_HINT_VIDEODRIVER, "wayland,x11");
-#endif
         if (const char* keepAwake = std::getenv("ANYPS5_KEEP_AWAKE"); keepAwake != nullptr && std::strcmp(keepAwake, "0") == 0) SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
         if (SDL_InitSubSystem(SDL_INIT_VIDEO) < 0) {
             throw std::runtime_error(std::string("SDL_InitSubSystem(VIDEO) failed: ") + SDL_GetError());

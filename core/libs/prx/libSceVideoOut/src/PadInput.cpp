@@ -62,11 +62,7 @@ constexpr auto DefaultControllerButtons = [] {
     return buttons;
 }();
 
-#if defined(__APPLE__)
 constexpr bool kSharedHidHandles = false;
-#else
-constexpr bool kSharedHidHandles = true;
-#endif
 
 void stopRumble(SDL_GameController* controller) {
     SDL_GameControllerRumble(controller, 0, 0, 0);

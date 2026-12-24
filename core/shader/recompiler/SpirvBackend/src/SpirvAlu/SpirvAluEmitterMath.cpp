@@ -1,5 +1,5 @@
 #include "SpirvBackend/SpirvEmitterInstructions.hpp"
-#include "SpirvBackend/SpirvAnalysis.hpp"
+#include "EmitterSupport/ProgramRequirements.hpp"
 #include "PipelineSpecialization.hpp"
 #include "SpirvBackend/SpirvMemory/SpirvSubgroup.hpp"
 #include "IntermediateRepresentation/IrBlock.hpp"

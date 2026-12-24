@@ -1004,8 +1004,6 @@ ExitDuringReplay& ExitReplay() {
 
 int ExitDuringReplayTest(const std::filesystem::path& directory) {
     using namespace NarrowConstantStoreFixture;
-    auto& exiting = ExitReplay();
-    exiting.directory = directory;
     static auto& compute = *new Block(BlockBytes);
     const auto words = AddressWords(compute);
     static auto& codes = *new std::vector<std::vector<std::uint32_t>>;
@@ -1020,6 +1018,8 @@ int ExitDuringReplayTest(const std::filesystem::path& directory) {
         device->WaitIdle();
         AgcDriver::Graphics::FlushPipelineJournal();
     }
+    auto& exiting = ExitReplay();
+    exiting.directory = directory;
     exiting.before = Snapshot();
     AgcDriver::Graphics::SetPipelineJournalReplayGate([&exiting] { exiting.Gate(); });
     exiting.device = OpenVulkanTestDevice();

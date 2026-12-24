@@ -5,6 +5,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureTiling.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
+#include "prx/libc/include/GuestWriteWatch.hpp"
 #include "VulkanTestDevice.hpp"
 #include <algorithm>
 #include <array>
@@ -19,6 +20,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <sys/mman.h>
 
 namespace {
 
@@ -31,7 +33,7 @@ constexpr std::uint32_t Type2D = 9;
 constexpr std::uint32_t Format8888Uint = 60;
 constexpr std::uint32_t TexelBytes = 4;
 constexpr std::uint32_t IdentitySwizzle = 0xfacu;
-constexpr std::size_t BlockBytes = 0x200000;
+constexpr std::size_t BlockBytes = 0x800000;
 constexpr std::size_t LabelOffset = 0x8000;
 constexpr std::uint32_t LabelValue = 0x5eedf00du;
 constexpr std::uint32_t TiledThreads = 8;
@@ -39,6 +41,10 @@ constexpr std::uint32_t TiledSide = 16;
 constexpr std::uint32_t OccasionalSide = 256;
 constexpr std::size_t OccasionalOffset = 0x100000;
 constexpr std::size_t OccasionalLabelOffset = 0x8200;
+constexpr std::uint32_t LargeSide = 1024;
+constexpr std::size_t LargeOffset = 0x400000;
+constexpr std::size_t LargeBytes = BlockBytes - LargeOffset;
+constexpr std::size_t LargeLabelOffset = 0x8300;
 constexpr std::uint32_t Format32Uint = 20;
 constexpr std::uint32_t TileR64KBX = 0x1b;
 constexpr std::size_t TiledOffset = 0x10000;
@@ -226,7 +232,7 @@ void ReadOccasionalAfterLabel(std::uint8_t* block) {
     auto* texels = reinterpret_cast<std::uint32_t*>(block + OccasionalOffset);
     auto* label = reinterpret_cast<std::uint32_t*>(block + OccasionalLabelOffset);
     const auto bytes = AgcDriver::Graphics::DescribeSurface(AgcDriver::Graphics::DecodeTextureResource(TiledDescriptor(texels, OccasionalSide))).guestBytes;
-    Require(bytes > StorageTexture::SmallStoreBytes && bytes <= StorageTexture::OccasionalStoreBytes && bytes <= BlockBytes - OccasionalOffset, "occasional readback label: the test image is not an occasional store's size");
+    Require(bytes > StorageTexture::SmallStoreBytes && bytes <= StorageTexture::OccasionalStoreBytes && bytes <= LargeOffset - OccasionalOffset, "occasional readback label: the test image is not an occasional store's size");
     std::fill(texels, texels + bytes / 4u, Untouched);
     const auto userData = TiledUserData(texels, OccasionalSide);
     const auto stored = StorageTexture::OccasionalLabelStores();
@@ -244,6 +250,57 @@ void ReadOccasionalAfterLabel(std::uint8_t* block) {
     Require(StorageTexture::OccasionalLabelStores() == stored + 2u, "occasional readback label: a write after a long gap was not chosen for its label");
 }
 
+class WatchedBlock {
+public:
+    WatchedBlock() {
+        mapped = static_cast<std::uint8_t*>(mmap(nullptr, 2 * LargeBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        Require(mapped != MAP_FAILED, "large readback label: cannot map the watched block");
+        block = reinterpret_cast<std::uint8_t*>((reinterpret_cast<std::uintptr_t>(mapped) + LargeBytes - 1) & ~(LargeBytes - 1));
+        GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, LargeBytes);
+        GuestAllocations::Mutation().Add(block, LargeBytes, true, true, true);
+    }
+
+    ~WatchedBlock() {
+        GuestAllocations::Mutation().Remove(block);
+        GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block, LargeBytes);
+        munmap(mapped, 2 * LargeBytes);
+    }
+
+    WatchedBlock(const WatchedBlock&) = delete;
+    WatchedBlock& operator=(const WatchedBlock&) = delete;
+
+    std::uint8_t* Data() { return block; }
+
+private:
+    std::uint8_t* mapped = nullptr;
+    std::uint8_t* block = nullptr;
+};
+
+void ReadLargeAfterLabel(std::uint8_t* image, std::uint8_t* block, bool watched) {
+    using AgcDriver::Graphics::StorageTexture;
+    auto* texels = reinterpret_cast<std::uint32_t*>(image);
+    auto* label = reinterpret_cast<std::uint32_t*>(block + LargeLabelOffset);
+    const auto bytes = AgcDriver::Graphics::DescribeSurface(AgcDriver::Graphics::DecodeTextureResource(TiledDescriptor(texels, LargeSide))).guestBytes;
+    Require(bytes > StorageTexture::OccasionalStoreBytes && bytes <= LargeBytes, "large readback label: the test image is not larger than an occasional store");
+    std::fill(texels, texels + bytes / 4u, Untouched);
+    const auto userData = TiledUserData(texels, LargeSide);
+    const bool traps = watched && std::getenv("APS5_NO_LABEL_READ_TRAP") == nullptr;
+    const auto trapped = StorageTexture::OccasionalLabelTraps();
+    const auto stored = StorageTexture::OccasionalLabelStores();
+    const auto chosen = [&](std::uint64_t count) { return StorageTexture::OccasionalLabelTraps() == trapped + (traps ? count : 0u) && StorageTexture::OccasionalLabelStores() == stored + (traps ? 0u : count); };
+    SubmitAndWait(Commands(TiledStoreCode, TiledThreads, userData, label), label, "large readback label");
+    Require(CountHolding(texels, bytes, Written) == TiledThreads, "large readback label: the first write of an image is not in the bytes read after the label");
+    Require(chosen(1u), "large readback label: the first write of an image was not chosen for its label");
+    SubmitAndWait(Commands(RewriteStoreCode, TiledThreads, userData, label), label, "large readback label");
+    StorageTexture::NoteFlip();
+    SubmitAndWait(Commands(RewriteStoreCode, TiledThreads, userData, label), label, "large readback label");
+    Require(chosen(1u), "large readback label: an image written on consecutive flips was chosen for its label");
+    for (std::uint64_t flip = 0; flip <= StorageTexture::OccasionalWriteFlips; ++flip) StorageTexture::NoteFlip();
+    SubmitAndWait(Commands(AgainStoreCode, TiledThreads, userData, label), label, "large readback label");
+    Require(CountHolding(texels, bytes, WrittenAgain) == TiledThreads, "large readback label: a write after a long gap is not in the bytes read after the label");
+    Require(chosen(2u), "large readback label: a write after a long gap was not chosen for its label");
+}
+
 }
 
 int main() {
@@ -256,6 +313,9 @@ int main() {
         ReadAfterLabel(block.Data());
         ReadTiledAfterLabel(block.Data());
         ReadOccasionalAfterLabel(block.Data());
+        ReadLargeAfterLabel(block.Data() + LargeOffset, block.Data(), false);
+        WatchedBlock watched;
+        ReadLargeAfterLabel(watched.Data(), block.Data(), true);
         AgcDriverWaitIdle_nid_postfix();
         AgcDriverShutdown_nid_postfix();
         std::puts("linear readback label tests passed");

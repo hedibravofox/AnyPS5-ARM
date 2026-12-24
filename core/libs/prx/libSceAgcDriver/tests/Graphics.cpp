@@ -11234,6 +11234,16 @@ void rectListTests() {
             Require(state.rectList && state.topology == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST && state.cullMode == VK_CULL_MODE_NONE, "rect-list state was not decoded");
             Require(!state.stages.tessellation && state.stages.path == ShaderPath::Vertex, "rect-list changed guest shader routing");
             ValidateShaders(shaders, state, VkPhysicalDeviceSubgroupProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES}, false);
+            const auto validate = [&] { ValidateShaders(shaders, state, VkPhysicalDeviceSubgroupProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES}, false); };
+            for (const auto role : {DescriptorRole::ShaderData, DescriptorRole::FlattenedSrt, DescriptorRole::GuestBuffers}) {
+                vertex.bindings.push_back(makeBinding(role, 5, 1, {1, 2, 3, 4}));
+                expectFailure(validate, "undeclared resources");
+                vertex.msl = std::vector<std::uint32_t>{0x314c534du, 1u};
+                if (role == DescriptorRole::GuestBuffers) expectFailure(validate, "undeclared resources");
+                else validate();
+                vertex.msl = SharedSpirv{};
+                vertex.bindings.clear();
+            }
             state.rectList = false;
             expectFailure([&] { ValidateShaders(shaders, state, VkPhysicalDeviceSubgroupProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES}, false); }, "stage count");
         }

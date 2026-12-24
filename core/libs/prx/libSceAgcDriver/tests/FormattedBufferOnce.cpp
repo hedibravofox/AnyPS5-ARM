@@ -1,4 +1,5 @@
 #include "BdaAbi.hpp"
+#include "MslText.hpp"
 #include "Recompiler.hpp"
 #include <array>
 #include <cstdio>
@@ -59,6 +60,16 @@ Counts Count(std::span<const std::uint32_t> words) {
     return counts;
 }
 
+void CheckKnownFormats(const RecompileResult& result, std::size_t accesses) {
+    const std::string name = "formatted buffer once";
+    const auto text = MslMain(MslSource(result, name), name);
+    const std::string fromFixedValue = "_word3 >> 12u) & 0x7fu)) {";
+    const auto accepts = [&](const std::string& candidate) {
+        return CountText(candidate, "_word3 = APS5_SPEC_") >= accesses && CountText(candidate, fromFixedValue) == accesses && CountText(candidate, "switch (((") == accesses;
+    };
+    RequireMslText(text, ReplaceText(text, fromFixedValue, "_word3, 12u, 7u))) {"), name + ": the Metal text does not select the format of a known descriptor with a shift that the Metal compiler folds", accepts);
+}
+
 Counts Compile(std::size_t loads, bool formattedStores = false, bool gpu = false, bool pixel = false, bool registration = false, bool atomicBeforeLoads = false) {
     std::vector<std::uint32_t> code;
     if (gpu) code.push_back(0x7e160500u);
@@ -88,8 +99,10 @@ Counts Compile(std::size_t loads, bool formattedStores = false, bool gpu = false
         request.context.compute = ShaderComputeStageInfo{{32u, 1u, 1u}, 0u, {false, false, false}, false, 1u};
     }
     request.context.memory = memory;
+    request.target.mslModules = true;
     request.useCache = false;
     const auto result = Recompile(request);
+    if (!gpu && !registration && !atomicBeforeLoads && loads != 0u) CheckKnownFormats(result, formattedStores ? loads * 2u : loads);
     Check(result.registrationModule == registration, std::string("formatted buffer once: the module was ") + (registration ? "not " : "") + "emitted in registration form");
     return Count(result.spirv.Words());
 }

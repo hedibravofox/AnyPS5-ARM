@@ -8,7 +8,6 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <span>
@@ -243,7 +242,7 @@ void RunNoReturn(AgcDriver::VulkanDevice& device, GuestBlock& guest, std::uint32
 void CheckNoReturnAccepted(const AgcDriver::VulkanDevice& device, GuestBlock& guest) {
     const auto userData = UserData(guest.Data());
     const auto recompiled = Recompile(device, NoReturnCode, 32, userData);
-    Require(!recompiled.spirv.empty(), "global atomic csub: expected valid SPIR-V for instruction without glc");
+    Require(!recompiled.msl.empty(), "global atomic csub: expected Metal text for instruction without glc");
 }
 
 void CheckRejected(const AgcDriver::VulkanDevice& device, GuestBlock& guest, std::span<const std::uint32_t> code, const std::string& reason) {

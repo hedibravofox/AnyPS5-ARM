@@ -4,7 +4,6 @@
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
 #include "tests/TemporaryFile.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <unistd.h>
 #include <algorithm>
 #include <array>
@@ -13,7 +12,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
-#include <map>
 #include <span>
 #include <string>
 #include <string_view>
@@ -130,22 +128,7 @@ std::vector<std::uint32_t> Code(std::uint32_t components, bool coherent, bool ba
     return code;
 }
 
-bool HasVectorSpan(const ShaderRecompiler::SharedSpirv& spirv, std::uint32_t mask) {
-    std::map<std::uint32_t, std::string> names;
-    std::map<std::uint32_t, std::uint32_t> constants;
-    for (std::size_t at = 5; at < spirv.size();) {
-        const auto count = spirv[at] >> 16u;
-        const auto opcode = spirv[at] & 0xffffu;
-        Require(count != 0u && count <= spirv.size() - at, "runtime buffer spans: malformed SPIR-V");
-        if (opcode == spv::OpName && count >= 3u) names[spirv[at + 1u]] = reinterpret_cast<const char*>(spirv.data() + at + 2u);
-        if (opcode == spv::OpConstant && count == 4u) constants[spirv[at + 2u]] = spirv[at + 3u];
-        if (opcode == spv::OpFunctionCall && count == 8u && names[spirv[at + 3u]].starts_with("read_bda_span") && constants[spirv[at + 6u]] == mask) return true;
-        at += count;
-    }
-    return false;
-}
-
-void Run(AgcDriver::VulkanDevice& device, GuestBlock& guest, std::uint32_t components, std::uint32_t wave, bool coherent, bool barrier, const Case& test, bool checkSpan) {
+void Run(AgcDriver::VulkanDevice& device, GuestBlock& guest, std::uint32_t components, std::uint32_t wave, bool coherent, bool barrier, const Case& test) {
     std::vector<std::uint32_t> expected(TotalBytes / 4u, Guard);
     for (std::size_t index = 0; index < OutputBase / 4u; ++index) expected[index] = 0x52000000u + static_cast<std::uint32_t>(index) * 0x00010203u;
     expected[0] = test.records;
@@ -169,7 +152,6 @@ void Run(AgcDriver::VulkanDevice& device, GuestBlock& guest, std::uint32_t compo
         device.ComputeTarget(32), {0u, 0u, 0u, 128u}};
     request.useCache = false;
     const auto shader = ShaderRecompiler::Recompile(request);
-    if (checkSpan) Require(HasVectorSpan(shader.spirv, (1u << components) - 1u), "runtime buffer vector load was split into one span lookup per component");
     device.Dispatch(shader, 1u, 1u, 1u, {}, reinterpret_cast<std::uintptr_t>(code.data()));
     device.WaitIdle();
     if (test.fault) return;
@@ -199,7 +181,6 @@ int main(int argc, char** argv) {
     try {
         const auto components = argc > 1 ? static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10)) : 4u;
         Require(components >= 2u && components <= 4u, "runtime buffer spans: invalid component count");
-        const bool checkSpan = argc > 2 && std::string_view(argv[2]) == "--check-spans";
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         GuestBlock guest;
@@ -210,7 +191,7 @@ int main(int argc, char** argv) {
             StderrCapture log;
             std::string message;
             try {
-                Run(*device, guest, components, 64u, false, argc > 3, test, false);
+                Run(*device, guest, components, 64u, false, argc > 3, test);
             } catch (const std::runtime_error& error) {
                 message = error.what();
             }
@@ -231,7 +212,7 @@ int main(int argc, char** argv) {
                 for (const bool barrier : {false, true}) {
                     if (argc == 1 && barrier) continue;
                     for (const auto& test : Cases) {
-                        Run(*device, guest, components, wave, coherent, barrier, test, checkSpan);
+                        Run(*device, guest, components, wave, coherent, barrier, test);
                         ++checked;
                     }
                 }

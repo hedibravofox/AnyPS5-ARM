@@ -188,7 +188,7 @@ ShaderRecompiler::SpirvContentHash Run(AgcDriver::VulkanDevice& device, std::spa
         Require(invocation.has_value(), "compare rounding at run time: the prepared shader refused its own request");
         return *invocation->Materialize(*invocation->Capture(runtime));
     }();
-    const auto hash = result.spirv.ContentHash();
+    const auto hash = result.msl.ContentHash();
     device.Dispatch(result, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));
     device.WaitIdle();
     return hash;

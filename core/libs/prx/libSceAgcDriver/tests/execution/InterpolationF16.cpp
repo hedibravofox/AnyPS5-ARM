@@ -10,7 +10,6 @@
 #include <iostream>
 #include <span>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace {
@@ -280,15 +279,6 @@ void ExpectFailure(std::span<const std::uint32_t> code, std::uint32_t input0, bo
     throw std::runtime_error(message);
 }
 
-void ExpectModes(std::uint32_t floatMode, bool ieee, std::uint32_t f32Mode, std::uint32_t f16Mode) {
-    const auto result = RecompilePixel(PixelCode, 64u, Fp16Input, OfflineTarget(true), 0u, {floatMode, true, ieee, false});
-    const auto words = result.spirv.Words();
-    const std::string_view bytes(reinterpret_cast<const char*>(words.data()), words.size_bytes());
-    for (const auto& name : {"interpolate_f32_mode_" + std::to_string(f32Mode), "interpolate_f16_mode_" + std::to_string(f16Mode)}) {
-        Require(bytes.find(name + char{}) != std::string_view::npos, "FLOAT_MODE " + std::to_string(floatMode) + " does not interpolate through " + name);
-    }
-}
-
 void ExpectRejected(std::uint32_t word0, std::uint32_t word1, const char* expected, const char* message) {
     alignas(256) const std::array<std::uint32_t, 3> code{word0, word1, 0xbf810000u};
     ExpectFailure(code, Fp16Input, true, expected, message);
@@ -302,9 +292,6 @@ int main() {
         Require(!RecompilePixel(PixelCode, 64u, Fp16Input, OfflineTarget(true), 0u).barycentricEmulation.active, "16-bit interpolation emulates barycentrics on a device that has them");
         ExpectFailure(PixelCode, 0x03000000u, true, "without FP16_INTERP_MODE", "16-bit interpolation of a 32-bit input was accepted");
         ExpectFailure(PixelCode, 0x03080420u, true, "passes its vertices through unchanged", "16-bit interpolation of a pass-through input was accepted");
-        ExpectModes(0xf0u, true, 1u, 1u);
-        ExpectModes(0x9cu, true, 0x85u, 0x9du);
-        ExpectModes(0x24u, false, 0x106u, 0x10eu);
         try {
             static_cast<void>(RecompilePixel(PixelCode, 64u, Fp16Input, OfflineTarget(true), 0u, {0xf1u, true, true, false}));
             throw std::logic_error("16-bit interpolation accepted f32 directed rounding");

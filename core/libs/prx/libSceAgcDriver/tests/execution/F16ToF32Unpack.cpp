@@ -85,26 +85,6 @@ ShaderRecompiler::RecompileRequest Request(std::span<const std::uint32_t> code, 
     return request;
 }
 
-struct F16Decode {
-    std::uint32_t unpacks = 0;
-    std::uint32_t nanRebuilds = 0;
-    bool denormPreserve16 = false;
-};
-
-F16Decode ScanF16Decode(std::span<const std::uint32_t> words) {
-    F16Decode decode;
-    for (std::size_t cursor = 5; cursor < words.size();) {
-        const auto count = words[cursor] >> 16u;
-        const auto opcode = words[cursor] & 0xffffu;
-        Require(count != 0 && cursor + count <= words.size(), "f16 to f32 unpack: malformed SPIR-V");
-        if (opcode == spv::OpExecutionMode && count == 4 && words[cursor + 2] == spv::ExecutionModeDenormPreserve && words[cursor + 3] == 16u) decode.denormPreserve16 = true;
-        if (opcode == spv::OpExtInst && count >= 5 && words[cursor + 4] == GLSLstd450UnpackHalf2x16) ++decode.unpacks;
-        if (opcode == spv::OpShiftRightArithmetic) ++decode.nanRebuilds;
-        cursor += count;
-    }
-    return decode;
-}
-
 void CheckMslDecode(const ShaderRecompiler::RecompileResult& result, bool preserve, std::optional<bool> nanBits, const std::string& name) {
     const auto text = MslMain(MslSource(result, name), name);
     constexpr std::string_view integer = " = aps5_f16_decoded(";
@@ -122,7 +102,7 @@ void CheckMslDecode(const ShaderRecompiler::RecompileResult& result, bool preser
     if (preserve && nanBits.has_value()) RequireMslText(text, ReplaceText(text, used, *nanBits ? plain : rebuilt), name + ": the Metal text " + (*nanBits ? "does not rebuild" : "rebuilds") + " NaN results", accepts);
 }
 
-void VerifySpirv() {
+void VerifyText() {
     constexpr std::array<std::uint32_t, 8> capabilities{
         spv::CapabilityShader, spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot,
         spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess,
@@ -160,14 +140,8 @@ void VerifySpirv() {
             target.float16DenormPreserve = preserve;
             const std::string flag = std::string(" with float16DenormPreserve=") + (preserve ? "true" : "false");
             const auto result = ShaderRecompiler::Recompile(Request(program.code, target, userData, memory));
-            const auto decode = ScanF16Decode(result.spirv.Words());
             const std::string name = std::string("f16 to f32 unpack: ") + program.name;
             CheckMslDecode(result, preserve, program.nanBits, name + flag);
-            Require(decode.denormPreserve16 == preserve, name + (preserve ? " lacks" : " has") + " DenormPreserve 16" + flag);
-            Require(preserve ? decode.unpacks != 0u : decode.unpacks == 0u, name + " has " + std::to_string(decode.unpacks) + " UnpackHalf2x16" + flag);
-            if (program.nanBits.has_value()) {
-                Require(decode.nanRebuilds == (preserve && *program.nanBits ? decode.unpacks : 0u), name + " rebuilds " + std::to_string(decode.nanRebuilds) + " of " + std::to_string(decode.unpacks) + " NaN results" + flag);
-            }
         }
     }
 }
@@ -211,9 +185,9 @@ void Run(AgcDriver::VulkanDevice& device, const ShaderRecompiler::SpirvTarget& t
 
 int main(int argc, char** argv) {
     try {
-        if (argc == 2 && std::string_view(argv[1]) == "--verify-spirv") {
-            VerifySpirv();
-            std::puts("f16 to f32 conversions use UnpackHalf2x16 only under DenormPreserve 16");
+        if (argc == 2 && std::string_view(argv[1]) == "--verify-text") {
+            VerifyText();
+            std::puts("f16 to f32 conversions read as_type<half2> only when the target keeps f16 denormals");
             return 0;
         }
         const auto device = OpenVulkanTestDevice();

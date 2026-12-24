@@ -116,30 +116,6 @@ std::vector<std::uint32_t> Run(AgcDriver::VulkanDevice& device, ShaderRecompiler
     return output;
 }
 
-struct Spirv {
-    std::uint32_t selects = 0;
-    std::uint32_t floatConverts = 0;
-    std::uint32_t widenings = 0;
-};
-
-Spirv Scan(std::span<const std::uint32_t> words) {
-    Spirv scan;
-    std::vector<std::uint32_t> f32Types;
-    std::vector<std::uint32_t> widenings;
-    for (std::size_t cursor = 5; cursor < words.size();) {
-        const auto count = words[cursor] >> 16u;
-        const auto opcode = words[cursor] & 0xffffu;
-        Require(count != 0 && cursor + count <= words.size(), "f16 conversion probe: malformed SPIR-V");
-        if (opcode == spv::OpSelect) ++scan.selects;
-        if (opcode == spv::OpFConvert) ++scan.floatConverts;
-        if (opcode == spv::OpTypeFloat && count >= 3u && words[cursor + 2u] == 32u) f32Types.push_back(words[cursor + 1u]);
-        if (opcode == spv::OpFConvert && count >= 4u && std::ranges::find(f32Types, words[cursor + 1u]) != f32Types.end()) widenings.push_back(words[cursor + 2u]);
-        cursor += count;
-    }
-    scan.widenings = static_cast<std::uint32_t>(widenings.size());
-    return scan;
-}
-
 void CheckMslConversion(const ShaderRecompiler::RecompileResult& result, const std::string& name, std::string_view conversion, std::string_view other, std::size_t uses) {
     const auto text = MslMain(MslSource(result, name), name);
     const auto accepts = [&](const std::string& candidate) {
@@ -148,7 +124,7 @@ void CheckMslConversion(const ShaderRecompiler::RecompileResult& result, const s
     RequireMslText(text, ReplaceText(text, conversion, other), name + ": the Metal text does not convert with " + std::string(conversion), accepts);
 }
 
-void VerifySpirv() {
+void VerifyText() {
     constexpr std::array<std::uint32_t, 11> capabilities{
         spv::CapabilityShader, spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot,
         spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess,
@@ -177,25 +153,20 @@ void VerifySpirv() {
     target.maxWorkgroupSharedMemoryBytes = 49152;
     target.float16DenormPreserve = true;
     target.mslModules = true;
-    const auto scan = [&](std::span<const std::uint32_t> code, bool native, const char* name, std::string_view conversion, std::string_view other, std::size_t uses) {
+    const auto check = [&](std::span<const std::uint32_t> code, bool native, const char* name, std::string_view conversion, std::string_view other, std::size_t uses) {
         const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(code)}}};
         target.float16WidenNans = native;
         target.float16NarrowNans = native;
         const auto result = ShaderRecompiler::Recompile(Request(code, target, userData, memory));
         CheckMslConversion(result, std::string("f16 conversion probe: ") + name + (native ? " with native NaN conversion" : " without native NaN conversion"), conversion, other, uses);
-        return Scan(result.spirv.Words());
     };
     constexpr std::string_view plainWidening = " = float(as_type<half2>(";
     constexpr std::string_view rebuiltWidening = " = (isnan(float(as_type<half2>(";
-    const auto widenEmulated = scan(WidenCode, false, "v_cvt_f32_f16", rebuiltWidening, plainWidening, 1u);
-    const auto widenNative = scan(WidenCode, true, "v_cvt_f32_f16", plainWidening, rebuiltWidening, 1u);
-    Require(widenNative.selects + 1u == widenEmulated.selects, "f16 conversion probe: v_cvt_f32_f16 with float16WidenNans has " + std::to_string(widenNative.selects) + " selects, without " + std::to_string(widenEmulated.selects) + ", expected one fewer");
-    const auto narrowEmulated = scan(NarrowCode, false, "v_cvt_f16_f32", "aps5_f16_rte(", "aps5_f16_rte_narrow(", 1u);
-    const auto narrowNative = scan(NarrowCode, true, "v_cvt_f16_f32", "aps5_f16_rte_narrow(", "aps5_f16_rte(", 1u);
-    Require(narrowEmulated.floatConverts == 1u && narrowNative.floatConverts == 1u, "f16 conversion probe: v_cvt_f16_f32 does not use one OpFConvert");
-    Require(narrowNative.selects + 1u == narrowEmulated.selects, "f16 conversion probe: v_cvt_f16_f32 with float16NarrowNans has " + std::to_string(narrowNative.selects) + " selects, without " + std::to_string(narrowEmulated.selects) + ", expected one fewer");
-    const auto towardZero = scan(NarrowTowardZeroCode, true, "v_cvt_pkrtz_f16_f32", "aps5_f16_rtz_narrow(", "aps5_f16_rtz(", 2u);
-    Require(towardZero.widenings == 0u, "f16 conversion probe: v_cvt_pkrtz_f16_f32 with float16NarrowNans widens " + std::to_string(towardZero.widenings) + " f16 values to f32 with OpFConvert, which drivers fold with the narrowing");
+    check(WidenCode, false, "v_cvt_f32_f16", rebuiltWidening, plainWidening, 1u);
+    check(WidenCode, true, "v_cvt_f32_f16", plainWidening, rebuiltWidening, 1u);
+    check(NarrowCode, false, "v_cvt_f16_f32", "aps5_f16_rte(", "aps5_f16_rte_narrow(", 1u);
+    check(NarrowCode, true, "v_cvt_f16_f32", "aps5_f16_rte_narrow(", "aps5_f16_rte(", 1u);
+    check(NarrowTowardZeroCode, true, "v_cvt_pkrtz_f16_f32", "aps5_f16_rtz_narrow(", "aps5_f16_rtz(", 2u);
 }
 
 struct Tally {
@@ -266,8 +237,8 @@ void Narrow(AgcDriver::VulkanDevice& device, const ShaderRecompiler::SpirvTarget
 
 int main(int argc, char** argv) {
     try {
-        if (argc == 2 && std::string_view(argv[1]) == "--verify-spirv") {
-            VerifySpirv();
+        if (argc == 2 && std::string_view(argv[1]) == "--verify-text") {
+            VerifyText();
             std::puts("f16 conversions drop their NaN repairs only when the target says the native conversion keeps RDNA's NaN bits");
             return 0;
         }

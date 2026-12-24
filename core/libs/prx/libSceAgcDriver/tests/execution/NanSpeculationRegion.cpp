@@ -14,11 +14,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
-#include <map>
 #include <span>
 #include <string>
 #include <vector>
-#include <spirv/unified1/spirv.hpp>
 
 namespace {
 
@@ -120,17 +118,6 @@ std::array<std::uint32_t, 4> BufferDescriptor(const void* data, std::uint32_t by
     return {static_cast<std::uint32_t>(address), static_cast<std::uint32_t>((address >> 32u) & 0xffffu), bytes, 0x31016facu};
 }
 
-std::size_t SelectionMerges(std::span<const std::uint32_t> words) {
-    std::size_t merges = 0;
-    for (std::size_t offset = 5; offset < words.size();) {
-        const auto count = words[offset] >> spv::WordCountShift;
-        Require(count != 0u && count <= words.size() - offset, "nan speculation region: the recompiler returned a malformed SPIR-V instruction");
-        if ((words[offset] & spv::OpCodeMask) == spv::OpSelectionMerge) ++merges;
-        offset += count;
-    }
-    return merges;
-}
-
 std::string MslProgram(const ShaderRecompiler::RecompileResult& result) {
     const std::string name = "nan speculation region";
     return MslMain(MslSource(result, name), name);
@@ -181,7 +168,6 @@ std::size_t Run(AgcDriver::VulkanDevice& device, bool ieee) {
     Outputs.fill(0xdeadbeefu);
     if (!wasSuppressed) ShaderRecompiler::RestoreNanSpeculation(address);
     const auto result = ShaderRecompiler::Recompile(request);
-    Require(SelectionMerges(result.spirv.Words()) >= 2u && result.spirv.Words().size() > exact.spirv.Words().size(), "nan speculation region: the recompiled shader has no speculated region");
     CheckMslRegion(result, MslPackedNanTest);
     const auto exactText = MslProgram(exact);
     Require(CountText(exactText, MslPackedNanTest) == 0u && CountText(exactText, MslRegion) == 0u, "nan speculation region: the Metal text without speculation has a speculated region");
@@ -311,99 +297,6 @@ std::vector<std::uint32_t> PruneProgram(const PruneCase& test) {
     return code;
 }
 
-std::size_t PackedNanTests(std::span<const std::uint32_t> words) {
-    std::uint32_t carry = 0;
-    for (std::size_t offset = 5; offset < words.size();) {
-        const auto count = words[offset] >> spv::WordCountShift;
-        if ((words[offset] & spv::OpCodeMask) == spv::OpConstant && count == 4u && words[offset + 3u] == 0x03ff03ffu) carry = words[offset + 2u];
-        offset += count;
-    }
-    std::size_t tests = 0;
-    for (std::size_t offset = 5; carry != 0u && offset < words.size();) {
-        const auto count = words[offset] >> spv::WordCountShift;
-        if ((words[offset] & spv::OpCodeMask) == spv::OpIAdd && count == 5u && (words[offset + 3u] == carry || words[offset + 4u] == carry)) ++tests;
-        offset += count;
-    }
-    return tests;
-}
-
-// An f32 NaN test the speculation keeps: x != x, or the fork's form of it. The fork's EmitFPIsNan32 tests
-// the bits, (bitcast(x) & 0x7fffffff) > 0x7f800000 (Metal evaluated x != x as false for a NaN converted
-// from f16). The exact NaN repair writes the same bit test, so a bit test counts only when no repair
-// instruction reads it: EmitNanPropagateF32 branches on its result's test (OpBranchConditional) and
-// chooses among its sources' tests (OpSelect), as propagatedNanResultF32 does; invalidOperationF32 negates
-// its tests (OpLogicalNot). The speculation's own check goes to the wave's ballot. With verbose, each bit
-// test is described on stderr.
-std::size_t WordNanTests(std::span<const std::uint32_t> words, bool verbose = false) {
-    // Every opcode read here has its result type and result id in words 1 and 2. Any other instruction's
-    // word 2 is taken as its result id only inside functions (types, names and decorations come before
-    // the first OpFunction) and only where that id is first seen: a definition comes before the
-    // instructions that read it (OpStore, for one, has its object in word 2).
-    bool inFunction = false;
-    std::map<std::uint32_t, std::uint32_t> constants;
-    std::map<std::uint32_t, std::uint32_t> opcodes;
-    std::map<std::uint32_t, std::uint32_t> bitcasts;
-    std::map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> magnitudes;
-    std::vector<std::pair<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>>> compares;
-    std::multimap<std::uint32_t, std::uint32_t> users;
-    std::map<std::uint32_t, std::vector<std::uint32_t>> operandsOf;
-    std::multimap<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> allUsers;
-    std::size_t tests = 0;
-    for (std::size_t offset = 5; offset < words.size();) {
-        const auto count = words[offset] >> spv::WordCountShift;
-        const auto op = words[offset] & spv::OpCodeMask;
-        if (count == 0u) break;
-        if (op == spv::OpFUnordNotEqual && count == 5u && words[offset + 3u] == words[offset + 4u]) ++tests;
-        inFunction = inFunction || op == spv::OpFunction;
-        if (count >= 3u && inFunction) opcodes.emplace(words[offset + 2u], op);
-        if (verbose && count >= 3u && inFunction) {
-            std::vector<std::uint32_t> operands(words.begin() + static_cast<std::ptrdiff_t>(offset + 3u), words.begin() + static_cast<std::ptrdiff_t>(offset + count));
-            // Readers by every word but the result id, so an instruction without a result (a branch on
-            // the test, a store) is listed too, by its word 2.
-            for (std::size_t word = offset + 1u; word < offset + count; ++word) {
-                if (word != offset + 2u) allUsers.emplace(words[word], std::pair{words[offset + 2u], op});
-            }
-            operandsOf.emplace(words[offset + 2u], std::move(operands));
-            if (op == spv::OpFAdd || op == spv::OpFSub || op == spv::OpFMul || op == spv::OpExtInst) std::cerr << "nan-dump: %" << words[offset + 2u] << " = opcode " << op << "\n";
-        }
-        if (op == spv::OpConstant && count == 4u) constants[words[offset + 2u]] = words[offset + 3u];
-        if (op == spv::OpBitcast && count == 4u) bitcasts[words[offset + 2u]] = words[offset + 3u];
-        if (op == spv::OpBitwiseAnd && count == 5u) magnitudes[words[offset + 2u]] = {words[offset + 3u], words[offset + 4u]};
-        if (op == spv::OpUGreaterThan && count == 5u) compares.push_back({words[offset + 2u], {words[offset + 3u], words[offset + 4u]}});
-        if (op == spv::OpSelect && count == 6u) users.emplace(words[offset + 3u], op);
-        if (op == spv::OpLogicalNot && count == 4u) users.emplace(words[offset + 3u], op);
-        if (op == spv::OpBranchConditional && count >= 4u) users.emplace(words[offset + 1u], op);
-        offset += count;
-    }
-    const auto constant = [&](std::uint32_t id, std::uint32_t value) {
-        const auto found = constants.find(id);
-        return found != constants.end() && found->second == value;
-    };
-    const auto opcodeOf = [&](std::uint32_t id) {
-        const auto found = opcodes.find(id);
-        return found != opcodes.end() ? found->second : 0u;
-    };
-    for (const auto& [id, operands] : compares) {
-        if (!constant(operands.second, 0x7f800000u)) continue;
-        const auto magnitude = magnitudes.find(operands.first);
-        if (magnitude == magnitudes.end() || !constant(magnitude->second.second, 0x7fffffffu)) continue;
-        const auto bitcast = bitcasts.find(magnitude->second.first);
-        const auto source = bitcast != bitcasts.end() ? opcodeOf(bitcast->second) : 0u;
-        const bool repair = users.contains(id);
-        if (verbose) {
-            const auto value = bitcast != bitcasts.end() ? bitcast->second : 0u;
-            std::cerr << "nan-dump: bit test %" << id << " of %" << value << " (opcode " << source << ", operands";
-            for (const auto operand : operandsOf[value]) std::cerr << " %" << operand << ":" << opcodeOf(operand);
-            std::cerr << "), read by";
-            const auto [from, to] = allUsers.equal_range(id);
-            for (auto user = from; user != to; ++user) std::cerr << " %" << user->second.first << ":" << user->second.second;
-            std::cerr << (!repair ? ", counted" : ", not counted") << "\n";
-        }
-        if (!repair) ++tests;
-    }
-    return tests;
-}
-
 std::size_t RunPruneCase(AgcDriver::VulkanDevice& device, const PruneCase& test, bool ieee) {
     const bool word = test.checked == WordChecked;
     const std::uint32_t b = word ? 0x3f800000u : QuietOne;
@@ -437,16 +330,8 @@ std::size_t RunPruneCase(AgcDriver::VulkanDevice& device, const PruneCase& test,
     request.target.mslModules = true;
     const auto result = ShaderRecompiler::Recompile(request);
     std::size_t failures = 0;
-    if ((std::string(test.name) == "copy" || test.partialExec) && PackedNanTests(result.spirv.Words()) != 1u) {
-        std::cerr << "nan flag pruning: a packed product read only by a checked packed sum kept its own NaN test (" << PackedNanTests(result.spirv.Words()) << " tests)\n";
-        ++failures;
-    }
     if (std::string(test.name) == "copy" || test.partialExec) CheckMslNanTests(result, MslPackedNanTest);
     if (std::string(test.name) == "word copy") CheckMslNanTests(result, MslWordNanTest);
-    if (std::string(test.name) == "word copy" && WordNanTests(result.spirv.Words()) != 1u) {
-        std::cerr << "nan flag pruning: an f32 product read only by a checked f32 sum kept its own NaN test (" << WordNanTests(result.spirv.Words(), true) << " tests)\n";
-        ++failures;
-    }
     device.Dispatch(result, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(words.data()));
     device.WaitIdle();
     const std::uint32_t v4 = word ? WordModel(test.a, b, ieee, false) : Packed(HalfOperation::Mul, test.a, b, 0u, ieee);
@@ -504,7 +389,6 @@ void RunSelectWeb(AgcDriver::VulkanDevice& device, std::uint32_t mode) {
     const auto regions = memory.Regions();
     request.context.memory = regions;
     const auto result = ShaderRecompiler::Recompile(request, *capture);
-    Require(SelectionMerges(result->spirv.Words()) >= 2u, "nan speculation region: the descriptor select shader has no speculated region");
     CheckMslRegion(*result, MslWordNanTest);
     device.Dispatch(*result, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));
     device.WaitIdle();

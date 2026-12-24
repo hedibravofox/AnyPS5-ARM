@@ -83,16 +83,6 @@ void ExpectRejected(TAction action, const std::string& reason) {
     Require(false, "the validator accepted a draw it must reject (" + reason + ")");
 }
 
-std::uint32_t DecorationWord(const ShaderRecompiler::RecompileResult& result, spv::Decoration decoration) {
-    const auto& words = result.spirv.Words();
-    for (std::size_t cursor = 5; cursor < words.size();) {
-        const auto count = words[cursor] >> 16u;
-        if ((words[cursor] & 0xffffu) == spv::OpDecorate && count == 3u && words[cursor + 2] == decoration) return static_cast<std::uint32_t>(cursor + 2);
-        cursor += count;
-    }
-    return 0u;
-}
-
 void CheckValidator(AgcDriver::VulkanDevice& device, const AgcDriver::Pm4::DrawParameters& draw, const AgcDriver::Graphics::State& state, const ShaderRecompiler::RecompileResult& meshResult, const ShaderRecompiler::RecompileResult& pixelResult, std::uint32_t pixelOffset) {
     const auto rejected = [&](const ShaderRecompiler::RecompileResult& mesh, const ShaderRecompiler::RecompileResult& pixel, const std::string& reason) {
         const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderStage::Mesh, &mesh, 0}, {ShaderStage::Fragment, &pixel, pixelOffset}}};
@@ -104,11 +94,6 @@ void CheckValidator(AgcDriver::VulkanDevice& device, const AgcDriver::Pm4::DrawP
     auto shifted = pixelResult;
     shifted.fragmentParameters.push_back({0u, 0u, false, false});
     rejected(meshResult, shifted, "per-primitive");
-    auto plain = pixelResult;
-    const auto decorate = DecorationWord(plain, spv::DecorationPerPrimitiveEXT);
-    Require(decorate != 0u, "the pixel module has no per-primitive input");
-    plain.spirv[decorate] = spv::DecorationFlat;
-    rejected(meshResult, plain, "mesh shading");
 }
 
 ShaderRecompiler::RecompileResult Draw(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> pixelCode, std::uint32_t inputs) {

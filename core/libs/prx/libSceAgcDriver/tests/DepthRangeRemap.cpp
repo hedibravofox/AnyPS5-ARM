@@ -1,3 +1,4 @@
+#include "MslText.hpp"
 #include "Recompiler.hpp"
 #include "PipelineSpecialization.hpp"
 #include "Optimization/ResourceProgram.hpp"
@@ -6,6 +7,8 @@
 #include <bit>
 #include <cstdint>
 #include <iostream>
+#include <cstdio>
+#include <functional>
 #include <map>
 #include <set>
 #include <span>
@@ -109,6 +112,72 @@ void require(bool condition, const char* what) {
     if (!condition) throw std::runtime_error(what);
 }
 
+std::string metalText(ShaderRecompiler::RecompileRequest request, const std::string& name) {
+    request.target.subgroupSize = 32u;
+    request.target.mslModules = true;
+    return MslSource(ShaderRecompiler::Recompile(request), name);
+}
+
+std::string metalSpec(std::uint32_t offset) {
+    return "APS5_SPEC_" + std::to_string(ShaderRecompiler::PipelineSpecialization::DepthRemapBase + offset);
+}
+
+std::function<bool(const std::string&)> metalClipLength(std::uint32_t length) {
+    return [=](const std::string& text) { return CountText(text, "    float clip [[clip_distance]] [" + std::to_string(length) + "];\n") == 1u && CountText(text, "[[clip_distance]]") == 1u; };
+}
+
+std::string pushedWord(std::uint32_t index) {
+    std::array<char, 32> text{};
+    std::snprintf(text.data(), text.size(), "aps5_push[0x%xu]", index);
+    return text.data();
+}
+
+void metalRemapTests(ShaderRecompiler::ShaderStage stage) {
+    using namespace ShaderRecompiler;
+    const auto plain = metalText(baseRequest(false, stage), "vertex program without a depth remap");
+    const auto remapped = metalText(baseRequest(true, stage), "vertex program with a depth remap");
+    RequireMslText(plain, remapped, "a vertex program without a depth remap does not write one clip distance in the Metal text", metalClipLength(1u));
+    RequireMslText(remapped, plain, "the remap does not add its two clip distances to the Metal text", metalClipLength(3u));
+    const auto scale = pushedWord(DepthRemapPushOffsetBytes / 4u);
+    const auto offset = pushedWord(DepthRemapPushOffsetBytes / 4u + 1u);
+    const auto transforms = [&](const std::string& source) {
+        const auto text = MslMain(source, "vertex program with a depth remap");
+        const auto name = [&]() -> std::string {
+            const auto end = text.find("_z = ");
+            const auto begin = text.rfind("const float ", end);
+            return end == std::string::npos || begin == std::string::npos ? std::string() : text.substr(begin + 12u, end - begin - 12u);
+        }();
+        if (name.empty()) return false;
+        const auto copies = CountText(text, "const float " + name + "_z = ");
+        const auto mode = metalSpec(0u);
+        const auto z = name + "_z";
+        return CountText(text, name + ".z = " + mode + " != 0u ? " + z + " * as_type<float>(" + scale + ") + " + name + ".w * as_type<float>(" + offset + ") : " + z + ";") == copies &&
+            CountText(text, "aps5_out.clip[0] = " + mode + " != 0u ? (" + mode + " == 2u ? " + name + ".w + " + z + " : " + z + ") : 1.0f;") == copies &&
+            CountText(text, "aps5_out.clip[1] = " + mode + " != 0u ? " + name + ".w - " + z + " : 1.0f;") == copies &&
+            text.find("aps5_out.position = " + name + ";") > text.find(name + ".z = ");
+    };
+    const std::string message = "the Metal text does not scale the clip z by the first pushed word, offset it by w times the second, and clip against the guest's near and far planes";
+    RequireMslText(remapped, ReplaceText(remapped, scale, offset), message, transforms);
+    RequireMslText(remapped, ReplaceText(remapped, " == 2u ? ", " == 1u ? "), message, transforms);
+    RequireMslText(remapped, ReplaceText(remapped, ".w - ", ".w + "), message, transforms);
+    RequireMslText(plain, remapped, "a vertex program without a depth remap reads push data or a remap constant in the Metal text", [](const std::string& text) { return text.find("aps5_push[") == std::string::npos && text.find(metalSpec(0u)) == std::string::npos; });
+    require(remapped.find(metalSpec(1u)) == std::string::npos && remapped.find(metalSpec(2u)) == std::string::npos && remapped.find(metalSpec(3u)) == std::string::npos, "the depth remap scale or offset is a fixed value of the Metal text");
+
+    static constexpr std::array<std::uint32_t, 7> vertex{0xf80008cfu, 0u, 0xf80008dfu, 0u, 0xf80008efu, 0u, 0xbf810000u};
+    static constexpr std::array<std::uint32_t, 9> domain{0xf8000941u, 0u, 0xf80008cfu, 0x05050505u, 0xf80008dfu, 0x05050505u, 0xf80008efu, 0x05050505u, 0xbf810000u};
+    const auto distances = stage == ShaderStage::TessellationEvaluation ? std::span<const std::uint32_t>(domain) : std::span<const std::uint32_t>(vertex);
+    auto full = baseRequest(true, stage);
+    full.shader.code = distances;
+    full.context.vertex->paClVsOutCntl = 0xc0003fu;
+    const auto guest = metalText(full, "vertex program with six clip distances and a depth remap");
+    RequireMslText(guest, remapped, "the remap does not keep six guest clip distances beside its two planes in the Metal text", metalClipLength(8u));
+    auto cull = baseRequest(false, stage);
+    cull.shader.code = distances;
+    cull.context.vertex->paClVsOutCntl = 0x00400201u;
+    const auto folded = metalText(cull, "vertex program with a cull distance");
+    RequireMslText(folded, plain, "the Metal text does not write the guest cull distance as a clip distance beside the guest clip distance and the all-zero position distance", metalClipLength(3u));
+}
+
 void preparedTransformTests(ShaderRecompiler::ShaderStage stage) {
     using namespace ShaderRecompiler;
     auto request = baseRequest(true, stage);
@@ -196,6 +265,7 @@ int main() {
             require(remapped.clipDistanceBuiltIn && remapped.clipDistanceLength == plain.clipDistanceLength + 2u, "the remap did not add its two clip distances");
             require(remapped.multiplies >= plain.multiplies + 2u, "the remap does not scale the clip z and offset it by w");
             require(!plain.specializationDefaults.contains(PipelineSpecialization::DepthRemapBase) && !remapped.specializationDefaults.contains(PipelineSpecialization::DepthRemapBase + 3u), "unexpected specialization constants");
+            metalRemapTests(stage);
             preparedTransformTests(stage);
             pushedTransformTests(stage);
             clipDistanceCapacityTests(stage);

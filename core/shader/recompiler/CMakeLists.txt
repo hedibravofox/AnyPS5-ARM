@@ -4,35 +4,6 @@ function(add_shader_recompiler target runtimeTarget)
         message(FATAL_ERROR "Shader recompiler requires an existing runtime target: ${runtimeTarget}")
     endif()
 
-    if(ANYPS5_ENABLE_SPIRV_TOOLS AND NOT TARGET SPIRV-Tools-opt)
-        set(SPIRV-Headers_SOURCE_DIR "${ANYPS5_SPIRV_HEADERS_SOURCE_DIR}")
-        set(SPIRV_SKIP_EXECUTABLES ON)
-        set(SPIRV_SKIP_TESTS ON)
-        set(SPIRV_TOOLS_BUILD_STATIC ON)
-        set(SPIRV_WERROR OFF)
-        set(BUILD_SHARED_LIBS OFF)
-        add_subdirectory("${PROJECT_SOURCE_DIR}/3rdparty/SPIRV-Tools" "${CMAKE_BINARY_DIR}/3rdparty/SPIRV-Tools" EXCLUDE_FROM_ALL)
-        include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/PatchSpirvTools.cmake")
-    endif()
-
-    if(NOT TARGET glslang)
-        set(BUILD_SHARED_LIBS OFF)
-        set(BUILD_EXTERNAL OFF)
-        set(GLSLANG_TESTS OFF)
-        set(GLSLANG_ENABLE_INSTALL OFF)
-        set(ENABLE_GLSLANG_BINARIES OFF)
-        set(ENABLE_SPIRV ON)
-        set(ENABLE_SPVREMAPPER OFF)
-        set(ENABLE_OPT OFF)
-        set(ALLOW_EXTERNAL_SPIRV_TOOLS OFF)
-
-        add_subdirectory(
-                "${PROJECT_SOURCE_DIR}/3rdparty/glslang"
-                "${CMAKE_BINARY_DIR}/3rdparty/glslang"
-                EXCLUDE_FROM_ALL
-        )
-    endif()
-
     add_library(${target} STATIC EXCLUDE_FROM_ALL
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Recompiler.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/LayerReplay.cpp
@@ -202,14 +173,9 @@ function(add_shader_recompiler target runtimeTarget)
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/include
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/SpirvBackend/include
             ${ANYPS5_SPIRV_HEADERS_INCLUDE_DIR}
-            ${ANYPS5_GLSLANG_INCLUDE_DIRS}
     )
 
     target_compile_features(${target} PUBLIC cxx_std_20)
-
-    if(ANYPS5_ENABLE_SPIRV_TOOLS)
-        target_sources(${target} PRIVATE ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/SpirvBackend/src/SpirvOptimizer.cpp)
-    endif()
 
     set(shaderCacheGeneratedDir "${CMAKE_CURRENT_BINARY_DIR}/${target}_generated")
     set(shaderCacheVersionSource "${shaderCacheGeneratedDir}/ShaderCacheVersion.cpp")
@@ -244,10 +210,7 @@ function(add_shader_recompiler target runtimeTarget)
     find_package(Git QUIET)
     set(shaderCacheSubmoduleStamps)
     if(NOT ANYPS5_USE_SYSTEM_DEPS)
-        set(shaderCacheSubmodules "${ANYPS5_SPIRV_HEADERS_SOURCE_DIR}" "${ANYPS5_GLSLANG_SOURCE_DIR}")
-        if(ANYPS5_ENABLE_SPIRV_TOOLS)
-            list(APPEND shaderCacheSubmodules "${PROJECT_SOURCE_DIR}/3rdparty/SPIRV-Tools")
-        endif()
+        set(shaderCacheSubmodules "${ANYPS5_SPIRV_HEADERS_SOURCE_DIR}")
         foreach(submodule IN LISTS shaderCacheSubmodules)
             list(APPEND shaderCacheSubmoduleStamps "${submodule}/CMakeLists.txt")
             if(NOT GIT_FOUND)
@@ -265,7 +228,7 @@ function(add_shader_recompiler target runtimeTarget)
 
     get_target_property(shaderCacheIncludeDirectories ${target} INCLUDE_DIRECTORIES)
     string(TOUPPER "${CMAKE_BUILD_TYPE}" shaderCacheBuildType)
-    set(shaderCacheExtra "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} ${CMAKE_BUILD_TYPE} spirv-tools=${ANYPS5_ENABLE_SPIRV_TOOLS} ${CMAKE_SYSTEM_PROCESSOR} flags=${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${shaderCacheBuildType}}")
+    set(shaderCacheExtra "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} ${CMAKE_BUILD_TYPE} ${CMAKE_SYSTEM_PROCESSOR} flags=${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${shaderCacheBuildType}}")
     if(ANYPS5_USE_SYSTEM_DEPS)
         string(APPEND shaderCacheExtra " system-deps=${ANYPS5_SYSTEM_DEPS_STAMP}")
     endif()
@@ -374,7 +337,6 @@ function(add_shader_recompiler target runtimeTarget)
             ThreadOwned
             ProgramRole
             UnresolvableSwappcTarget
-            ValidateAndOptimizeSpirv
             FindUserDataCalls
             UserDataCalleeLength
             LinkUserDataCalls
@@ -435,16 +397,10 @@ function(add_shader_recompiler target runtimeTarget)
 
     target_link_libraries(${target} PRIVATE
             ${runtimeTarget}
-            glslang
-            SPIRV
             libzstd_static
     )
     target_include_directories(${target} SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/3rdparty/zstd/lib)
 
-    if(ANYPS5_ENABLE_SPIRV_TOOLS)
-        target_link_libraries(${target} PRIVATE SPIRV-Tools-opt SPIRV-Tools-static)
-    endif()
-    target_compile_definitions(${target} PUBLIC ANYPS5_ENABLE_SPIRV_TOOLS=$<BOOL:${ANYPS5_ENABLE_SPIRV_TOOLS}>)
     if(BUILD_TESTING AND NOT TARGET spanned_uniformity_tests)
         add_test_executable(spanned_uniformity_tests
             "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/SpannedUniformityTests.cpp"
@@ -490,20 +446,5 @@ function(add_shader_recompiler target runtimeTarget)
         set_target_properties(shader_memory_decoder_tolerance_tests PROPERTIES CXX_EXTENSIONS OFF)
         add_test(NAME shader_memory_decoder_tolerance COMMAND shader_memory_decoder_tolerance_tests)
         set_tests_properties(shader_memory_decoder_tolerance PROPERTIES TIMEOUT 20)
-    endif()
-    if(BUILD_TESTING AND ANYPS5_ENABLE_SPIRV_TOOLS AND NOT ANYPS5_USE_SYSTEM_DEPS AND NOT TARGET spirv_validator_exit_tests)
-        add_test_executable(spirv_validator_exit_tests "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/SpirvValidatorExit.cpp")
-        target_link_libraries(spirv_validator_exit_tests PRIVATE SPIRV-Tools-static)
-        set_target_properties(spirv_validator_exit_tests PROPERTIES CXX_EXTENSIONS OFF)
-        add_test(NAME spirv_validator_exit COMMAND spirv_validator_exit_tests)
-        set_tests_properties(spirv_validator_exit PROPERTIES TIMEOUT 30)
-    endif()
-    if(BUILD_TESTING AND ANYPS5_ENABLE_SPIRV_TOOLS AND NOT ANYPS5_USE_SYSTEM_DEPS AND NOT TARGET spirv_literal_float_tests)
-        add_test_executable(spirv_literal_float_tests "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/SpirvLiteralFloat.cpp")
-        target_include_directories(spirv_literal_float_tests PRIVATE "${ANYPS5_SPIRV_HEADERS_SOURCE_DIR}/include")
-        target_link_libraries(spirv_literal_float_tests PRIVATE SPIRV-Tools-static)
-        set_target_properties(spirv_literal_float_tests PROPERTIES CXX_EXTENSIONS OFF)
-        add_test(NAME spirv_literal_float COMMAND spirv_literal_float_tests)
-        set_tests_properties(spirv_literal_float PROPERTIES TIMEOUT 30)
     endif()
 endfunction()

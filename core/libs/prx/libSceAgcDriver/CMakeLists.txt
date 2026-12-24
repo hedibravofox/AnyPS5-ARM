@@ -15,17 +15,7 @@ if(BUILD_TESTING)
 endif()
 
 function(ensure_agc_glslang)
-    if(TARGET glslang AND TARGET SPIRV AND TARGET glslang-standalone)
-        return()
-    endif()
-
-    if(TARGET glslang)
-        if(NOT TARGET SPIRV)
-            message(FATAL_ERROR "glslang exists but SPIRV target is missing")
-        endif()
-        if(NOT TARGET glslang-standalone)
-            message(FATAL_ERROR "glslang exists but glslang-standalone target is missing")
-        endif()
+    if(TARGET glslang-standalone)
         return()
     endif()
 
@@ -543,33 +533,6 @@ function(agc_test_without_pipeline_libraries)
     set_tests_properties(${ARGV} PROPERTIES TIMEOUT 60)
 endfunction()
 
-function(agc_add_spirv_mode_tests agcTest)
-    if(NOT TARGET ${agcTest})
-        return()
-    endif()
-    set_target_properties(${agcTest} PROPERTIES EXCLUDE_FROM_ALL OFF)
-    string(REGEX REPLACE "_tests$" "" agcTestBaseName "${agcTest}")
-    foreach(agcSpirvMode IN ITEMS default full none)
-        if(agcSpirvMode STREQUAL "default")
-            set(agcTestName "${agcTestBaseName}")
-            set(agcSpirvEnvironment "--unset=APS5_SPIRV_OPT")
-        else()
-            set(agcTestName "${agcTestBaseName}_${agcSpirvMode}")
-            set(agcSpirvEnvironment "APS5_SPIRV_OPT=${agcSpirvMode}")
-        endif()
-        add_test(NAME ${agcTestName} COMMAND ${CMAKE_COMMAND} -E env
-                ${agcSpirvEnvironment} "$<TARGET_FILE:${agcTest}>")
-        set_tests_properties(${agcTestName} PROPERTIES
-                ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1" TIMEOUT 60 SKIP_RETURN_CODE 77)
-        if(agcTest STREQUAL "agc_spirv13_image_tests")
-            set_tests_properties(${agcTestName} PROPERTIES TIMEOUT 30)
-        endif()
-        if(agcTest STREQUAL "agc_driver_constant_store_tests")
-            set_tests_properties(${agcTestName} PROPERTIES RUN_SERIAL TRUE)
-        endif()
-    endforeach()
-endfunction()
-
 if(BUILD_TESTING)
     foreach(agcTest IN LISTS agcExecutionTests)
         if(agcTest STREQUAL "agc_driver_constant_store_tests" OR agcTest STREQUAL "agc_driver_flat_apertures_tests" OR agcTest STREQUAL "agc_driver_pipeline_optimized_readback_tests" OR agcTest STREQUAL "agc_driver_rcp_hardware_tests")
@@ -714,9 +677,6 @@ add_executable(agc_shader_replay EXCLUDE_FROM_ALL
 )
 target_include_directories(agc_shader_replay PRIVATE ${LIBS_INCLUDE_DIR})
 target_link_libraries(agc_shader_replay PRIVATE shader_recompiler_agc_driver libc)
-if(ANYPS5_ENABLE_SPIRV_TOOLS)
-    target_link_libraries(agc_shader_replay PRIVATE SPIRV-Tools-static)
-endif()
 set_target_properties(agc_shader_replay PROPERTIES CXX_EXTENSIONS OFF)
 
 add_executable(agc_frame_replay EXCLUDE_FROM_ALL
@@ -743,16 +703,6 @@ target_link_libraries(agc_pm4_replay PRIVATE libSceAgcDriver libc)
 set_target_properties(agc_pm4_replay PROPERTIES CXX_EXTENSIONS OFF)
 
 
-add_executable(agc_compute_pipeline_replay EXCLUDE_FROM_ALL tools/ComputePipelineReplay.cpp)
-target_include_directories(agc_compute_pipeline_replay PRIVATE
-        ${LIBS_INCLUDE_DIR}
-        ${CMAKE_SOURCE_DIR}/core/shader/recompiler
-        ${ANYPS5_VULKAN_HEADERS_INCLUDE_DIR}
-        ${ANYPS5_SPIRV_HEADERS_INCLUDE_DIR}
-)
-target_link_libraries(agc_compute_pipeline_replay PRIVATE libSceAgcDriver libc)
-set_target_properties(agc_compute_pipeline_replay PROPERTIES CXX_EXTENSIONS OFF)
-
 add_library(agc_oracle_support STATIC tools/OracleCodeObject.cpp tools/OracleDispatch.cpp)
 target_include_directories(agc_oracle_support PUBLIC
         ${LIBS_INCLUDE_DIR}
@@ -767,15 +717,6 @@ set_target_properties(agc_oracle_support PROPERTIES CXX_EXTENSIONS OFF)
 add_executable(agc_oracle_runner EXCLUDE_FROM_ALL tools/OracleRunner.cpp)
 target_link_libraries(agc_oracle_runner PRIVATE agc_oracle_support)
 set_target_properties(agc_oracle_runner PROPERTIES CXX_EXTENSIONS OFF)
-
-if(BUILD_TESTING AND ANYPS5_ENABLE_SPIRV_TOOLS)
-    add_test(NAME agc_compute_pipeline_inspection COMMAND ${CMAKE_COMMAND}
-            -DREPLAY=$<TARGET_FILE:agc_compute_pipeline_replay>
-            -DVULKAN_PROBE=$<TARGET_FILE:agc_compute_pipeline_replay_tests>
-            -DOUTPUT_ROOT=${CMAKE_CURRENT_BINARY_DIR}/capture-tests
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/ComputePipelineInspectRun.cmake)
-    set_tests_properties(agc_compute_pipeline_inspection PROPERTIES TIMEOUT 60 SKIP_REGULAR_EXPRESSION "compute pipeline inspection: skipped")
-endif()
 
 if(BUILD_TESTING)
     add_test(NAME agc_driver_fill_completion_labels_cpu_overlap COMMAND agc_driver_fill_completion_labels_tests --cpu-overlap)
@@ -872,4 +813,39 @@ if(BUILD_TESTING)
             target_sources(${agcTarget} PRIVATE $<TARGET_OBJECTS:${agcLoopGuard}>)
         endif()
     endforeach()
+
+    get_property(agcTessellationTextTests DIRECTORY PROPERTY TESTS)
+    list(FILTER agcTessellationTextTests INCLUDE REGEX "^agc_driver_tessellation_text_")
+    list(REMOVE_ITEM agcTessellationTextTests
+            agc_driver_tessellation_text_one_patch
+            agc_driver_tessellation_text_direct
+            agc_driver_tessellation_text_depth_remap
+            agc_driver_tessellation_text_unwritten_inputs
+            agc_driver_tessellation_text_depth16)
+    if(agcTessellationTextTests)
+        message(FATAL_ERROR "CI may run only the five agreed agc_driver_tessellation_text_ tests, not: ${agcTessellationTextTests}")
+    endif()
+
+    set(agcOneTryTests
+            agc_driver_tessellation_text_one_patch
+            agc_driver_tessellation_text_direct
+            agc_driver_tessellation_text_depth_remap
+            agc_driver_tessellation_text_unwritten_inputs
+            agc_driver_tessellation_text_depth16)
+    foreach(agcGuardedTest IN ITEMS
+            agc_driver_lds_src2
+            agc_driver_ds_wrxchg2_b64
+            agc_driver_lds_float_atomic_modes
+            agc_driver_memory_float_atomic_modes
+            agc_driver_gpu_descriptor_atomics64_locked
+            agc_driver_lds_atomic_lane_order
+            agc_driver_lds_mixed_width_atomics
+            agc_driver_lds_beyond_device_limit
+            agc_driver_lds_lock_budget
+            agc_driver_split_table_call_run)
+        set_property(TEST ${agcGuardedTest} APPEND PROPERTY ENVIRONMENT "APS5_METAL_LOOP_GUARD=65536")
+        set_tests_properties(${agcGuardedTest} PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
+        list(APPEND agcOneTryTests ${agcGuardedTest})
+    endforeach()
+    set_tests_properties(${agcOneTryTests} PROPERTIES LABELS no_repeat)
 endif()

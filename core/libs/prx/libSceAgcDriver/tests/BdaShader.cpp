@@ -3,9 +3,6 @@
 #include "SpirvBackend/SpirvMemory/SpirvTypes.hpp"
 #include "SpirvBackend/SpirvMemory/SpirvConstants.hpp"
 #include "IntermediateRepresentation/IrBuilder.hpp"
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-#include "SpirvBackend/SpirvOptimizer.hpp"
-#endif
 
 namespace {
 
@@ -116,9 +113,6 @@ std::vector<std::uint32_t> MakeBdaStoreTestShader(std::uint64_t address, std::ui
         EmitBdaStore(ctx, instruction, base, ConstantU32(ctx.state, value), bits);
         return std::vector<std::uint32_t>{ConstantU32(ctx.state, 1u)};
     }, 0u, true);
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-    shader = ValidateAndOptimizeSpirv(shader, VK_API_VERSION_1_1, shader[1], false, false);
-#endif
     return shader;
 }
 
@@ -128,9 +122,6 @@ std::vector<std::uint32_t> MakeBdaWriteTestShader(std::uint64_t address, std::ui
         EmitBdaWrite(ctx, instruction, base, ConstantU32(ctx.state, value), bits);
         return std::vector<std::uint32_t>{ConstantU32(ctx.state, 1u)};
     }, 0u, true);
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-    shader = ValidateAndOptimizeSpirv(shader, VK_API_VERSION_1_1, shader[1], false, false);
-#endif
     return shader;
 }
 
@@ -140,9 +131,6 @@ std::vector<std::uint32_t> MakeBdaStoreLoadTestShader(std::uint64_t store, std::
         EmitBdaStore(ctx, instruction, base, ConstantU32(ctx.state, value), bits);
         return std::vector<std::uint32_t>{EmitBdaRead(ctx, instruction, BdaConstant(ctx.state, load), 32u)};
     }, 0u, true);
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-    shader = ValidateAndOptimizeSpirv(shader, VK_API_VERSION_1_1, shader[1], false, false);
-#endif
     return shader;
 }
 

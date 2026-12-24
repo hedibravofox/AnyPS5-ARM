@@ -18,9 +18,6 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-#include <spirv-tools/libspirv.hpp>
-#endif
 
 extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
     return MockBufferHooks<nullptr>();
@@ -174,18 +171,6 @@ void AttachNullImages(ShaderRecompiler::RecompileResult& result, const ShaderRec
     result.spirv = std::move(module);
 }
 
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-void RequireValidModule(const ShaderRecompiler::RecompileResult& result, const ShaderRecompiler::SpirvTarget& target) {
-    std::string diagnostics;
-    spvtools::SpirvTools validator(target.spirvVersion >= 0x00010400u ? SPV_ENV_VULKAN_1_1_SPIRV_1_4 : SPV_ENV_VULKAN_1_1);
-    validator.SetMessageConsumer([&](spv_message_level_t, const char*, const spv_position_t&, const char* message) {
-        if (message != nullptr) diagnostics += std::string(message) + '\n';
-    });
-    const auto& words = result.spirv.Words();
-    const bool valid = validator.Validate(words.data(), words.size());
-    Require(valid, "the null-image fixture emitted invalid SPIR-V:\n" + diagnostics);
-}
-#endif
 
 void Draw(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> pixelCode, std::uint32_t shaderControl, const VkStencilOpState& stencil, std::uint32_t vertices = 3u, std::uint32_t instances = 1u, bool depthFail = false, const std::function<void(AgcDriver::Graphics::State&)>& alter = {}, const std::function<void(AgcDriver::Pm4::DrawParameters&)>& alterDraw = {}, std::span<const std::array<float, 4>> vertexData = Vertices, std::span<const std::uint32_t> vertexCode = VertexCode, std::span<const std::uint32_t> pixelData = {}, std::span<const ShaderRecompiler::MemoryRegion> pixelSrt = {}, bool nullImages = false) {
     Pixels.fill(Kept);
@@ -218,9 +203,6 @@ void Draw(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> pixelC
     auto pixelResult = ShaderRecompiler::Recompile(fragment);
     if (nullImages) {
         AttachNullImages(pixelResult, target);
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-        RequireValidModule(pixelResult, target);
-#endif
     }
     const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{
         {ShaderStage::Vertex, &vertexResult, 0},

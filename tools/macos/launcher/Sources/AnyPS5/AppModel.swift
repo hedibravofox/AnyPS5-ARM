@@ -1613,6 +1613,13 @@ final class AppModel: ObservableObject {
         measureSelected()
         // A zip dropped in (or one copied in further) is looked into.
         filesScanned(roots)
+        followWaitingLinks()
+    }
+
+    func followWaitingLinks() {
+        let links = waitingLinks
+        waitingLinks = []
+        links.forEach(follow)
     }
 
     /// "New game: <name>" (or "3 new games"): a toast while the launcher is in front, the banner
@@ -2748,7 +2755,9 @@ final class AppModel: ObservableObject {
         if let opener { opener(urls) } else { pending += urls }
     }
 
-    private func open(_ urls: [URL]) {
+    private var waitingLinks: [DeepLink] = []
+
+    func open(_ urls: [URL]) {
         guard preferences.onboarded else { return }
         for url in urls {
             if url.isFileURL && url.pathExtension.lowercased() == ThemeDesign.fileExtension {
@@ -2762,6 +2771,12 @@ final class AppModel: ObservableObject {
     }
 
     private func follow(_ link: DeepLink) {
+        if scanning, games.isEmpty {
+            switch link {
+            case .game, .play: waitingLinks.append(link); return
+            default: break
+            }
+        }
         bringLauncherFront()
         switch link {
         case .library: open(.library)

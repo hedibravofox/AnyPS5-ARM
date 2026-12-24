@@ -2952,6 +2952,19 @@ private:
         return text;
     }
 
+    std::string BufferActive(const IrValue& instruction, const MemoryInfo& memory) const {
+        const IrValue& handle = *instruction.Argument(0)->Resolve();
+        const auto zero = [&](std::size_t word, std::uint32_t mask) {
+            const IrValue* value = handle.Argument(word)->Resolve();
+            return value->HasImmediate() && (value->ImmediateU32() & mask) == 0u;
+        };
+        if (zero(2, 0xffffffffu) || (zero(0, 0xffffffffu) && zero(1, 0xffffu))) return "false";
+        const auto active = Arg(instruction, instruction.ArgumentCount() - 1u);
+        const auto word3 = Spec(PipelineSpecialization::BufferBase + memory.resource * PipelineSpecialization::BufferWords + 1u);
+        if (!memory.formatted) return active + " && (" + word3 + " & 0x7f000u) != 0u";
+        return memory.typed ? active : active + " && " + word3 + " != 0u";
+    }
+
     void BufferLoad(const IrValue& instruction, std::uint32_t components) {
         const auto& memory = Memory(instruction);
         if (memory.gpuDescriptor) return GpuBufferLoad(instruction, memory, components);
@@ -2961,7 +2974,7 @@ private:
         const auto prefix = name + "_";
         const auto bytes = memory.dataBits / 8u;
         Line(Declare(instruction) + " = " + Zero(instruction.Type()) + ";");
-        Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
+        Line("if (" + BufferActive(instruction, memory) + ") {");
         Line("    " + BufferSetup(instruction, memory, prefix));
         for (std::uint32_t component = 0; component < components; ++component) {
             const auto address = prefix + "a" + Decimal(component);
@@ -3381,12 +3394,6 @@ static inline uint aps5_integer_half(uint value) {
         FoldStop(instruction);
     }
 
-    std::string FormattedAccess(const IrValue& instruction, const MemoryInfo& memory) const {
-        const auto active = Arg(instruction, instruction.ArgumentCount() - 1u);
-        if (memory.typed) return active;
-        return active + " && " + Spec(PipelineSpecialization::BufferBase + memory.resource * PipelineSpecialization::BufferWords + 1u) + " != 0u";
-    }
-
     void FormattedLoad(const IrValue& instruction, const MemoryInfo& memory, std::uint32_t components) {
         CheckBuffer(instruction, memory, false, true);
         halfComponents |= memory.d16;
@@ -3394,7 +3401,7 @@ static inline uint aps5_integer_half(uint value) {
         const auto name = Name(instruction);
         const auto prefix = name + "_";
         Line(Declare(instruction) + " = " + Zero(instruction.Type()) + ";");
-        Line("if (" + FormattedAccess(instruction, memory) + ") {");
+        Line("if (" + BufferActive(instruction, memory) + ") {");
         ++indent;
         Line(BufferSetup(instruction, memory, prefix));
         Line("if (" + prefix + "d.valid) {");
@@ -6306,7 +6313,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         storesImages = true;
         const auto prefix = "s" + Name(instruction) + "_";
         const auto data = Arg(instruction, instruction.ArgumentCount() - 2u);
-        Line("if (" + FormattedAccess(instruction, memory) + ") {");
+        Line("if (" + BufferActive(instruction, memory) + ") {");
         ++indent;
         Line(BufferSetup(instruction, memory, prefix));
         Line("if (" + prefix + "d.valid) {");
@@ -6342,7 +6349,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         CheckBuffer(instruction, memory, components == 1u);
         const auto prefix = "s" + Name(instruction) + "_";
         const auto data = Arg(instruction, instruction.ArgumentCount() - 2u);
-        Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
+        Line("if (" + BufferActive(instruction, memory) + ") {");
         Line("    " + BufferSetup(instruction, memory, prefix));
         for (std::uint32_t component = 0; component < components; ++component) {
             const auto address = prefix + "a" + Decimal(component);
@@ -7419,7 +7426,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto prefix = name + "_";
         const auto value = Qword(instruction, instruction.ArgumentCount() - 2u);
         if (instruction.Type() != IrType::Void) Line(Declare(instruction) + " = uint2(0u);");
-        Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
+        Line("if (" + BufferActive(instruction, memory) + ") {");
         ++indent;
         Line(BufferSetup(instruction, memory, prefix));
         Line("const uint2 " + prefix + "a = aps5_byte_address(" + prefix + "d, " + Arg(instruction, 2) + " + " + Hex(memory.offset) + ", " + Arg(instruction, 3) + ", 8u);");
@@ -7465,7 +7472,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto prefix = name + "_";
         const auto operation = BufferAtomicOperation(instruction, memory, "reinterpret_cast<device atomic_uint*>(" + prefix + "b.data + " + prefix + "i)", "reinterpret_cast<device atomic_int*>(" + prefix + "b.data + " + prefix + "i)", prefix + "b.data + " + prefix + "i");
         if (instruction.Type() != IrType::Void) Line(Declare(instruction) + " = 0u;");
-        Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
+        Line("if (" + BufferActive(instruction, memory) + ") {");
         Line("    " + BufferSetup(instruction, memory, prefix));
         Line("    const uint2 " + prefix + "a = aps5_byte_address(" + prefix + "d, " + Arg(instruction, 2) + " + " + Hex(memory.offset) + ", " + Arg(instruction, 3) + ", 4u);");
         Line("    const uint " + prefix + "i = (" + prefix + "a.x + " + prefix + "b.byteOffset) >> 2u;");

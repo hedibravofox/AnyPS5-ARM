@@ -2773,6 +2773,7 @@ private:
             }
         }
         if ((lane & 15u) != 15u) return false;
+        if (upper && program.WaveSize() != target.subgroupSize && !LaneReductions::UpperLanesReadZero(read, stage)) return false;
         auto rows = LaneReductions::MatchRowScan(read, stage, false);
         if (!rows) rows = LaneReductions::MatchRowScan(read, stage, true);
         if (!rows) return false;
@@ -4554,6 +4555,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (opcode == IrOpcode::ImageAtomicCmpSwap32 || opcode == IrOpcode::ImageAtomicFCmpSwap32) operands.comparator = Arg(instruction, 3);
         operands.flushDenormals = memory.flushDenormals;
         if (const auto bits = NarrowImageAtomicBits(image); bits != 0u) {
+            if (program.Info().images.at(memory.resource).table != NoTable) throw MslNotYet("8- or 16-bit atomic on an image table entry");
             std::vector<std::string> texel;
             for (std::uint32_t index = 0; index < info.coordinateComponents; ++index) texel.push_back(coordinate(index));
             Line("if (" + condition + ") {");

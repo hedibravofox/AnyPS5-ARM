@@ -8,6 +8,27 @@
 
 namespace AgcDriver::Metal {
 
+struct PassTarget {
+    VkImageView view = VK_NULL_HANDLE;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    VkAttachmentLoadOp load = VK_ATTACHMENT_LOAD_OP_LOAD;
+    VkAttachmentStoreOp store = VK_ATTACHMENT_STORE_OP_STORE;
+    VkClearValue clear{};
+    VkImageView resolve = VK_NULL_HANDLE;
+};
+
+struct PassTargets {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t layers = 1;
+    std::uint32_t samples = 1;
+    std::span<const PassTarget> colors;
+    PassTarget depth;
+    VkAttachmentLoadOp stencilLoad = VK_ATTACHMENT_LOAD_OP_LOAD;
+    VkAttachmentStoreOp stencilStore = VK_ATTACHMENT_STORE_OP_STORE;
+};
+
+void BeginPass(VkCommandBuffer commands, const PassTargets& targets, VkSubpassContents contents);
 void BeginRenderPass(VkCommandBuffer commands, const VkRenderPassBeginInfo& begin, VkSubpassContents contents);
 void EndRenderPass(VkCommandBuffer commands);
 void BindVertexBuffers(VkCommandBuffer commands, std::uint32_t first, std::span<const VkBuffer> buffers, std::span<const VkDeviceSize> offsets);

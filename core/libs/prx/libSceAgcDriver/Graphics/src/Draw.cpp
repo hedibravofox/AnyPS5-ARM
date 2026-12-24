@@ -3168,12 +3168,6 @@ std::shared_ptr<VerifiedDraw> MakeVerifiedDraw(const Context& context, std::span
     return verified;
 }
 
-bool DrawVerifiable(const Pipeline& pipeline, std::span<const CompiledShader> shaders) {
-    const auto* verifier = InstalledDrawVerifier();
-    if (verifier == nullptr) return false;
-    return !DrawsCompareSpirv() || pipeline.Twin() != VK_NULL_HANDLE || (verifier->withoutTwin != nullptr && verifier->withoutTwin() && !ShadersWriteMemory(shaders));
-}
-
 const char* DrawVerifySkip(const State& state, std::span<const CompiledShader> shaders, bool indirect, bool mesh, bool resolves, bool setup) {
     static const bool drawTimes = std::getenv("APS5_PROFILE_GPU_DRAWS") != nullptr;
     if (indirect) return "indirect";
@@ -3533,14 +3527,11 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
     const bool parallelThis = ParallelAtlasEnabled() && !DrawFaultTokens() && state.depth.has_value() && !state.hasColorTarget && state.samples == 1u && !state.rasterizerDiscard && context.graphicsPipelineLibrary && !record.pipeline->BindsColor() && !recorder->CountingSamples() && !gpuIndirect && !meshIndirect && !captured && inputs.emulatedMesh == nullptr;
     const auto* drawVerifier = InstalledDrawVerifier();
     const char* verifySkip = nullptr;
-    const bool verifiable = DrawVerifiable(*record.pipeline, shaders);
-    if (verifiable) {
+    if (drawVerifier != nullptr) {
         verifySkip = parallelThis ? "parallel" : DrawVerifySkip(state, shaders, record.indirect != nullptr, inputs.emulatedMesh != nullptr || !inputs.restartTable.empty() || captured, record.depthLocations || !record.multisampleImages.empty(), capture);
         if (verifySkip != nullptr && drawVerifier->skipped != nullptr) drawVerifier->skipped(verifySkip);
-    } else if (drawVerifier != nullptr && drawVerifier->skipped != nullptr) {
-        drawVerifier->skipped("no Metal twin");
     }
-    const bool verifyThis = verifiable && verifySkip == nullptr;
+    const bool verifyThis = drawVerifier != nullptr && verifySkip == nullptr;
     const auto start = recorder->StartDrawPass(passKey, verifyThis || inputs.indexInputBehindGpuWrite || capture || readsTarget || gpuIndirect || meshIndirect || captured || inputs.emulatedMesh != nullptr || PixelFunctionLdsSubgroup(shaders) != 0u, fenced, passAccess, parallelThis);
     if (record.spaceKeep != nullptr) *record.spaceKeep = reserveSpaceKeep(*recorder, resources);
     for (const auto& target : record.multisampleTargets) KeepMultisampleTarget_nid_no_patch(target);
@@ -3696,26 +3687,10 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
     } else {
         if (verifyThis) {
             verified = MakeVerifiedDraw(context, record.pipeline->BoundViews(record.targetViews), record.pipeline->DepthFormat(), state, shaders, resources);
-            verified->twin = record.pipeline->Twin() != VK_NULL_HANDLE;
             RecorderVerification verification(*recorder);
-            if (drawVerifier->before(*verified, verification)) {
-                const Recorder::UncountedPasses uncounted(recorder);
-                for (std::uint32_t run = 0; run < verified->runs; ++run) {
-                    recordPassOpen(recording, false);
-                    recordBody(recording);
-                    recorder->LeaveRenderPassOpen(passKey, Recorder::NoTiming, fenced, passAccess);
-                    recorder->ClosePass(PassBreak::Verify);
-                    drawVerifier->between(*verified, verification);
-                    const auto again = recorder->StartDrawPass(passKey, true, fenced, passAccess);
-                    Require(!again.continued, "the verified draw's next run continued a render pass");
-                    recorder->PrepareSampleSlot();
-                }
-            } else {
-                verified.reset();
-            }
+            if (!drawVerifier->before(*verified, verification)) verified.reset();
         }
         recordPassOpen(recording, false);
-        if (verified != nullptr && verified->twin) record.pipeline->BindTwin(recording);
         recordBody(recording);
     }
 
@@ -5163,47 +5138,21 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
     APS5_LOG_OUT_DEBUG("Beginning pipeline renderExtent=%ux%u", state.renderExtent.width, state.renderExtent.height);
     const auto* drawVerifier = InstalledDrawVerifier();
     std::shared_ptr<VerifiedDraw> verified;
-    if (DrawVerifiable(*pipeline, shaders)) {
+    if (drawVerifier != nullptr) {
         const char* verifySkip = DrawVerifySkip(state, shaders, args != nullptr, !inputs.restartTable.empty() || inputs.emulatedMesh != nullptr, depthLocations.has_value(), false);
         if (verifySkip == nullptr) {
             verified = MakeVerifiedDraw(context, pipeline->BoundViews(targetViews), pipeline->DepthFormat(), state, shaders, *resources);
-            verified->twin = pipeline->Twin() != VK_NULL_HANDLE;
         } else if (drawVerifier->skipped != nullptr) {
             drawVerifier->skipped(verifySkip);
         }
-    } else if (drawVerifier != nullptr && drawVerifier->skipped != nullptr) {
-        drawVerifier->skipped("no Metal twin");
     }
     const auto drawUse = recorded ? resources->BeginDrawUse(*recorder) : nullptr;
     std::optional<BatchVerification> batchVerification;
     std::optional<RecorderVerification> recorderVerification;
     VerifiedRecording* verification = nullptr;
     if (verified != nullptr) verification = recorded ? static_cast<VerifiedRecording*>(&recorderVerification.emplace(*recorder)) : &batchVerification.emplace(*batch);
-    if (verified != nullptr && drawVerifier->before(*verified, *verification)) {
-        const Recorder::UncountedPasses uncounted(recorded ? recorder : nullptr);
-        for (std::uint32_t run = 0; run < verified->runs; ++run) {
-            pipeline->Begin(recording, targetViews, state.renderExtent, state, masked.has_value() ? &*masked : nullptr);
-            resources->BindDrawUse(commands, pipeline->Layout(), drawUse.get());
-            pushDrawConstants(*pipeline, commands, state, draw, shaders, *resources, nullptr, 0, meshArguments != nullptr ? meshArguments->DeviceAddress() : 0, !inputs.restartTable.empty(), inputs.meshLayerStride);
-            std::uint32_t firstSubdraw = 0;
-            recordDrawCommands(context, commands, state, draw, inputs, nullptr, argumentBuffer, argumentOffset, prepared.trace, firstSubdraw);
-            if (pipeline->SplitsFaces()) {
-                pipeline->ContinueBackFaces(recording, state, masked.has_value() ? &*masked : nullptr);
-                recordDrawCommands(context, commands, state, draw, inputs, nullptr, argumentBuffer, argumentOffset, prepared.trace, firstSubdraw);
-            }
-            if (pipeline->SplitsSecondChannel()) {
-                pipeline->ContinueSecondChannel(recording, state, masked.has_value() ? &*masked : nullptr);
-                recordDrawCommands(context, commands, state, draw, inputs, nullptr, argumentBuffer, argumentOffset, prepared.trace, firstSubdraw);
-            }
-            if (recorded) recorder->EndPassSamples();
-            EndRenderPass(context, commands);
-            drawVerifier->between(*verified, *verification);
-        }
-    } else {
-        verified.reset();
-    }
+    if (verified != nullptr && !drawVerifier->before(*verified, *verification)) verified.reset();
     pipeline->Begin(recording, targetViews, state.renderExtent, state, masked.has_value() ? &*masked : nullptr);
-    if (verified != nullptr && verified->twin) pipeline->BindTwin(recording);
     APS5_LOG_CHARS_OUT_DEBUG("Pipeline Begin OK");
     resources->BindDrawUse(commands, pipeline->Layout(), drawUse.get());
     if (pixelLdsSubgroup != 0u) BindPixelFunctionLds(context, commands, pipeline->Layout());

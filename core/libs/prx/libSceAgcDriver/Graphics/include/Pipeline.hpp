@@ -43,8 +43,6 @@ public:
     // construction: the attachment formats alone decide).
     void Continue(CommandState& recording, const State& state, const State* masked = nullptr) const;
     bool SplitsFaces() const { return backFaces != VK_NULL_HANDLE; }
-    VkPipeline Twin() const { return twin; }
-    void BindTwin(CommandState& recording) const;
     bool Optimized() const { return optimized != nullptr && optimized->handle.load() != VK_NULL_HANDLE; }
     void ContinueBackFaces(CommandState& recording, const State& state, const State* masked = nullptr) const;
     bool SplitsSecondChannel() const { return secondChannel != VK_NULL_HANDLE; }
@@ -78,7 +76,6 @@ private:
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
     VkPipeline backFaces = VK_NULL_HANDLE;
-    VkPipeline twin = VK_NULL_HANDLE;
     VkPipeline secondChannel = VK_NULL_HANDLE;
     VkPipeline computePipeline = VK_NULL_HANDLE;
     VkDescriptorSetLayout meshBuffersLayout = VK_NULL_HANDLE;
@@ -179,7 +176,6 @@ void ValidateShaderPair(const ShaderRecompiler::RecompileResult& vertex, const S
 bool ShadersWriteMemory(std::span<const CompiledShader> shaders);
 bool DeclaresEarlyFragmentTests(const ShaderRecompiler::RecompileResult& program);
 bool DeclaresSpecialization(std::span<const std::uint32_t> words, std::uint32_t id);
-void CheckModuleFacts(const CompiledShader& shader);
 bool SampleMaskAfterEarlyTests(const Context& context, const State& state, std::span<const CompiledShader> shaders);
 std::vector<std::uint32_t> WithEarlyFragmentTests(std::span<const std::uint32_t> words);
 void ValidateSampleMask(const Context& context, const State& state, std::span<const CompiledShader> shaders);

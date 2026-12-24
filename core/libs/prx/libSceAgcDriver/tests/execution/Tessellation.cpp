@@ -1328,12 +1328,9 @@ void ReplaceText(ShaderRecompiler::RecompileResult& stage, std::string_view from
 }
 
 int ReferenceChild(const std::string& mode, const std::string& path) {
-    const bool record = mode == "record";
-    if (record) setenv("APS5_VERIFY_MSL", "1", 1);
-    else unsetenv("APS5_VERIFY_MSL");
     if (mode == "check") setenv("ANYPS5_TEXT_ALONE", "1", 1);
     setenv("APS5_SYNC_DISPATCH", "1", 1);
-    setenv(record ? "APS5_RECORD_REFERENCE" : "APS5_CHECK_REFERENCE", path.c_str(), 1);
+    setenv("APS5_CHECK_REFERENCE", path.c_str(), 1);
     const auto device = OpenVulkanTestDevice();
     if (!device || !device->Target().tessellation.has_value()) return VulkanTestSkipped;
     const PatchDraw patch{Patches, std::span<const std::uint16_t>(Indices).first(3)};
@@ -1359,10 +1356,16 @@ int ReferenceChild(const std::string& mode, const std::string& path) {
 int RequireReference(const char* self) {
     const ReferenceRuns::Directory directory;
     const auto path = directory.path + "/record";
-    const auto record = ReferenceRuns::Run(self, "record", path);
-    if (record.code == VulkanTestSkipped) return VulkanTestSkipped;
-    ReferenceRuns::Expect(record, " 1 with a fixed result, ");
-    ReferenceRuns::Expect(record, " 0 skipped, 1 recorded from SPIR-V alone; Metal differs from SPIR-V in 0; ");
+    std::string gpu;
+    {
+        const auto device = OpenVulkanTestDevice();
+        if (!device) return VulkanTestSkipped;
+        gpu = device->DeviceName();
+    }
+    ReferenceRuns::Write(path, gpu, {{"draw 0", {}}});
+    const auto first = ReferenceRuns::Run(self, "check", path);
+    if (first.code == VulkanTestSkipped) return VulkanTestSkipped;
+    ReferenceRuns::Write(path, gpu, {{"draw 0", ReferenceRuns::Read(first, "draw 0")}});
     const auto unchanged = ReferenceRuns::Run(self, "check", path);
     ReferenceRuns::Expect(unchanged, "check: 1 equal, ");
     ReferenceRuns::Expect(unchanged, "result: clean");

@@ -443,7 +443,6 @@ struct ComputePipelineObjects {
     VkShaderModule module = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
-    VkPipeline spirvPipeline = VK_NULL_HANDLE;
     VkDescriptorSetLayout resourcesLayout = VK_NULL_HANDLE;
     bool storePages = false;
     std::mutex splitMutex;
@@ -451,27 +450,12 @@ struct ComputePipelineObjects {
     ~ComputePipelineObjects() {
         for (const auto& [base, split] : splitPipelines) destroyPipeline(device, split, nullptr);
         if (pipeline != VK_NULL_HANDLE) destroyPipeline(device, pipeline, nullptr);
-        if (spirvPipeline != VK_NULL_HANDLE) destroyPipeline(device, spirvPipeline, nullptr);
         if (layout != VK_NULL_HANDLE) destroyLayout(device, layout, nullptr);
         if (module != VK_NULL_HANDLE) destroyModule(device, module, nullptr);
     }
 };
 
-bool UsesMissingFloat64(const ShaderRecompiler::SpirvTarget& target, const ShaderRecompiler::RecompileResult& shader) {
-    if (std::ranges::find(target.supportedCapabilities, ShaderRecompiler::DeviceFeature::Float64) != target.supportedCapabilities.end()) return false;
-    const auto words = shader.spirv.Words();
-    for (std::size_t cursor = 5; cursor + 1u < words.size() && (words[cursor] & 0xffffu) == spv::OpCapability; cursor += 2u) {
-        if (words[cursor + 1u] == spv::CapabilityFloat64) return true;
-    }
-    return false;
-}
-
 constexpr std::size_t LargeModuleWords = 300000;
-
-bool VerifyMslDispatches() {
-    static const bool verify = std::getenv("APS5_VERIFY_MSL") != nullptr;
-    return verify;
-}
 
 // Pipelines are shared by dispatches of one module (the result's run-stable identity) with the
 // same push constant use; descriptor set layouts built from the same bindings are compatible, so
@@ -2757,12 +2741,8 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window) : state(std::make_u
         std::fprintf(stderr, "[float-controls] f16 NaN results with IEEE_MODE clear and set: %s (%u of %u probe results differ from the selected NaN; operand order %s, %u of %u differ; %.0f ms)\n", state->float16HostNans ? "host" : "selected", probe.mismatches, probe.compared, state->float16HostNanOrder ? "host" : "selected", probe.orderMismatches, probe.orderCompared, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - probeStart).count());
     }
     rdnaProbeShaders.reset();
-    if (Metal::ReferenceRequested()) {
-        if (!Target().mslModules || !VerifyMslDispatches()) throw std::runtime_error("APS5_RECORD_REFERENCE needs APS5_VERIFY_MSL=1 and APS5_SHADER_BACKEND left on msl");
-        Metal::InstallReferenceRecorder(state->properties.deviceName);
-    }
     if (Metal::ReferenceCheckRequested()) {
-        if (!Target().mslModules || VerifyMslDispatches() || std::getenv("APS5_SYNC_DISPATCH") == nullptr) throw std::runtime_error("APS5_CHECK_REFERENCE needs APS5_SYNC_DISPATCH=1, APS5_VERIFY_MSL unset and APS5_SHADER_BACKEND left on msl");
+        if (!Target().mslModules || std::getenv("APS5_SYNC_DISPATCH") == nullptr) throw std::runtime_error("APS5_CHECK_REFERENCE needs APS5_SYNC_DISPATCH=1 and APS5_SHADER_BACKEND left on msl");
         Metal::InstallReferenceChecker(state->properties.deviceName);
         Metal::InstallMslDrawChecker();
     }
@@ -5067,9 +5047,8 @@ ShaderRecompiler::SpirvTarget VulkanDevice::buildTarget() const {
         return chosen == "msl";
     }();
     target.mslModules = mslModules;
-    static const bool spirvWanted = VerifyMslDispatches() || ComputePipelineDumpDirectory() != nullptr || std::ranges::any_of(std::array{"APS5_VERIFY_MSL_BINDINGS", "APS5_VERIFY_EXECUTION_VALUES", "APS5_DUMP_SPIRV"}, [](const char* name) { return std::getenv(name) != nullptr; });
+    static const bool spirvWanted = ComputePipelineDumpDirectory() != nullptr || std::ranges::any_of(std::array{"APS5_VERIFY_MSL_BINDINGS", "APS5_VERIFY_EXECUTION_VALUES", "APS5_DUMP_SPIRV"}, [](const char* name) { return std::getenv(name) != nullptr; });
     target.omitSpirv = mslModules && !spirvWanted;
-    if (target.mslModules && VerifyMslDispatches()) Metal::InstallMslDrawVerifier();
     target.laneOrderedLdsAtomics = true;
     target.spannedUnreachableStays = std::getenv("APS5_SPANNED_UNREACHABLE_STAYS") != nullptr;
     target.spannedUnreachableVerify = std::getenv("APS5_VERIFY_SPANNED_UNREACHABLE_STAYS") != nullptr;
@@ -5536,8 +5515,6 @@ struct MslVerifyTarget {
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceSize offset = 0;
     VkDeviceSize bytes = 0;
-    std::uint64_t guest = 0;
-    bool fault = false;
     VkDeviceSize staged = 0;
 };
 
@@ -5550,200 +5527,43 @@ struct MslVerifyImage {
     VkDeviceSize staged = 0;
 };
 
-struct MslVerifyAppend {
-    std::uint64_t begin = 0;
-    std::uint64_t end = 0;
-    std::uint64_t anchor = 0;
-    std::uint64_t record = 0;
-};
-
 struct MslVerifyPending {
     std::uint64_t program = 0;
-    std::uint64_t variant = 0;
-    std::vector<MslVerifyAppend> appends;
     std::vector<MslVerifyTarget> targets;
     std::vector<MslVerifyImage> images;
-    std::shared_ptr<Graphics::Buffer> spirv;
     std::shared_ptr<Graphics::Buffer> msl;
     std::shared_ptr<Graphics::Buffer> before;
-    std::vector<std::shared_ptr<Graphics::Buffer>> again;
     std::shared_ptr<const Metal::ReferenceLine> line;
     std::uint64_t module = 0;
-    std::uint64_t number = 0;
 };
-
-struct MslVerifyCounts {
-    std::mutex mutex;
-    std::uint64_t verified = 0;
-    std::uint64_t equal = 0;
-    std::uint64_t differing = 0;
-    std::uint64_t appendOrdered = 0;
-    std::uint64_t printed = 0;
-    std::map<std::string, std::uint64_t> skipped;
-    std::map<std::uint64_t, std::uint64_t> differingPrograms;
-    std::set<std::uint64_t> programs;
-    std::uint64_t spirvDispatches = 0;
-    std::set<std::uint64_t> spirvPrograms;
-    std::chrono::steady_clock::time_point lastReport = std::chrono::steady_clock::now();
-};
-
-MslVerifyCounts& MslVerify() {
-    static auto& counts = *new MslVerifyCounts;
-    return counts;
-}
 
 thread_local std::optional<MslVerifyPending> pendingMslVerify;
 
-void PrintMslVerify(MslVerifyCounts& counts) {
-    std::string skipped;
-    for (const auto& [reason, count] : counts.skipped) skipped += " " + reason + " " + std::to_string(count) + ",";
-    if (!skipped.empty()) skipped.pop_back();
-    std::fprintf(stderr, "[msl-verify] %llu dispatches of %zu programs compared: %llu equal (%llu with append records in another order), %llu differing (%zu programs); not compared:%s; %llu dispatches of %zu programs on the SPIR-V path\n", static_cast<unsigned long long>(counts.verified), counts.programs.size(), static_cast<unsigned long long>(counts.equal), static_cast<unsigned long long>(counts.appendOrdered), static_cast<unsigned long long>(counts.differing), counts.differingPrograms.size(), skipped.empty() ? " none" : skipped.c_str(), static_cast<unsigned long long>(counts.spirvDispatches), counts.spirvPrograms.size());
-}
-
-void ReportMslVerify(MslVerifyCounts& counts) {
-    static const bool registered = [] {
-        std::atexit([] {
-            auto& counts = MslVerify();
-            std::lock_guard lock(counts.mutex);
-            PrintMslVerify(counts);
-        });
-        return true;
-    }();
-    static_cast<void>(registered);
-    const auto now = std::chrono::steady_clock::now();
-    if (now - counts.lastReport < std::chrono::seconds(10)) return;
-    counts.lastReport = now;
-    PrintMslVerify(counts);
-}
-
-void CountSpirvDispatch(std::uint64_t program) {
-    Metal::SkipReference(Metal::ReferenceKind::Dispatch, "no Metal text");
-    if (!VerifyMslDispatches()) return;
-    auto& counts = MslVerify();
-    std::lock_guard lock(counts.mutex);
-    ++counts.spirvDispatches;
-    counts.spirvPrograms.insert(program);
-    ReportMslVerify(counts);
-}
-
 void SkipMslVerify(const char* reason) {
     Metal::SkipReference(Metal::ReferenceKind::Dispatch, reason);
-    if (!VerifyMslDispatches()) return;
-    auto& counts = MslVerify();
-    std::lock_guard lock(counts.mutex);
-    ++counts.skipped[reason];
-    ReportMslVerify(counts);
-}
-
-std::vector<MslVerifyAppend> MslVerifyAppends(const ShaderRecompiler::RecompileResult& shader) {
-    if (shader.msl.empty()) return {};
-    const auto outputs = ShaderRecompiler::MslModuleAppends(shader.msl.Words());
-    if (outputs.empty()) return {};
-    const ShaderRecompiler::DescriptorBinding* buffers = nullptr;
-    for (const auto& binding : shader.bindings) {
-        if (binding.role != ShaderRecompiler::DescriptorRole::GuestBuffers) continue;
-        if (buffers != nullptr) return {};
-        buffers = &binding;
-    }
-    if (buffers == nullptr) return {};
-    const auto elements = buffers->guestDescriptor.size() / 4u;
-    struct Range {
-        std::uint64_t begin = 0;
-        std::uint64_t end = 0;
-    };
-    const auto range = [&](std::size_t element) {
-        const auto* words = buffers->guestDescriptor.data() + element * 4u;
-        const auto base = (std::uint64_t{words[0]} | (std::uint64_t{words[1]} << 32u)) & 0x0000ffffffffffffull;
-        const auto stride = (words[1] >> 16u) & 0x3fffu;
-        const auto bytes = stride != 0u ? std::uint64_t{words[2]} * stride : std::uint64_t{words[2]};
-        return Range{base, base + bytes};
-    };
-    std::vector<MslVerifyAppend> appends;
-    for (const auto& output : outputs) {
-        if (output.recordElement >= elements || output.counterElement >= elements || output.stores.empty()) return {};
-        const auto* words = buffers->guestDescriptor.data() + output.recordElement * 4u;
-        const auto stride = (words[1] >> 16u) & 0x3fffu;
-        const bool swizzled = (words[1] >> 31u) != 0u;
-        const bool laneIndexed = ((words[3] >> 23u) & 1u) != 0u;
-        if (stride == 0u || swizzled || laneIndexed) return {};
-        const auto records = range(output.recordElement);
-        for (std::size_t element = 0; element < elements; ++element) {
-            if (element == output.recordElement || (element < buffers->bufferWritten.size() && !buffers->bufferWritten[element])) continue;
-            const auto other = range(element);
-            if (other.begin < records.end && records.begin < other.end) return {};
-        }
-        std::vector<std::pair<std::int64_t, std::int64_t>> spans;
-        for (const auto& store : output.stores) {
-            const auto bytes = store.bytes != 0u ? store.bytes : ShaderRecompiler::MslBufferFormatBytes((words[3] >> 12u) & 0x7fu);
-            if (bytes == 0u) return {};
-            const auto start = std::int64_t{store.index} * stride + store.offset;
-            spans.push_back({start, start + bytes});
-        }
-        std::ranges::sort(spans);
-        auto reach = spans.front().second;
-        for (const auto& [start, end] : spans) {
-            if (start > reach) return {};
-            reach = std::max(reach, end);
-        }
-        const auto first = spans.front().first;
-        const auto record = static_cast<std::uint64_t>(reach - first);
-        if (record == 0u || record % 4u != 0u) return {};
-        const auto anchor = static_cast<std::uint64_t>(static_cast<std::int64_t>(records.begin) + first);
-        appends.push_back({records.begin, records.end, anchor, record});
-    }
-    return appends;
-}
-
-std::vector<Metal::ReferenceRecords> AppendedRecords(const MslVerifyTarget& target, std::span<const MslVerifyAppend> appends) {
-    std::vector<Metal::ReferenceRecords> records;
-    for (const auto& append : appends) {
-        const auto low = std::max({append.anchor, append.begin, target.guest});
-        const auto high = std::min<std::uint64_t>(append.end, target.guest + target.bytes);
-        const auto begin = append.anchor + (low - append.anchor + append.record - 1u) / append.record * append.record;
-        if (begin >= high || high - begin < append.record) continue;
-        const auto end = begin + (high - begin) / append.record * append.record;
-        records.push_back({static_cast<std::size_t>(begin - target.guest), static_cast<std::size_t>(end - target.guest), static_cast<std::size_t>(append.record)});
-    }
-    std::ranges::sort(records, {}, &Metal::ReferenceRecords::begin);
-    std::size_t reach = 0;
-    std::erase_if(records, [&](const Metal::ReferenceRecords& range) {
-        if (range.begin < reach) return true;
-        reach = range.end;
-        return false;
-    });
-    return records;
 }
 
 std::vector<Metal::ReferenceTarget> ReferenceTargets(const MslVerifyPending& pending) {
     std::vector<Metal::ReferenceTarget> result;
-    for (const auto& target : pending.targets) {
-        constexpr std::size_t faultHeaderBytes = 9u * sizeof(std::uint32_t);
-        const auto bytes = static_cast<std::size_t>(target.bytes);
-        std::vector<Metal::ReferenceRecords> records;
-        if (!target.fault) records = AppendedRecords(target, pending.appends);
-        else if (bytes > faultHeaderBytes) records.push_back({faultHeaderBytes, faultHeaderBytes + (bytes - faultHeaderBytes) / sizeof(std::uint32_t) * sizeof(std::uint32_t), sizeof(std::uint32_t)});
-        result.push_back({static_cast<std::size_t>(target.staged), bytes, std::move(records)});
-    }
-    for (const auto& image : pending.images) result.push_back({static_cast<std::size_t>(image.staged), static_cast<std::size_t>(image.bytes), {}});
+    for (const auto& target : pending.targets) result.push_back({static_cast<std::size_t>(target.staged), static_cast<std::size_t>(target.bytes)});
+    for (const auto& image : pending.images) result.push_back({static_cast<std::size_t>(image.staged), static_cast<std::size_t>(image.bytes)});
     return result;
 }
 
-bool RecordMslVerifiedDispatch(const Graphics::Context& context, Graphics::Recorder& recorder, VkCommandBuffer commands, const Graphics::ShaderResources& resources, const ShaderRecompiler::RecompileResult& shader, VkPipeline spirvPipeline, VkPipeline mslPipeline, std::uint64_t program, std::uint64_t variant, const std::function<void()>& dispatch) {
-    if (!SyncEachDispatch()) throw std::runtime_error("APS5_VERIFY_MSL needs APS5_SYNC_DISPATCH=1");
+bool RecordMslVerifiedDispatch(const Graphics::Context& context, Graphics::Recorder& recorder, VkCommandBuffer commands, const Graphics::ShaderResources& resources, const ShaderRecompiler::RecompileResult& shader, VkPipeline pipeline, std::uint64_t program, const std::function<void()>& dispatch) {
     std::vector<Graphics::GuestWriteTarget> guest;
     if (!resources.WriteTargets(guest)) {
         SkipMslVerify("image mirror");
         return false;
     }
-    MslVerifyPending pending{program, variant, MslVerifyAppends(shader), {}, {}, nullptr, nullptr, nullptr, {}, nullptr};
+    MslVerifyPending pending{program};
     VkDeviceSize total = 0;
     for (const auto& target : guest) {
-        pending.targets.push_back({target.buffer, target.offset, target.bytes, target.guest, false, total});
+        pending.targets.push_back({target.buffer, target.offset, target.bytes, total});
         total += (target.bytes + 3u) & ~VkDeviceSize{3u};
     }
     if (const auto fault = resources.FaultTarget()) {
-        pending.targets.push_back({fault->buffer, fault->offset, fault->range, 0, true, total});
+        pending.targets.push_back({fault->buffer, fault->offset, fault->range, total});
         total += (fault->range + 3u) & ~VkDeviceSize{3u};
     }
     std::set<VkImage> seen;
@@ -5772,13 +5592,10 @@ bool RecordMslVerifiedDispatch(const Graphics::Context& context, Graphics::Recor
         return false;
     }
     auto* checker = Metal::InstalledReferenceChecker();
-    if (checker != nullptr) {
-        pending.line = checker->Next(Metal::ReferenceKind::Dispatch);
-        if (pending.line == nullptr) return false;
-    }
+    pending.line = checker->Next(Metal::ReferenceKind::Dispatch);
+    if (pending.line == nullptr) return false;
     constexpr VkBufferUsageFlags usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     const auto before = std::make_shared<Graphics::Buffer>(context, static_cast<std::size_t>(total), usage);
-    if (checker == nullptr) pending.spirv = std::make_shared<Graphics::Buffer>(context, static_cast<std::size_t>(total), usage);
     pending.msl = std::make_shared<Graphics::Buffer>(context, static_cast<std::size_t>(total), usage);
     const auto copy = context.Function<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer");
     const auto copyOut = pending.images.empty() ? nullptr : context.Function<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer");
@@ -5811,221 +5628,39 @@ bool RecordMslVerifiedDispatch(const Graphics::Context& context, Graphics::Recor
     Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT, transferAccess);
     save(before->Handle());
     Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, transferAccess, shaderAccess);
-    if (checker == nullptr) {
-        context.BindComputePipeline(commands, spirvPipeline);
-        dispatch();
-        Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT, transferAccess);
-        save(pending.spirv->Handle());
-    }
-    const auto rewind = [&] {
-        Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, transferAccess, transferAccess);
-        restore(before->Handle());
-        Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, transferAccess, shaderAccess);
-    };
-    if (auto* reference = Metal::InstalledReferenceRecorder()) {
-        pending.number = reference->Next(Metal::ReferenceKind::Dispatch);
-        for (auto repeat = reference->Repeats(Metal::ReferenceKind::Dispatch, pending.number, total); repeat != 0u; --repeat) {
-            pending.again.push_back(std::make_shared<Graphics::Buffer>(context, static_cast<std::size_t>(total), usage));
-            recorder.Keep(pending.again.back());
-            rewind();
-            dispatch();
-            Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT, transferAccess);
-            save(pending.again.back()->Handle());
-        }
-    }
     pending.module = shader.ModuleHash().low;
     pending.before = before;
-    if (checker == nullptr) rewind();
-    context.BindComputePipeline(commands, mslPipeline);
+    context.BindComputePipeline(commands, pipeline);
     dispatch();
     Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT, transferAccess);
     save(pending.msl->Handle());
-    if (checker != nullptr) {
-        const auto kept = checker->Restore(*pending.line, ReferenceTargets(pending));
-        if (!kept.copies.empty()) {
-            const auto patched = Metal::RecordReferenceRestore(context, commands, kept, *before, [&](std::shared_ptr<Graphics::Buffer> buffer) { recorder.Keep(std::move(buffer)); });
-            Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, transferAccess, transferAccess);
-            restore(patched->Handle());
-        }
+    const auto kept = checker->Restore(*pending.line, ReferenceTargets(pending));
+    if (!kept.copies.empty()) {
+        const auto patched = Metal::RecordReferenceRestore(context, commands, kept, *before, [&](std::shared_ptr<Graphics::Buffer> buffer) { recorder.Keep(std::move(buffer)); });
+        Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, transferAccess, transferAccess);
+        restore(patched->Handle());
     }
     Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, transferAccess, shaderAccess | transferAccess | VK_ACCESS_HOST_READ_BIT);
     recorder.Keep(before);
-    if (pending.spirv != nullptr) recorder.Keep(pending.spirv);
     recorder.Keep(pending.msl);
     pendingMslVerify = std::move(pending);
     return true;
 }
 
-void RecordReference(const MslVerifyPending& pending) {
-    auto* reference = Metal::InstalledReferenceRecorder();
-    if (reference == nullptr || pending.again.empty()) return;
+void FinishMslVerify() {
+    if (!pendingMslVerify.has_value()) return;
+    const auto pending = std::move(*pendingMslVerify);
+    pendingMslVerify.reset();
     pending.before->Invalidate();
-    for (const auto& again : pending.again) again->Invalidate();
+    pending.msl->Invalidate();
     Metal::ReferenceRun run;
-    run.number = pending.number;
+    run.number = pending.line->number;
     run.program = pending.program;
     run.modules = {pending.module};
     run.before = pending.before->Bytes();
-    run.spirv = pending.spirv->Bytes();
-    for (const auto& again : pending.again) run.again.push_back(again->Bytes());
     run.metal = pending.msl->Bytes();
     run.targets = ReferenceTargets(pending);
-    reference->Record(run);
-}
-
-void FinishMslVerify() {
-    if (!pendingMslVerify.has_value()) return;
-    auto pending = std::move(*pendingMslVerify);
-    pendingMslVerify.reset();
-    if (pending.line != nullptr) {
-        pending.before->Invalidate();
-        pending.msl->Invalidate();
-        Metal::ReferenceRun run;
-        run.number = pending.line->number;
-        run.program = pending.program;
-        run.modules = {pending.module};
-        run.before = pending.before->Bytes();
-        run.metal = pending.msl->Bytes();
-        run.targets = ReferenceTargets(pending);
-        Metal::InstalledReferenceChecker()->Check(*pending.line, run);
-        return;
-    }
-    pending.spirv->Invalidate();
-    pending.msl->Invalidate();
-    RecordReference(pending);
-    const auto spirv = pending.spirv->Bytes();
-    const auto msl = pending.msl->Bytes();
-    const auto word = [](std::span<std::byte> bytes, VkDeviceSize at) {
-        std::uint32_t value = 0;
-        std::memcpy(&value, bytes.data() + at, std::min<std::size_t>(sizeof(value), bytes.size() - static_cast<std::size_t>(at)));
-        return value;
-    };
-    struct Difference {
-        const MslVerifyTarget* target;
-        VkDeviceSize first;
-        std::uint64_t words;
-        std::uint32_t spirv;
-        std::uint32_t msl;
-    };
-    std::vector<Difference> differences;
-    bool appendOrdered = false;
-    for (const auto& target : pending.targets) {
-        const auto words = (target.bytes + 3u) / 4u;
-        if (target.fault) {
-            constexpr VkDeviceSize recordWords = 9u;
-            std::vector<std::uint32_t> left;
-            std::vector<std::uint32_t> right;
-            Difference difference{&target, 0, 0, 0, 0};
-            for (VkDeviceSize index = 0; index < words; ++index) {
-                const auto a = word(spirv, target.staged + index * 4u);
-                const auto b = word(msl, target.staged + index * 4u);
-                if (index < recordWords) {
-                    if (a != b && difference.words++ == 0) difference = {&target, index * 4u, 1, a, b};
-                } else {
-                    left.push_back(a);
-                    right.push_back(b);
-                }
-            }
-            std::sort(left.begin(), left.end());
-            std::sort(right.begin(), right.end());
-            if (left != right) {
-                if (difference.words == 0) difference = {&target, recordWords * 4u, 0, 0, 0};
-                difference.words += static_cast<std::uint64_t>(std::max(left.size(), right.size()));
-            }
-            if (difference.words != 0) differences.push_back(difference);
-            continue;
-        }
-        std::vector<VkDeviceSize> differing;
-        for (VkDeviceSize index = 0; index < words; ++index) {
-            const auto copied = std::min<VkDeviceSize>(4u, target.bytes - index * 4u);
-            const auto mask = copied == 4u ? 0xffffffffu : (1u << (copied * 8u)) - 1u;
-            if ((word(spirv, target.staged + index * 4u) & mask) != (word(msl, target.staged + index * 4u) & mask)) differing.push_back(index);
-        }
-        for (const auto& append : pending.appends) {
-            if (differing.empty()) break;
-            const auto inside = [&](VkDeviceSize index) {
-                const auto at = target.guest + index * 4u;
-                return at >= append.begin && at < append.end;
-            };
-            const auto low = std::ranges::find_if(differing, inside);
-            if (low == differing.end()) continue;
-            const auto high = std::ranges::find_if(differing.rbegin(), differing.rend(), inside);
-            const auto from = target.guest + *low * 4u;
-            const auto to = target.guest + *high * 4u + 4u;
-            if (from < append.anchor) continue;
-            const auto start = append.anchor + (from - append.anchor) / append.record * append.record;
-            const auto stop = start + (to - start + append.record - 1u) / append.record * append.record;
-            if (start < std::max<std::uint64_t>(append.begin, target.guest) || stop > std::min<std::uint64_t>(append.end, target.guest + target.bytes) || (start - target.guest) % 4u != 0u) continue;
-            std::vector<std::span<const std::byte>> left;
-            std::vector<std::span<const std::byte>> right;
-            for (auto at = start; at < stop; at += append.record) {
-                const auto offset = static_cast<std::size_t>(target.staged + (at - target.guest));
-                left.push_back(std::span<const std::byte>(spirv).subspan(offset, static_cast<std::size_t>(append.record)));
-                right.push_back(std::span<const std::byte>(msl).subspan(offset, static_cast<std::size_t>(append.record)));
-            }
-            const auto before = [](std::span<const std::byte> a, std::span<const std::byte> b) { return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end()); };
-            std::ranges::sort(left, before);
-            std::ranges::sort(right, before);
-            if (!std::ranges::equal(left, right, [](std::span<const std::byte> a, std::span<const std::byte> b) { return std::ranges::equal(a, b); })) continue;
-            appendOrdered = true;
-            std::erase_if(differing, [&](VkDeviceSize index) {
-                const auto at = target.guest + index * 4u;
-                return at >= start && at < stop;
-            });
-        }
-        if (!differing.empty()) {
-            const auto index = differing.front();
-            const auto copied = std::min<VkDeviceSize>(4u, target.bytes - index * 4u);
-            const auto mask = copied == 4u ? 0xffffffffu : (1u << (copied * 8u)) - 1u;
-            differences.push_back({&target, index * 4u, static_cast<std::uint64_t>(differing.size()), word(spirv, target.staged + index * 4u) & mask, word(msl, target.staged + index * 4u) & mask});
-        }
-    }
-    struct ImageDifference {
-        const MslVerifyImage* image;
-        VkDeviceSize first;
-        std::uint64_t words;
-        std::uint32_t spirv;
-        std::uint32_t msl;
-    };
-    std::vector<ImageDifference> imageDifferences;
-    for (const auto& image : pending.images) {
-        ImageDifference difference{&image, 0, 0, 0, 0};
-        const auto words = (image.bytes + 3u) / 4u;
-        for (VkDeviceSize index = 0; index < words; ++index) {
-            const auto copied = std::min<VkDeviceSize>(4u, image.bytes - index * 4u);
-            const auto mask = copied == 4u ? 0xffffffffu : (1u << (copied * 8u)) - 1u;
-            const auto a = word(spirv, image.staged + index * 4u) & mask;
-            const auto b = word(msl, image.staged + index * 4u) & mask;
-            if (a == b) continue;
-            if (difference.words == 0) difference = {&image, index * 4u, 0, a, b};
-            ++difference.words;
-        }
-        if (difference.words != 0) imageDifferences.push_back(difference);
-    }
-    auto& counts = MslVerify();
-    std::lock_guard lock(counts.mutex);
-    ++counts.verified;
-    counts.programs.insert(pending.program != 0 ? pending.program : pending.variant);
-    if (differences.empty() && imageDifferences.empty()) {
-        ++counts.equal;
-        if (appendOrdered) ++counts.appendOrdered;
-    } else {
-        ++counts.differing;
-        ++counts.differingPrograms[pending.program != 0 ? pending.program : pending.variant];
-        for (const auto& difference : differences) {
-            if (counts.printed >= 20) break;
-            ++counts.printed;
-            if (difference.target->fault) std::fprintf(stderr, "[msl-verify] program 0x%llx variant 0x%llx: fault buffer differs (%llu words; first at byte 0x%llx: SPIR-V 0x%08x, MSL 0x%08x)\n", static_cast<unsigned long long>(pending.program), static_cast<unsigned long long>(pending.variant), static_cast<unsigned long long>(difference.words), static_cast<unsigned long long>(difference.first), difference.spirv, difference.msl);
-            else std::fprintf(stderr, "[msl-verify] program 0x%llx variant 0x%llx: guest 0x%llx+0x%llx differs in %llu dwords; first at 0x%llx: SPIR-V 0x%08x, MSL 0x%08x\n", static_cast<unsigned long long>(pending.program), static_cast<unsigned long long>(pending.variant), static_cast<unsigned long long>(difference.target->guest), static_cast<unsigned long long>(difference.target->bytes), static_cast<unsigned long long>(difference.words), static_cast<unsigned long long>(difference.target->guest + difference.first), difference.spirv, difference.msl);
-        }
-        for (const auto& difference : imageDifferences) {
-            if (counts.printed >= 20) break;
-            ++counts.printed;
-            const auto& image = *difference.image;
-            std::fprintf(stderr, "[msl-verify] program 0x%llx variant 0x%llx: storage image %p level %u (%ux%ux%u, %u layers) differs in %llu dwords; first at byte 0x%llx: SPIR-V 0x%08x, MSL 0x%08x\n", static_cast<unsigned long long>(pending.program), static_cast<unsigned long long>(pending.variant), static_cast<void*>(image.image), image.level, image.extent.width, image.extent.height, image.extent.depth, image.layers, static_cast<unsigned long long>(difference.words), static_cast<unsigned long long>(difference.first), difference.spirv, difference.msl);
-        }
-    }
-    ReportMslVerify(counts);
+    Metal::InstalledReferenceChecker()->Check(*pending.line, run);
 }
 
 void WatchMemory(std::uint64_t programAddress) {
@@ -6859,7 +6494,7 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
     bool unordered = false;
     const auto overlapQueue = Graphics::Recorder::TakeDispatchOrder(unordered);
     const auto* groupLimit = state->properties.limits.maxComputeWorkGroupCount;
-    const bool compareDispatch = Metal::InstalledReferenceChecker() != nullptr ? !record.shader->program->msl.empty() : VerifyMslDispatches() && record.objects->spirvPipeline != VK_NULL_HANDLE;
+    const bool compareDispatch = Metal::InstalledReferenceChecker() != nullptr && !record.shader->program->msl.empty();
     const bool overlapCapable = !split && overlapQueue != 0 && !compareDispatch && Graphics::Recorder::DispatchOverlapEnabled() && arguments == 0 && argumentImport == nullptr && record.threadGroup == std::array<std::uint32_t, 3>{} && record.shader->program->workgroupMemoryDwords == 0 && state->checkpointMarker == nullptr && state->bufferMarker == nullptr && record.x <= groupLimit[0] && record.y <= groupLimit[1] && record.z <= groupLimit[2] && !resources.HasHostGpuCopies();
     std::vector<Graphics::Recorder::RunAccess> runAccesses;
     if (overlapCapable) resources.RunAccesses(runAccesses, record.dataRefresh != RecordedDispatch::DataRefresh::None);
@@ -7072,12 +6707,11 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
             SkipMslVerify("overlapped");
             return false;
         }
-        if (storePages) return RecordMslVerifiedDispatch(context, recorder, commands, resources, *record.shader->program, VerifyMslDispatches() ? specializedComputePipeline(context, *record.shader->program, *record.objects, {0u, 0u, 0u}, true, record.programAddress, true) : VK_NULL_HANDLE, specializedComputePipeline(context, *record.shader->program, *record.objects, {0u, 0u, 0u}, true, record.programAddress), record.programAddress, record.shader->program->variantId, dispatch);
-        return RecordMslVerifiedDispatch(context, recorder, commands, resources, *record.shader->program, record.objects->spirvPipeline, record.objects->pipeline, record.programAddress, record.shader->program->variantId, dispatch);
+        if (storePages) return RecordMslVerifiedDispatch(context, recorder, commands, resources, *record.shader->program, specializedComputePipeline(context, *record.shader->program, *record.objects, {0u, 0u, 0u}, true, record.programAddress), record.programAddress, dispatch);
+        return RecordMslVerifiedDispatch(context, recorder, commands, resources, *record.shader->program, record.objects->pipeline, record.programAddress, dispatch);
     };
     if (split && compareDispatch) SkipMslVerify("split");
-    if (VerifyMslDispatches() && record.objects->spirvPipeline == VK_NULL_HANDLE && !record.shader->program->msl.empty()) SkipMslVerify("64-bit floats the device lacks");
-    else if (!compareDispatch && (VerifyMslDispatches() || Metal::InstalledReferenceChecker() != nullptr)) CountSpirvDispatch(record.programAddress != 0 ? record.programAddress : record.shader->program->variantId);
+    if (!compareDispatch && Metal::InstalledReferenceChecker() != nullptr) SkipMslVerify("no Metal text");
     if (split) {
         if (splitSlice->listed >= 0) {
             context.Resolved(&Graphics::DeviceFunctions::cmdDispatchIndirect, "vkCmdDispatchIndirect")(commands, state->splitSelectMemory->buffer->Handle(), (SplitSelectArgumentWords + 4ull * static_cast<std::uint64_t>(splitSlice->listed)) * sizeof(std::uint32_t));
@@ -7204,10 +6838,9 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
     objects->destroyPipeline = state->DeviceFunction<PFN_vkDestroyPipeline>("vkDestroyPipeline");
     const auto& moduleWords = shader.msl.empty() ? shader.spirv : shader.msl;
     if (!shader.msl.empty() || !shader.mslRefusal.empty()) ShaderRecompiler::NoteShaderRoute(ShaderRecompiler::IrShaderStage::Compute, shader.ModuleHash().low, shader.mslRefusal);
-    if (!VerifyMslDispatches()) ShaderRecompiler::RequireMetalText(ShaderRecompiler::IrShaderStage::Compute, shader.ModuleHash().low, programAddress, shader.mslRefusal);
+    ShaderRecompiler::RequireMetalText(ShaderRecompiler::IrShaderStage::Compute, shader.ModuleHash().low, programAddress, shader.mslRefusal);
     objects->module = Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, moduleWords.data(), moduleWords.size() * sizeof(std::uint32_t), "vkCreateShaderModule");
     objects->resourcesLayout = setLayout;
-    if (VerifyMslDispatches()) Graphics::CheckModuleFacts({ShaderRecompiler::ShaderStage::Compute, &shader, 0});
     objects->storePages = shader.msl.empty() ? Graphics::DeclaresSpecialization(shader.spirv.Words(), ShaderRecompiler::PipelineSpecialization::StorePages) : shader.facts.declaresStorePages;
     const bool scratchPool = shader.scratchPoolSlotDwords != 0;
     const bool split = shader.splitStateLanes != 0;
@@ -7256,12 +6889,6 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
     CreateComputePipeline(state->device, state->DeviceFunction<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"), context.pipelineCache, objects->module, objects->layout, pipelineFlags, stageFlags, specialization.Info(), subgroupSize, &objects->pipeline, context.pipelineCacheSynchronization);
     objects->destroyModule(objects->device, objects->module, nullptr);
     objects->module = VK_NULL_HANDLE;
-    if (VerifyMslDispatches() && !shader.msl.empty() && !shader.spirv.empty() && !UsesMissingFloat64(Target(), shader)) {
-        objects->module = Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, shader.spirv.data(), shader.spirv.size() * sizeof(std::uint32_t), "vkCreateShaderModule");
-        CreateComputePipeline(state->device, state->DeviceFunction<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"), context.pipelineCache, objects->module, objects->layout, pipelineFlags, stageFlags, specialization.Info(), subgroupSize, &objects->spirvPipeline, context.pipelineCacheSynchronization);
-        objects->destroyModule(objects->device, objects->module, nullptr);
-        objects->module = VK_NULL_HANDLE;
-    }
     if (!state->probingFloatControls) {
         computePipelinesCreated.fetch_add(1, std::memory_order_relaxed);
         state->computePipelinesCreated.fetch_add(1, std::memory_order_relaxed);
@@ -7273,10 +6900,10 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
     return objects;
 }
 
-VkPipeline VulkanDevice::specializedComputePipeline(const Graphics::Context& context, const ShaderRecompiler::RecompileResult& shader, ComputePipelineObjects& objects, const std::array<std::uint32_t, 3>& base, bool storePages, std::uint64_t programAddress, bool spirv) {
+VkPipeline VulkanDevice::specializedComputePipeline(const Graphics::Context& context, const ShaderRecompiler::RecompileResult& shader, ComputePipelineObjects& objects, const std::array<std::uint32_t, 3>& base, bool storePages, std::uint64_t programAddress) {
     const Metal::ProgramAddressScope named(programAddress);
     std::lock_guard lock(objects.splitMutex);
-    const std::array<std::uint32_t, 4> key{base[0], base[1], base[2], (storePages ? 1u : 0u) | (spirv ? 2u : 0u)};
+    const std::array<std::uint32_t, 4> key{base[0], base[1], base[2], storePages ? 1u : 0u};
     if (const auto found = objects.splitPipelines.find(key); found != objects.splitPipelines.end()) return found->second;
     std::vector<ShaderRecompiler::PipelineSpecializationConstant> replaced;
     for (std::uint32_t component = 0; component < ShaderRecompiler::PipelineSpecialization::WorkgroupOffsetWords; ++component) replaced.push_back({ShaderRecompiler::PipelineSpecialization::WorkgroupOffsetBase + component, base[component]});
@@ -7286,7 +6913,7 @@ VkPipeline VulkanDevice::specializedComputePipeline(const Graphics::Context& con
     const bool reported = profile && shader.ModuleWords().size() > LargeModuleWords;
     const auto start = std::chrono::steady_clock::now();
     if (reported) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] creating a pipeline variant for %zu module words (program 0x%llx, workgroup base %u %u %u%s)\n", shader.ModuleWords().size(), static_cast<unsigned long long>(programAddress), base[0], base[1], base[2], storePages ? ", store pages" : "");
-    const auto& moduleWords = shader.msl.empty() || spirv ? shader.spirv : shader.msl;
+    const auto& moduleWords = shader.msl.empty() ? shader.spirv : shader.msl;
     VkShaderModule module = Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, moduleWords.data(), moduleWords.size() * sizeof(std::uint32_t), "vkCreateShaderModule");
     VkPipeline pipeline = VK_NULL_HANDLE;
     try {

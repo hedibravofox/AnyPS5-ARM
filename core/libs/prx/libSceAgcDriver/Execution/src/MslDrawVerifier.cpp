@@ -35,56 +35,8 @@ using Graphics::DrawVerifier;
 using Graphics::VerifiedRecording;
 using Graphics::VerifiedDraw;
 
-struct Counts {
-    std::mutex mutex;
-    std::uint64_t pipelines = 0;
-    std::uint64_t verified = 0;
-    std::uint64_t equal = 0;
-    std::uint64_t differing = 0;
-    std::uint64_t printed = 0;
-    std::map<std::string, std::uint64_t> skipped;
-    std::map<std::string, std::uint64_t> refusedTwins;
-    std::uint64_t pixelPipelines = 0;
-    std::set<std::uint64_t> programs;
-    std::set<std::uint64_t> differingPrograms;
-    std::chrono::steady_clock::time_point lastReport = std::chrono::steady_clock::now();
-};
-
-Counts& DrawCounts() {
-    static auto& counts = *new Counts;
-    return counts;
-}
-
-void Print(Counts& counts) {
-    std::string skipped;
-    for (const auto& [reason, count] : counts.skipped) skipped += " " + reason + " " + std::to_string(count) + ",";
-    if (!skipped.empty()) skipped.pop_back();
-    std::string refused;
-    for (const auto& [reason, count] : counts.refusedTwins) refused += " " + reason + " " + std::to_string(count) + ",";
-    if (!refused.empty()) refused.pop_back();
-    std::fprintf(stderr, "[msl-verify] %llu draws of %zu programs compared: %llu equal, %llu differing (%zu programs); not compared:%s; %llu pipelines with an MSL twin (%llu with an MSL pixel function), twins not built:%s\n", static_cast<unsigned long long>(counts.verified), counts.programs.size(), static_cast<unsigned long long>(counts.equal), static_cast<unsigned long long>(counts.differing), counts.differingPrograms.size(), skipped.empty() ? " none" : skipped.c_str(), static_cast<unsigned long long>(counts.pipelines), static_cast<unsigned long long>(counts.pixelPipelines), refused.empty() ? " none" : refused.c_str());
-}
-
-void Report(Counts& counts) {
-    const auto now = std::chrono::steady_clock::now();
-    if (now - counts.lastReport < std::chrono::seconds(5)) return;
-    counts.lastReport = now;
-    Print(counts);
-}
-
 void Skip(const char* reason) {
     SkipReference(ReferenceKind::Draw, reason);
-    if (InstalledReferenceChecker() != nullptr) return;
-    auto& counts = DrawCounts();
-    std::lock_guard lock(counts.mutex);
-    ++counts.skipped[reason];
-    Report(counts);
-}
-
-void RefuseTwin(const std::string& reason) {
-    auto& counts = DrawCounts();
-    std::lock_guard lock(counts.mutex);
-    ++counts.refusedTwins[reason];
 }
 
 std::uint32_t AspectBytes(VkImage image, VkFormat format, VkImageAspectFlagBits aspect) {
@@ -104,20 +56,17 @@ bool HasStencilAspect(VkFormat format) {
 }
 
 struct Plane {
-    std::size_t attachment = 0;
     VkImage image = VK_NULL_HANDLE;
     VkImageAspectFlagBits aspect = VK_IMAGE_ASPECT_COLOR_BIT;
     std::uint32_t level = 0;
     std::uint32_t layer = 0;
     VkExtent2D extent{};
-    std::uint32_t texelBytes = 0;
     VkDeviceSize offset = 0;
     VkDeviceSize bytes = 0;
 };
 
 constexpr std::uint64_t HeldCopyLimit = std::uint64_t{4} << 30u;
 std::atomic<std::uint64_t> heldCopyBytes{0};
-std::atomic<std::uint64_t> heldCopyPeak{0};
 
 struct Copies {
     Copies() = default;
@@ -128,17 +77,10 @@ struct Copies {
     std::uint64_t held = 0;
     std::vector<Plane> planes;
     std::shared_ptr<Buffer> pre;
-    std::shared_ptr<Buffer> spirv;
-    std::vector<std::shared_ptr<Buffer>> again;
     std::shared_ptr<const ReferenceLine> line;
     ReferenceRestore restore;
     std::shared_ptr<Buffer> msl;
-    std::uint64_t program = 0;
-    std::vector<std::uint64_t> variants;
     std::vector<std::uint64_t> modules;
-    std::uint64_t number = 0;
-    std::size_t turn = 0;
-    bool twin = true;
 };
 
 void Barrier(const Context& context, VkCommandBuffer commands) {
@@ -173,85 +115,9 @@ void FromBuffer(const VerifiedDraw& draw, VerifiedRecording& recording, const Co
     Barrier(draw.context, commands);
 }
 
-const CompiledShader* MslStage(std::span<const CompiledShader> shaders, ShaderRecompiler::ShaderStage stage) {
-    for (const auto& shader : shaders) {
-        if (shader.stage == stage && shader.program != nullptr && !shader.program->msl.empty()) return &shader;
-    }
-    return nullptr;
-}
-
-VkPipeline Twin(const Context& context, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo& info, std::span<const CompiledShader> shaders, VkShaderStageFlags patched) {
-    const std::array<std::pair<VkShaderStageFlagBits, const CompiledShader*>, 2> replaced{{{VK_SHADER_STAGE_VERTEX_BIT, (patched & VK_SHADER_STAGE_VERTEX_BIT) != 0u ? nullptr : MslStage(shaders, ShaderRecompiler::ShaderStage::Vertex)}, {VK_SHADER_STAGE_FRAGMENT_BIT, (patched & VK_SHADER_STAGE_FRAGMENT_BIT) != 0u ? nullptr : MslStage(shaders, ShaderRecompiler::ShaderStage::Fragment)}}};
-    if (replaced[0].second == nullptr && replaced[1].second == nullptr) return VK_NULL_HANDLE;
-    const bool tessellated = info.pTessellationState != nullptr || std::any_of(info.pStages, info.pStages + info.stageCount, [](const VkPipelineShaderStageCreateInfo& stage) { return (stage.stage & (VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT | VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT)) != 0; });
-    if (tessellated) {
-        RefuseTwin("tessellated");
-        return VK_NULL_HANDLE;
-    }
-    if (ShadersWriteMemory(shaders)) {
-        RefuseTwin("a stage may write memory");
-        return VK_NULL_HANDLE;
-    }
-    std::vector<VkPipelineShaderStageCreateInfo> stages(info.pStages, info.pStages + info.stageCount);
-    std::vector<VkShaderModule> modules;
-    const auto destroy = [&] {
-        for (const auto module : modules) context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, module, nullptr);
-    };
-    std::string names;
-    for (const auto& [bit, shader] : replaced) {
-        if (shader == nullptr) continue;
-        const auto found = std::ranges::find_if(stages, [bit](const VkPipelineShaderStageCreateInfo& stage) { return stage.stage == bit; });
-        if (found == stages.end()) {
-            destroy();
-            RefuseTwin(bit == VK_SHADER_STAGE_VERTEX_BIT ? "no vertex stage" : "no fragment stage");
-            return VK_NULL_HANDLE;
-        }
-        const auto words = shader->program->msl.Words();
-        const VkShaderModuleCreateInfo moduleInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0, words.size() * sizeof(std::uint32_t), words.data()};
-        VkShaderModule module = VK_NULL_HANDLE;
-        if (context.Function<PFN_vkCreateShaderModule>("vkCreateShaderModule")(context.device, &moduleInfo, nullptr, &module) != VK_SUCCESS) {
-            destroy();
-            RefuseTwin("module");
-            return VK_NULL_HANDLE;
-        }
-        modules.push_back(module);
-        found->module = module;
-        char name[64];
-        std::snprintf(name, sizeof(name), "%s%s program 0x%llx", names.empty() ? "" : " and ", bit == VK_SHADER_STAGE_VERTEX_BIT ? "vertex" : "pixel", static_cast<unsigned long long>(shader->program->variantId));
-        names += name;
-    }
-    auto twinInfo = info;
-    twinInfo.stageCount = static_cast<std::uint32_t>(stages.size());
-    twinInfo.pStages = stages.data();
-    VkPipeline pipeline = VK_NULL_HANDLE;
-    try {
-        if (context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, cache, 1, &twinInfo, nullptr, &pipeline) != VK_SUCCESS) {
-            pipeline = VK_NULL_HANDLE;
-            RefuseTwin("pipeline creation failed");
-        }
-    } catch (const std::exception& error) {
-        pipeline = VK_NULL_HANDLE;
-        RefuseTwin("pipeline creation failed");
-        auto& counts = DrawCounts();
-        std::lock_guard lock(counts.mutex);
-        if (counts.printed < 20u) {
-            ++counts.printed;
-            std::fprintf(stderr, "[msl-verify] %s: the MSL twin pipeline was not built: %s\n", names.c_str(), error.what());
-        }
-    }
-    destroy();
-    if (pipeline != VK_NULL_HANDLE) {
-        auto& counts = DrawCounts();
-        std::lock_guard lock(counts.mutex);
-        ++counts.pipelines;
-        if (replaced[1].second != nullptr) ++counts.pixelPipelines;
-    }
-    return pipeline;
-}
-
 std::vector<ReferenceTarget> Targets(const Copies& copies) {
     std::vector<ReferenceTarget> targets;
-    for (const auto& plane : copies.planes) targets.push_back({static_cast<std::size_t>(plane.offset), static_cast<std::size_t>(plane.bytes), {}});
+    for (const auto& plane : copies.planes) targets.push_back({static_cast<std::size_t>(plane.offset), static_cast<std::size_t>(plane.bytes)});
     return targets;
 }
 
@@ -270,9 +136,9 @@ bool Before(VerifiedDraw& draw, VerifiedRecording& recording) {
     }
     auto copies = std::make_shared<Copies>();
     VkDeviceSize total = 0;
-    for (std::size_t index = 0; index < draw.attachments.size(); ++index) {
+    for (const auto attachment : draw.attachments) {
         ViewImage view;
-        if (!VulkanOnMetalViewImage(draw.attachments[index], view)) {
+        if (!VulkanOnMetalViewImage(attachment, view)) {
             Skip("attachment without an image");
             return false;
         }
@@ -295,13 +161,11 @@ bool Before(VerifiedDraw& draw, VerifiedRecording& recording) {
                 return false;
             }
             Plane plane;
-            plane.attachment = index;
             plane.image = view.image;
             plane.aspect = aspect;
             plane.level = view.range.baseMipLevel;
             plane.layer = view.range.baseArrayLayer;
             plane.extent = extent;
-            plane.texelBytes = bytes;
             plane.offset = total;
             plane.bytes = VkDeviceSize{extent.width} * extent.height * bytes;
             total += (plane.bytes + 15u) & ~VkDeviceSize{15u};
@@ -312,62 +176,21 @@ bool Before(VerifiedDraw& draw, VerifiedRecording& recording) {
         Skip("no attachments");
         return false;
     }
-    if (auto* reference = InstalledReferenceChecker()) {
-        copies->line = reference->Next(ReferenceKind::Draw);
-        if (copies->line == nullptr) return false;
-        copies->restore = reference->Restore(*copies->line, Targets(*copies));
-    }
+    auto* reference = InstalledReferenceChecker();
+    copies->line = reference->Next(ReferenceKind::Draw);
+    if (copies->line == nullptr) return false;
+    copies->restore = reference->Restore(*copies->line, Targets(*copies));
     const auto usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     copies->pre = std::make_shared<Buffer>(draw.context, static_cast<std::size_t>(total), usage);
-    if (copies->line == nullptr) copies->spirv = std::make_shared<Buffer>(draw.context, static_cast<std::size_t>(total), usage);
     copies->msl = std::make_shared<Buffer>(draw.context, static_cast<std::size_t>(total), usage);
     recording.Keep(copies->pre);
-    if (copies->spirv != nullptr) recording.Keep(copies->spirv);
     recording.Keep(copies->msl);
-    if (auto* reference = InstalledReferenceRecorder()) {
-        copies->number = reference->Next(ReferenceKind::Draw);
-        for (auto repeat = reference->Repeats(ReferenceKind::Draw, copies->number, total); repeat != 0u; --repeat) {
-            copies->again.push_back(std::make_shared<Buffer>(draw.context, static_cast<std::size_t>(total), usage));
-            recording.Keep(copies->again.back());
-        }
-    }
-    copies->held = total * (copies->line != nullptr ? (copies->restore.copies.empty() ? 2u : 3u) : 3u + copies->again.size());
-    const auto held = heldCopyBytes.fetch_add(copies->held, std::memory_order_relaxed) + copies->held;
-    if (held > heldCopyPeak.load(std::memory_order_relaxed)) heldCopyPeak.store(held, std::memory_order_relaxed);
-    copies->variants = draw.variants;
+    copies->held = total * (copies->restore.copies.empty() ? 2u : 3u);
+    heldCopyBytes.fetch_add(copies->held, std::memory_order_relaxed);
     copies->modules = draw.modules;
-    copies->twin = draw.twin;
-    copies->program = draw.variants.empty() ? 0u : draw.variants.front();
     ToBuffer(draw, recording, *copies, *copies->pre);
     draw.state = copies;
-    draw.runs = copies->line != nullptr ? 0u : static_cast<std::uint32_t>(1u + copies->again.size());
     return true;
-}
-
-void Between(VerifiedDraw& draw, VerifiedRecording& recording) {
-    auto& copies = *static_cast<Copies*>(draw.state.get());
-    const auto turn = copies.turn++;
-    ToBuffer(draw, recording, copies, turn == 0u ? *copies.spirv : *copies.again.at(turn - 1u));
-    FromBuffer(draw, recording, copies, *copies.pre);
-}
-
-void RecordReference(const Copies& copies) {
-    auto* reference = InstalledReferenceRecorder();
-    if (reference == nullptr) return;
-    copies.pre->Invalidate();
-    for (const auto& again : copies.again) again->Invalidate();
-    ReferenceRun run;
-    run.spirvAlone = !copies.twin;
-    run.kind = ReferenceKind::Draw;
-    run.number = copies.number;
-    run.modules = copies.modules;
-    run.before = copies.pre->Bytes();
-    run.spirv = copies.spirv->Bytes();
-    for (const auto& again : copies.again) run.again.push_back(again->Bytes());
-    run.metal = copies.msl->Bytes();
-    if (run.spirvAlone) run.again.push_back(run.metal);
-    run.targets = Targets(copies);
-    reference->Record(run);
 }
 
 void CheckAgainstReference(const Copies& copies) {
@@ -383,69 +206,6 @@ void CheckAgainstReference(const Copies& copies) {
     InstalledReferenceChecker()->Check(*copies.line, run);
 }
 
-void Compare(const std::shared_ptr<Copies>& copies) {
-    if (copies->line != nullptr) {
-        CheckAgainstReference(*copies);
-        return;
-    }
-    copies->spirv->Invalidate();
-    copies->msl->Invalidate();
-    RecordReference(*copies);
-    if (!copies->twin) return;
-    const auto spirvBytes = copies->spirv->Bytes();
-    const auto mslBytes = copies->msl->Bytes();
-    struct Difference {
-        const Plane* plane;
-        std::uint64_t texels;
-        std::uint64_t first;
-    };
-    std::vector<Difference> differences;
-    for (const auto& plane : copies->planes) {
-        const auto a = spirvBytes.subspan(static_cast<std::size_t>(plane.offset), static_cast<std::size_t>(plane.bytes));
-        const auto b = mslBytes.subspan(static_cast<std::size_t>(plane.offset), static_cast<std::size_t>(plane.bytes));
-        if (std::memcmp(a.data(), b.data(), a.size()) == 0) continue;
-        std::uint64_t texels = 0;
-        std::uint64_t first = ~std::uint64_t{0};
-        for (std::size_t texel = 0; texel * plane.texelBytes < a.size(); ++texel) {
-            if (std::memcmp(a.data() + texel * plane.texelBytes, b.data() + texel * plane.texelBytes, plane.texelBytes) == 0) continue;
-            ++texels;
-            if (first == ~std::uint64_t{0}) first = texel;
-        }
-        differences.push_back({&plane, texels, first});
-    }
-    auto& counts = DrawCounts();
-    std::lock_guard lock(counts.mutex);
-    ++counts.verified;
-    counts.programs.insert(copies->program);
-    if (differences.empty()) {
-        ++counts.equal;
-    } else {
-        ++counts.differing;
-        counts.differingPrograms.insert(copies->program);
-        for (const auto& difference : differences) {
-            if (counts.printed >= 20u) break;
-            ++counts.printed;
-            const auto& plane = *difference.plane;
-            const auto x = static_cast<std::uint32_t>(difference.first % plane.extent.width);
-            const auto y = static_cast<std::uint32_t>(difference.first / plane.extent.width);
-            std::uint32_t spirv = 0;
-            std::uint32_t msl = 0;
-            const auto at = static_cast<std::size_t>(plane.offset + difference.first * plane.texelBytes);
-            std::memcpy(&spirv, spirvBytes.data() + at, std::min<std::size_t>(plane.texelBytes, sizeof(spirv)));
-            std::memcpy(&msl, mslBytes.data() + at, std::min<std::size_t>(plane.texelBytes, sizeof(msl)));
-            const char* aspect = plane.aspect == VK_IMAGE_ASPECT_DEPTH_BIT ? "depth" : plane.aspect == VK_IMAGE_ASPECT_STENCIL_BIT ? "stencil" : "colour";
-            std::string programs;
-            for (const auto variant : copies->variants) {
-                char text[24];
-                std::snprintf(text, sizeof(text), "%s0x%llx", programs.empty() ? "" : ", ", static_cast<unsigned long long>(variant));
-                programs += text;
-            }
-            std::fprintf(stderr, "[msl-verify] draw of programs %s: attachment %zu (%s, %ux%u) differs in %llu texels; first at (%u, %u): SPIR-V 0x%08x, MSL 0x%08x\n", programs.c_str(), plane.attachment, aspect, plane.extent.width, plane.extent.height, static_cast<unsigned long long>(difference.texels), x, y, spirv, msl);
-        }
-    }
-    Report(counts);
-}
-
 void After(VerifiedDraw& draw, VerifiedRecording& recording) {
     auto copies = std::static_pointer_cast<Copies>(draw.state);
     ToBuffer(draw, recording, *copies, *copies->msl);
@@ -455,19 +215,14 @@ void After(VerifiedDraw& draw, VerifiedRecording& recording) {
         FromBuffer(draw, recording, *copies, *patched);
         copies->restore = {};
     }
-    recording.OnComplete([copies] { Compare(copies); });
+    recording.OnComplete([copies] { CheckAgainstReference(*copies); });
 }
 
 bool Full() {
     return heldCopyBytes.load(std::memory_order_relaxed) >= HeldCopyLimit;
 }
 
-bool WithoutTwin() {
-    return InstalledReferenceRecorder() != nullptr;
-}
-
-constexpr DrawVerifier Verifier{&Twin, &Before, &Between, &After, &Skip, &Full, &WithoutTwin};
-constexpr DrawVerifier Checker{nullptr, &Before, &Between, &After, &Skip, &Full};
+constexpr DrawVerifier Checker{&Before, &After, &Skip, &Full};
 
 }
 
@@ -490,21 +245,6 @@ std::shared_ptr<Graphics::Buffer> RecordReferenceRestore(const Graphics::Context
 
 void InstallMslDrawChecker() noexcept {
     Graphics::InstallDrawVerifier(&Checker);
-}
-
-void InstallMslDrawVerifier() noexcept {
-    if (Graphics::InstalledDrawVerifier() != nullptr) return;
-    static const bool registered = [] {
-        std::atexit([] {
-            auto& counts = DrawCounts();
-            std::lock_guard lock(counts.mutex);
-            Print(counts);
-            std::fprintf(stderr, "[msl-verify] copies of checked draws held at once: at most %llu MiB, limit %llu MiB\n", static_cast<unsigned long long>(heldCopyPeak.load(std::memory_order_relaxed) >> 20u), static_cast<unsigned long long>(HeldCopyLimit >> 20u));
-        });
-        return true;
-    }();
-    static_cast<void>(registered);
-    Graphics::InstallDrawVerifier(&Verifier);
 }
 
 }

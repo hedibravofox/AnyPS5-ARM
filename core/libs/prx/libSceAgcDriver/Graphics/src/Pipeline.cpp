@@ -338,7 +338,7 @@ bool LastVertexPatches(const State& state, std::span<const CompiledShader> shade
     if (!ReadsProvokingVertex(*shaders[1].program) || WritesProvokingVertexBuiltIn(*shaders[0].program)) return false;
     const auto& inputs = shaders[1].program->fragmentParameters;
     const bool readsFirstVertex = std::any_of(inputs.begin(), inputs.end(), [](const ShaderRecompiler::FragmentParameter& input) { return input.flat && input.custom; });
-    if (!DrawsCompareSpirv() && !readsFirstVertex && !shaders[0].program->msl.empty() && !shaders[1].program->msl.empty()) return false;
+    if (!readsFirstVertex && !shaders[0].program->msl.empty() && !shaders[1].program->msl.empty()) return false;
     return (state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && (!state.primitiveRestart || !primitiveListRestart)) || (state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP && (!state.primitiveRestart || !indexed));
 }
 
@@ -373,7 +373,6 @@ bool RectListCorners(const State& state, std::span<const CompiledShader> shaders
 namespace {
 
 std::string_view RectListProgramRefusal(const State& state, const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel) {
-    if (DrawsCompareSpirv()) return "kept for the draw checker";
     if (state.stages.tessellation) return "tessellated";
     if (vertex.msl.empty()) return "its vertex program has no Metal text";
     if (pixel.msl.empty()) return "its pixel program has no Metal text";
@@ -1123,36 +1122,8 @@ bool DeclaresSpecialization(std::span<const std::uint32_t> words, std::uint32_t 
     return false;
 }
 
-void CheckModuleFacts(const CompiledShader& shader) {
-    using Stage = ShaderRecompiler::ShaderStage;
-    if (shader.program == nullptr || shader.program->msl.empty()) return;
-    const auto& facts = shader.program->facts;
-    auto scanned = *shader.program;
-    scanned.msl = ShaderRecompiler::SharedSpirv{};
-    const std::array<CompiledShader, 1> single{{{shader.stage, &scanned, shader.pushConstantOffset}}};
-    std::string differences;
-    const auto compare = [&](const char* name, bool field, bool words) {
-        if (field != words) differences += std::string(differences.empty() ? "" : ", ") + name + " " + (field ? "true" : "false") + " in the fields, " + (words ? "true" : "false") + " in the SPIR-V";
-    };
-    if (shader.stage == Stage::Fragment) {
-        compare("fragmentInterlock", facts.fragmentInterlock, FragmentInterlock(single));
-        compare("earlyFragmentTests", facts.earlyFragmentTests, DeclaresEarlyFragmentTests(scanned));
-        compare("perSampleShading", facts.perSampleShading, shadesPerSample(scanned));
-        compare("readsFrontFacing", facts.readsFrontFacing, ReadsFrontFacing(single));
-        compare("readsProvokingVertex", ReadsProvokingVertex(*shader.program), ReadsProvokingVertex(scanned));
-    }
-    if (shader.stage == Stage::Vertex) compare("writesLayerOrViewport", facts.writesLayerOrViewport, WritesProvokingVertexBuiltIn(scanned));
-    if (shader.stage == Stage::Compute) compare("declaresStorePages", facts.declaresStorePages, DeclaresSpecialization(scanned.spirv.Words(), ShaderRecompiler::PipelineSpecialization::StorePages));
-    if (facts.declaresAtomicLockTable) compare("declaresAtomicLockTable", facts.declaresAtomicLockTable, DeclaresSpecialization(scanned.spirv.Words(), ShaderRecompiler::PipelineSpecialization::AtomicLockTableBase));
-    for (const auto& binding : scanned.bindings) {
-        if (binding.role == ShaderRecompiler::DescriptorRole::BdaPagetable) compare("storesThroughAddresses", facts.storesThroughAddresses, ShaderStoresThroughAddresses(scanned));
-        if (binding.role == ShaderRecompiler::DescriptorRole::FaultBuffer) compare("faultReportOnly", facts.faultReportOnly, SpirvFaultReportOnly(scanned.spirv.Words(), binding.descriptorSet, binding.binding));
-    }
-    Require(differences.empty(), "the module facts of variant " + std::to_string(scanned.variantId) + " (stage " + std::to_string(static_cast<unsigned>(shader.stage)) + ") disagree with its SPIR-V: " + differences);
-}
-
 static bool StagesOnText(const State& state, std::span<const CompiledShader> shaders) {
-    return !DrawsCompareSpirv() && (!state.rectList || RectListCorners(state, shaders)) && !BarycentricPatches(state, shaders);
+    return (!state.rectList || RectListCorners(state, shaders)) && !BarycentricPatches(state, shaders);
 }
 
 static bool TessellationStage(const CompiledShader& shader) {
@@ -1181,7 +1152,7 @@ static std::string PipelineTextRefusal(const State& state, std::span<const Compi
         return "in a rect-list pipeline: " + (reason.empty() ? std::string("drawn through tessellation stages") : std::string(reason));
     }
     if (BarycentricPatches(state, shaders)) return "with emulated barycentrics";
-    return DrawsCompareSpirv() ? "kept for the draw checker" : "stage not written as MSL";
+    return "stage not written as MSL";
 }
 
 static void SettleStageRoutes(const State& state, std::span<const CompiledShader> shaders) {
@@ -1191,12 +1162,12 @@ static void SettleStageRoutes(const State& state, std::span<const CompiledShader
         if (shader.msl.empty() && shader.mslRefusal.empty()) continue;
         const auto refusal = StageOnText(state, shaders, stage) ? std::string() : !shader.mslRefusal.empty() ? shader.mslRefusal : PipelineTextRefusal(state, shaders, stage);
         ShaderRecompiler::NoteShaderRoute(RouteStage(stage.stage), shader.ModuleHash().low, refusal);
-        if (!DrawsCompareSpirv()) ShaderRecompiler::RequireMetalText(RouteStage(stage.stage), shader.ModuleHash().low, 0u, refusal);
+        ShaderRecompiler::RequireMetalText(RouteStage(stage.stage), shader.ModuleHash().low, 0u, refusal);
     }
 }
 
 void RequireRectListText(const State& state, const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, const ShaderRecompiler::SpirvTarget& target, std::uint64_t vertexAddress, std::uint64_t pixelAddress) {
-    if (!target.mslModules || DrawsCompareSpirv()) return;
+    if (!target.mslModules) return;
     ShaderRecompiler::RequireMetalText(ShaderRecompiler::IrShaderStage::Vertex, vertex.ModuleHash().low, vertexAddress, vertex.mslRefusal);
     ShaderRecompiler::RequireMetalText(ShaderRecompiler::IrShaderStage::Pixel, pixel.ModuleHash().low, pixelAddress, pixel.mslRefusal);
     const auto reason = RectListProgramRefusal(state, vertex, pixel);
@@ -1206,7 +1177,7 @@ void RequireRectListText(const State& state, const ShaderRecompiler::RecompileRe
 }
 
 void RequireBarycentricText(const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, const ShaderRecompiler::SpirvTarget& target, std::uint64_t vertexAddress, std::uint64_t pixelAddress) {
-    if (!target.mslModules || DrawsCompareSpirv()) return;
+    if (!target.mslModules) return;
     ShaderRecompiler::RequireMetalText(ShaderRecompiler::IrShaderStage::Vertex, vertex.ModuleHash().low, vertexAddress, vertex.mslRefusal);
     ShaderRecompiler::RequireMetalText(ShaderRecompiler::IrShaderStage::Pixel, pixel.ModuleHash().low, pixelAddress, !pixel.mslRefusal.empty() ? std::string_view(pixel.mslRefusal) : "with emulated barycentrics");
 }
@@ -1282,9 +1253,6 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         const bool maskAfterEarlyTests = SampleMaskAfterEarlyTests(context, state, shaders);
         Require(!quantizeDepth16 || !maskAfterEarlyTests, "a sample mask applied in the pixel shader, from a pixel program with early depth or stencil tests that writes memory, is not implemented on a 16-bit depth target with stencil that the device stores in another depth format");
         const bool mslStages = StagesOnText(state, shaders);
-        if (DrawsCompareSpirv()) {
-            for (const auto& shader : shaders) CheckModuleFacts(shader);
-        }
         VkShaderStageFlags patchedStages = 0;
         for (std::uint32_t i = 0; i < shaders.size(); ++i) {
             const auto& shader = *shaders[i].program;
@@ -1530,7 +1498,6 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         else {
             auto pipelineCacheLock = context.LockPipelineCacheForUse();
             Check(NativeFunction<PFN_vkCreateGraphicsPipelines>(context, "vkCreateGraphicsPipelines")(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &pipeline), "vkCreateGraphicsPipelines");
-            if (DrawsCompareSpirv() && !alternateAlpha && !state.depthBiasPerFace) twin = InstalledDrawVerifier()->twin(context, pipelineCache, pipelineInfo, shaders, patchedStages);
         }
         if (alternateAlpha) {
             blend.pAttachments = secondChannels.data();
@@ -1571,7 +1538,6 @@ void Pipeline::release() noexcept {
     optimized.reset();
     if (pipeline) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, pipeline, nullptr);
     if (backFaces) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, backFaces, nullptr);
-    if (twin) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, twin, nullptr);
     if (secondChannel) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, secondChannel, nullptr);
     if (computePipeline) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, computePipeline, nullptr);
     if (layout) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, layout, nullptr);
@@ -1582,7 +1548,6 @@ void Pipeline::release() noexcept {
     }
     pipeline = VK_NULL_HANDLE;
     backFaces = VK_NULL_HANDLE;
-    twin = VK_NULL_HANDLE;
     secondChannel = VK_NULL_HANDLE;
     computePipeline = VK_NULL_HANDLE;
     layout = VK_NULL_HANDLE;
@@ -1596,7 +1561,6 @@ void Pipeline::Abandon() noexcept {
     optimized.reset();
     pipeline = VK_NULL_HANDLE;
     backFaces = VK_NULL_HANDLE;
-    twin = VK_NULL_HANDLE;
     secondChannel = VK_NULL_HANDLE;
     computePipeline = VK_NULL_HANDLE;
     layout = VK_NULL_HANDLE;
@@ -1709,10 +1673,6 @@ void Pipeline::setColorWriteMasks(CommandState& recording, const State& state, c
     if (!dynamicColorWriteMask || state.blends.empty()) return;
     const auto masks = channelWriteMasks(state, masked != nullptr ? std::span(masked->blends) : std::span(state.blends), secondChannel);
     recording.SetColorWriteMasks(context, std::span(masks).first(state.blends.size()));
-}
-
-void Pipeline::BindTwin(CommandState& recording) const {
-    recording.BindPipeline(context, twin, dynamicSlots);
 }
 
 void Pipeline::ContinueBackFaces(CommandState& recording, const State& state, const State* masked) const {

@@ -759,14 +759,6 @@ Module InterfaceOf(const CompiledShader& compiled, const State& state) {
     return module;
 }
 
-std::string InterfaceText(const Module& module) {
-    std::string text = "inputs";
-    for (const auto& [location, signature] : module.inputs) text += " " + std::to_string(location) + ":" + signature;
-    text += ", outputs";
-    for (const auto& [location, signature] : module.outputs) text += " " + std::to_string(location) + ":" + signature;
-    return text + ", second source " + module.secondSource.value_or("none");
-}
-
 }
 
 std::set<std::uint32_t> ValidateShaders(std::span<const CompiledShader> shaders, const State& state, const VkPhysicalDeviceSubgroupProperties& subgroup, bool fragmentShaderBarycentric, bool descriptorIndexing, bool imageInt64Atomics, bool geometryShader, bool sampleRateShading, bool bufferInt64Atomics, bool shaderClipDistance, bool shaderCullDistance, bool viewportIndexLayer, bool runtimeDescriptorArray, bool demoteToHelperInvocation, bool shaderTerminateInvocation, bool meshShader, bool shaderResourceMinLod, bool fmaFloat16) {
@@ -816,14 +808,6 @@ std::set<std::uint32_t> ValidateShaders(std::span<const CompiledShader> shaders,
         const auto inspect = [&] { return Inspect(shaders[i], state, rectCorners, subgroup, fragmentShaderBarycentric, descriptorIndexing, imageInt64Atomics, geometryShader, sampleRateShading, bufferInt64Atomics, shaderClipDistance, shaderCullDistance, viewportIndexLayer, runtimeDescriptorArray, demoteToHelperInvocation, shaderTerminateInvocation, shaderResourceMinLod, fmaFloat16, primitiveLocations); };
         const bool written = !shaders[i].program->msl.empty() && (emulated || tessellationText || (shaders.size() == 2u && state.stages.path == ShaderPath::Vertex && !rectPatches));
         const auto current = written ? InterfaceOf(shaders[i], state) : inspect();
-        if (written && DrawsCompareSpirv()) {
-            auto inspected = inspect();
-            const bool sharesWithNext = shaders[i].stage == Stage::Local || shaders[i].stage == Stage::TessellationControl;
-            const bool sharesWithPrevious = shaders[i].stage == Stage::TessellationControl || shaders[i].stage == Stage::TessellationEvaluation;
-            if (sharesWithNext) inspected.outputs.clear();
-            if (sharesWithPrevious) inspected.inputs.clear();
-            Require(InterfaceText(current) == InterfaceText(inspected), "the interface facts of a stage disagree with its SPIR-V: " + InterfaceText(current) + " in the fields, " + InterfaceText(inspected) + " in the SPIR-V");
-        }
         if (i != 0) {
             for (const auto& [location, signature] : current.inputs) {
                 const auto output = previous.outputs.find(location);

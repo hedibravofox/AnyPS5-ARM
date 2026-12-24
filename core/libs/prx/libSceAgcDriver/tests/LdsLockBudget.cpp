@@ -145,11 +145,17 @@ RecompileResult compile(std::uint32_t waveSize, std::uint32_t limit, bool int64A
 void verifyMetalBudget(const RecompileResult& result, std::uint32_t limit) {
     constexpr std::uint32_t lockedBytes = 68u;
     if (limit < lockedBytes) {
-        if (result.msl.empty()) {
-            require(result.mslRefusal == "LDS in device memory", "the Metal writer refused LDS above the limit for another reason: " + result.mslRefusal);
-            return;
-        }
-        require(MslThreadgroupBytes(MslMain(MslSource(result, "LDS atomic"), "LDS atomic")) <= limit, "the Metal function exceeds the threadgroup limit " + std::to_string(limit));
+        const auto text = MslMain(MslSource(result, "LDS atomic"), "LDS atomic");
+        require(MslThreadgroupBytes(text) <= limit, "the Metal function exceeds the threadgroup limit " + std::to_string(limit));
+        const std::string slot = "device uint* const aps5_lds = aps5_set1.memory + aps5_lds_group * 18u;";
+        const std::string lock = "reinterpret_cast<device atomic_uint*>(&aps5_lds[0x10u])";
+        const auto inDeviceMemory = [&](const std::string& body) {
+            const auto cleared = body.find("atomic_store_explicit(" + lock + ", 0u");
+            const auto barrier = body.find("threadgroup_barrier(mem_flags::mem_device);");
+            return body.find(slot) != std::string::npos && cleared != std::string::npos && barrier != std::string::npos && cleared < barrier && body.find("lock = " + lock, barrier) != std::string::npos && body.find("mem_threadgroup") == std::string::npos;
+        };
+        RequireMslText(text, ReplaceText(text, "aps5_lds_group * 18u;", "aps5_lds_group * 16u;"), "the Metal function does not give each workgroup its own 18 dwords of device memory", inDeviceMemory);
+        RequireMslText(text, ReplaceText(text, "threadgroup_barrier(mem_flags::mem_device);", "threadgroup_barrier(mem_flags::mem_threadgroup);"), "the Metal function does not order the LDS lock in device memory", inDeviceMemory);
         return;
     }
     const auto text = MslMain(MslSource(result, "LDS atomic"), "LDS atomic");

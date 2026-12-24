@@ -1585,8 +1585,8 @@ public:
         if (atomics64) result.source += MslAtomic64Prelude();
         if (tables) result.source += TablePrelude();
         if (interpolates) result.source += InterpolatePrelude;
-        if ((flatLds || ldsParts) && ldsDwords != 0u) result.source += LdsPartPrelude;
-        if (flatLds && ldsDwords != 0u) result.source += FlatLdsPrelude;
+        if ((flatLds || ldsParts) && ldsDwords != 0u) result.source += LdsText(LdsPartPrelude);
+        if (flatLds && ldsDwords != 0u) result.source += LdsText(FlatLdsPrelude);
         if (scratch) result.source += PrivatePrelude;
         result.source += Definitions();
         if (!mergeTextures.empty()) result.source += MslTargetMergePrelude();
@@ -1631,10 +1631,11 @@ public:
             result.source += "    const aps5_bda aps5_b = {APS5_BUFFER_0_" + Decimal(BindingNumber(RuntimeAbi::Binding::BdaPagetable)) + "(0), uint(APS5_BUFFER_BYTES_0_" + Decimal(BindingNumber(RuntimeAbi::Binding::BdaPagetable)) + "(0) >> 2u), aps5_fault, " + Hex(static_cast<std::uint32_t>(program.Resources().stage)) + ", " + (program.Info().bdaWrites ? Spec(PipelineSpecialization::StorePages) : std::string("0u")) + "};\n";
         }
         if (privateLds) result.source += "    uint aps5_lds[" + Decimal(ldsDwords) + "];\n";
+        else if (deviceLds) result.source += DeviceLdsStart();
         else if (ldsDwords != 0u) result.source += "    threadgroup uint aps5_lds[" + Decimal(ldsDwords + (requirements.ldsLock ? 1u : 0u)) + "];\n";
         if (locksLds) {
             result.source += "    if (aps5_index == 0u) atomic_store_explicit(" + LdsLock() + ", 0u, memory_order_relaxed);\n";
-            result.source += "    threadgroup_barrier(mem_flags::mem_threadgroup);\n";
+            result.source += LdsText("    threadgroup_barrier(mem_flags::mem_threadgroup);\n");
         }
         if (scratch) {
             for (std::uint32_t lane = 0; lane < halves; ++lane) result.source += "    uint aps5_scratch_h" + Decimal(lane) + "[" + Decimal(program.Info().scratchDwords) + "];\n";
@@ -1698,6 +1699,7 @@ private:
     bool float64 = false;
     std::uint32_t ldsDwords = 0;
     bool privateLds = false;
+    bool deviceLds = false;
     bool usesWindow = false;
     bool formatsBuffers = false;
     bool halfComponents = false;
@@ -1850,6 +1852,11 @@ private:
             if (compute == nullptr) throw std::runtime_error("MSL emitter: compute input info is missing");
             workgroup = {compute->threadsNum[0] != 0u ? compute->threadsNum[0] : 1u, compute->threadsNum[1] != 0u ? compute->threadsNum[1] : 1u, compute->threadsNum[2] != 0u ? compute->threadsNum[2] : 1u};
             singleLaneHost = target.subgroupSize == 1u || target.subgroupStages == 0u;
+        }
+        deviceLds = program.Info().sharedMemoryBytes != 0u;
+        if (deviceLds) {
+            if (stage != IrShaderStage::Compute) throw std::runtime_error("MSL emitter: device memory LDS outside a compute program");
+            usesGroup = true;
         }
         const auto& order = program.BlockOrder();
         const auto& blocks = program.Metadata().blockInfo;
@@ -2062,7 +2069,7 @@ private:
                 } else if (access != SharedAccess::None) {
                     const bool writes = access != SharedAccess::Read;
                     if (ldsWritten || (writes && ldsRead)) {
-                        Line(waveLdsBarrier);
+                        Line(LdsText(waveLdsBarrier));
                         ldsWritten = false;
                         ldsRead = false;
                     }
@@ -3237,8 +3244,35 @@ static inline uint aps5_integer_half(uint value) {
         return AtomicLock("aps5_qword_lock_slot(" + guest + ")");
     }
 
+    void SetLdsSize(std::uint32_t dwords) {
+        if (deviceLds && program.Info().sharedMemoryBytes != dwords * 4u) throw std::runtime_error("MSL emitter: device memory LDS does not match the compute program's LDS size");
+        ldsDwords = dwords;
+    }
+
+    std::string LdsSpace() const {
+        return deviceLds ? "device" : "threadgroup";
+    }
+
+    std::string LdsAtomic(const char* type = "atomic_uint") const {
+        return "reinterpret_cast<" + LdsSpace() + " " + type + "*>";
+    }
+
+    std::string LdsText(std::string text) const {
+        if (!deviceLds) return text;
+        for (const auto& [from, to] : {std::pair<std::string_view, std::string_view>{"mem_flags::mem_threadgroup", "mem_flags::mem_device"}, {"threadgroup uchar*", "device uchar*"}, {"threadgroup uint*", "device uint*"}, {"threadgroup atomic_uint*", "device atomic_uint*"}, {"threadgroup aps5_lds_half*", "device aps5_lds_half*"}}) {
+            for (auto at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size())) text.replace(at, from.size(), to);
+        }
+        return text;
+    }
+
+    std::string DeviceLdsStart() const {
+        std::string text = "    const uint aps5_lds_group = (aps5_group.z * aps5_groups.y + aps5_group.y) * aps5_groups.x + aps5_group.x;\n";
+        text += "    device uint* const aps5_lds = aps5_set1.memory + aps5_lds_group * " + Decimal(WorkgroupMemoryStrideDwords(program.Info())) + "u;\n";
+        return text;
+    }
+
     std::string LdsLock() const {
-        return "reinterpret_cast<threadgroup atomic_uint*>(&aps5_lds[" + Hex(ldsDwords) + "])";
+        return LdsAtomic() + "(&aps5_lds[" + Hex(ldsDwords) + "])";
     }
 
     void Locked(const std::string& name, const std::string& space, const std::string& lock, const std::string& fence, const std::string& statement) {
@@ -3263,7 +3297,7 @@ static inline uint aps5_integer_half(uint value) {
     void LockedLds(const std::string& name, const std::string& statement) {
         locksLds = true;
         usesIndex = true;
-        Locked(name, "threadgroup", LdsLock(), LdsFence(), statement);
+        Locked(name, LdsSpace(), LdsLock(), LdsFence(), statement);
     }
 
     void LdsAtomicStatement(const std::string& name, const std::string& statement) {
@@ -4992,7 +5026,6 @@ static inline float aps5_quantize(float texel, uint4 words) {
     std::string LdsAddress(const IrValue& instruction) {
         const auto& memory = Memory(instruction);
         if (memory.kind != ResourceKind::Lds) throw MslNotYet("GDS access");
-        if (program.Info().sharedMemoryBytes != 0u) throw MslNotYet("LDS in device memory");
         if (vertexStage) throw MslNotYet("LDS in a vertex function");
         if (pixelStage) {
             if (!requirements.functionLds || requirements.functionLdsDwords == 0u) throw std::runtime_error("MSL emitter: LDS in a pixel function without its size");
@@ -5004,7 +5037,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
         const auto* compute = inputInfo.compute;
         if (compute == nullptr || compute->ldsSizeDwords == 0u) throw std::runtime_error("MSL emitter: LDS access without an LDS size");
-        ldsDwords = compute->ldsSizeDwords;
+        SetLdsSize(compute->ldsSizeDwords);
         return memory.offset == 0u ? Arg(instruction, 0) : "(" + Arg(instruction, 0) + " + " + Hex(memory.offset) + ")";
     }
 
@@ -5088,11 +5121,12 @@ static inline float aps5_quantize(float texel, uint4 words) {
     }
 
     std::string SharedAtomicCall(const LdsReduction& reduction, const std::string& index, const std::string& value) const {
-        if (reduction.isSigned) return "as_type<uint>(" + std::string(reduction.atomic) + "(reinterpret_cast<threadgroup atomic_int*>(&aps5_lds[" + index + "]), as_type<int>(" + value + "), memory_order_relaxed))";
-        return std::string(reduction.atomic) + "(reinterpret_cast<threadgroup atomic_uint*>(&aps5_lds[" + index + "]), " + value + ", memory_order_relaxed)";
+        if (reduction.isSigned) return "as_type<uint>(" + std::string(reduction.atomic) + "(" + LdsAtomic("atomic_int") + "(&aps5_lds[" + index + "]), as_type<int>(" + value + "), memory_order_relaxed))";
+        return std::string(reduction.atomic) + "(" + LdsAtomic() + "(&aps5_lds[" + index + "]), " + value + ", memory_order_relaxed)";
     }
 
     std::string LdsFence() const {
+        if (deviceLds) return "atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);";
         return target.deviceScopeLdsMemoryBarriers ? "atomic_thread_fence(mem_flags::mem_threadgroup, memory_order_seq_cst, thread_scope_device);" : "atomic_thread_fence(mem_flags::mem_threadgroup, memory_order_seq_cst, thread_scope_threadgroup);";
     }
 
@@ -5162,17 +5196,17 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto value = halves == 2u ? HalfArg(instruction, 1, which) : Arg(instruction, 1);
         const auto assign = result.empty() ? std::string() : result + " = ";
         if (instruction.Opcode() == IrOpcode::SharedAtomicFMin32 || instruction.Opcode() == IrOpcode::SharedAtomicFMax32) {
-            LdsAtomicStatement(index, assign + "aps5_lds_fminmax(&aps5_lds[" + index + "], " + value + ", " + (instruction.Opcode() == IrOpcode::SharedAtomicFMax32 ? "true" : "false") + ", " + (Memory(instruction).flushDenormals ? "true" : "false") + ");");
+            LdsAtomicStatement(index, assign + (deviceLds ? "aps5_device_fminmax" : "aps5_lds_fminmax") + "(&aps5_lds[" + index + "], " + value + ", " + (instruction.Opcode() == IrOpcode::SharedAtomicFMax32 ? "true" : "false") + ", " + (Memory(instruction).flushDenormals ? "true" : "false") + ");");
             return;
         }
         if (instruction.Opcode() == IrOpcode::SharedAtomicSwap32) {
-            LdsAtomicStatement(index, assign + "atomic_exchange_explicit(reinterpret_cast<threadgroup atomic_uint*>(&aps5_lds[" + index + "]), " + value + ", memory_order_relaxed);");
+            LdsAtomicStatement(index, assign + "atomic_exchange_explicit(" + LdsAtomic() + "(&aps5_lds[" + index + "]), " + value + ", memory_order_relaxed);");
             return;
         }
         const auto t = index + "t";
         const auto o = index + "o";
         const auto e = index + "e";
-        Line("threadgroup atomic_uint* const " + t + " = reinterpret_cast<threadgroup atomic_uint*>(&aps5_lds[" + index + "]);");
+        Line(LdsSpace() + " atomic_uint* const " + t + " = " + LdsAtomic() + "(&aps5_lds[" + index + "]);");
         if (requirements.ldsLock) {
             Line("uint " + o + " = 0u;");
             LockedLds(index, "{ " + o + " = atomic_load_explicit(" + t + ", memory_order_relaxed); atomic_store_explicit(" + t + ", " + SharedNext(instruction, o, which) + ", memory_order_relaxed); }");
@@ -5262,7 +5296,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             --indent;
             Line("}");
         }
-        Line(waveLdsBarrier);
+        Line(LdsText(waveLdsBarrier));
         --indent;
         Line("}");
     }
@@ -5305,7 +5339,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             static_cast<void>(LdsAddress(instruction));
             operands.words = "&aps5_lds[0]";
             operands.length = Hex(ldsDwords);
-            operands.addressSpace = privateLds ? "thread" : "threadgroup";
+            operands.addressSpace = privateLds ? "thread" : LdsSpace();
             operands.index = Hex(memory.offset >> 2u);
         }
         if (pixelStage && memory.kind != ResourceKind::Gds) {
@@ -5333,7 +5367,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto index = name + "_i";
         const auto count = instruction.ArgumentCount();
         const MslAtomic64Operands operands{Qword(instruction, count - 2u), IsMslCompareSwap64(opcode) ? Qword(instruction, count - 3u) : std::string(), Memory(instruction).flushDenormals};
-        const auto word = [&](const char* step) { return (privateLds ? "&aps5_lds[" : "reinterpret_cast<threadgroup atomic_uint*>(&aps5_lds[") + index + step + (privateLds ? "]" : "])"); };
+        const auto word = [&](const char* step) { return (privateLds ? std::string("&aps5_lds[") : LdsAtomic() + "(&aps5_lds[") + index + step + (privateLds ? "]" : "])"); };
         Line(Declare(instruction) + " = uint2(0u);");
         Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
         ++indent;
@@ -6095,11 +6129,10 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (!dma) throw std::runtime_error("MSL emitter: an address access in a program without BDA access");
         if (memory.kind == ResourceKind::Flat) {
             if (program.Info().scratchDwords != 0u) UseScratch();
-            if (program.Info().sharedMemoryBytes != 0u) throw MslNotYet("LDS in device memory");
             if (!vertexStage && !pixelStage) {
                 const auto* compute = inputInfo.compute;
                 if (compute == nullptr) throw std::runtime_error("MSL emitter: compute input info is missing");
-                if (compute->ldsSizeDwords != 0u) ldsDwords = compute->ldsSizeDwords;
+                if (compute->ldsSizeDwords != 0u) SetLdsSize(compute->ldsSizeDwords);
             }
             flatLds = true;
             return memory;
@@ -6629,8 +6662,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         };
         AddressAtomicFlow(instruction, memory, 4u, name + " = " + atomicOn("aps5_device_word(" + name + "_p)", "reinterpret_cast<device atomic_int*>(" + name + "_p)", "aps5_cas") + ";",
             [&] {
-                Line("threadgroup uint* const " + name + "_t = &aps5_lds[uint(" + name + "_a) >> 2u];");
-                const auto statement = name + " = " + atomicOn("reinterpret_cast<threadgroup atomic_uint*>(" + name + "_t)", "reinterpret_cast<threadgroup atomic_int*>(" + name + "_t)", "aps5_lds_cas") + ";";
+                Line(LdsSpace() + " uint* const " + name + "_t = &aps5_lds[uint(" + name + "_a) >> 2u];");
+                const auto statement = name + " = " + atomicOn(LdsAtomic() + "(" + name + "_t)", LdsAtomic("atomic_int") + "(" + name + "_t)", "aps5_lds_cas") + ";";
                 if (requirements.ldsLock) LockedLds(name + "_l", statement);
                 else Line(statement);
             },
@@ -6651,7 +6684,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto opcode = instruction.Opcode();
         const auto name = Name(instruction);
         const MslAtomic64Operands operands{Qword(instruction, 3u), IsMslCompareSwap64(opcode) ? Qword(instruction, 4u) : std::string(), memory.flushDenormals};
-        const auto shared = [&](const char* step) { return "reinterpret_cast<threadgroup atomic_uint*>(&aps5_lds[(uint(" + name + "_a) >> 2u)" + step + "])"; };
+        const auto shared = [&](const char* step) { return LdsAtomic() + "(&aps5_lds[(uint(" + name + "_a) >> 2u)" + step + "])"; };
         const auto scratched = [&](const char* step) { return "&" + ScratchArray() + "[(uint(" + name + "_a) >> 2u)" + step + "]"; };
         AddressAtomicFlow(instruction, memory, 8u, name + " = " + MslAtomic64Words(opcode, "aps5_device_word(" + name + "_p)", "aps5_device_word(" + name + "_p + 4ul)", operands) + ";",
             [&] {
@@ -7226,7 +7259,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
                 if (!VertexBarrierOrdersNothing(program, instruction)) throw MslNotYet("s_barrier in a vertex function that accesses LDS or GDS or writes memory");
                 return;
             }
-            if (half == 0u) Line("threadgroup_barrier(mem_flags::mem_threadgroup);");
+            if (half == 0u) Line(LdsText("threadgroup_barrier(mem_flags::mem_threadgroup);"));
             return;
         case IrOpcode::LoadAddressU8: return AddressLoad(instruction, 8u, 1u);
         case IrOpcode::LoadAddressU16: return AddressLoad(instruction, 16u, 1u);
@@ -7902,6 +7935,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         for (const auto& [id, value] : dispatchSpecs) {
             text += "#ifndef " + Spec(id) + "\n#define " + Spec(id) + " " + Hex(value) + "\n#endif\n";
         }
+        if (deviceLds) text += "struct aps5_lds_slots {\n    device uint* memory [[id(0)]];\n};\n";
         if (!usesSet) return text + "\n";
         std::string slots = "1u";
         for (const auto& [binding, last] : usedBindings) {
@@ -8035,6 +8069,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (usesBaseInstance) parameters.push_back("uint aps5_base_instance [[base_instance]]");
         if (!usesSet && use == ParameterUse::RectListEntry) parameters.push_back("constant aps5_rect_slots& aps5_set0 [[buffer(" + Decimal(RuntimeAbi::DescriptorSet) + ")]]");
         if (usesSet) parameters.push_back(std::string(mergeTextures.empty() ? "constant aps5_set0_slots& aps5_set0" : "constant aps5_merge_slots& aps5_merges") + " [[buffer(" + Decimal(RuntimeAbi::DescriptorSet) + ")]]");
+        if (deviceLds) parameters.push_back("constant aps5_lds_slots& aps5_set1 [[buffer(" + Decimal(WorkgroupMemoryDescriptorSet) + ")]]");
+        if (deviceLds) parameters.push_back("uint3 aps5_groups [[threadgroups_per_grid]]");
         if (usesPush) parameters.push_back("constant uint* aps5_push [[buffer(8)]]");
         if (usesGroup) parameters.push_back("uint3 aps5_group [[threadgroup_position_in_grid]]");
         if (usesLocal) parameters.push_back("uint3 aps5_local [[thread_position_in_threadgroup]]");

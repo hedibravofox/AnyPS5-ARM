@@ -357,11 +357,32 @@ bool RectListCorners(const State& state, std::span<const CompiledShader> shaders
     return state.rectList && std::none_of(shaders.begin(), shaders.end(), [](const CompiledShader& shader) { return shader.stage == ShaderRecompiler::ShaderStage::TessellationControl; });
 }
 
+namespace {
+
+std::string_view RectListProgramRefusal(const State& state, const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel) {
+    if (InstalledDrawVerifier() != nullptr) return "kept for the draw checker";
+    if (state.stages.tessellation) return "tessellated";
+    if (state.perSampleShading) return "with per-sample shading";
+    if (vertex.msl.empty()) return "its vertex program has no Metal text";
+    if (pixel.msl.empty()) return "its pixel program has no Metal text";
+    if (pixel.barycentricEmulation.active || ShaderRecompiler::MslModuleReadsBarycentrics(pixel.msl.Words())) return "its pixel program reads barycentrics";
+    if (std::any_of(pixel.fragmentParameters.begin(), pixel.fragmentParameters.end(), [](const ShaderRecompiler::FragmentParameter& input) { return input.perVertex; })) return "its pixel program reads per-vertex inputs";
+    if (std::any_of(pixel.fragmentParameters.begin(), pixel.fragmentParameters.end(), [](const ShaderRecompiler::FragmentParameter& input) { return input.sourceLocation >= 32u; })) return "its pixel program reads a parameter at 32 or above";
+    return ShaderRecompiler::MslModuleRectListRefusal(vertex.msl.Words());
+}
+
+}
+
+std::string_view RectListRefusal(const State& state, const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, bool indexed, bool indirect, const ShaderRecompiler::SpirvTarget& target) {
+    if (!state.rectList) return "not a rect list";
+    if (indexed) return "drawn with an index buffer";
+    if (indirect) return "drawn indirect";
+    if (!target.mslModules) return "the device takes no Metal text";
+    return RectListProgramRefusal(state, vertex, pixel);
+}
+
 bool ExpandsRectList(const State& state, const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, bool indexed, bool indirect, const ShaderRecompiler::SpirvTarget& target) {
-    if (!state.rectList || indexed || indirect || !target.mslModules || InstalledDrawVerifier() != nullptr) return false;
-    if (state.stages.tessellation || state.perSampleShading || vertex.msl.empty() || pixel.msl.empty() || pixel.barycentricEmulation.active || ShaderRecompiler::MslModuleReadsBarycentrics(pixel.msl.Words())) return false;
-    if (std::any_of(pixel.fragmentParameters.begin(), pixel.fragmentParameters.end(), [](const ShaderRecompiler::FragmentParameter& input) { return input.perVertex || input.sourceLocation >= 32u; })) return false;
-    return ShaderRecompiler::MslModuleExpandsRectLists(vertex.msl.Words());
+    return RectListRefusal(state, vertex, pixel, indexed, indirect, target).empty();
 }
 
 namespace {
@@ -379,11 +400,12 @@ ShaderRecompiler::RecompileResult RectListVertex(const ShaderRecompiler::Recompi
         if (input.flat) flat |= 1u << input.sourceLocation;
     }
     const std::uint32_t flatVertex = lastVertex && flat != 0u ? 2u : 0u;
-    using Key = std::tuple<std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t>;
+    const bool pulls = !vertex.vertexAttributes.empty();
+    using Key = std::tuple<std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, bool>;
     static std::mutex mutex;
     static auto& built = *new std::map<Key, ShaderRecompiler::SharedSpirv>;
     const auto hash = vertex.msl.ContentHash();
-    const Key key{hash.low, hash.high, flat, flatVertex};
+    const Key key{hash.low, hash.high, flat, flatVertex, pulls};
     ShaderRecompiler::RecompileResult result = vertex;
     {
         std::lock_guard lock(mutex);
@@ -393,6 +415,7 @@ ShaderRecompiler::RecompileResult RectListVertex(const ShaderRecompiler::Recompi
             Require(program.expandsRectLists, "a vertex program that cannot expand rect lists was chosen to expand one");
             program.source.insert(0, "#define APS5_MSL_RECT_LIST 1\n#define APS5_MSL_RECT_FLAT " + std::to_string(flat) + "u\n#define APS5_MSL_RECT_FLAT_VERTEX " + std::to_string(flatVertex) + "u\n");
             program.storesMemory = true;
+            program.pullsVertexAttributes = pulls;
             found = built.emplace(key, ShaderRecompiler::SharedSpirv(ShaderRecompiler::PackMslModuleWords(program))).first;
         }
         result.msl = found->second;
@@ -1192,6 +1215,15 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         if (InstalledDrawVerifier() != nullptr) {
             for (const auto& shader : shaders) CheckModuleFacts(shader);
         }
+        std::string rectListRefusal = "in a rect-list pipeline";
+        if (state.rectList && !rectCorners) {
+            const auto vertex = std::ranges::find_if(shaders, [](const CompiledShader& shader) { return shader.stage == ShaderRecompiler::ShaderStage::Vertex; });
+            const auto pixel = std::ranges::find_if(shaders, [](const CompiledShader& shader) { return shader.stage == ShaderRecompiler::ShaderStage::Fragment; });
+            if (vertex != shaders.end() && pixel != shaders.end() && vertex->program != nullptr && pixel->program != nullptr) {
+                const auto reason = RectListProgramRefusal(state, *vertex->program, *pixel->program);
+                rectListRefusal += reason.empty() ? std::string(": drawn with an index buffer or indirect") : ": " + std::string(reason);
+            }
+        }
         VkShaderStageFlags patchedStages = 0;
         for (std::uint32_t i = 0; i < shaders.size(); ++i) {
             const auto& shader = *shaders[i].program;
@@ -1202,7 +1234,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
             const bool written = mslStages && patched.empty() && !shader.msl.empty() && (fragment || (shaders[i].stage == ShaderRecompiler::ShaderStage::Vertex && !state.stages.tessellation));
             Require(!rectCorners || shaders[i].stage != ShaderRecompiler::ShaderStage::Vertex || written, "a rect list drawn as two triangles per rectangle needs its MSL vertex function");
             if (!shader.msl.empty() || !shader.mslRefusal.empty()) {
-                const char* pipelineRefusal = state.stages.tessellation && !fragment ? "in a tessellated pipeline" : state.rectList && !rectCorners ? "in a rect-list pipeline" : barycentricPatches ? "with emulated barycentrics" : state.perSampleShading ? "with per-sample shading" : !patched.empty() ? "patched for this pipeline" : InstalledDrawVerifier() != nullptr ? "kept for the draw checker" : "stage not written as MSL";
+                const char* pipelineRefusal = state.stages.tessellation && !fragment ? "in a tessellated pipeline" : state.rectList && !rectCorners ? rectListRefusal.c_str() : barycentricPatches ? "with emulated barycentrics" : state.perSampleShading ? "with per-sample shading" : !patched.empty() ? "patched for this pipeline" : InstalledDrawVerifier() != nullptr ? "kept for the draw checker" : "stage not written as MSL";
                 ShaderRecompiler::NoteShaderRoute(RouteStage(shaders[i].stage), shader.spirv.ContentHash().low, written ? std::string_view{} : !shader.mslRefusal.empty() ? std::string_view(shader.mslRefusal) : std::string_view(pipelineRefusal));
             }
             const auto settled = written && mslSettings ? PixelMslWithSettings(shader.msl, maskAfterEarlyTests && !quantizeDepth16, quantizeDepth16) : shader.msl;

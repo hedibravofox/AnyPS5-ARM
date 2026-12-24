@@ -3,9 +3,6 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
 #include "MslBackend/MslEmitter.hpp"
 
-#include <unordered_map>
-#include <spirv/unified1/spirv.hpp>
-
 #include <algorithm>
 
 namespace AgcDriver::Metal {
@@ -253,101 +250,17 @@ id<MTLComputePipelineState> TessellationKernel(Device& device, MTLComputePipelin
     return state;
 }
 
-struct StageUse {
-    bool images = false;
-    bool stores = false;
-};
-
-StageUse UseOf(std::span<const std::uint32_t> words) {
-    StageUse use;
-    std::unordered_map<std::uint32_t, std::uint32_t> pointerClass;
-    std::unordered_map<std::uint32_t, std::uint32_t> typeOf;
-    for (std::size_t at = 5; at < words.size();) {
-        const std::uint32_t length = words[at] >> 16u;
-        const std::uint32_t op = words[at] & 0xffffu;
-        if (length == 0 || at + length > words.size()) return {true, true};
-        const std::uint32_t* w = &words[at];
-        switch (op) {
-            case spv::OpTypeImage:
-            case spv::OpTypeSampledImage:
-            case spv::OpTypeSampler:
-                use.images = true;
-                break;
-            case spv::OpTypePointer:
-                if (length >= 3) pointerClass[w[1]] = w[2];
-                break;
-            case spv::OpVariable:
-            case spv::OpAccessChain:
-            case spv::OpInBoundsAccessChain:
-            case spv::OpPtrAccessChain:
-            case spv::OpInBoundsPtrAccessChain:
-            case spv::OpFunctionParameter:
-            case spv::OpCopyObject:
-                if (length >= 3) typeOf[w[2]] = w[1];
-                break;
-            case spv::OpStore: {
-                const auto type = length >= 2 ? typeOf.find(w[1]) : typeOf.end();
-                const auto found = type == typeOf.end() ? pointerClass.end() : pointerClass.find(type->second);
-                if (found == pointerClass.end() || (found->second != spv::StorageClassFunction && found->second != spv::StorageClassPrivate && found->second != spv::StorageClassOutput)) use.stores = true;
-                break;
-            }
-            case spv::OpCopyMemory:
-            case spv::OpCopyMemorySized:
-            case spv::OpImageWrite:
-            case spv::OpImageTexelPointer:
-            case spv::OpAtomicStore:
-            case spv::OpAtomicExchange:
-            case spv::OpAtomicCompareExchange:
-            case spv::OpAtomicCompareExchangeWeak:
-            case spv::OpAtomicIIncrement:
-            case spv::OpAtomicIDecrement:
-            case spv::OpAtomicIAdd:
-            case spv::OpAtomicISub:
-            case spv::OpAtomicSMin:
-            case spv::OpAtomicUMin:
-            case spv::OpAtomicSMax:
-            case spv::OpAtomicUMax:
-            case spv::OpAtomicAnd:
-            case spv::OpAtomicOr:
-            case spv::OpAtomicXor:
-            case spv::OpAtomicFlagTestAndSet:
-            case spv::OpAtomicFlagClear:
-                use.stores = true;
-                break;
-            default:
-                break;
-        }
-        at += length;
-    }
-    return use;
-}
-
-TessellationModes MslTessellationModesOf(std::span<const std::uint32_t> words) {
-    const auto modes = ShaderRecompiler::MslModuleTessellationModes(words);
-    if (!modes) throw std::runtime_error("Metal backend: an MSL tessellation stage declares no tessellation modes");
-    TessellationModes result;
-    result.domain = modes->domain == 2u ? spv::ExecutionModeQuads : spv::ExecutionModeTriangles;
-    result.spacing = modes->partitioning == 0u ? spv::ExecutionModeSpacingEqual : modes->partitioning == 3u ? spv::ExecutionModeSpacingFractionalEven : spv::ExecutionModeSpacingFractionalOdd;
-    result.order = modes->outputTopology == 3u ? spv::ExecutionModeVertexOrderCcw : spv::ExecutionModeVertexOrderCw;
-    result.outputVertices = modes->outputControlPoints;
-    return result;
-}
-
-TessellationModes MergedModes(const TessellationModes& control, const TessellationModes& evaluation) {
-    const auto pick = [](std::uint32_t first, std::uint32_t second, const char* what) {
-        if (first != 0 && second != 0 && first != second) throw std::runtime_error(std::string("Metal backend: the tessellation stages declare different ") + what);
-        return first != 0 ? first : second;
+ShaderRecompiler::MslTessellationModes TessellationModesOf(const VkPipelineShaderStageCreateInfo& control, const VkPipelineShaderStageCreateInfo& evaluation) {
+    const auto read = [](const VkPipelineShaderStageCreateInfo& stage) {
+        const auto modes = ShaderRecompiler::MslModuleTessellationModes(As<ShaderModule>(stage.module)->words);
+        if (!modes) throw std::runtime_error("Metal backend: a tessellation stage declares no tessellation modes");
+        return *modes;
     };
-    TessellationModes result;
-    result.domain = pick(control.domain, evaluation.domain, "domains");
-    result.spacing = pick(control.spacing, evaluation.spacing, "spacings");
-    result.order = pick(control.order, evaluation.order, "vertex orders");
-    result.outputVertices = pick(control.outputVertices, evaluation.outputVertices, "output vertex counts");
-    result.pointMode = control.pointMode || evaluation.pointMode;
-    if (result.domain == 0 || result.outputVertices == 0) throw std::runtime_error("Metal backend: the tessellation stages declare no domain or no output vertex count");
-    if (result.domain == spv::ExecutionModeIsolines) throw MetalUnsupported("Metal backend: isoline tessellation is not implemented");
-    if (result.pointMode) throw MetalUnsupported("Metal backend: tessellation point mode is not implemented");
-    return result;
+    const auto modes = read(control);
+    if (modes != read(evaluation)) throw std::runtime_error("Metal backend: the tessellation stages declare different tessellation modes");
+    if (modes.domain != 1u && modes.domain != 2u) throw MetalUnsupported("Metal backend: tessellation domain " + std::to_string(modes.domain) + " is not implemented");
+    if (modes.outputControlPoints == 0) throw std::runtime_error("Metal backend: the tessellation stages declare no output control points");
+    return modes;
 }
 
 struct PassFormats {
@@ -425,34 +338,18 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
         for (auto* next = static_cast<const VkBaseInStructure*>(info.pTessellationState->pNext); next != nullptr; next = next->pNext) {
             if (next->sType != VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_DOMAIN_ORIGIN_STATE_CREATE_INFO || reinterpret_cast<const VkPipelineTessellationDomainOriginStateCreateInfo*>(next)->domainOrigin != VK_TESSELLATION_DOMAIN_ORIGIN_UPPER_LEFT) throw MetalUnsupported("Metal backend: tessellation state extension " + std::to_string(static_cast<int>(next->sType)) + " is not implemented");
         }
-        const auto vertexWords = As<ShaderModule>(vertexStage->module)->words;
-        const auto controlWords = As<ShaderModule>(controlStage->module)->words;
-        const auto evaluationWords = As<ShaderModule>(evaluationStage->module)->words;
-        const bool text = IsMslModule(vertexWords) && IsMslModule(controlWords) && IsMslModule(evaluationWords);
-        if (!text && (IsMslModule(vertexWords) || IsMslModule(controlWords) || IsMslModule(evaluationWords))) throw MetalUnsupported("Metal backend: a tessellation pipeline with some stages as MSL modules and others as SPIR-V is not implemented");
-        const auto modes = text ? MergedModes(MslTessellationModesOf(controlWords), MslTessellationModesOf(evaluationWords)) : MergedModes(StageTessellationModes(controlWords, controlStage->pName, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT), StageTessellationModes(evaluationWords, evaluationStage->pName, VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT));
-        std::vector<InterfaceVariable> vertexInterface;
-        std::vector<InterfaceVariable> controlInterface;
-        std::vector<std::uint32_t> controlBuiltins;
-        if (!text) {
-            const auto controlReads = StageInterface(controlWords, controlStage->pName, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, false);
-            auto vertexWrites = StageInterface(vertexWords, vertexStage->pName, VK_SHADER_STAGE_VERTEX_BIT, true);
-            std::erase_if(vertexWrites, [&](const InterfaceVariable& written) { return std::none_of(controlReads.begin(), controlReads.end(), [&](const InterfaceVariable& read) { return read.location == written.location; }); });
-            vertexInterface = MergedInterface(controlReads, vertexWrites);
-            controlBuiltins = StageBuiltins(controlWords, controlStage->pName, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, false);
-            controlInterface = MergedInterface(StageInterface(controlWords, controlStage->pName, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, true), StageInterface(evaluationWords, evaluationStage->pName, VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT, false));
-        }
+        const auto vertexRequest = prepare(*vertexStage);
+        auto controlRequest = prepare(*controlStage);
+        auto evaluationRequest = prepare(*evaluationStage);
+        const auto modes = TessellationModesOf(*controlStage, *evaluationStage);
         pipeline->tessellation = true;
-        pipeline->tessellationText = text;
         pipeline->inputControlPoints = info.pTessellationState->patchControlPoints;
-        pipeline->outputControlPoints = modes.outputVertices;
+        pipeline->outputControlPoints = modes.outputControlPoints;
         constexpr std::array<std::uint32_t, 3> indexBytes{0, 2, 4};
         for (std::size_t variant = 0; variant < indexBytes.size(); ++variant) {
-            auto request = prepare(*vertexStage);
+            auto request = vertexRequest;
             request.tessellation = TessellationRole::Vertex;
             request.indexBytes = indexBytes[variant];
-            request.outputs = vertexInterface;
-            request.keptBuiltins = controlBuiltins;
             MTLComputePipelineDescriptor* kernel = [MTLComputePipelineDescriptor new];
             kernel.computeFunction = TranslatedFunction(device, request, nullptr);
             kernel.stageInputDescriptor = StageInputOf(info.pVertexInputState, indexBytes[variant]);
@@ -462,12 +359,7 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
             if (variant == 0) pipeline->vertexStride = stride;
             if (stride == 0 || stride != pipeline->vertexStride) throw std::runtime_error("Metal backend: the vertex stage of a tessellation pipeline writes no output record or records of varying size");
         }
-        auto controlRequest = prepare(*controlStage);
         controlRequest.tessellation = TessellationRole::Control;
-        controlRequest.inputs = vertexInterface;
-        controlRequest.outputs = controlInterface;
-        std::erase_if(controlRequest.outputs, [](const InterfaceVariable& variable) { return variable.patch; });
-        controlRequest.modes = modes;
         MTLComputePipelineDescriptor* control = [MTLComputePipelineDescriptor new];
         control.computeFunction = TranslatedFunction(device, controlRequest, nullptr);
         MTLComputePipelineReflection* controlReflection = nil;
@@ -485,20 +377,17 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
         }
         if (group > pipeline->controlKernel.maxTotalThreadsPerThreadgroup) throw MetalUnsupported("Metal backend: a tessellation control threadgroup cannot hold whole patches of " + std::to_string(pipeline->outputControlPoints) + " control points");
         pipeline->controlGroup = group;
-        pipeline->factorBytes = modes.domain == spv::ExecutionModeTriangles ? sizeof(MTLTriangleTessellationFactorsHalf) : sizeof(MTLQuadTessellationFactorsHalf);
-        auto evaluationRequest = prepare(*evaluationStage);
+        pipeline->factorBytes = modes.domain == 1u ? sizeof(MTLTriangleTessellationFactorsHalf) : sizeof(MTLQuadTessellationFactorsHalf);
         evaluationRequest.tessellation = TessellationRole::Evaluation;
-        evaluationRequest.inputs = controlInterface;
-        evaluationRequest.modes = modes;
         evaluationRequest.points = false;
         descriptor.vertexFunction = TranslatedFunction(device, evaluationRequest, nullptr);
         const auto patchPoints = descriptor.vertexFunction.patchControlPointCount;
         if (patchPoints >= 0 && static_cast<std::uint64_t>(patchPoints) != pipeline->outputControlPoints) throw std::runtime_error("Metal backend: the tessellation evaluation function reads patches of " + std::to_string(patchPoints) + " control points, its pipeline declares " + std::to_string(pipeline->outputControlPoints));
         pipeline->stagesVertex = true;
-        descriptor.tessellationPartitionMode = modes.spacing == spv::ExecutionModeSpacingFractionalEven ? MTLTessellationPartitionModeFractionalEven : modes.spacing == spv::ExecutionModeSpacingFractionalOdd ? MTLTessellationPartitionModeFractionalOdd : MTLTessellationPartitionModeInteger;
+        descriptor.tessellationPartitionMode = modes.partitioning == 0u ? MTLTessellationPartitionModeInteger : modes.partitioning == 3u ? MTLTessellationPartitionModeFractionalEven : MTLTessellationPartitionModeFractionalOdd;
         descriptor.tessellationFactorFormat = MTLTessellationFactorFormatHalf;
         descriptor.tessellationFactorStepFunction = MTLTessellationFactorStepFunctionPerPatch;
-        descriptor.tessellationOutputWindingOrder = modes.order == spv::ExecutionModeVertexOrderCw ? MTLWindingCounterClockwise : MTLWindingClockwise;
+        descriptor.tessellationOutputWindingOrder = modes.outputTopology == 3u ? MTLWindingClockwise : MTLWindingCounterClockwise;
         descriptor.tessellationControlPointIndexType = MTLTessellationControlPointIndexTypeNone;
         descriptor.maxTessellationFactor = 64;
     }
@@ -509,11 +398,11 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
         auto request = prepare(stage);
         if (stage.stage == VK_SHADER_STAGE_FRAGMENT_BIT && rasterizationDisabled) continue;
         const auto& words = As<ShaderModule>(stage.module)->words;
-        if (stage.stage == VK_SHADER_STAGE_VERTEX_BIT && IsMslModule(words) && ShaderRecompiler::MslModulePullsVertexAttributes(words)) {
+        if (stage.stage == VK_SHADER_STAGE_VERTEX_BIT && ShaderRecompiler::MslModulePullsVertexAttributes(words)) {
             request.pulledAttributes = PulledAttributesOf(info.pVertexInputState);
             pullsAttributes = true;
         }
-        if (stage.stage == VK_SHADER_STAGE_VERTEX_BIT && IsMslModule(words)) pipeline->rectList = ShaderRecompiler::MslModuleDrawsRectLists(words);
+        if (stage.stage == VK_SHADER_STAGE_VERTEX_BIT) pipeline->rectList = ShaderRecompiler::MslModuleDrawsRectLists(words);
         id<MTLFunction> function = TranslatedFunction(device, request, nullptr);
         if (stage.stage == VK_SHADER_STAGE_VERTEX_BIT) {
             descriptor.vertexFunction = function;
@@ -644,7 +533,7 @@ VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice device, VkPipelineCache, st
 }
 
 bool StageStoresMemory(std::span<const std::uint32_t> words) {
-    return IsMslModule(words) ? ShaderRecompiler::MslModuleStoresMemory(words) : UseOf(words).stores;
+    return ShaderRecompiler::MslModuleStoresMemory(words);
 }
 
 bool DrawsHoistPast(VkPipeline pipeline) {

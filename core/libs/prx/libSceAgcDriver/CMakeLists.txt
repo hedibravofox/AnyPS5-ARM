@@ -136,7 +136,6 @@ agc_embed_msl(TextureRepack TEXTURE_REPACK_MSL)
 set(agcDriverSources
         ${CMAKE_CURRENT_SOURCE_DIR}/Export.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Unimplemented.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/ComputePipelineCapture.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/DisplayBuffer.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/DisplayFormat.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/HostHdr.cpp
@@ -344,22 +343,6 @@ target_link_libraries(libSceAgcDriver PRIVATE
         libzstd_static
         ${CMAKE_DL_LIBS}
 )
-if(NOT TARGET spirv-cross-msl)
-    set(SPIRV_CROSS_STATIC ON CACHE BOOL "" FORCE)
-    set(SPIRV_CROSS_SHARED OFF CACHE BOOL "" FORCE)
-    set(SPIRV_CROSS_CLI OFF CACHE BOOL "" FORCE)
-    set(SPIRV_CROSS_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
-    set(SPIRV_CROSS_ENABLE_HLSL OFF CACHE BOOL "" FORCE)
-    set(SPIRV_CROSS_ENABLE_CPP OFF CACHE BOOL "" FORCE)
-    set(SPIRV_CROSS_ENABLE_REFLECT OFF CACHE BOOL "" FORCE)
-    set(SPIRV_CROSS_ENABLE_C_API OFF CACHE BOOL "" FORCE)
-    set(SPIRV_CROSS_ENABLE_UTIL OFF CACHE BOOL "" FORCE)
-    set(SPIRV_CROSS_SKIP_INSTALL ON CACHE BOOL "" FORCE)
-    set(SPIRV_CROSS_FORCE_PIC ON CACHE BOOL "" FORCE)
-    set(SPIRV_CROSS_NAMESPACE_OVERRIDE anyps5_spirv_cross CACHE STRING "" FORCE)
-    set(SPIRV_CROSS_SPV_HEADER_NAMESPACE_OVERRIDE anyps5_spirv_cross_spv CACHE STRING "" FORCE)
-    add_subdirectory(${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross ${CMAKE_BINARY_DIR}/3rdparty/SPIRV-Cross EXCLUDE_FROM_ALL)
-endif()
 set(agcMetalSources
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkan.mm
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalLibraryStore.mm
@@ -372,25 +355,10 @@ set(agcMetalSources
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanLoopGuard.mm
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanGraphics.mm
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanPresent.mm)
-target_sources(libSceAgcDriver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaders.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaderCache.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalMslModule.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MslDrawVerifier.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MslReference.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalLoopGuard.cpp ${agcMetalSources})
-file(GLOB agcMslTranslationInputs CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross/*.cpp ${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross/*.hpp ${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross/*.h)
-list(APPEND agcMslTranslationInputs
-        ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaders.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaderCache.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/Execution/include/MetalVulkanShaders.hpp)
-list(SORT agcMslTranslationInputs)
-set(agcMslTranslationDigests "")
-foreach(agcMslTranslationInput IN LISTS agcMslTranslationInputs)
-    file(SHA256 ${agcMslTranslationInput} agcMslTranslationInputDigest)
-    string(APPEND agcMslTranslationDigests ${agcMslTranslationInputDigest})
-endforeach()
-string(SHA256 agcMslTranslationDigest "${agcMslTranslationDigests}")
-string(SUBSTRING ${agcMslTranslationDigest} 0 16 agcMslTranslationVersion)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${agcMslTranslationInputs})
-set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaderCache.cpp APPEND PROPERTY COMPILE_DEFINITIONS "ANYPS5_MSL_TRANSLATION_VERSION=0x${agcMslTranslationVersion}ull")
+target_sources(libSceAgcDriver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalMslModule.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MslDrawVerifier.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MslReference.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalLoopGuard.cpp ${agcMetalSources})
 set_source_files_properties(${agcMetalSources} PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "-xobjective-c++;-fobjc-arc;-Wno-unguarded-availability-new")
 set_property(SOURCE ${agcMetalSources} APPEND PROPERTY COMPILE_DEFINITIONS "VK_ENABLE_BETA_EXTENSIONS;VK_USE_PLATFORM_METAL_EXT")
-target_link_libraries(libSceAgcDriver PRIVATE spirv-cross-msl spirv-cross-glsl spirv-cross-core "-framework Metal" "-framework Foundation" "-framework QuartzCore")
+target_link_libraries(libSceAgcDriver PRIVATE "-framework Metal" "-framework Foundation" "-framework QuartzCore")
 set(APS5_AGC_PROFILE "" CACHE STRING "Profile-guided build of the AGC driver: generate or use")
 if(APS5_AGC_PROFILE STREQUAL "generate")
     foreach(agcProfileTarget libSceAgcDriver shader_recompiler_agc_driver)
@@ -728,7 +696,7 @@ endif()
 
 if(BUILD_TESTING)
     get_directory_property(agcRegisteredTests TESTS)
-    list(FILTER agcRegisteredTests EXCLUDE REGEX "^(agc_pipeline_journal(_long_paths|_extended_paths|_spirv_then_msl|_msl_then_spirv)?|agc_driver_pipeline_journal(_undecodable_module|_exit_during_replay)?|agc_pipeline_store_replay_growth|agc_pipeline_journal_replay_priority)$")
+    list(FILTER agcRegisteredTests EXCLUDE REGEX "^(agc_pipeline_journal(_long_paths|_extended_paths)?|agc_driver_pipeline_journal(_undecodable_module|_exit_during_replay)?|agc_pipeline_store_replay_growth|agc_pipeline_journal_replay_priority)$")
     set_property(TEST ${agcRegisteredTests} APPEND PROPERTY ENVIRONMENT "APS5_NO_PIPELINE_JOURNAL=1")
 endif()
 

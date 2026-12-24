@@ -15,9 +15,4 @@ const DrawVerifier* InstalledDrawVerifier() noexcept {
     return installed.load(std::memory_order_acquire);
 }
 
-bool DrawsCompareSpirv() noexcept {
-    const auto* verifier = InstalledDrawVerifier();
-    return verifier != nullptr && verifier->twin != nullptr;
-}
-
 }

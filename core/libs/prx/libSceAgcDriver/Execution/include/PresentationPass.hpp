@@ -10,7 +10,6 @@
 #include <map>
 #include <memory>
 #include <span>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -40,13 +39,8 @@ public:
     void Release(std::size_t slot) noexcept;
     static bool TenBitFormat(VkFormat format);
     static VkExtent2D DumpExtent(std::uint32_t width, std::uint32_t height, std::uint32_t stride);
-    static VkSubpassDependency ExitDependency(VkImageLayout finalLayout);
 
 private:
-    struct Target {
-        VkRenderPass renderPass = VK_NULL_HANDLE;
-        VkPipeline pipeline = VK_NULL_HANDLE;
-    };
     struct Slot {
         VkDescriptorSet set = VK_NULL_HANDLE;
         VkImageView source = VK_NULL_HANDLE;
@@ -54,11 +48,10 @@ private:
         std::uint32_t height = 0;
         std::uint32_t mode = 0;
         float whiteNits = 0.0f;
-        std::vector<std::pair<VkImageView, VkFramebuffer>> transient;
+        std::vector<VkImageView> transient;
         VkImage dumpImage = VK_NULL_HANDLE;
         VkDeviceMemory dumpMemory = VK_NULL_HANDLE;
         VkImageView dumpView = VK_NULL_HANDLE;
-        VkFramebuffer dumpFramebuffer = VK_NULL_HANDLE;
         VkExtent2D dumpExtent{};
         VkImage uploadImage = VK_NULL_HANDLE;
         VkDeviceMemory uploadMemory = VK_NULL_HANDLE;
@@ -66,15 +59,14 @@ private:
         std::unique_ptr<Graphics::Buffer> uploadTexels;
     };
 
-    const Target& target(VkFormat format, VkImageLayout finalLayout, VkImageLayout loadFrom = VK_IMAGE_LAYOUT_UNDEFINED);
+    VkPipeline pipeline(VkFormat format, bool blended);
     VkImageView createView(VkImage image, VkFormat format, VkImageUsageFlags usage, std::uint32_t layer = 0) const;
-    VkFramebuffer createFramebuffer(VkRenderPass renderPass, VkImageView view, VkExtent2D extent) const;
-    VkFramebuffer destinationFramebuffer(Slot& slot, const Target& target, VkImage destination, VkFormat format, VkExtent2D extent, VkImageLayout initialLayout, VkImageLayout finalLayout);
+    VkImageView destinationView(Slot& slot, VkImage destination, VkFormat format, VkImageLayout initialLayout, VkImageLayout finalLayout);
     void ensureDumpTarget(Slot& slot, VkExtent2D extent);
     void releaseDumpTarget(Slot& slot) noexcept;
     void ensureUploadImage(Slot& slot, VkExtent2D extent);
     void releaseUploadImage(Slot& slot) noexcept;
-    void draw(VkCommandBuffer commands, const Slot& slot, const Target& target, VkFramebuffer framebuffer, VkExtent2D extent, VkRect2D scissor, const std::int32_t (&parameters)[9]) const;
+    void draw(VkCommandBuffer commands, const Slot& slot, VkImageView destination, VkFormat format, bool blended, VkExtent2D extent, VkRect2D scissor, const std::int32_t (&parameters)[9]);
     void recordInto(VkCommandBuffer commands, std::size_t slot, VkImage destination, VkFormat format, VkColorSpaceKHR colorSpace, VkExtent2D extent, VkImageLayout finalLayout, const AspectFitRect& rect);
     void release() noexcept;
 
@@ -86,7 +78,7 @@ private:
     VkShaderModule vertex = VK_NULL_HANDLE;
     VkShaderModule fragment = VK_NULL_HANDLE;
     std::unique_ptr<Graphics::Buffer> pqNits;
-    std::map<std::tuple<VkFormat, VkImageLayout, VkImageLayout>, Target> targets;
+    std::map<std::pair<VkFormat, bool>, VkPipeline> pipelines;
     std::vector<Slot> slots;
 };
 

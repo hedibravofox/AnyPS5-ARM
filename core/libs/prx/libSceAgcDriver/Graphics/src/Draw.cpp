@@ -1080,8 +1080,8 @@ void countCache(std::uint64_t DrawProfile::*counter) {
 
 }
 
-// ValidateShaders decodes every SPIR-V instruction of every stage on every draw. Its outcome depends
-// only on the stages' compiled variants (a variant id names identical SPIR-V and binding layout),
+// ValidateShaders compares the interfaces of every stage on every draw. Its outcome depends only on
+// the stages' compiled variants (a variant id names identical Metal text and binding layout),
 // their push constant placement and vertex attribute shapes, and the state fields it checks, so the
 // fragment output set is remembered by exactly those. Nothing here is keyed by pointer: the results
 // a draw hands in live in a per-draw vector. A stage without a variant id is validated as before,
@@ -1097,12 +1097,10 @@ bool ValidationKey(const Context& context, std::span<const CompiledShader> shade
     if (keyed) {
         key.reserve(40 + shaders.size() * 12);
         add(shaders.size());
-        const bool patches = BarycentricPatches(state, shaders);
-        add(patches ? static_cast<std::uint64_t>(state.provokingVertexMode) + 1u : 0u);
         for (const auto& shader : shaders) {
             Require(shader.program != nullptr, "missing compiled shader");
             const auto& program = *shader.program;
-            const bool generated = ((state.rectList || patches) && (shader.stage == Stage::TessellationControl || shader.stage == Stage::TessellationEvaluation)) || shader.stage == Stage::Geometry || program.meshEmulation == ShaderRecompiler::MeshEmulationRole::Passthrough;
+            const bool generated = program.meshEmulation == ShaderRecompiler::MeshEmulationRole::Passthrough;
             if (!generated && program.PipelineVariantId() == 0) {
                 keyed = false;
                 break;
@@ -1131,16 +1129,7 @@ bool ValidationKey(const Context& context, std::span<const CompiledShader> shade
         add(state.polygonMode);
         add(state.lineWidth);
         add(state.blends.size());
-        add(context.subgroup.subgroupSize);
-        add(context.subgroup.supportedStages);
-        add(context.subgroup.supportedOperations);
-        add(context.fragmentShaderBarycentric);
-        add(context.shaderClipDistance);
-        add(context.shaderCullDistance);
-        add(context.viewportIndexLayer);
-        add(context.shaderTerminateInvocation);
-        add(state.paClVsOutCntl);
-        add(state.vertexPoints);
+        add(context.meshShader);
         add(state.stages.mesh.has_value());
         if (state.stages.mesh) {
             const auto& mesh = *state.stages.mesh;
@@ -1241,7 +1230,7 @@ std::uint32_t CachedFragmentOutputs(const Context& context, std::span<const Comp
     ++last.lookups.validated;
     std::uint32_t outputs = 0;
     try {
-        for (const auto location : ValidateShaders(shaders, state, context.subgroup, context.fragmentShaderBarycentric, context.descriptorIndexing, context.imageInt64Atomics, context.geometryShader, context.sampleRateShading, context.bufferInt64Atomics, context.shaderClipDistance, context.shaderCullDistance, context.viewportIndexLayer, context.runtimeDescriptorArray, context.demoteToHelperInvocation, context.shaderTerminateInvocation, context.meshShader, context.shaderResourceMinLod, context.fmaFloat16)) {
+        for (const auto location : ValidateShaders(shaders, state, context.meshShader)) {
             Require(location < 32, "fragment output location exceeds the output mask");
             outputs |= 1u << location;
         }
@@ -1882,10 +1871,6 @@ struct DrawInputs {
     const VertexInputLayout& VertexLayout() const { return retainedVertexInput != nullptr ? *retainedVertexInput : vertexInput; }
 };
 
-bool StripPatches(const State& state, std::span<const CompiledShader> shaders) {
-    return state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP && BarycentricPatches(state, shaders);
-}
-
 std::shared_ptr<Buffer> zeroVertexBuffer(const Context& context, std::size_t bytes) {
     auto zero = std::make_shared<Buffer>(context, bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
     std::fill(zero->Bytes().begin(), zero->Bytes().end(), std::byte{0});
@@ -2109,7 +2094,7 @@ DrawInputs prepareDrawInputs(const Context& context, const State& state, const P
         for (const auto& attribute : vertexAttributes) {
             const auto& words = attribute.resource.fields;
             if ((words[0] != 0u || (words[1] & 0xffffu) != 0u) && words[2] != 0u) continue;
-            NoteEmptySlot({EmptySlotKind::Empty, "vertex", "attribute", program.spirv.ContentHash().low, program.msl.ContentHash().low, attribute.location, 0u}, words);
+            NoteEmptySlot({EmptySlotKind::Empty, "vertex", "attribute", program.msl.ContentHash().low, attribute.location, 0u}, words);
         }
     }
     const bool needsResolvedVertexIndex = std::ranges::any_of(vertexAttributes, VertexFetchNeedsResolvedIndex);
@@ -2139,15 +2124,14 @@ DrawInputs prepareDrawInputs(const Context& context, const State& state, const P
         inputs.maxIndex = rewrite->highest;
         inputs.indices = rewrite->indices;
         inputs.indexHandle = inputs.indices->Handle();
-    } else if (state.quadList || StripPatches(state, shaders)) {
-        Require(!draw.indirect, state.quadList ? "indirect quad-list draw is unsupported" : "an indirect triangle strip through emulated barycentric patches is unsupported");
-        Require(state.quadList || !draw.indexed || !state.primitiveRestart, "an indexed triangle strip with primitive restart through emulated barycentric patches is unsupported");
-        const std::uint32_t primitives = state.quadList ? draw.indexCount / 4u : draw.indexCount >= 3u ? draw.indexCount - 2u : 0u;
+    } else if (state.quadList) {
+        Require(!draw.indirect, "indirect quad-list draw is unsupported");
+        const std::uint32_t primitives = draw.indexCount / 4u;
         if (primitives == 0u || draw.instanceCount == 0u) {
             inputs.nothing = true;
             return inputs;
         }
-        const std::uint32_t corners = state.quadList ? 6u : 3u;
+        constexpr std::uint32_t corners = 6u;
         Require(primitives <= std::numeric_limits<std::uint32_t>::max() / corners, "expanded index count overflow");
         const std::uint32_t outputIndexCount = primitives * corners;
         const std::size_t expandedIndexBytes = static_cast<std::size_t>(outputIndexCount) * sizeof(std::uint32_t);
@@ -3061,16 +3045,15 @@ std::shared_ptr<std::shared_ptr<const void>> reserveSpaceKeep(Recorder& recorder
     return slot;
 }
 
-void keepRecordedDraw(Recorder& recorder, const std::shared_ptr<ShaderResources>& resources, const std::shared_ptr<Pipeline>& pipeline, const std::shared_ptr<Framebuffer>& framebuffer, DrawInputs& inputs, std::span<const std::shared_ptr<StorageTexture>> residents, std::span<const std::pair<std::uint32_t, std::uint32_t>> slices, VkRect2D scissor, std::unique_ptr<DeviceBuffer> scratch, std::function<void()> checkRecords, bool listed, bool completion, const DrawOutcome& outcome, std::shared_ptr<ShaderResources::DrawUse> use, std::shared_ptr<const void>* spaceKeep, const ShaderResources::DrawBindings* bindings) {
+void keepRecordedDraw(Recorder& recorder, const std::shared_ptr<ShaderResources>& resources, const std::shared_ptr<Pipeline>& pipeline, DrawInputs& inputs, std::span<const std::shared_ptr<StorageTexture>> residents, std::span<const std::pair<std::uint32_t, std::uint32_t>> slices, VkRect2D scissor, std::unique_ptr<DeviceBuffer> scratch, std::function<void()> checkRecords, bool listed, bool completion, const DrawOutcome& outcome, std::shared_ptr<ShaderResources::DrawUse> use, std::shared_ptr<const void>* spaceKeep, const ShaderResources::DrawBindings* bindings) {
     std::shared_ptr<DeviceBuffer> scratchOwner(std::move(scratch));
-    recorder.ReserveRetention(4 + inputs.vertexBuffers.size() + residents.size() + (scratchOwner != nullptr ? 1u : 0u));
+    recorder.ReserveRetention(3 + inputs.vertexBuffers.size() + residents.size() + (scratchOwner != nullptr ? 1u : 0u));
     resources->KeepStorageImageBytes(recorder);
     for (const auto& target : residents) {
         if (target != nullptr && !target->Cached()) recorder.KeepBytes(target.get(), static_cast<std::size_t>(target->BudgetBytes()));
     }
     recorder.Retain(resources);
     recorder.Retain(pipeline);
-    recorder.Retain(framebuffer);
     recorder.Retain(inputs.indices);
     for (const auto& buffer : inputs.vertexBuffers) recorder.Retain(buffer);
     if (scratchOwner != nullptr) recorder.Keep(std::move(scratchOwner));
@@ -3117,7 +3100,7 @@ void keepRecordedDraw(Recorder& recorder, const std::shared_ptr<ShaderResources>
     }
 }
 
-// What recordDraw records from: the recorder, the resources, the pipeline and framebuffer, the
+// What recordDraw records from: the recorder, the resources, the pipeline, the
 // resident targets with their views, the indirect records (null for a direct draw), how the
 // completion work is handled (`listed`, `completion`, `waited`: see Draw) and, from a recipe, the
 // push constant block (else assembled from the stages).
@@ -3169,12 +3152,6 @@ std::shared_ptr<VerifiedDraw> MakeVerifiedDraw(const Context& context, std::span
     return verified;
 }
 
-bool DrawVerifiable(const Pipeline& pipeline, std::span<const CompiledShader> shaders) {
-    const auto* verifier = InstalledDrawVerifier();
-    if (verifier == nullptr) return false;
-    return !DrawsCompareSpirv() || pipeline.Twin() != VK_NULL_HANDLE || (verifier->withoutTwin != nullptr && verifier->withoutTwin() && !ShadersWriteMemory(shaders));
-}
-
 const char* DrawVerifySkip(const State& state, std::span<const CompiledShader> shaders, bool indirect, bool mesh, bool resolves, bool setup) {
     static const bool drawTimes = std::getenv("APS5_PROFILE_GPU_DRAWS") != nullptr;
     if (indirect) return "indirect";
@@ -3188,14 +3165,13 @@ const char* DrawVerifySkip(const State& state, std::span<const CompiledShader> s
 }
 
 struct BorrowedDraw {
-    BorrowedDraw(const std::shared_ptr<ShaderResources>& resources, const std::shared_ptr<Pipeline>& pipeline, const std::shared_ptr<Framebuffer>& framebuffer) : resources(resources), pipeline(pipeline), framebuffer(framebuffer) {}
+    BorrowedDraw(const std::shared_ptr<ShaderResources>& resources, const std::shared_ptr<Pipeline>& pipeline) : resources(resources), pipeline(pipeline) {}
     BorrowedDraw(const BorrowedDraw&) = delete;
     BorrowedDraw(BorrowedDraw&&) = delete;
     BorrowedDraw& operator=(const BorrowedDraw&) = delete;
     BorrowedDraw& operator=(BorrowedDraw&&) = delete;
     const std::shared_ptr<ShaderResources>& resources;
     const std::shared_ptr<Pipeline>& pipeline;
-    const std::shared_ptr<Framebuffer>& framebuffer;
     Recorder* recorder = nullptr;
     const State* masked = nullptr;
     std::span<const VkImageView> targetViews;
@@ -3532,17 +3508,14 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
     timer.phase(PhaseRecPassAccess);
     resources.RequireGuestBuffers();
     if (UsesMeshWindow(shaders)) PrepareMeshWindow(context);
-    const bool parallelThis = ParallelAtlasEnabled() && !DrawFaultTokens() && state.depth.has_value() && !state.hasColorTarget && state.samples == 1u && !state.rasterizerDiscard && record.pipeline->DynamicRendering() && !record.pipeline->BindsColor() && !recorder->CountingSamples() && !gpuIndirect && !meshIndirect && !captured && inputs.emulatedMesh == nullptr;
+    const bool parallelThis = ParallelAtlasEnabled() && !DrawFaultTokens() && state.depth.has_value() && !state.hasColorTarget && state.samples == 1u && !state.rasterizerDiscard && context.graphicsPipelineLibrary && !record.pipeline->BindsColor() && !recorder->CountingSamples() && !gpuIndirect && !meshIndirect && !captured && inputs.emulatedMesh == nullptr;
     const auto* drawVerifier = InstalledDrawVerifier();
     const char* verifySkip = nullptr;
-    const bool verifiable = DrawVerifiable(*record.pipeline, shaders);
-    if (verifiable) {
+    if (drawVerifier != nullptr) {
         verifySkip = parallelThis ? "parallel" : DrawVerifySkip(state, shaders, record.indirect != nullptr, inputs.emulatedMesh != nullptr || !inputs.restartTable.empty() || captured, record.depthLocations || !record.multisampleImages.empty(), capture);
         if (verifySkip != nullptr && drawVerifier->skipped != nullptr) drawVerifier->skipped(verifySkip);
-    } else if (drawVerifier != nullptr && drawVerifier->skipped != nullptr) {
-        drawVerifier->skipped("no Metal twin");
     }
-    const bool verifyThis = verifiable && verifySkip == nullptr;
+    const bool verifyThis = drawVerifier != nullptr && verifySkip == nullptr;
     const auto start = recorder->StartDrawPass(passKey, verifyThis || inputs.indexInputBehindGpuWrite || capture || readsTarget || gpuIndirect || meshIndirect || captured || inputs.emulatedMesh != nullptr || PixelFunctionLdsSubgroup(shaders) != 0u, fenced, passAccess, parallelThis);
     if (record.spaceKeep != nullptr) *record.spaceKeep = reserveSpaceKeep(*recorder, resources);
     for (const auto& target : record.multisampleTargets) KeepMultisampleTarget_nid_no_patch(target);
@@ -3631,7 +3604,7 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
         // Earlier recorded work (dispatches, the previous draw) wrote the images in the general
         // layout, which a lean draw renders in: no transitions.
         APS5_LOG_OUT_DEBUG("Beginning pipeline renderExtent=%ux%u", state.renderExtent.width, state.renderExtent.height);
-        record.pipeline->Begin(rec, *record.framebuffer, state.renderExtent, state, record.masked, secondaryContents);
+        record.pipeline->Begin(rec, record.targetViews, state.renderExtent, state, record.masked, secondaryContents);
     }
     };
     const auto recordBody = [&](CommandState& rec) {
@@ -3697,27 +3670,11 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
         recorder->Keep(std::move(result.release));
     } else {
         if (verifyThis) {
-            verified = MakeVerifiedDraw(context, record.framebuffer->Views(), record.pipeline->DepthFormat(), state, shaders, resources);
-            verified->twin = record.pipeline->Twin() != VK_NULL_HANDLE;
+            verified = MakeVerifiedDraw(context, record.pipeline->BoundViews(record.targetViews), record.pipeline->DepthFormat(), state, shaders, resources);
             RecorderVerification verification(*recorder);
-            if (drawVerifier->before(*verified, verification)) {
-                const Recorder::UncountedPasses uncounted(recorder);
-                for (std::uint32_t run = 0; run < verified->runs; ++run) {
-                    recordPassOpen(recording, false);
-                    recordBody(recording);
-                    recorder->LeaveRenderPassOpen(passKey, Recorder::NoTiming, fenced, passAccess);
-                    recorder->ClosePass(PassBreak::Verify);
-                    drawVerifier->between(*verified, verification);
-                    const auto again = recorder->StartDrawPass(passKey, true, fenced, passAccess);
-                    Require(!again.continued, "the verified draw's next run continued a render pass");
-                    recorder->PrepareSampleSlot();
-                }
-            } else {
-                verified.reset();
-            }
+            if (!drawVerifier->before(*verified, verification)) verified.reset();
         }
         recordPassOpen(recording, false);
-        if (verified != nullptr && verified->twin) record.pipeline->BindTwin(recording);
         recordBody(recording);
     }
 
@@ -3754,7 +3711,7 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
         drawVerifier->after(*verified, verification);
     }
     timer.phase(PhaseRecord);
-    keepRecordedDraw(*recorder, record.resources, record.pipeline, record.framebuffer, inputs, record.targets, record.targetSlices, state.scissor, std::move(scratch), std::move(checkRecords), record.listed, record.completion, outcome, drawUse, record.spaceKeep != nullptr && *record.spaceKeep != nullptr ? record.spaceKeep->get() : nullptr, drawBindings.get());
+    keepRecordedDraw(*recorder, record.resources, record.pipeline, inputs, record.targets, record.targetSlices, state.scissor, std::move(scratch), std::move(checkRecords), record.listed, record.completion, outcome, drawUse, record.spaceKeep != nullptr && *record.spaceKeep != nullptr ? record.spaceKeep->get() : nullptr, drawBindings.get());
     timer.phase(PhaseKeep);
     if (record.waited || (verified != nullptr && drawVerifier->full != nullptr && drawVerifier->full())) {
         // The wait the dispatch path makes for such work (source 3, "address-based"): the
@@ -3875,8 +3832,6 @@ struct PreparedDraw {
     std::optional<State> masked;
     std::shared_ptr<Pipeline> pipeline;
     std::vector<std::shared_ptr<StorageTexture>> owners;
-    std::vector<std::shared_ptr<void>> framebufferOwners;
-    std::shared_ptr<Framebuffer> framebuffer;
     std::optional<DepthSampleLocations> depthLocations;
     std::shared_ptr<std::shared_ptr<const void>> spaceKeep;
 };
@@ -4497,7 +4452,7 @@ const char* targetObligation(const Context& context, const State& state, std::sp
 
 bool prepareDraw(const Context& context, const State& state, const Pm4::DrawParameters& draw, std::span<const CompiledShader> shaders, std::span<const GuestMemorySnapshot> snapshots, PreparedDraw& prepared) {
     auto*& recipeOut = prepared.recipeOut;
-    if (state.quadList || StripPatches(state, shaders)) recipeOut = nullptr;
+    if (state.quadList) recipeOut = nullptr;
     if (context.recorder != nullptr) context.recorder->BoundKeptBytes();
     auto& timing = prepared.timing.emplace("Graphics.Draw");
     // APS5_PROFILE_DRAW prints the time of each phase of the draw (microseconds) and the [draws] totals.
@@ -4944,18 +4899,12 @@ bool prepareDraw(const Context& context, const State& state, const Pm4::DrawPara
     }
     if (!repeated && pipeline == nullptr) pipeline = CachedPipeline(context, pipelineState, inputs.VertexLayout(), layouts, shaders, attachmentLayout, nullptr, &storeHash);
     if (memoized) rememberShape(context, prepared.shape, targets, repeated ? nullptr : &pipeline, storeHash, inputs.VertexLayout(), layouts, shaders, attachmentLayout, inputs.fragmentOutputs);
-    // Resident targets' views are stable while their storage image lives, so the framebuffer is
-    // reused with the pipeline; a per-draw RenderTarget gets a framebuffer of its own.
     auto& owners = prepared.owners;
     owners.reserve(targets.size());
-    auto& framebufferOwners = prepared.framebufferOwners;
-    framebufferOwners.reserve(targets.size());
     for (const auto& binding : targets) {
         owners.push_back(binding.resident);
-        framebufferOwners.push_back(binding.multisampled ? binding.multisampleOwner : binding.resident);
     }
-    auto& framebuffer = prepared.framebuffer;
-    framebuffer = pipeline->AcquireFramebuffer(targetViews, framebufferOwners, state.renderExtent, state.renderLayers);
+    pipeline->CheckTargets(targetViews, state.renderExtent, state.renderLayers);
     prepared.depthLocations = passDepthLocations(context, pipelineState, *pipeline);
     timer.phase(PhasePipeline);
     APS5_LOG_CHARS_OUT_DEBUG("Pipeline created");
@@ -4995,12 +4944,11 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
     const auto& masked = prepared.masked;
     const auto& pipeline = prepared.pipeline;
     const auto& owners = prepared.owners;
-    const auto& framebuffer = prepared.framebuffer;
     const auto& depthLocations = prepared.depthLocations;
     InlineList<std::pair<std::uint32_t, std::uint32_t>, 8> slices;
     for (const auto& binding : targets) slices.EmplaceBack(binding.color.arraySlice, binding.color.arrayLastSlice != 0 ? binding.color.layers : 1u);
     if (lean) {
-        BorrowedDraw record{resources, pipeline, framebuffer};
+        BorrowedDraw record{resources, pipeline};
         record.recorder = recorder;
         record.moved = resolved.moved;
         record.targetViews = targetViews;
@@ -5033,7 +4981,6 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
             recipe->templateRef = resources;
             recipe->key = *contentKey;
             recipe->pipeline = pipeline;
-            recipe->framebuffer = framebuffer;
             if (multisampled) {
                 for (const auto& binding : targets) recipe->multisampleAttachments.push_back({binding.multisampleOwner, binding.multisampleImage});
             } else {
@@ -5175,47 +5122,21 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
     APS5_LOG_OUT_DEBUG("Beginning pipeline renderExtent=%ux%u", state.renderExtent.width, state.renderExtent.height);
     const auto* drawVerifier = InstalledDrawVerifier();
     std::shared_ptr<VerifiedDraw> verified;
-    if (DrawVerifiable(*pipeline, shaders)) {
+    if (drawVerifier != nullptr) {
         const char* verifySkip = DrawVerifySkip(state, shaders, args != nullptr, !inputs.restartTable.empty() || inputs.emulatedMesh != nullptr, depthLocations.has_value(), false);
         if (verifySkip == nullptr) {
-            verified = MakeVerifiedDraw(context, framebuffer->Views(), pipeline->DepthFormat(), state, shaders, *resources);
-            verified->twin = pipeline->Twin() != VK_NULL_HANDLE;
+            verified = MakeVerifiedDraw(context, pipeline->BoundViews(targetViews), pipeline->DepthFormat(), state, shaders, *resources);
         } else if (drawVerifier->skipped != nullptr) {
             drawVerifier->skipped(verifySkip);
         }
-    } else if (drawVerifier != nullptr && drawVerifier->skipped != nullptr) {
-        drawVerifier->skipped("no Metal twin");
     }
     const auto drawUse = recorded ? resources->BeginDrawUse(*recorder) : nullptr;
     std::optional<BatchVerification> batchVerification;
     std::optional<RecorderVerification> recorderVerification;
     VerifiedRecording* verification = nullptr;
     if (verified != nullptr) verification = recorded ? static_cast<VerifiedRecording*>(&recorderVerification.emplace(*recorder)) : &batchVerification.emplace(*batch);
-    if (verified != nullptr && drawVerifier->before(*verified, *verification)) {
-        const Recorder::UncountedPasses uncounted(recorded ? recorder : nullptr);
-        for (std::uint32_t run = 0; run < verified->runs; ++run) {
-            pipeline->Begin(recording, *framebuffer, state.renderExtent, state, masked.has_value() ? &*masked : nullptr);
-            resources->BindDrawUse(commands, pipeline->Layout(), drawUse.get());
-            pushDrawConstants(*pipeline, commands, state, draw, shaders, *resources, nullptr, 0, meshArguments != nullptr ? meshArguments->DeviceAddress() : 0, !inputs.restartTable.empty(), inputs.meshLayerStride);
-            std::uint32_t firstSubdraw = 0;
-            recordDrawCommands(context, commands, state, draw, inputs, nullptr, argumentBuffer, argumentOffset, prepared.trace, firstSubdraw);
-            if (pipeline->SplitsFaces()) {
-                pipeline->ContinueBackFaces(recording, state, masked.has_value() ? &*masked : nullptr);
-                recordDrawCommands(context, commands, state, draw, inputs, nullptr, argumentBuffer, argumentOffset, prepared.trace, firstSubdraw);
-            }
-            if (pipeline->SplitsSecondChannel()) {
-                pipeline->ContinueSecondChannel(recording, state, masked.has_value() ? &*masked : nullptr);
-                recordDrawCommands(context, commands, state, draw, inputs, nullptr, argumentBuffer, argumentOffset, prepared.trace, firstSubdraw);
-            }
-            if (recorded) recorder->EndPassSamples();
-            EndRenderPass(context, commands);
-            drawVerifier->between(*verified, *verification);
-        }
-    } else {
-        verified.reset();
-    }
-    pipeline->Begin(recording, *framebuffer, state.renderExtent, state, masked.has_value() ? &*masked : nullptr);
-    if (verified != nullptr && verified->twin) pipeline->BindTwin(recording);
+    if (verified != nullptr && !drawVerifier->before(*verified, *verification)) verified.reset();
+    pipeline->Begin(recording, targetViews, state.renderExtent, state, masked.has_value() ? &*masked : nullptr);
     APS5_LOG_CHARS_OUT_DEBUG("Pipeline Begin OK");
     resources->BindDrawUse(commands, pipeline->Layout(), drawUse.get());
     if (pixelLdsSubgroup != 0u) BindPixelFunctionLds(context, commands, pipeline->Layout());
@@ -5309,7 +5230,7 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
     APS5_LOG_CHARS_OUT_DEBUG("SubmitAndWait");
     timer.phase(PhaseRecord);
     if (recorded) {
-        keepRecordedDraw(*recorder, resources, pipeline, framebuffer, inputs, owners, slices.Span(), state.scissor, std::move(scratch), std::move(checkRecords), listed, completion, outcome, drawUse, prepared.spaceKeep != nullptr ? prepared.spaceKeep.get() : nullptr, nullptr);
+        keepRecordedDraw(*recorder, resources, pipeline, inputs, owners, slices.Span(), state.scissor, std::move(scratch), std::move(checkRecords), listed, completion, outcome, drawUse, prepared.spaceKeep != nullptr ? prepared.spaceKeep.get() : nullptr, nullptr);
         timer.phase(PhaseKeep);
         if (outcome.waited) {
             // The wait the dispatch path makes for such work (source 3, "address-based"): the
@@ -5536,7 +5457,7 @@ DrawResult Draw(const Context& context, const State& state, const Pm4::DrawParam
                     }
                     const auto& pipelineState = prepared.masked.has_value() ? *prepared.masked : window;
                     prepared.pipeline = CachedPipeline(context, pipelineState, prepared.inputs.VertexLayout(), prepared.resolved.resources->SetLayouts(), shaders, VK_IMAGE_LAYOUT_GENERAL);
-                    prepared.framebuffer = prepared.pipeline->AcquireFramebuffer(prepared.targetViews, prepared.framebufferOwners, window.renderExtent, window.renderLayers);
+                    prepared.pipeline->CheckTargets(prepared.targetViews, window.renderExtent, window.renderLayers);
                     recordPreparedDraw(context, window, draw, shaders, prepared);
                     base += window.renderLayers;
                 }
@@ -5619,7 +5540,7 @@ DrawRecipeOutcome DrawWithRecipe(const Context& context, const State& state, con
     };
     Require(!draw.indirect, "a draw recipe covers direct draws only");
     auto* recorder = Recorder::Active();
-    if (state.quadList || StripPatches(state, shaders) || !RecordDraws() || recorder == nullptr || DumpTargetLimit() != 0) return miss(DrawRecipeMiss::NotRecordable);
+    if (state.quadList || !RecordDraws() || recorder == nullptr || DumpTargetLimit() != 0) return miss(DrawRecipeMiss::NotRecordable);
     if (recipe.hasDepth != state.depth.has_value()) return miss(DrawRecipeMiss::TargetGone);
     if (!ZeroVertexLayoutMatches(recipe.vertexInput, shaders.front().program->vertexAttributes)) return miss(DrawRecipeMiss::Proof);
     const std::size_t expectedViews = state.colors.size() + (recipe.hasDepth ? 1u : 0u);
@@ -5736,20 +5657,13 @@ DrawRecipeOutcome DrawWithRecipe(const Context& context, const State& state, con
     outcome.completion = resources->ChecksFaults();
     outcome.recorded = true;
     // The pipeline is the recipe's while the pipeline store still holds it (its device's teardown
-    // or its eviction bound drops it: a miss). The framebuffer is the recipe's while the pipeline's
-    // list holds it: the views are the stored targets' (stable while they live, and they are the
-    // same objects), so AcquireFramebuffer only runs when the list evicted it.
+    // or its eviction bound drops it: a miss).
     auto pipeline = recipe.pipeline.lock();
     if (pipeline == nullptr) return miss(DrawRecipeMiss::ObjectsGone);
-    auto framebuffer = recipe.framebuffer.lock();
-    if (framebuffer == nullptr) {
-        const auto stored = targets.Span();
-        const auto framebufferOwners = multisampled ? multisampleOwners : std::vector<std::shared_ptr<void>>(stored.begin(), stored.end());
-        framebuffer = pipeline->AcquireFramebuffer(recipe.targetViews, framebufferOwners, state.renderExtent, state.renderLayers);
-    }
+    pipeline->CheckTargets(recipe.targetViews, state.renderExtent, state.renderLayers);
     timer.phase(PhasePipeline);
     const auto recordStart = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    BorrowedDraw record{resources, pipeline, framebuffer};
+    BorrowedDraw record{resources, pipeline};
     record.recorder = recorder;
     record.masked = recipe.masked.has_value() ? &*recipe.masked : nullptr;
     record.completion = outcome.completion;

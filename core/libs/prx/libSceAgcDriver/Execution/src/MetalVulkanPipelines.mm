@@ -3,7 +3,6 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalCompileBudget.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalMslModule.hpp"
-#include "prx/libSceAgcDriver/Execution/include/MetalShaderCache.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
 #include "ShaderCacheDirectory.hpp"
 
@@ -16,11 +15,6 @@ namespace AgcDriver::Metal {
 const ShaderBinding* SetLayout::Find(std::uint32_t binding) const {
     const auto found = std::lower_bound(bindings.begin(), bindings.end(), binding, [](const ShaderBinding& item, std::uint32_t wanted) { return item.binding < wanted; });
     return found != bindings.end() && found->binding == binding ? &*found : nullptr;
-}
-
-static std::uint32_t LanguageMinor() {
-    if (@available(macOS 15.0, *)) return 2;
-    return 1;
 }
 
 static MTLCompileOptions* LibraryOptions() {
@@ -153,23 +147,6 @@ VkResult VKAPI_CALL MergePipelineCaches(VkDevice, VkPipelineCache, std::uint32_t
 
 }
 
-ShaderRequest RequestFor(const VkPipelineShaderStageCreateInfo& stage, const PipelineLayout& layout) {
-    if (stage.module == VK_NULL_HANDLE) throw MetalUnsupported("Metal backend: shader stages without a module are not implemented");
-    ShaderRequest request;
-    request.spirv = As<ShaderModule>(stage.module)->words;
-    request.entryPoint = stage.pName;
-    request.stage = stage.stage;
-    request.setCount = static_cast<std::uint32_t>(layout.sets.size());
-    request.specialization = stage.pSpecializationInfo;
-    request.languageMinor = LanguageMinor();
-    request.fixedSubgroupSize = (stage.flags & VK_PIPELINE_SHADER_STAGE_CREATE_ALLOW_VARYING_SUBGROUP_SIZE_BIT) != 0 ? 0u : 32u;
-    for (const auto& set : layout.sets) {
-        request.bindings.insert(request.bindings.end(), set.bindings.begin(), set.bindings.end());
-        request.sizeSlots.push_back(set.sizesSlot);
-    }
-    return request;
-}
-
 static const char* StageText(VkShaderStageFlagBits stage) {
     switch (stage) {
     case VK_SHADER_STAGE_VERTEX_BIT: return "vertex";
@@ -180,6 +157,22 @@ static const char* StageText(VkShaderStageFlagBits stage) {
     case VK_SHADER_STAGE_MESH_BIT_EXT: return "mesh";
     default: return "other";
     }
+}
+
+ShaderRequest RequestFor(const VkPipelineShaderStageCreateInfo& stage, const PipelineLayout& layout) {
+    if (stage.module == VK_NULL_HANDLE) throw MetalUnsupported("Metal backend: shader stages without a module are not implemented");
+    ShaderRequest request;
+    request.words = As<ShaderModule>(stage.module)->words;
+    if (!IsMslModule(request.words)) throw MetalUnsupported("Metal backend: a " + std::string(StageText(stage.stage)) + " stage whose module holds no Metal text is not implemented");
+    request.entryPoint = stage.pName;
+    request.stage = stage.stage;
+    request.specialization = stage.pSpecializationInfo;
+    request.fixedSubgroupSize = (stage.flags & VK_PIPELINE_SHADER_STAGE_CREATE_ALLOW_VARYING_SUBGROUP_SIZE_BIT) != 0 ? 0u : 32u;
+    for (const auto& set : layout.sets) {
+        request.bindings.insert(request.bindings.end(), set.bindings.begin(), set.bindings.end());
+        request.sizeSlots.push_back(set.sizesSlot);
+    }
+    return request;
 }
 
 static std::string ProgramName(const ShaderRequest& request, const std::string& source) {
@@ -198,27 +191,26 @@ static id<MTLFunction> FunctionOf(Device& device, const ShaderRequest& request, 
     id<MTLLibrary> library = CompileLibrary(device, translation.source, limited ? ProgramName(request, translation.source) : std::string());
     NSError* error = nil;
     function = [library newFunctionWithName:[NSString stringWithUTF8String:translation.entryPoint.c_str()] constantValues:[MTLFunctionConstantValues new] error:&error];
-    if (function == nil) throw std::runtime_error(std::string("Metal backend: the translated entry point is missing: ") + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
+    if (function == nil) throw std::runtime_error(std::string("Metal backend: the entry point is missing: ") + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
     if (!key.empty()) NoteCompiledFunction(device.store, function, key);
     return function;
 }
 
 id<MTLFunction> TranslatedFunction(Device& device, const ShaderRequest& request, MTLSize* workgroup, std::size_t* sourceBytes) {
-    const bool written = IsMslModule(request.spirv);
-    auto translation = written ? MslModuleTranslation(request, true) : CachedTranslation(request);
+    auto translation = MslModuleTranslation(request, true);
     id<MTLFunction> function = nil;
     try {
         function = FunctionOf(device, request, translation);
     } catch (const std::runtime_error& error) {
-        const auto missing = written ? Graphics::MissingSlotBindings(error.what()) : std::vector<std::uint32_t>{};
+        const auto missing = Graphics::MissingSlotBindings(error.what());
         if (missing.empty()) throw;
         if (!Graphics::LogsEmptySlots()) {
             std::string text = "Metal backend: " + ProgramName(request, translation.source) + " reads slots its binding list lacks:";
             for (const auto binding : missing) text += " " + std::to_string(binding);
             throw std::runtime_error(text);
         }
-        const auto program = ShaderRecompiler::SharedSpirv(std::vector<std::uint32_t>(request.spirv.begin(), request.spirv.end())).ContentHash().low;
-        for (const auto binding : missing) Graphics::NoteEmptySlot({Graphics::EmptySlotKind::Missing, StageText(request.stage), "slot", 0u, program, binding, 0u}, {});
+        const auto program = ShaderRecompiler::SharedSpirv(std::vector<std::uint32_t>(request.words.begin(), request.words.end())).ContentHash().low;
+        for (const auto binding : missing) Graphics::NoteEmptySlot({Graphics::EmptySlotKind::Missing, StageText(request.stage), "slot", program, binding, 0u}, {});
         translation = MslModuleTranslation(request);
         function = FunctionOf(device, request, translation);
     }

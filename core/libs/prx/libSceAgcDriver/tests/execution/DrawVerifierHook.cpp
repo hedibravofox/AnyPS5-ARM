@@ -42,7 +42,6 @@ using ShaderRecompiler::ShaderStage;
 constexpr std::size_t TargetBytes = std::size_t{Width} * Height * 4u;
 constexpr std::size_t SurfaceBytes = 65536;
 constexpr std::uint32_t PipelineTexel = 0xffffffffu;
-constexpr std::uint32_t TwinTexel = 0x00ffffffu;
 
 class Surface {
 public:
@@ -66,18 +65,14 @@ struct Copies {
     VkImage image = VK_NULL_HANDLE;
     VkImageSubresourceRange range{};
     std::shared_ptr<Buffer> pre;
-    std::shared_ptr<Buffer> first;
     std::shared_ptr<Buffer> kept;
 };
 
 struct Calls {
-    std::atomic<int> twins{0};
     std::atomic<int> before{0};
-    std::atomic<int> between{0};
     std::atomic<int> after{0};
     std::atomic<int> skipped{0};
     std::atomic<int> completed{0};
-    std::atomic<int> runs{1};
     std::atomic<bool> full{false};
     std::shared_ptr<Copies> last;
 };
@@ -114,26 +109,6 @@ std::shared_ptr<Buffer> MakeBuffer(const VerifiedDraw& draw, VerifiedRecording& 
     return buffer;
 }
 
-VkPipeline Twin(const Context& context, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo& info, std::span<const CompiledShader>, VkShaderStageFlags) {
-    Expect(info.pColorBlendState != nullptr && info.pColorBlendState->attachmentCount == 1, "the twin's pipeline does not have one color attachment");
-    auto attachment = info.pColorBlendState->pAttachments[0];
-    attachment.blendEnable = VK_TRUE;
-    attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
-    attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ZERO;
-    attachment.colorBlendOp = VK_BLEND_OP_ADD;
-    attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-    attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-    attachment.alphaBlendOp = VK_BLEND_OP_ADD;
-    auto blend = *info.pColorBlendState;
-    blend.pAttachments = &attachment;
-    auto twinInfo = info;
-    twinInfo.pColorBlendState = &blend;
-    VkPipeline pipeline = VK_NULL_HANDLE;
-    Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, cache, 1, &twinInfo, nullptr, &pipeline), "vkCreateGraphicsPipelines twin");
-    ++calls.twins;
-    return pipeline;
-}
-
 bool Before(VerifiedDraw& draw, VerifiedRecording& recording) {
     ++calls.before;
     Expect(draw.attachments.size() == 1, "the verified draw has " + std::to_string(draw.attachments.size()) + " attachments, not its one color target");
@@ -147,29 +122,16 @@ bool Before(VerifiedDraw& draw, VerifiedRecording& recording) {
     copies->image = found.image;
     copies->range = found.range;
     copies->pre = MakeBuffer(draw, recording);
-    copies->first = MakeBuffer(draw, recording);
     copies->kept = MakeBuffer(draw, recording);
     ToBuffer(draw, recording, *copies, *copies->pre);
     draw.state = copies;
     calls.last = copies;
-    draw.runs = static_cast<std::uint32_t>(calls.runs.load());
     return true;
-}
-
-void Between(VerifiedDraw& draw, VerifiedRecording& recording) {
-    ++calls.between;
-    Expect(calls.between <= calls.before * calls.runs, "between ran without a before");
-    auto& copies = *static_cast<Copies*>(draw.state.get());
-    ToBuffer(draw, recording, copies, *copies.first);
-    const auto commands = recording.Commands();
-    const auto region = Region(copies, draw.extent);
-    draw.context.Function<PFN_vkCmdCopyBufferToImage>("vkCmdCopyBufferToImage")(commands, copies.pre->Handle(), copies.image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
-    Barrier(draw.context, commands);
 }
 
 void After(VerifiedDraw& draw, VerifiedRecording& recording) {
     ++calls.after;
-    Expect(calls.between == calls.after * calls.runs, "after ran without a between");
+    Expect(calls.before == calls.after, "after ran without a before");
     auto& copies = *static_cast<Copies*>(draw.state.get());
     ToBuffer(draw, recording, copies, *copies.kept);
     recording.OnComplete([] { ++calls.completed; });
@@ -183,7 +145,7 @@ bool Full() {
     return calls.full;
 }
 
-constexpr DrawVerifier Verifier{&Twin, &Before, &Between, &After, &Skipped, &Full};
+constexpr DrawVerifier Verifier{&Before, &After, &Skipped, &Full};
 
 void Draw(const Context& context, AgcDriver::VulkanDevice& device, const DepthFastClearHarness::Shaders& compiled, Surface& surface) {
     const auto pixels = surface.Bytes();
@@ -241,10 +203,10 @@ int main() {
         if (std::getenv("APS5_SYNC_DRAWS") != nullptr) {
             Draw(context, *device, shaders, ColorA);
             Expect(calls.skipped == 0, "the draw in its own batch was skipped");
-            Expect(calls.before == 1 && calls.between == 1 && calls.after == 1, "the draw in its own batch ran before " + std::to_string(calls.before) + ", between " + std::to_string(calls.between) + " and after " + std::to_string(calls.after) + " times, not once each");
+            Expect(calls.before == 1 && calls.after == 1, "the draw in its own batch ran before " + std::to_string(calls.before) + " and after " + std::to_string(calls.after) + " times, not once each");
             const auto alone = std::move(calls.last);
-            Expect(Filled(*alone->first, PipelineTexel), "the first run did not draw with the pipeline itself");
-            Expect(Filled(*alone->kept, TwinTexel), "the result that stays is not the twin's");
+            Expect(Filled(*alone->pre, 0u), "the target before the draw in its own batch is not the cleared guest bytes");
+            Expect(Filled(*alone->kept, PipelineTexel), "the target after the draw in its own batch does not hold what it drew");
             Expect(calls.completed == 1, "the completion of a draw in its own batch ran " + std::to_string(calls.completed) + " times, not once");
             InstallDrawVerifier(nullptr);
             std::puts("draw verifier hook tests passed for a draw in its own batch");
@@ -255,13 +217,11 @@ int main() {
         Draw(context, *device, shaders, ColorA);
         recorder.Submit();
         recorder.Sync();
-        Expect(calls.twins >= 1, "no twin pipeline was built");
         Expect(calls.skipped == 0, "the plain draw was skipped");
-        Expect(calls.before == 1 && calls.between == 1 && calls.after == 1, "the plain draw ran before " + std::to_string(calls.before) + ", between " + std::to_string(calls.between) + " and after " + std::to_string(calls.after) + " times, not once each");
+        Expect(calls.before == 1 && calls.after == 1, "the plain draw ran before " + std::to_string(calls.before) + " and after " + std::to_string(calls.after) + " times, not once each");
         auto copies = std::move(calls.last);
         Expect(Filled(*copies->pre, 0u), "the target before the draw is not the cleared guest bytes");
-        Expect(Filled(*copies->first, PipelineTexel), "the first run did not draw with the pipeline itself");
-        Expect(Filled(*copies->kept, TwinTexel), "the result that stays is not the twin's");
+        Expect(Filled(*copies->kept, PipelineTexel), "the target after the draw does not hold what it drew");
         InstallDrawVerifier(nullptr);
         Draw(context, *device, shaders, ColorB);
         recorder.Submit();
@@ -275,15 +235,12 @@ int main() {
         const auto single = recorder.SamplesTotal() - start;
         Expect(single != 0u, "the draw without the verifier passed no samples");
         InstallDrawVerifier(&Verifier);
-        for (const int runs : {1, 2}) {
-            calls.before = calls.between = calls.after = 0;
-            calls.runs = runs;
-            const auto before = recorder.SamplesTotal();
-            for (int draw = 0; draw < CountedDraws; ++draw) Draw(counted, *device, shaders, ColorA);
-            const auto samples = recorder.SamplesTotal() - before;
-            Expect(calls.before == CountedDraws && calls.between == CountedDraws * runs && calls.after == CountedDraws, "the counted draws did not run " + std::to_string(runs) + " times before the twin");
-            Expect(samples == single * CountedDraws, std::to_string(CountedDraws) + " verified draws with " + std::to_string(runs) + " runs before the twin counted " + std::to_string(samples) + " samples, not " + std::to_string(single * CountedDraws));
-        }
+        calls.before = calls.after = 0;
+        const auto before = recorder.SamplesTotal();
+        for (int draw = 0; draw < CountedDraws; ++draw) Draw(counted, *device, shaders, ColorA);
+        const auto samples = recorder.SamplesTotal() - before;
+        Expect(calls.before == CountedDraws && calls.after == CountedDraws, "not every counted draw was verified once");
+        Expect(samples == single * CountedDraws, std::to_string(CountedDraws) + " verified draws counted " + std::to_string(samples) + " samples, not " + std::to_string(single * CountedDraws));
         calls.completed = 0;
         calls.full = true;
         Draw(counted, *device, shaders, ColorA);

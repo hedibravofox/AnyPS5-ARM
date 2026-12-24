@@ -133,9 +133,6 @@ void Check(AgcDriver::VulkanDevice& device) {
         static_cast<void>(InvocationFor(*program.snapshot, program.codeOffset, request));
         Require(program.snapshot->prepared->entries.size() == 1, "a relocated push-constant block prepared an unregistered graphics program again");
     }
-    ResolvePreparedGraphics(*draw.programs[0].snapshot, draw.programs[1].snapshot, 17, target);
-    const auto rectangle = PreparedRectangle(*draw.programs[0].snapshot, variants[0], variants[1]);
-    Require(!rectangle.control.spirv.empty() && !rectangle.evaluation.spirv.empty(), "unregistered graphics programs did not prepare rectangle shaders");
 }
 
 }

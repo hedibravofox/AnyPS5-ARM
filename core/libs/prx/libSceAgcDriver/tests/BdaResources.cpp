@@ -3308,22 +3308,15 @@ void faultSlotTests(const Context& shared, const BdaTestAccess& access) {
     writeUnmappedFault(slotBytes(access, reports[1]->Fault()), 0x7fff66660000ULL);
     reject([&] { reports[0]->CheckFault(); }, "address=0x7fff55550000");
     reject([&] { reports[1]->CheckFault(); }, "address=0x7fff66660000");
-    ShaderRecompiler::RecompileResult vertex;
-    ShaderRecompiler::RecompileResult fragment;
-    const std::array<std::uint32_t, 2> capabilities{spv::CapabilityShader, spv::CapabilityTessellation};
-    ShaderRecompiler::SpirvTarget target{};
-    target.vulkanVersion = VK_API_VERSION_1_1;
-    target.spirvVersion = 0x00010300u;
-    target.supportedCapabilities = capabilities;
-    target.tessellation = ShaderRecompiler::TessellationTargetLimits{32, 128, 128, 120, 4096, 128, 128};
-    const auto rectList = ShaderRecompiler::BuildRectListShaders(vertex, fragment, target);
-    const std::array<CompiledShader, 1> rectStages{{{ShaderRecompiler::ShaderStage::TessellationControl, &rectList.control, 0}}};
-    ShaderResources rectResources(disabled, rectStages, ColorTarget{}, 0, 0, 0, {});
-    const auto rectSlot = access.descriptor(rectList.control.bindings.front().binding);
-    std::snprintf(message, sizeof(message), "the rect-list check, which writes only the fault report, was bound %llu bytes of fault buffer", static_cast<unsigned long long>(rectSlot.range));
-    Require(rectSlot.range == sizeof(ShaderRecompiler::BdaAbi::Fault), message);
-    writeUnmappedFault(slotBytes(access, rectSlot), 0x7fff77770000ULL);
-    reject([&] { rectResources.CheckFaults(); }, "address=0x7fff77770000");
+    auto reporting = control;
+    reporting.facts.faultReportOnly = true;
+    const std::array<CompiledShader, 1> reportStages{{{ShaderRecompiler::ShaderStage::TessellationControl, &reporting, 0}}};
+    ShaderResources reportResources(disabled, reportStages, ColorTarget{}, 0, 0, 0, {});
+    const auto reportSlot = access.descriptor(5);
+    std::snprintf(message, sizeof(message), "a program that writes only the fault report was bound %llu bytes of fault buffer", static_cast<unsigned long long>(reportSlot.range));
+    Require(reportSlot.range == sizeof(ShaderRecompiler::BdaAbi::Fault), message);
+    writeUnmappedFault(slotBytes(access, reportSlot), 0x7fff77770000ULL);
+    reject([&] { reportResources.CheckFaults(); }, "address=0x7fff77770000");
 }
 
 }
@@ -5249,6 +5242,7 @@ void RunBdaResourceTests(const Context& context, const BdaTestAccess& access) {
     CompiledShader compiled{ShaderRecompiler::ShaderStage::Compute, &shader, 0};
     reject([&] { ShaderResources resources(context, compiled, snapshots); }, "ABI version");
     shader.bdaAbiVersion = ShaderRecompiler::BdaAbi::Version;
+    shader.facts.storesThroughAddresses = true;
     auto disabled = context;
     disabled.bufferDeviceAddress = false;
     reject([&] { ShaderResources resources(disabled, compiled, snapshots); }, "not enabled");

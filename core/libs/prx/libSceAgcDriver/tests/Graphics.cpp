@@ -2,6 +2,7 @@
 #include "MslBackend/MslTargetMerge.hpp"
 #include "MetalBufferDouble.hpp"
 #include "prx/libc/include/Api.hpp"
+#include "DeviceFeature.hpp"
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
 #include "BdaTests.hpp"
 #include "GraphicsTests.hpp"
@@ -42,11 +43,8 @@
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "prx/libc/include/GuestHeap.hpp"
 #include "ImageTableAbi.hpp"
-#include "SpirvBackend/SpirvSpecialization.hpp"
-#include <spirv/unified1/GLSL.std.450.h>
 #include <limits>
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <cerrno>
 #include <sys/mman.h>
 #include <pthread.h>
@@ -1530,7 +1528,7 @@ void NggVertexWorkgroupTests() {
     Require(AgcDriver::Graphics::DecodeState(queue).stages.path == AgcDriver::Graphics::ShaderPath::Vertex, "an NGG vertex program without a workgroup left the vertex path");
     auto state = AgcDriver::Graphics::DecodeState(queue, true);
     Require(state.stages.path == AgcDriver::Graphics::ShaderPath::Geometry && state.stages.mesh, "an NGG vertex program that needs a workgroup did not take the mesh path");
-    expectFailure([&] { AgcDriver::Graphics::ValidateShaders({}, state, VkPhysicalDeviceSubgroupProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES}, false, false, false, false, false, false, false, false, false, false, false, false, false); }, "device does not support mesh shaders");
+    expectFailure([&] { AgcDriver::Graphics::ValidateShaders({}, state, false); }, "device does not support mesh shaders");
     auto mesh = *state.stages.mesh;
     Require(mesh.inputPrimitive == 4 && mesh.primitivesPerGroup == 42 && mesh.verticesPerGroup == 126 && mesh.maxVertices == 128 && mesh.maxPrimitives == 128 && mesh.threadsPerGroup == 128 && mesh.ldsSizeDwords == 1024 && mesh.esgsItemSize == 1, "the NGG vertex subgroup of a triangle list changed");
     queue.userConfig[0x242] = 6;
@@ -5680,18 +5678,6 @@ void clipDistanceTests() {
     Require(AgcDriver::Graphics::DrawRejection(queue, false).find("more than eight") != std::string::npos, "nine clip distances passed the precheck");
 }
 
-void framebufferLayerTests() {
-    AgcDriver::Graphics::Context context{};
-    context.limits.maxFramebufferWidth = 64;
-    context.limits.maxFramebufferHeight = 64;
-    context.limits.maxFramebufferLayers = 3;
-    AgcDriver::Graphics::Framebuffer accepted(context, VK_NULL_HANDLE, {}, {64, 64}, 3);
-    for (const VkRenderPass pass : std::array<VkRenderPass, 2>{VK_NULL_HANDLE, reinterpret_cast<VkRenderPass>(1)}) {
-        expectFailure([&] { AgcDriver::Graphics::Framebuffer rejected(context, pass, {}, {64, 64}, 0); }, "framebuffer layers exceed device limits");
-        expectFailure([&] { AgcDriver::Graphics::Framebuffer rejected(context, pass, {}, {64, 64}, 4); }, "framebuffer layers exceed device limits");
-    }
-}
-
 void quadPixelMaskTests() {
     using AgcDriver::Graphics::DecodeState;
     using AgcDriver::Graphics::DrawRejection;
@@ -9686,279 +9672,12 @@ void imageTableTemplateRefreshTests() {
     Require(mock.live == 0, "image table template refresh resources leaked Vulkan objects");
 }
 
-struct ModuleShape {
-    bool fragment = false;
-    std::optional<std::uint32_t> fragmentMode;
-    bool push = false;
-    std::uint32_t pushLength = 32;
-    std::uint32_t pushStride = 4;
-    std::uint32_t bufferArray = 0;
-    bool plainBuffer = false;
-    bool shaderData = false;
-    bool barycentric = false;
-    bool barycentricNoPerspective = false;
-    std::uint32_t barycentricComponents = 3;
-    bool perVertex = false;
-    std::uint32_t perVertexLength = 3;
-    bool parameterOutput = false;
-    std::uint32_t parameterLocation = 0;
-    bool rectParameters = false;
-    bool sampleId = false;
-    bool layer = false;
-    bool fragDepth = false;
-    std::uint32_t sampleMaskLength = 0;
-    std::uint32_t floatControlsWidth = 0;
-    std::uint32_t clipDistanceLength = 0;
-    std::uint32_t cullDistanceLength = 0;
-    std::optional<spv::ExecutionModel> tessellationModel;
-    bool layerOutput = false;
-    bool terminateInvocation = false;
-    bool omitTerminateExtension = false;
-    bool noPosition = false;
-};
-
-void emit(std::vector<std::uint32_t>& out, spv::Op op, std::initializer_list<std::uint32_t> operands) {
-    out.push_back((static_cast<std::uint32_t>(operands.size() + 1) << 16u) | static_cast<std::uint32_t>(op));
-    out.insert(out.end(), operands.begin(), operands.end());
-}
-
-std::vector<std::uint32_t> makeModule(const ModuleShape& shape) {
-    std::vector<std::uint32_t> annotations;
-    std::vector<std::uint32_t> declarations;
-    std::vector<std::uint32_t> function;
-    std::uint32_t next = 1;
-    const auto id = [&] { return next++; };
-    const auto voidType = id();
-    const auto functionType = id();
-    const auto floatType = id();
-    const auto vectorType = id();
-    const auto uintType = id();
-    const auto outputPointer = id();
-    const auto output = id();
-    const auto main = id();
-    const auto label = id();
-    std::vector<std::uint32_t> extraInterface;
-    emit(declarations, spv::OpTypeVoid, {voidType});
-    emit(declarations, spv::OpTypeFunction, {functionType, voidType});
-    emit(declarations, spv::OpTypeFloat, {floatType, 32});
-    emit(declarations, spv::OpTypeVector, {vectorType, floatType, 4});
-    emit(declarations, spv::OpTypeInt, {uintType, 32, 0});
-    emit(declarations, spv::OpTypePointer, {outputPointer, spv::StorageClassOutput, vectorType});
-    emit(declarations, spv::OpVariable, {outputPointer, output, spv::StorageClassOutput});
-    if (shape.parameterOutput) {
-        const auto parameter = id();
-        emit(declarations, spv::OpVariable, {outputPointer, parameter, spv::StorageClassOutput});
-        emit(annotations, spv::OpDecorate, {parameter, spv::DecorationLocation, shape.parameterLocation});
-        extraInterface.push_back(parameter);
-    }
-    if (shape.layerOutput) {
-        const auto pointer = id();
-        const auto layer = id();
-        emit(declarations, spv::OpTypePointer, {pointer, spv::StorageClassOutput, uintType});
-        emit(declarations, spv::OpVariable, {pointer, layer, spv::StorageClassOutput});
-        emit(annotations, spv::OpDecorate, {layer, spv::DecorationBuiltIn, spv::BuiltInLayer});
-        extraInterface.push_back(layer);
-    }
-    if (shape.rectParameters) {
-        const auto pointer = id();
-        emit(declarations, spv::OpTypePointer, {pointer, spv::StorageClassInput, vectorType});
-        for (std::uint32_t location = 0; location < 2; ++location) {
-            const auto parameter = id();
-            emit(declarations, spv::OpVariable, {pointer, parameter, spv::StorageClassInput});
-            emit(annotations, spv::OpDecorate, {parameter, spv::DecorationLocation, location});
-            if (location == 1) emit(annotations, spv::OpDecorate, {parameter, spv::DecorationFlat});
-            extraInterface.push_back(parameter);
-        }
-    }
-    if (shape.barycentric) {
-        const auto vector = id();
-        const auto pointer = id();
-        const auto variable = id();
-        emit(declarations, spv::OpTypeVector, {vector, floatType, shape.barycentricComponents});
-        emit(declarations, spv::OpTypePointer, {pointer, spv::StorageClassInput, vector});
-        emit(declarations, spv::OpVariable, {pointer, variable, spv::StorageClassInput});
-        emit(annotations, spv::OpDecorate, {variable, spv::DecorationBuiltIn, shape.barycentricNoPerspective ? spv::BuiltInBaryCoordNoPerspKHR : spv::BuiltInBaryCoordKHR});
-        extraInterface.push_back(variable);
-    }
-    if (shape.sampleId || shape.layer) {
-        const auto intType = id();
-        const auto pointer = id();
-        emit(declarations, spv::OpTypeInt, {intType, 32, 1});
-        emit(declarations, spv::OpTypePointer, {pointer, spv::StorageClassInput, intType});
-        for (const auto [wanted, builtin] : {std::pair{shape.sampleId, spv::BuiltInSampleId}, std::pair{shape.layer, spv::BuiltInLayer}}) {
-            if (!wanted) continue;
-            const auto variable = id();
-            emit(declarations, spv::OpVariable, {pointer, variable, spv::StorageClassInput});
-            emit(annotations, spv::OpDecorate, {variable, spv::DecorationBuiltIn, static_cast<std::uint32_t>(builtin)});
-            emit(annotations, spv::OpDecorate, {variable, spv::DecorationFlat});
-            extraInterface.push_back(variable);
-        }
-    }
-    if (shape.fragDepth) {
-        const auto pointer = id();
-        const auto variable = id();
-        emit(declarations, spv::OpTypePointer, {pointer, spv::StorageClassOutput, floatType});
-        emit(declarations, spv::OpVariable, {pointer, variable, spv::StorageClassOutput});
-        emit(annotations, spv::OpDecorate, {variable, spv::DecorationBuiltIn, spv::BuiltInFragDepth});
-        extraInterface.push_back(variable);
-    }
-    if (shape.sampleMaskLength != 0) {
-        const auto length = id();
-        const auto array = id();
-        const auto pointer = id();
-        const auto variable = id();
-        emit(declarations, spv::OpConstant, {uintType, length, shape.sampleMaskLength});
-        emit(declarations, spv::OpTypeArray, {array, uintType, length});
-        emit(declarations, spv::OpTypePointer, {pointer, spv::StorageClassOutput, array});
-        emit(declarations, spv::OpVariable, {pointer, variable, spv::StorageClassOutput});
-        emit(annotations, spv::OpDecorate, {variable, spv::DecorationBuiltIn, spv::BuiltInSampleMask});
-        extraInterface.push_back(variable);
-    }
-    if (shape.clipDistanceLength != 0) {
-        const auto length = id();
-        const auto array = id();
-        const auto pointer = id();
-        const auto variable = id();
-        emit(declarations, spv::OpConstant, {uintType, length, shape.clipDistanceLength});
-        emit(declarations, spv::OpTypeArray, {array, floatType, length});
-        emit(declarations, spv::OpTypePointer, {pointer, spv::StorageClassOutput, array});
-        emit(declarations, spv::OpVariable, {pointer, variable, spv::StorageClassOutput});
-        emit(annotations, spv::OpDecorate, {variable, spv::DecorationBuiltIn, spv::BuiltInClipDistance});
-        extraInterface.push_back(variable);
-    }
-    if (shape.cullDistanceLength != 0) {
-        const auto length = id();
-        const auto array = id();
-        const auto pointer = id();
-        const auto variable = id();
-        emit(declarations, spv::OpConstant, {uintType, length, shape.cullDistanceLength});
-        emit(declarations, spv::OpTypeArray, {array, floatType, length});
-        emit(declarations, spv::OpTypePointer, {pointer, spv::StorageClassOutput, array});
-        emit(declarations, spv::OpVariable, {pointer, variable, spv::StorageClassOutput});
-        emit(annotations, spv::OpDecorate, {variable, spv::DecorationBuiltIn, spv::BuiltInCullDistance});
-        extraInterface.push_back(variable);
-    }
-    if (shape.perVertex) {
-        const auto length = id();
-        const auto array = id();
-        const auto pointer = id();
-        const auto variable = id();
-        emit(declarations, spv::OpConstant, {uintType, length, shape.perVertexLength});
-        emit(declarations, spv::OpTypeArray, {array, vectorType, length});
-        emit(declarations, spv::OpTypePointer, {pointer, spv::StorageClassInput, array});
-        emit(declarations, spv::OpVariable, {pointer, variable, spv::StorageClassInput});
-        emit(annotations, spv::OpDecorate, {variable, spv::DecorationLocation, 0});
-        emit(annotations, spv::OpDecorate, {variable, spv::DecorationPerVertexKHR});
-        extraInterface.push_back(variable);
-    }
-    if (shape.fragment || shape.noPosition) emit(annotations, spv::OpDecorate, {output, spv::DecorationLocation, 0});
-    else emit(annotations, spv::OpDecorate, {output, spv::DecorationBuiltIn, spv::BuiltInPosition});
-    if (shape.push) {
-        const auto length = id();
-        const auto array = id();
-        const auto block = id();
-        const auto pointer = id();
-        const auto variable = id();
-        emit(declarations, spv::OpConstant, {uintType, length, shape.pushLength});
-        emit(declarations, spv::OpTypeArray, {array, uintType, length});
-        emit(declarations, spv::OpTypeStruct, {block, array});
-        emit(declarations, spv::OpTypePointer, {pointer, spv::StorageClassPushConstant, block});
-        emit(declarations, spv::OpVariable, {pointer, variable, spv::StorageClassPushConstant});
-        emit(annotations, spv::OpDecorate, {array, spv::DecorationArrayStride, shape.pushStride});
-        emit(annotations, spv::OpDecorate, {block, spv::DecorationBlock});
-        emit(annotations, spv::OpMemberDecorate, {block, 0, spv::DecorationOffset, 0});
-    }
-    if (shape.bufferArray != 0 || shape.plainBuffer || shape.shaderData) {
-        const auto runtime = id();
-        const auto block = id();
-        emit(declarations, spv::OpTypeRuntimeArray, {runtime, uintType});
-        emit(declarations, spv::OpTypeStruct, {block, runtime});
-        emit(annotations, spv::OpDecorate, {runtime, spv::DecorationArrayStride, 4});
-        emit(annotations, spv::OpDecorate, {block, spv::DecorationBlock});
-        emit(annotations, spv::OpMemberDecorate, {block, 0, spv::DecorationOffset, 0});
-        const auto declare = [&](std::uint32_t type, std::uint32_t binding) {
-            const auto pointer = id();
-            const auto variable = id();
-            emit(declarations, spv::OpTypePointer, {pointer, spv::StorageClassStorageBuffer, type});
-            emit(declarations, spv::OpVariable, {pointer, variable, spv::StorageClassStorageBuffer});
-            emit(annotations, spv::OpDecorate, {variable, spv::DecorationDescriptorSet, 0});
-            emit(annotations, spv::OpDecorate, {variable, spv::DecorationBinding, binding});
-        };
-        if (shape.bufferArray != 0) {
-            const auto length = id();
-            const auto array = id();
-            emit(declarations, spv::OpConstant, {uintType, length, shape.bufferArray});
-            emit(declarations, spv::OpTypeArray, {array, block, length});
-            declare(array, 0);
-        }
-        if (shape.plainBuffer) declare(block, 0);
-        if (shape.shaderData) declare(block, 5);
-    }
-    emit(function, spv::OpFunction, {voidType, main, 0, functionType});
-    emit(function, spv::OpLabel, {label});
-    emit(function, shape.terminateInvocation ? spv::OpTerminateInvocation : spv::OpReturn, {});
-    emit(function, spv::OpFunctionEnd, {});
-    std::vector<std::uint32_t> words{spv::MagicNumber, 0x10300, 0, next, 0};
-    emit(words, spv::OpCapability, {spv::CapabilityShader});
-    if (shape.sampleId) emit(words, spv::OpCapability, {spv::CapabilitySampleRateShading});
-    if (shape.layer) emit(words, spv::OpCapability, {spv::CapabilityGeometry});
-    if (shape.clipDistanceLength != 0) emit(words, spv::OpCapability, {spv::CapabilityClipDistance});
-    if (shape.cullDistanceLength != 0) emit(words, spv::OpCapability, {spv::CapabilityCullDistance});
-    if (shape.tessellationModel) emit(words, spv::OpCapability, {spv::CapabilityTessellation});
-    if (shape.layerOutput) {
-        emit(words, spv::OpCapability, {spv::CapabilityShaderViewportIndexLayerEXT});
-        const std::string extension = "SPV_EXT_shader_viewport_index_layer";
-        const auto count = (extension.size() + 4) / 4;
-        words.push_back((static_cast<std::uint32_t>(count + 1) << 16u) | spv::OpExtension);
-        const auto start = words.size();
-        words.resize(start + count, 0);
-        for (std::size_t i = 0; i < extension.size(); ++i) words[start + i / 4] |= static_cast<std::uint32_t>(static_cast<unsigned char>(extension[i])) << ((i % 4) * 8);
-    }
-    if (shape.barycentric) {
-        emit(words, spv::OpCapability, {spv::CapabilityFragmentBarycentricKHR});
-        const std::string extension = "SPV_KHR_fragment_shader_barycentric";
-        const auto count = (extension.size() + 4) / 4;
-        words.push_back((static_cast<std::uint32_t>(count + 1) << 16u) | spv::OpExtension);
-        const auto start = words.size();
-        words.resize(start + count, 0);
-        for (std::size_t i = 0; i < extension.size(); ++i) words[start + i / 4] |= static_cast<std::uint32_t>(static_cast<unsigned char>(extension[i])) << ((i % 4) * 8);
-    }
-    if (shape.terminateInvocation && !shape.omitTerminateExtension) {
-        const std::string extension = "SPV_KHR_terminate_invocation";
-        const auto count = (extension.size() + 4) / 4;
-        words.push_back((static_cast<std::uint32_t>(count + 1) << 16u) | spv::OpExtension);
-        const auto start = words.size();
-        words.resize(start + count, 0);
-        for (std::size_t i = 0; i < extension.size(); ++i) words[start + i / 4] |= static_cast<std::uint32_t>(static_cast<unsigned char>(extension[i])) << ((i % 4) * 8);
-    }
-    emit(words, spv::OpMemoryModel, {spv::AddressingModelLogical, spv::MemoryModelGLSL450});
-    const auto entryPointOffset = words.size();
-    emit(words, spv::OpEntryPoint, {shape.tessellationModel ? *shape.tessellationModel : shape.fragment ? spv::ExecutionModelFragment : spv::ExecutionModelVertex, main, 0x6e69616du, 0, output});
-    words[entryPointOffset] += static_cast<std::uint32_t>(extraInterface.size()) << 16u;
-    words.insert(words.end(), extraInterface.begin(), extraInterface.end());
-    if (shape.fragmentMode) emit(words, spv::OpExecutionMode, {main, *shape.fragmentMode});
-    if (shape.tessellationModel == spv::ExecutionModelTessellationControl) emit(words, spv::OpExecutionMode, {main, spv::ExecutionModeOutputVertices, 3});
-    if (shape.tessellationModel == spv::ExecutionModelTessellationEvaluation) {
-        for (const auto mode : {spv::ExecutionModeQuads, spv::ExecutionModeSpacingFractionalOdd, spv::ExecutionModeVertexOrderCw}) emit(words, spv::OpExecutionMode, {main, mode});
-    }
-    if (shape.fragment) emit(words, spv::OpExecutionMode, {main, spv::ExecutionModeOriginUpperLeft});
-    if (shape.fragDepth) emit(words, spv::OpExecutionMode, {main, spv::ExecutionModeDepthReplacing});
-    if (shape.floatControlsWidth != 0) {
-        for (const auto mode : {spv::ExecutionModeRoundingModeRTE, spv::ExecutionModeDenormPreserve, spv::ExecutionModeSignedZeroInfNanPreserve}) emit(words, spv::OpExecutionMode, {main, mode, shape.floatControlsWidth});
-    }
-    words.insert(words.end(), annotations.begin(), annotations.end());
-    words.insert(words.end(), declarations.begin(), declarations.end());
-    words.insert(words.end(), function.begin(), function.end());
-    return words;
-}
-
 struct SampleLocationsUse {
     VkExtent2D grid{};
     std::vector<VkSampleLocationEXT> locations;
 };
 
 std::vector<SampleLocationsUse> pipelineSampleLocations;
-std::vector<SampleLocationsUse> passSampleLocations;
 
 void recordSampleLocations(std::vector<SampleLocationsUse>& uses, const VkSampleLocationsInfoEXT& info) {
     uses.push_back({info.sampleLocationGridSize, {info.pSampleLocations, info.pSampleLocations + info.sampleLocationsCount}});
@@ -9977,38 +9696,15 @@ VKAPI_ATTR VkResult VKAPI_CALL sampleLocationCreateGraphicsPipelines(VkDevice, V
     return VK_SUCCESS;
 }
 
-VKAPI_ATTR VkResult VKAPI_CALL sampleLocationCreateRenderPass(VkDevice, const VkRenderPassCreateInfo*, const VkAllocationCallbacks*, VkRenderPass* pass) {
-    *pass = makeHandle<VkRenderPass>();
-    ++mock.live;
-    return VK_SUCCESS;
-}
-
-VKAPI_ATTR VkResult VKAPI_CALL sampleLocationCreateFramebuffer(VkDevice, const VkFramebufferCreateInfo*, const VkAllocationCallbacks*, VkFramebuffer* framebuffer) {
-    *framebuffer = makeHandle<VkFramebuffer>();
-    ++mock.live;
-    return VK_SUCCESS;
-}
-
-VKAPI_ATTR void VKAPI_CALL sampleLocationDestroyRenderPass(VkDevice, VkRenderPass, const VkAllocationCallbacks*) { --mock.live; }
-VKAPI_ATTR void VKAPI_CALL sampleLocationDestroyFramebuffer(VkDevice, VkFramebuffer, const VkAllocationCallbacks*) { --mock.live; }
 VKAPI_ATTR void VKAPI_CALL sampleLocationSetViewport(VkCommandBuffer, std::uint32_t, std::uint32_t, const VkViewport*) {}
 VKAPI_ATTR void VKAPI_CALL sampleLocationSetScissor(VkCommandBuffer, std::uint32_t, std::uint32_t, const VkRect2D*) {}
 VKAPI_ATTR void VKAPI_CALL sampleLocationEndRenderPass(VkCommandBuffer) {}
 
-VKAPI_ATTR void VKAPI_CALL sampleLocationBeginRenderPass(VkCommandBuffer, const VkRenderPassBeginInfo* begin, VkSubpassContents) {
-    const auto* locations = static_cast<const VkRenderPassSampleLocationsBeginInfoEXT*>(begin->pNext);
-    if (locations == nullptr || locations->sType != VK_STRUCTURE_TYPE_RENDER_PASS_SAMPLE_LOCATIONS_BEGIN_INFO_EXT) return;
-    for (std::uint32_t index = 0; index < locations->attachmentInitialSampleLocationsCount; ++index) recordSampleLocations(passSampleLocations, locations->pAttachmentInitialSampleLocations[index].sampleLocationsInfo);
-    for (std::uint32_t index = 0; index < locations->postSubpassSampleLocationsCount; ++index) recordSampleLocations(passSampleLocations, locations->pPostSubpassSampleLocations[index].sampleLocationsInfo);
-}
+VKAPI_ATTR void VKAPI_CALL sampleLocationBeginRenderPass(VkCommandBuffer, const VkRenderPassBeginInfo*, VkSubpassContents) {}
 
 PFN_vkVoidFunction VKAPI_CALL sampleLocationProc(VkDevice device, const char* name) {
     static const std::map<std::string_view, PFN_vkVoidFunction> table{
         {"vkCreateGraphicsPipelines", reinterpret_cast<PFN_vkVoidFunction>(sampleLocationCreateGraphicsPipelines)},
-        {"vkCreateRenderPass", reinterpret_cast<PFN_vkVoidFunction>(sampleLocationCreateRenderPass)},
-        {"vkDestroyRenderPass", reinterpret_cast<PFN_vkVoidFunction>(sampleLocationDestroyRenderPass)},
-        {"vkCreateFramebuffer", reinterpret_cast<PFN_vkVoidFunction>(sampleLocationCreateFramebuffer)},
-        {"vkDestroyFramebuffer", reinterpret_cast<PFN_vkVoidFunction>(sampleLocationDestroyFramebuffer)},
         {"vkCmdBeginRenderPass", reinterpret_cast<PFN_vkVoidFunction>(sampleLocationBeginRenderPass)},
         {"vkCmdSetViewport", reinterpret_cast<PFN_vkVoidFunction>(sampleLocationSetViewport)},
         {"vkCmdEndRenderPass", reinterpret_cast<PFN_vkVoidFunction>(sampleLocationEndRenderPass)},
@@ -10091,7 +9787,6 @@ void sampleLocationGridFallbackTests() {
         mock = MockVulkan{};
         RuntimeSwitches::Assign(RuntimeSwitch::WideLibraryKeys, wide);
         pipelineSampleLocations.clear();
-        passSampleLocations.clear();
         auto context = mockContext();
         context.deviceProc = sampleLocationProc;
         const MockCommandProcScope commandsThrough10099(sampleLocationProc);
@@ -10120,19 +9815,16 @@ void sampleLocationGridFallbackTests() {
         if (libraries) {
             Require(Pipeline::Prebuild(context, state, VertexInputLayout{}, resources, shaders), "the sample location pipeline's libraries were not prebuilt");
         } else {
-            Pipeline pipeline(context, state, VertexInputLayout{}, resources, shaders, VK_IMAGE_LAYOUT_GENERAL);
+            Pipeline pipeline(context, state, VertexInputLayout{}, resources, shaders);
             const std::array<VkImageView, 1> depthView{makeHandle<VkImageView>()};
-            const auto framebuffer = pipeline.AcquireFramebuffer(std::span(depthView).first(depth ? 1u : 0u), {}, {64, 64});
             CommandState recording;
             recording.Begin(makeHandle<VkCommandBuffer>());
-            pipeline.Begin(recording, *framebuffer, {64, 64}, state);
+            pipeline.Begin(recording, std::span(depthView).first(depth ? 1u : 0u), {64, 64}, state);
         }
         ClearPipelineLibraries(context.device);
         Require(mock.live == 0, "sample location grid fallback tests leaked Vulkan objects");
-        Require(pipelineSampleLocations.size() == (libraries && wide ? 2u : 1u) && passSampleLocations.empty(), "the pipeline or its libraries did not take their sample locations once per pipeline or library keyed by them, or the render pass begin carried sample locations");
-        auto uses = pipelineSampleLocations;
-        uses.insert(uses.end(), passSampleLocations.begin(), passSampleLocations.end());
-        return uses;
+        Require(pipelineSampleLocations.size() == (libraries && wide ? 2u : 1u), "the pipeline or its libraries did not take their sample locations once per pipeline or library keyed by them, or the render pass begin carried sample locations");
+        return pipelineSampleLocations;
     };
     const auto expect = [](const std::vector<SampleLocationsUse>& uses, VkExtent2D grid, std::span<const VkSampleLocationEXT> locations, const std::string& what) {
         for (const auto& use : uses) {
@@ -10348,7 +10040,6 @@ void sampleOrderTests() {
         for (const bool maskedPass : {false, true}) {
             mock = MockVulkan{};
             pipelineSampleLocations.clear();
-            passSampleLocations.clear();
             pipelineSampleMasks.clear();
             auto context = capable();
             context.graphicsPipelineLibrary = libraries;
@@ -10357,12 +10048,12 @@ void sampleOrderTests() {
             const PipelineSetLayouts resources{makeHandle<VkDescriptorSetLayout>(), VK_NULL_HANDLE, false, mainKey, {}};
             std::size_t standInMasks = 0;
             {
-                Pipeline pipeline(context, state, VertexInputLayout{}, resources, shaders, VK_IMAGE_LAYOUT_GENERAL);
+                Pipeline pipeline(context, state, VertexInputLayout{}, resources, shaders);
                 Require(!pipeline.ReordersSamples(), "a 2x checkerboard pipeline on a device without a 2x2 grid reordered its samples");
                 standInMasks = pipelineSampleMasks.size();
                 auto gridded = context;
                 gridded.sampleLocationGridSampleCounts = VK_SAMPLE_COUNT_2_BIT;
-                Pipeline native(gridded, state, VertexInputLayout{}, resources, shaders, VK_IMAGE_LAYOUT_GENERAL);
+                Pipeline native(gridded, state, VertexInputLayout{}, resources, shaders);
                 Require(!native.ReordersSamples(), "a 2x checkerboard pipeline on a device with a 2x2 grid reordered its samples");
             }
             ClearPipelineLibraries(context.device);
@@ -10519,11 +10210,11 @@ void staticDiscardPipelineTests() {
     state.rasterizerDiscard = true;
     Require(!Pipeline::Prebuild(context, state, VertexInputLayout{}, resources, shaders), "a pipeline that bakes rasterizer discard was built from pipeline libraries");
     {
-        Pipeline pipeline(context, state, VertexInputLayout{}, resources, shaders, VK_IMAGE_LAYOUT_GENERAL);
+        Pipeline pipeline(context, state, VertexInputLayout{}, resources, shaders);
         Require(mock.discardPipelines.size() == 1, "a pipeline that bakes rasterizer discard was not created whole");
         const auto& created = mock.discardPipelines.front();
         Require(created.fragmentStages == 0, "a pipeline that bakes rasterizer discard kept its fragment shader stage");
-        Require(created.colorAttachments == 0 && created.depthFormat == VK_FORMAT_UNDEFINED, "a pipeline that bakes rasterizer discard declared attachments its render pass does not begin with");
+        Require(created.colorAttachments == 1 && created.depthFormat == VK_FORMAT_D32_SFLOAT, "a pipeline that bakes rasterizer discard does not declare the targets its pass begins with");
         Require(std::ranges::none_of(created.dynamicStates, [](VkDynamicState dynamicState) { return dynamicState == VK_DYNAMIC_STATE_STENCIL_REFERENCE || dynamicState == VK_DYNAMIC_STATE_DEPTH_BOUNDS || dynamicState == VK_DYNAMIC_STATE_BLEND_CONSTANTS || dynamicState == VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT; }), "a pipeline that bakes rasterizer discard made fragment state dynamic");
         CommandState tracker;
         tracker.Begin(makeHandle<VkCommandBuffer>());
@@ -10684,10 +10375,18 @@ void tessellationPipelineLibraryCacheTests() {
     }
 }
 
+ShaderRecompiler::RecompileResult standInPatchStage(std::uint32_t domain, std::uint32_t partitioning, std::uint32_t topology, std::uint32_t inputPoints, std::uint32_t outputPoints) {
+    ShaderRecompiler::MslProgram program;
+    program.entryPoint = "main0";
+    program.tessellationModes = ShaderRecompiler::MslModuleTessellationFlag | domain | partitioning << 2u | topology << 4u | outputPoints << 8u | inputPoints << 16u;
+    ShaderRecompiler::RecompileResult result;
+    result.msl = ShaderRecompiler::PackMslModuleWords(program);
+    return result;
+}
+
 void tessellationTextTests(bool onText) {
     using namespace AgcDriver::Graphics;
     constexpr std::uint32_t mslMagic = 0x314c534du;
-    constexpr std::uint32_t spirvMagic = 0x07230203u;
     mock = MockVulkan{};
     auto context = mockContext();
     context.device = makeHandle<VkDevice>();
@@ -10699,14 +10398,11 @@ void tessellationTextTests(bool onText) {
     State state{};
     state.stages.path = ShaderPath::Tessellation;
     state.stages.tessellation = ShaderRecompiler::TessellationConfiguration{3, 3, 1, 2, 2};
-    ShaderRecompiler::RecompileResult local, control, evaluation, fragment;
-    local.spirv = makeModule({});
-    control.spirv = makeModule({});
-    evaluation.spirv = makeModule({});
-    fragment.spirv = makeModule({.fragment = true});
-    local.msl = std::vector<std::uint32_t>{mslMagic, 1u};
-    control.msl = std::vector<std::uint32_t>{mslMagic, 2u};
-    evaluation.msl = std::vector<std::uint32_t>{mslMagic, 3u};
+    const auto local = standInStage(StandInVertexSource, "standInVertex", 0);
+    auto control = standInPatchStage(1, 2, 2, 3, 3);
+    auto evaluation = control;
+    evaluation.facts.exportsPosition = true;
+    const auto fragment = standInPixel();
     const std::array<CompiledShader, 4> shaders{{{ShaderRecompiler::ShaderStage::Local, &local, 0}, {ShaderRecompiler::ShaderStage::TessellationControl, &control, 0}, {ShaderRecompiler::ShaderStage::TessellationEvaluation, &evaluation, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
     auto cache = std::make_unique<DescriptorCache>(context);
     context.descriptorCache = cache.get();
@@ -10715,7 +10411,7 @@ void tessellationTextTests(bool onText) {
         mock.moduleMagics.clear();
         bool built = false;
         Require(CachedPipeline(context, state, VertexInputLayout{}, layouts.View(), shaders, VK_IMAGE_LAYOUT_GENERAL, &built) != nullptr && built, what);
-        Require(mock.moduleMagics.size() == 4 && std::ranges::all_of(mock.moduleMagics, [](std::uint32_t magic) { return magic == mslMagic || magic == spirvMagic; }), what);
+        Require(mock.moduleMagics.size() == 4, what);
         ClearCachedPipelines(context.device);
         return std::ranges::count(mock.moduleMagics, mslMagic);
     };
@@ -10728,7 +10424,7 @@ void tessellationTextTests(bool onText) {
         return std::string();
     };
     if (onText) {
-        Require(textModules("a tessellated pipeline whose tessellation stages all have Metal text was not built") == 3, "a tessellated pipeline did not take the Metal text of its three tessellation stages");
+        Require(textModules("a tessellated pipeline whose tessellation stages all have Metal text was not built") == 4, "a tessellated pipeline did not take the Metal text of its four stages");
         control.msl = std::vector<std::uint32_t>{};
         Require(refusal().ends_with("cannot run on Metal: in a tessellated pipeline whose other tessellation stages have no Metal text"), "a tessellated pipeline whose control stage has no Metal text does not stop with that reason");
     } else {
@@ -10739,7 +10435,7 @@ void tessellationTextTests(bool onText) {
     Require(mock.live == 0, "the tessellation route test leaked Vulkan objects");
 }
 
-void refusedBeforeSpirvTests() {
+void refusedWithoutTextTests() {
     using namespace AgcDriver::Graphics;
     using ShaderRecompiler::RecompileResult;
     using ShaderRecompiler::ShaderStage;
@@ -10775,8 +10471,6 @@ void refusedBeforeSpirvTests() {
         const auto expected = "AnyPS5 cannot run one of the game's graphics programs yet: " + std::string(stage) + " program " + name + address + " cannot run on Metal: " + reason;
         Require(error == expected, "expected \"" + expected + "\", got \"" + error + "\"");
     };
-    ShaderRecompiler::SpirvTarget target{};
-    target.mslModules = true;
     State state{};
     state.stages.path = ShaderPath::Vertex;
     state.rectList = true;
@@ -10786,100 +10480,214 @@ void refusedBeforeSpirvTests() {
     const auto barycentric = text("barycentric", true);
     RecompileResult untranslated;
     untranslated.mslRefusal = "opcode ShaderClock";
-    const auto rectList = [&](const RecompileResult& vertex, const RecompileResult& pixel) { return errorOf([&] { RequireRectListText(state, vertex, pixel, target, 0x1000u, 0x2000u); }); };
+    const auto rectList = [&](const RecompileResult& vertex, const RecompileResult& pixel) { return errorOf([&] { RequireRectListText(state, vertex, pixel, 0x1000u, 0x2000u); }); };
     refused(rectList(layered, plain), "vertex", layered, "in a rect-list pipeline: its vertex function writes the layer", " at 0x1000");
     refused(rectList(layered, barycentric), "pixel", barycentric, "in a rect-list pipeline: its pixel program reads barycentrics", " at 0x2000");
     refused(rectList(untranslated, plain), "vertex", untranslated, "opcode ShaderClock", " at 0x1000");
     refused(rectList(layered, untranslated), "pixel", untranslated, "opcode ShaderClock", " at 0x2000");
-    const auto patches = [&](const RecompileResult& vertex, const RecompileResult& pixel) { return errorOf([&] { RequireBarycentricText(vertex, pixel, target, 0x1000u, 0x2000u); }); };
+    const auto patches = [&](const RecompileResult& vertex, const RecompileResult& pixel) { return errorOf([&] { RequireBarycentricText(vertex, pixel, 0x1000u, 0x2000u); }); };
     refused(patches(plain, barycentric), "pixel", barycentric, "with emulated barycentrics", " at 0x2000");
     refused(patches(untranslated, barycentric), "vertex", untranslated, "opcode ShaderClock", " at 0x1000");
-    target.mslModules = false;
-    Require(rectList(layered, plain).empty() && patches(plain, barycentric).empty(), "a device without Metal text stops a program for having none");
 
     auto cache = std::make_unique<DescriptorCache>(context);
     context.descriptorCache = cache.get();
-    const RecompileResult helper;
     const auto pipeline = [&](const RecompileResult& vertex, const RecompileResult& pixel) {
-        const std::array<CompiledShader, 4> shaders{{{ShaderStage::Vertex, &vertex, 0}, {ShaderStage::TessellationControl, &helper, 0}, {ShaderStage::TessellationEvaluation, &helper, 0}, {ShaderStage::Fragment, &pixel, 0}}};
+        const std::array<CompiledShader, 2> shaders{{{ShaderStage::Vertex, &vertex, 0}, {ShaderStage::Fragment, &pixel, 0}}};
         const auto layouts = DescribeSetLayouts(context, shaders);
         return errorOf([&] { static_cast<void>(CachedPipeline(context, state, VertexInputLayout{}, layouts.View(), shaders, VK_IMAGE_LAYOUT_GENERAL)); });
     };
-    refused(pipeline(layered, plain), "vertex", layered, "in a rect-list pipeline: its vertex function writes the layer");
     refused(pipeline(untranslated, plain), "vertex", untranslated, "opcode ShaderClock");
-    state.rectList = false;
-    state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    refused(pipeline(plain, barycentric), "vertex", plain, "with emulated barycentrics");
+    refused(pipeline(plain, untranslated), "pixel", untranslated, "opcode ShaderClock");
+    const RecompileResult empty;
+    refused(pipeline(plain, empty), "pixel", empty, "stage not written as MSL");
     ClearCachedPipelines(context.device);
     context.descriptorCache = nullptr;
     cache.reset();
     Require(mock.live == 0, "the refused pipelines leaked Vulkan objects");
 }
 
-void framebufferOwnerTests() {
+struct BegunPass {
+    AgcDriver::Metal::PassTargets targets;
+    std::vector<AgcDriver::Metal::PassTarget> colors;
+    VkSubpassContents contents = VK_SUBPASS_CONTENTS_INLINE;
+};
+
+struct DeclaredTargets {
+    bool renderPass = false;
+    std::vector<VkFormat> colors;
+    VkFormat depth = VK_FORMAT_UNDEFINED;
+    VkFormat stencil = VK_FORMAT_UNDEFINED;
+    VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_MAX_ENUM;
+    std::uint32_t patchControlPoints = 0;
+};
+
+std::vector<BegunPass> begunPasses;
+std::vector<DeclaredTargets> declaredTargets;
+
+VKAPI_ATTR VkResult VKAPI_CALL drawPassCreateGraphicsPipelines(VkDevice, VkPipelineCache, std::uint32_t count, const VkGraphicsPipelineCreateInfo* infos, const VkAllocationCallbacks*, VkPipeline* pipelines) {
+    Require(count == 1, "the draw pass test expects one graphics pipeline per call");
+    DeclaredTargets declared;
+    declared.renderPass = infos[0].renderPass != VK_NULL_HANDLE;
+    if (infos[0].pInputAssemblyState != nullptr) declared.topology = infos[0].pInputAssemblyState->topology;
+    if (infos[0].pTessellationState != nullptr) declared.patchControlPoints = infos[0].pTessellationState->patchControlPoints;
+    for (auto* next = static_cast<const VkBaseInStructure*>(infos[0].pNext); next != nullptr; next = next->pNext) {
+        if (next->sType != VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR) continue;
+        const auto* rendering = reinterpret_cast<const VkPipelineRenderingCreateInfoKHR*>(next);
+        declared.colors.assign(rendering->pColorAttachmentFormats, rendering->pColorAttachmentFormats + rendering->colorAttachmentCount);
+        declared.depth = rendering->depthAttachmentFormat;
+        declared.stencil = rendering->stencilAttachmentFormat;
+    }
+    declaredTargets.push_back(std::move(declared));
+    *pipelines = makeHandle<VkPipeline>();
+    ++mock.live;
+    return VK_SUCCESS;
+}
+
+PFN_vkVoidFunction VKAPI_CALL drawPassProc(VkDevice device, const char* name) {
+    if (std::strcmp(name, "vkCreateGraphicsPipelines") == 0) return reinterpret_cast<PFN_vkVoidFunction>(drawPassCreateGraphicsPipelines);
+    return sampleLocationProc(device, name);
+}
+
+void drawPassTests() {
     using namespace AgcDriver::Graphics;
     mock = MockVulkan{};
+    begunPasses.clear();
+    declaredTargets.clear();
     auto context = mockContext();
-    context.graphicsPipelineLibrary = true;
-    context.pipelineLinkTimeOptimization = false;
-    context.limits.maxColorAttachments = 1;
-    context.limits.maxFramebufferWidth = 4;
-    context.limits.maxFramebufferHeight = 4;
-    context.limits.maxFramebufferLayers = 1;
-    context.deviceProc = +[](VkDevice device, const char* name) -> PFN_vkVoidFunction {
-        if (std::strcmp(name, "vkCreateGraphicsPipelines") == 0) {
-            return reinterpret_cast<PFN_vkVoidFunction>(+[](VkDevice, VkPipelineCache, std::uint32_t count, const VkGraphicsPipelineCreateInfo*, const VkAllocationCallbacks*, VkPipeline* pipeline) -> VkResult {
-                Require(count == 1, "framebuffer owner test expects one graphics pipeline");
-                *pipeline = makeHandle<VkPipeline>();
-                ++mock.live;
-                return VK_SUCCESS;
-            });
-        }
-        return mockProc(device, name);
+    context.deviceProc = drawPassProc;
+    const MockCommandProcScope commandScope(drawPassProc);
+    context.device = makeHandle<VkDevice>();
+    context.limits.maxColorAttachments = 8;
+    context.limits.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+    context.limits.framebufferDepthSampleCounts = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT;
+    context.limits.maxFramebufferWidth = 64;
+    context.limits.maxFramebufferHeight = 32;
+    context.limits.maxFramebufferLayers = 3;
+    context.mergedCoverageSampleCounts = VK_SAMPLE_COUNT_4_BIT;
+    context.truncatedCoverageSampleCounts = VK_SAMPLE_COUNT_4_BIT;
+    auto vertex = standInVertex(1);
+    auto fragment = standInPixel(2);
+    const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
+    const std::array<std::uint32_t, 1> mainKey{41};
+    const PipelineSetLayouts resources{makeHandle<VkDescriptorSetLayout>(), VK_NULL_HANDLE, false, mainKey, {}};
+    State base{};
+    base.samples = 4;
+    base.renderLayers = 3;
+    base.hasColorTarget = true;
+    base.colors.resize(2);
+    base.colors[0].format = VK_FORMAT_R8G8B8A8_UNORM;
+    base.colors[1].format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    base.colors[1].exportIndex = 2;
+    base.blends.resize(3);
+    auto deep = base;
+    deep.depth = DepthTarget{0, 0, {64, 32}, VK_FORMAT_D32_SFLOAT_S8_UINT, 1.0f, 0};
+    deep.depth->samples = 4;
+    const std::array<VkImageView, 3> views{makeHandle<VkImageView>(), makeHandle<VkImageView>(), makeHandle<VkImageView>()};
+    const auto viewsOf = [&](const State& state) { return std::span(views).first(state.depth ? 3u : 2u); };
+    BegunPassObserver() = +[](const AgcDriver::Metal::PassTargets& targets, VkSubpassContents contents) {
+        begunPasses.push_back({targets, {targets.colors.begin(), targets.colors.end()}, contents});
     };
-    {
-        State state{};
-        state.hasColorTarget = true;
-        state.samples = 2;
-        state.colors.resize(1);
-        state.colors[0].format = VK_FORMAT_R8G8B8A8_UNORM;
-        state.colors[0].samples = 2;
-        state.blends.resize(1);
-        auto vertex = standInVertex();
-        auto fragment = standInPixel();
-        const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
-        Pipeline pipeline(context, state, VertexInputLayout{}, PipelineSetLayouts{}, shaders);
-        const std::array<VkImageView, 1> views{makeHandle<VkImageView>()};
-        std::array<std::shared_ptr<void>, 1> owners{std::make_shared<int>(1)};
-        const std::weak_ptr<void> firstOwner = owners[0];
-        auto first = pipeline.AcquireFramebuffer(views, owners, {4, 4});
-        auto repeated = pipeline.AcquireFramebuffer(views, owners, {4, 4});
-        Require(first == repeated, "a live framebuffer owner did not reuse its framebuffer");
-        auto aliasOwner = std::shared_ptr<void>(std::make_shared<int>(3), owners[0].get());
-        owners[0].swap(aliasOwner);
-        auto aliased = pipeline.AcquireFramebuffer(views, owners, {4, 4});
-        Require(aliased != first, "the same pointer with a different owner reused a framebuffer");
-        owners[0].swap(aliasOwner);
-        aliasOwner.reset();
-        auto retainedOwner = owners[0];
-        owners[0] = std::make_shared<int>(2);
-        auto distinct = pipeline.AcquireFramebuffer(views, owners, {4, 4});
-        Require(distinct != first, "identical image-view handles reused another live owner's framebuffer");
-        retainedOwner.reset();
-        Require(firstOwner.expired(), "the framebuffer cache retained its image owner");
-        const std::weak_ptr<Framebuffer> retired = first;
-        auto recycled = pipeline.AcquireFramebuffer(views, owners, {4, 4});
-        Require(recycled == distinct && recycled != first, "an expired owner matched a recycled image-view handle");
-        first.reset();
-        repeated.reset();
-        recycled = pipeline.AcquireFramebuffer(views, owners, {4, 4});
-        Require(retired.expired(), "the framebuffer cache retained an unused framebuffer after its owner expired");
-        const std::weak_ptr<void> lastOwner = owners[0];
-        owners[0].reset();
-        Require(lastOwner.expired(), "a cached framebuffer kept the final image owner alive");
+    const auto begin = [&](const State& state, bool secondary = false) {
+        begunPasses.clear();
+        declaredTargets.clear();
+        Pipeline pipeline(context, state, VertexInputLayout{}, resources, shaders);
+        CommandState recording;
+        recording.Begin(makeHandle<VkCommandBuffer>());
+        pipeline.Begin(recording, viewsOf(state), {64, 32}, state, nullptr, secondary);
+        Require(begunPasses.size() == 1 && !declaredTargets.empty(), "a draw did not begin one pass");
+        Require((recording.BoundPipeline() == VK_NULL_HANDLE) == secondary, "a pass with inline contents did not bind its pipeline, or one with secondary contents did");
+        const auto& pass = begunPasses.front();
+        const auto& declared = declaredTargets.front();
+        Require(pass.targets.width == 64 && pass.targets.height == 32 && pass.targets.layers == 3, "a draw's pass took the wrong extent or layers");
+        Require(!declared.renderPass && declared.colors.size() == pass.colors.size() && declared.depth == pass.targets.depth.format && declared.stencil == (state.depth ? declared.depth : VK_FORMAT_UNDEFINED), "a draw's pipeline does not declare its pass's targets");
+        std::vector<VkImageView> bound;
+        for (std::size_t slot = 0; slot < pass.colors.size(); ++slot) {
+            const auto& color = pass.colors[slot];
+            Require(declared.colors[slot] == color.format && (color.view == VK_NULL_HANDLE) == (color.format == VK_FORMAT_UNDEFINED), "a draw's pipeline declares another color format than its pass");
+            if (color.view == VK_NULL_HANDLE) continue;
+            Require(color.load == VK_ATTACHMENT_LOAD_OP_LOAD && color.store == VK_ATTACHMENT_STORE_OP_STORE && color.resolve == VK_NULL_HANDLE, "a draw's pass does not keep its color target");
+            bound.push_back(color.view);
+        }
+        if (state.depth) {
+            Require(pass.targets.depth.view == views.back() && pass.targets.depth.format == VK_FORMAT_D32_SFLOAT_S8_UINT, "a draw's pass took the wrong depth target");
+            Require(pass.targets.depth.load == VK_ATTACHMENT_LOAD_OP_LOAD && pass.targets.depth.store == VK_ATTACHMENT_STORE_OP_STORE && pass.targets.stencilLoad == VK_ATTACHMENT_LOAD_OP_LOAD && pass.targets.stencilStore == VK_ATTACHMENT_STORE_OP_STORE, "a draw's pass does not keep its depth target");
+            bound.push_back(pass.targets.depth.view);
+        } else {
+            Require(pass.targets.depth.view == VK_NULL_HANDLE, "a draw without a depth target bound one");
+        }
+        Require(pipeline.BoundViews(viewsOf(state)) == bound, "the views a draw's verifier reads differ from the ones its pass binds");
+        return pass;
+    };
+    const auto expectColors = [&](const BegunPass& pass, VkImageView first, VkImageView last, const char* what) {
+        Require(pass.colors.size() == 3 && pass.colors[0].view == first && pass.colors[1].view == VK_NULL_HANDLE && pass.colors[2].view == last, what);
+    };
+    for (const auto& state : {base, deep}) {
+        const auto pass = begin(state);
+        expectColors(pass, views[0], views[1], "a draw's color targets are not at their export slots");
+        Require(pass.targets.samples == 4 && pass.contents == VK_SUBPASS_CONTENTS_INLINE, "a multisampled draw's pass took the wrong sample count or contents");
+        auto discarding = state;
+        discarding.rasterizerDiscard = true;
+        expectColors(begin(discarding), views[0], views[1], "a draw that discards its primitives does not keep its pass's targets");
+        auto partial = state;
+        partial.colors[0].partialWriteMask = 1;
+        expectColors(begin(partial), VK_NULL_HANDLE, views[1], "a color target written through its program is bound to the pass");
+        auto merged = state;
+        merged.mergedCoverage = true;
+        Require(begin(merged).targets.samples == (state.depth ? 4u : 1u), "an overrasterized draw's pass took the wrong sample count");
     }
+    auto truncated = deep;
+    truncated.truncatedCoverage = true;
+    Require(begin(truncated).targets.samples == 4, "a draw with one-sample colors beside a multisampled depth target took the wrong sample count");
+    Require(begin(base, true).contents == VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS, "a pass for secondary command buffers began with inline contents");
+    begunPasses.clear();
+    {
+        Pipeline pipeline(context, base, VertexInputLayout{}, resources, shaders);
+        CommandState recording;
+        recording.Begin(makeHandle<VkCommandBuffer>());
+        const auto targets = viewsOf(base);
+        pipeline.CheckTargets(targets, {64, 32}, 1);
+        pipeline.CheckTargets(targets, {64, 32}, 3);
+        expectFailure([&] { pipeline.CheckTargets(targets.first(1), {64, 32}, 1); }, "render targets do not match the pipeline's attachments");
+        expectFailure([&] { static_cast<void>(pipeline.BoundViews(views)); }, "render targets do not match the pipeline's attachments");
+        for (const VkExtent2D extent : {VkExtent2D{65, 32}, VkExtent2D{64, 33}, VkExtent2D{0, 32}, VkExtent2D{64, 0}}) {
+            expectFailure([&] { pipeline.CheckTargets(targets, extent, 1); }, "render target extent exceeds device limits");
+            expectFailure([&] { pipeline.Begin(recording, targets, extent, base); }, "render target extent exceeds device limits");
+        }
+        for (const std::uint32_t layers : {0u, 4u}) {
+            expectFailure([&] { pipeline.CheckTargets(targets, {64, 32}, layers); }, "render target layers exceed device limits");
+            auto layered = base;
+            layered.renderLayers = layers;
+            expectFailure([&] { pipeline.Begin(recording, targets, {64, 32}, layered); }, "render target layers exceed device limits");
+        }
+    }
+    Require(begunPasses.empty(), "a draw with refused targets began a pass");
+    const auto declare = [&](const State& state, std::span<const CompiledShader> stages) {
+        declaredTargets.clear();
+        const Pipeline pipeline(context, state, VertexInputLayout{}, resources, stages);
+        Require(!declaredTargets.empty(), "a draw created no pipeline");
+        return declaredTargets.front();
+    };
+    auto rectangles = base;
+    rectangles.stages.path = ShaderPath::Vertex;
+    rectangles.rectList = true;
+    rectangles.topology = VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;
+    const auto rectangle = declare(rectangles, shaders);
+    Require(rectangle.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && rectangle.patchControlPoints == 0u, "a rect list is not drawn as the triangles its vertex function computes");
+    context.tessellationShader = true;
+    context.limits.maxTessellationPatchSize = 32;
+    context.limits.maxPushConstantsSize = 256;
+    auto patched = base;
+    patched.stages.path = ShaderPath::Tessellation;
+    patched.stages.tessellation = ShaderRecompiler::TessellationConfiguration{5, 4, 1, 2, 3};
+    patched.topology = VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;
+    const auto local = standInStage(StandInVertexSource, "standInVertex", 0);
+    const auto control = standInPatchStage(1, 2, 3, 5, 4);
+    const std::array<CompiledShader, 4> patchStages{{{ShaderRecompiler::ShaderStage::Local, &local, 0}, {ShaderRecompiler::ShaderStage::TessellationControl, &control, 0}, {ShaderRecompiler::ShaderStage::TessellationEvaluation, &control, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
+    const auto patch = declare(patched, patchStages);
+    Require(patch.topology == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST && patch.patchControlPoints == 5u, "a tessellated draw's patches have the wrong number of input control points");
+    BegunPassObserver() = nullptr;
     ClearPipelineLibraries(context.device);
-    Require(mock.live == 0, "framebuffer owner tests leaked Vulkan objects");
+    Require(mock.live == 0, "draw pass tests leaked Vulkan objects");
 }
 
 void barycentricEmulationTests() {
@@ -10896,8 +10704,8 @@ void barycentricEmulationTests() {
     for (std::uint32_t location = 0; location < 11u; ++location) crowded.push_back({location, location, false, true});
     expectFailure([&] { static_cast<void>(LayoutBarycentricEmulation(crowded, {true, false, false})); }, "exceed 32 locations");
 
-    static constexpr std::array<std::uint32_t, 2> geometryCapabilities{spv::CapabilityShader, spv::CapabilityGeometry};
-    const auto compile = [&](std::span<const std::uint32_t> code, bool barycentric, std::uint32_t secondInput = 0xffffffffu, bool builtins = false, bool geometryShaders = true) {
+    static constexpr std::array<std::uint32_t, 3> features{DeviceFeature::Shader, DeviceFeature::Tessellation, DeviceFeature::InterpolationFunction};
+    const auto compile = [&](std::span<const std::uint32_t> code, std::uint32_t secondInput = 0xffffffffu) {
         auto queue = makeState();
         queue.context[0x1b3] = 0x2u;
         queue.context[0x1b4] = 0x2u;
@@ -10910,213 +10718,42 @@ void barycentricEmulationTests() {
         request.context.pixel = DecodePixelStageInfo(queue.context, IdentityExports);
         request.target.vulkanVersion = 0x00401000u;
         request.target.spirvVersion = 0x00010300u;
-        request.target.subgroupSize = 64;
-        request.target.fragmentShaderBarycentricEnabled = barycentric;
-        if (geometryShaders) request.target.supportedCapabilities = geometryCapabilities;
-        request.target.fragmentBarycentricBuiltins = builtins;
+        request.target.subgroupSize = 32;
+        request.target.supportedCapabilities = features;
+        request.target.tessellation = TessellationTargetLimits{32, 128, 128, 120, 4096, 128, 128};
+        request.target.fragmentBarycentricBuiltins = true;
+        request.target.mslModules = true;
+        request.target.omitSpirv = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = false;
         return Recompile(request);
-    };
-    const auto decorations = [](const RecompileResult& result, spv::Decoration decoration) {
-        const auto& words = result.spirv.Words();
-        std::set<std::uint32_t> inputs;
-        for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-            if (static_cast<spv::Op>(words[at] & 0xffffu) == spv::OpVariable && words[at + 3] == spv::StorageClassInput) inputs.insert(words[at + 2]);
-        }
-        std::vector<std::uint32_t> values;
-        for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-            if (static_cast<spv::Op>(words[at] & 0xffffu) == spv::OpDecorate && words[at + 2] == decoration && inputs.contains(words[at + 1])) values.push_back((words[at] >> 16u) > 3u ? words[at + 3] : words[at + 1]);
-        }
-        return values;
-    };
-    const auto barycentricCapability = [](const RecompileResult& result) {
-        const auto& words = result.spirv.Words();
-        for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-            if (static_cast<spv::Op>(words[at] & 0xffffu) == spv::OpCapability && words[at + 1] == spv::CapabilityFragmentBarycentricKHR) return true;
-        }
-        return false;
     };
     static constexpr std::array<std::uint32_t, 3> readsIj{0xf800180fu, 0x01000100u, 0xbf810000u};
     static constexpr std::array<std::uint32_t, 5> interpolates{0xc8080000u, 0xc8090001u, 0xf800180fu, 0x02020202u, 0xbf810000u};
     static constexpr std::array<std::uint32_t, 4> readsVertex{0xc80a0000u, 0xf800180fu, 0x02020202u, 0xbf810000u};
     static constexpr std::array<std::uint32_t, 6> shiftsIj{0x060000f0u, 0xc8080000u, 0xc8090001u, 0xf800180fu, 0x02020202u, 0xbf810000u};
-    auto fragment = compile(readsIj, false);
-    Require(fragment.barycentricEmulation.active && fragment.barycentricEmulation.smooth && !fragment.barycentricEmulation.linear, "reading the I/J VGPRs without the extension did not emulate barycentrics");
-    const auto builtins = decorations(fragment, spv::DecorationBuiltIn);
-    Require(std::find(builtins.begin(), builtins.end(), static_cast<std::uint32_t>(spv::BuiltInBaryCoordKHR)) == builtins.end() && !barycentricCapability(fragment), "emulated barycentrics still need VK_KHR_fragment_shader_barycentric");
-    Require(decorations(fragment, spv::DecorationLocation) == std::vector<std::uint32_t>{0u}, "the emulated barycentrics were not read from location 0");
-    Require(!compile(readsIj, true).barycentricEmulation.active, "a device with the extension emulated barycentrics");
-    const auto withoutGeometry = compile(readsIj, false, 0xffffffffu, false, false);
-    Require(!withoutGeometry.barycentricEmulation.active && !barycentricCapability(withoutGeometry), "a device without geometry shaders emulated barycentrics");
-    Require(!compile(interpolates, false).barycentricEmulation.active, "plain v_interp_p1/p2 lost host interpolation");
-    Require(compile(shiftsIj, false).barycentricEmulation.active, "v_interp_p1/p2 through a changed I lost exact barycentrics");
     static constexpr std::array<std::uint32_t, 6> overwritesI{0xc8080000u, 0xc8090001u, 0x7e0002f2u, 0xf800180fu, 0x02020002u, 0xbf810000u};
     static constexpr std::array<std::uint32_t, 5> accumulatesInI{0xc8000000u, 0xc8010001u, 0xf800180fu, 0x00000000u, 0xbf810000u};
-    for (const auto& code : {std::span<const std::uint32_t>(overwritesI), std::span<const std::uint32_t>(accumulatesInI)}) {
-        const auto reused = compile(code, false);
-        const auto reusedBuiltins = decorations(reused, spv::DecorationBuiltIn);
-        Require(!reused.barycentricEmulation.active && !barycentricCapability(reused) && std::find(reusedBuiltins.begin(), reusedBuiltins.end(), static_cast<std::uint32_t>(spv::BuiltInBaryCoordKHR)) == reusedBuiltins.end(), "reusing the I/J VGPRs after v_interp_p1/p2 lost host interpolation");
-    }
     static constexpr std::array<std::uint32_t, 7> widensExec{0xbefe0381u, 0xc8080000u, 0xbefe03c1u, 0xc8090001u, 0xf800180fu, 0x02020202u, 0xbf810000u};
-    Require(compile(widensExec, false).barycentricEmulation.active, "v_interp_p2_f32 under a wider EXEC than its v_interp_p1_f32 lost exact barycentrics");
     static constexpr std::array<std::uint32_t, 6> sharedSlot{0xc8080000u, 0xc8090001u, 0xc80e0402u, 0xf800180fu, 0x03030202u, 0xbf810000u};
-    const auto shared = compile(sharedSlot, false, 0x400u);
-    Require(shared.barycentricEmulation.active && !barycentricCapability(shared), "inputs sharing a slot with different interpolation did not emulate per-vertex parameters");
     static constexpr std::array<std::uint32_t, 5> interpolatesAndReadsIj{0xc8080000u, 0xc8090001u, 0xf800180fu, 0x02020100u, 0xbf810000u};
-    for (const auto& code : {std::span<const std::uint32_t>(readsIj), std::span<const std::uint32_t>(interpolatesAndReadsIj)}) {
-        const auto builtin = compile(code, false, 0xffffffffu, true);
-        const auto builtinDecorations = decorations(builtin, spv::DecorationBuiltIn);
-        Require(!builtin.barycentricEmulation.active && barycentricCapability(builtin) && std::find(builtinDecorations.begin(), builtinDecorations.end(), static_cast<std::uint32_t>(spv::BuiltInBaryCoordKHR)) != builtinDecorations.end() && decorations(builtin, spv::DecorationPerVertexKHR).empty(), "reading the I/J VGPRs with barycentric built-ins did not use BaryCoordKHR");
-        Require(std::ranges::none_of(builtin.fragmentParameters, [](const FragmentParameter& parameter) { return parameter.perVertex; }), "barycentric built-ins made a parameter per-vertex");
-    }
-    Require(compile(interpolatesAndReadsIj, false).barycentricEmulation.active, "reading the I/J VGPRs next to v_interp_p1/p2 without the extension did not emulate barycentrics");
-    Require(compile(readsVertex, false, 0xffffffffu, true).barycentricEmulation.active, "v_interp_mov of P10 with only barycentric built-ins did not emulate per-vertex parameters");
-    fragment = compile(readsVertex, false);
-    Require(fragment.barycentricEmulation.active && !fragment.barycentricEmulation.smooth && fragment.fragmentParameters.size() == 1u && fragment.fragmentParameters[0].perVertex, "v_interp_mov of P10 did not emulate per-vertex parameters");
-    Require(decorations(fragment, spv::DecorationLocation) == std::vector<std::uint32_t>{0u} && decorations(fragment, spv::DecorationPerVertexKHR).empty() && !decorations(fragment, spv::DecorationFlat).empty() && !barycentricCapability(fragment), "the emulated per-vertex parameter was not a flat array at the first free location");
-
-    RecompileResult vertex;
-    vertex.spirv = makeModule({.parameterOutput = true});
-    vertex.parameterExports = {0u};
-    const std::array<std::uint32_t, 2> capabilities{spv::CapabilityShader, spv::CapabilityGeometry};
-    SpirvTarget target{};
-    target.vulkanVersion = VK_API_VERSION_1_1;
-    target.spirvVersion = 0x00010300u;
-    target.supportedCapabilities = capabilities;
-    const GeometryStageLimits limits{64u, 128u, 256u, 1024u, 128u};
-    auto geometry = BuildBarycentricGeometryShader(vertex, fragment, target, limits);
-    const std::array<CompiledShader, 3> shaders{{{ShaderStage::Vertex, &vertex, 0}, {ShaderStage::Geometry, &geometry, 0}, {ShaderStage::Fragment, &fragment, 0}}};
-    const VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
-    auto state = DecodeState(makeState());
-    Require(state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, "the reference state is not a triangle list");
-    ValidateShaders(shaders, state, subgroup, false, false, false, true);
-    state.topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
-    expectFailure([&] { ValidateShaders(shaders, state, subgroup, false, false, false, true); }, "triangle primitives");
-    state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
-    ValidateShaders(shaders, state, subgroup, false, false, false, true);
-    RecompileResult withoutPosition;
-    withoutPosition.spirv = makeModule({.noPosition = true});
-    RecompileResult plainPixel;
-    plainPixel.spirv = makeModule({.fragment = true});
-    const std::array<CompiledShader, 2> withoutPositionShaders{{{ShaderStage::Vertex, &withoutPosition, 0}, {ShaderStage::Fragment, &plainPixel, 0}}};
-    expectFailure([&] { ValidateShaders(withoutPositionShaders, state, subgroup, false, false, false, true); }, "vertex shader does not export position");
-    auto discarded = state;
-    discarded.rasterizerDiscard = true;
-    ValidateShaders(withoutPositionShaders, discarded, subgroup, false, false, false, true);
-    const auto plain = compile(interpolates, false);
-    const std::array<CompiledShader, 3> plainShaders{{{ShaderStage::Vertex, &vertex, 0}, {ShaderStage::Geometry, &geometry, 0}, {ShaderStage::Fragment, &plain, 0}}};
-    expectFailure([&] { ValidateShaders(plainShaders, state, subgroup, false, false, false, true); }, "only for emulated barycentrics");
-    expectFailure([&] { static_cast<void>(BuildBarycentricGeometryShader(vertex, plain, target, limits)); }, "does not emulate barycentrics");
-    expectFailure([&] { static_cast<void>(BuildBarycentricGeometryShader(vertex, fragment, target, std::nullopt)); }, "geometry shaders are unavailable");
-    expectFailure([&] { static_cast<void>(BuildBarycentricGeometryShader(vertex, fragment, target, GeometryStageLimits{64u, 12u, 256u, 1024u, 128u})); }, "exceeds device limits");
-
-    const std::array<std::uint32_t, 2> tessellationCapabilities{spv::CapabilityShader, spv::CapabilityTessellation};
-    SpirvTarget tessellationTarget = target;
-    tessellationTarget.supportedCapabilities = tessellationCapabilities;
-    tessellationTarget.tessellation = TessellationTargetLimits{32u, 128u, 128u, 120u, 4096u, 128u, 128u};
-    const auto modes = [](const RecompileResult& result) {
-        std::vector<std::uint32_t> values;
-        const auto& words = result.spirv.Words();
-        for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-            if (static_cast<spv::Op>(words[at] & 0xffffu) == spv::OpExecutionMode) values.push_back(words[at + 2]);
-        }
-        return values;
+    struct Case {
+        std::span<const std::uint32_t> code;
+        bool barycentrics;
+        bool perVertex;
+        const char* name;
+        std::uint32_t secondInput = 0xffffffffu;
     };
-    auto patches = BuildBarycentricTessellationShaders(vertex, fragment, tessellationTarget, 128u, 0u);
-    Require(modes(patches.control) == std::vector<std::uint32_t>{spv::ExecutionModeOutputVertices, spv::ExecutionModeTriangles, spv::ExecutionModeSpacingEqual, spv::ExecutionModeVertexOrderCw}, "the generated control stage does not declare three output vertices and the triangle domain");
-    Require(modes(patches.evaluation) == std::vector<std::uint32_t>{spv::ExecutionModeTriangles, spv::ExecutionModeSpacingEqual, spv::ExecutionModeVertexOrderCw}, "the generated evaluation stage does not declare the triangle domain");
-    const std::array<CompiledShader, 4> patchShaders{{{ShaderStage::Vertex, &vertex, 0}, {ShaderStage::TessellationControl, &patches.control, 0}, {ShaderStage::TessellationEvaluation, &patches.evaluation, 0}, {ShaderStage::Fragment, &fragment, 0}}};
-    Require(BarycentricPatches(state, patchShaders) && !BarycentricPatches(state, shaders), "generated tessellation stages were not recognised as barycentric patches");
-    state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    ValidateShaders(patchShaders, state, subgroup, false);
-    state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
-    ValidateShaders(patchShaders, state, subgroup, false);
-    for (const auto topology : {VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN, VK_PRIMITIVE_TOPOLOGY_POINT_LIST}) {
-        state.topology = topology;
-        expectFailure([&] { ValidateShaders(patchShaders, state, subgroup, false); }, "require a triangle list or strip");
+    for (const auto& [code, barycentrics, perVertex, name, secondInput] : {Case{readsIj, true, false, "a program that exports the I/J VGPRs"}, Case{interpolatesAndReadsIj, true, false, "a program that interpolates and exports the I/J VGPRs"},
+             Case{interpolates, false, false, "a program with plain v_interp_p1/p2"}, Case{overwritesI, false, false, "a program that reuses the I VGPR"}, Case{accumulatesInI, false, false, "a program that interpolates into the I VGPR"},
+             Case{readsVertex, false, true, "a program with v_interp_mov of P10"}, Case{shiftsIj, false, true, "a program that interpolates with a changed I"}, Case{widensExec, false, true, "a program that interpolates under two EXEC masks"},
+             Case{sharedSlot, false, true, "a program that reads one slot interpolated and flat", 0x400u}}) {
+        const auto pixel = compile(code, secondInput);
+        const std::string what = name;
+        Require(pixel.barycentricEmulation.active == perVertex && std::ranges::any_of(pixel.fragmentParameters, [](const FragmentParameter& parameter) { return parameter.perVertex; }) == perVertex, what + (perVertex ? " does not read its inputs per vertex" : " reads its inputs per vertex"));
+        Require(pixel.msl.empty() == perVertex && pixel.mslRefusal == (perVertex ? "per-vertex pixel input" : ""), what + (perVertex ? " was not refused for its per-vertex input" : " has no Metal text: " + pixel.mslRefusal));
+        if (!perVertex) Require(MslModuleReadsBarycentrics(pixel.msl.Words()) == barycentrics && pixel.spirv.empty(), what + (barycentrics ? " does not read Metal's barycentric coordinates" : " reads Metal's barycentric coordinates"));
     }
-    state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    const std::array<CompiledShader, 4> plainPatchShaders{{{ShaderStage::Vertex, &vertex, 0}, {ShaderStage::TessellationControl, &patches.control, 0}, {ShaderStage::TessellationEvaluation, &patches.evaluation, 0}, {ShaderStage::Fragment, &plain, 0}}};
-    expectFailure([&] { ValidateShaders(plainPatchShaders, state, subgroup, false); }, "stage count");
-    expectFailure([&] { static_cast<void>(BuildBarycentricTessellationShaders(vertex, plain, tessellationTarget, 128u, 0u)); }, "does not emulate barycentrics");
-    auto noTessellation = tessellationTarget;
-    noTessellation.tessellation.reset();
-    expectFailure([&] { static_cast<void>(BuildBarycentricTessellationShaders(vertex, fragment, noTessellation, 128u, 0u)); }, "tessellation shaders are unavailable");
-    expectFailure([&] { static_cast<void>(BuildBarycentricTessellationShaders(vertex, fragment, target, 128u, 0u)); }, "tessellation shaders are unavailable");
-    auto noCapability = tessellationTarget;
-    noCapability.supportedCapabilities = std::span<const std::uint32_t>(capabilities).first(1);
-    expectFailure([&] { static_cast<void>(BuildBarycentricTessellationShaders(vertex, fragment, noCapability, 128u, 0u)); }, "tessellation capability is unavailable");
-    auto smallPatches = tessellationTarget;
-    smallPatches.tessellation->maxEvaluationOutputComponents = 4u;
-    expectFailure([&] { static_cast<void>(BuildBarycentricTessellationShaders(vertex, fragment, smallPatches, 128u, 0u)); }, "exceeds device limits");
-    expectFailure([&] { static_cast<void>(BuildBarycentricTessellationShaders(vertex, fragment, tessellationTarget, 0u, 0u)); }, "exceeds device limits");
-    expectFailure([&] { static_cast<void>(BuildBarycentricTessellationShaders(vertex, fragment, tessellationTarget, 128u, 1u)); }, "first or the last");
-    static_cast<void>(BuildBarycentricTessellationShaders(vertex, fragment, tessellationTarget, 128u, 2u));
-    {
-        auto context = mockContext();
-        context.provokingVertexLast = false;
-        auto lastState = state;
-        lastState.provokingVertexMode = VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT;
-        ValidateProvokingVertex(context, lastState, patchShaders);
-        expectFailure([&] { ValidateProvokingVertex(context, lastState, shaders); }, "last provoking vertex requires VK_EXT_provoking_vertex");
-        RecompileResult flatVertices = fragment;
-        for (auto& parameter : flatVertices.fragmentParameters) parameter.flat = true;
-        const std::array<CompiledShader, 4> flatPatchShaders{{{ShaderStage::Vertex, &vertex, 0}, {ShaderStage::TessellationControl, &patches.control, 0}, {ShaderStage::TessellationEvaluation, &patches.evaluation, 0}, {ShaderStage::Fragment, &flatVertices, 0}}};
-        expectFailure([&] { ValidateProvokingVertex(context, lastState, flatPatchShaders); }, "explicit per-vertex flat interpolation");
-    }
-    {
-        const auto context = mockContext();
-        auto namedVertex = vertex;
-        namedVertex.variantId = 11u;
-        auto namedFragment = fragment;
-        namedFragment.variantId = 12u;
-        const std::array<CompiledShader, 4> namedPatchShaders{{{ShaderStage::Vertex, &namedVertex, 0}, {ShaderStage::TessellationControl, &patches.control, 0}, {ShaderStage::TessellationEvaluation, &patches.evaluation, 0}, {ShaderStage::Fragment, &namedFragment, 0}}};
-        auto lastState = state;
-        lastState.provokingVertexMode = VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT;
-        std::vector<std::uint64_t> firstKey;
-        std::vector<std::uint64_t> lastKey;
-        Require(ValidationKey(context, namedPatchShaders, state, firstKey) && ValidationKey(context, namedPatchShaders, lastState, lastKey), "a draw through generated barycentric tessellation stages skipped the shader validation memo");
-        Require(firstKey != lastKey, "the shader validation memo did not tell barycentric patches built for different provoking vertices apart");
-        const std::array<CompiledShader, 4> unnamedPatchShaders{{{ShaderStage::Vertex, &vertex, 0}, {ShaderStage::TessellationControl, &patches.control, 0}, {ShaderStage::TessellationEvaluation, &patches.evaluation, 0}, {ShaderStage::Fragment, &namedFragment, 0}}};
-        std::vector<std::uint64_t> unnamedKey;
-        Require(!ValidationKey(context, unnamedPatchShaders, state, unnamedKey), "a vertex stage without a variant id entered the shader validation memo");
-    }
-
-    RecompileResult clipped;
-    clipped.spirv = makeModule({.parameterOutput = true, .clipDistanceLength = 2});
-    clipped.parameterExports = {0u};
-    expectFailure([&] { static_cast<void>(BuildBarycentricTessellationShaders(clipped, fragment, tessellationTarget, 128u, 0u)); }, "need shaderClipDistance");
-    const std::array<std::uint32_t, 3> clipCapabilities{spv::CapabilityShader, spv::CapabilityTessellation, spv::CapabilityClipDistance};
-    auto clipTarget = tessellationTarget;
-    clipTarget.supportedCapabilities = clipCapabilities;
-    auto clippedPatches = BuildBarycentricTessellationShaders(clipped, fragment, clipTarget, 128u, 0u);
-    const auto memberBuiltIn = [](const RecompileResult& result, spv::BuiltIn builtin) {
-        const auto& words = result.spirv.Words();
-        for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-            if (static_cast<spv::Op>(words[at] & 0xffffu) == spv::OpMemberDecorate && words[at + 3] == spv::DecorationBuiltIn && words[at + 4] == builtin) return true;
-        }
-        return false;
-    };
-    const auto variableBuiltIn = [](const RecompileResult& result, spv::BuiltIn builtin) {
-        const auto& words = result.spirv.Words();
-        std::set<std::uint32_t> variables;
-        for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-            if (static_cast<spv::Op>(words[at] & 0xffffu) == spv::OpVariable) variables.insert(words[at + 2]);
-        }
-        for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-            if (static_cast<spv::Op>(words[at] & 0xffffu) == spv::OpDecorate && words[at + 2] == spv::DecorationBuiltIn && words[at + 3] == builtin && variables.contains(words[at + 1])) return true;
-        }
-        return false;
-    };
-    Require(!memberBuiltIn(patches.control, spv::BuiltInClipDistance) && !memberBuiltIn(patches.evaluation, spv::BuiltInClipDistance), "a generated tessellation stage declares clip distances the vertex shader does not write");
-    Require(variableBuiltIn(clippedPatches.control, spv::BuiltInClipDistance) && memberBuiltIn(clippedPatches.control, spv::BuiltInClipDistance), "the generated control stage does not read the vertex clip distances as a separate built-in variable and pass them on in its per-vertex block");
-    Require(memberBuiltIn(clippedPatches.evaluation, spv::BuiltInClipDistance) && !variableBuiltIn(clippedPatches.evaluation, spv::BuiltInClipDistance), "the generated evaluation stage does not keep the clip distances in its per-vertex blocks");
-    const std::array<CompiledShader, 4> clippedShaders{{{ShaderStage::Vertex, &clipped, 0}, {ShaderStage::TessellationControl, &clippedPatches.control, 0}, {ShaderStage::TessellationEvaluation, &clippedPatches.evaluation, 0}, {ShaderStage::Fragment, &fragment, 0}}};
-    ValidateShaders(clippedShaders, state, subgroup, false, false, false, false, false, false, true);
-    vertex.parameterExports.clear();
-    expectFailure([&] { static_cast<void>(BuildBarycentricTessellationShaders(vertex, fragment, tessellationTarget, 128u, 0u)); }, "not exported by the vertex shader");
-    expectFailure([&] { static_cast<void>(BuildBarycentricGeometryShader(vertex, fragment, target, limits)); }, "not exported by the vertex shader");
 }
 
 void copiedWriterIndirectOverlapTests() {
@@ -11320,113 +10957,28 @@ void registeredReadableCoverTests() {
     ::operator delete(memory, std::align_val_t{block});
 }
 
-std::size_t VariableBuiltIns(const ShaderRecompiler::RecompileResult& result, spv::BuiltIn builtin) {
-    std::size_t count = 0;
-    const auto& words = result.spirv.Words();
-    for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-        if (static_cast<spv::Op>(words[at] & 0xffffu) == spv::OpDecorate && (words[at] >> 16u) == 4u && words[at + 2] == spv::DecorationBuiltIn && words[at + 3] == builtin) ++count;
-    }
-    return count;
-}
-
-bool MemberBuiltIn(const ShaderRecompiler::RecompileResult& result, spv::BuiltIn builtin) {
-    const auto& words = result.spirv.Words();
-    for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-        if (static_cast<spv::Op>(words[at] & 0xffffu) == spv::OpMemberDecorate && words[at + 3] == spv::DecorationBuiltIn && words[at + 4] == builtin) return true;
-    }
-    return false;
-}
-
 void rectListTests() {
     using namespace ShaderRecompiler;
     using namespace AgcDriver::Graphics;
-    RecompileResult vertex;
-    vertex.spirv = makeModule({});
-    RecompileResult fragment;
-    fragment.spirv = makeModule({.fragment = true});
-    const std::array<std::uint32_t, 2> capabilities{spv::CapabilityShader, spv::CapabilityTessellation};
-    SpirvTarget target{};
-    target.vulkanVersion = VK_API_VERSION_1_1;
-    target.spirvVersion = 0x00010300u;
-    target.supportedCapabilities = capabilities;
-    target.tessellation = TessellationTargetLimits{32, 128, 128, 120, 4096, 128, 128};
-    vertex.bindings = {{DescriptorKind::StorageBuffer, DescriptorRole::GuestBuffers, 0, 0, 1, {}}};
-    const auto faultAuxiliary = BuildRectListShaders(vertex, fragment, target);
-    Require(faultAuxiliary.control.bindings.size() == 1 && faultAuxiliary.control.bindings[0].role == DescriptorRole::FaultBuffer && faultAuxiliary.control.bindings[0].binding == RuntimeAbi::BindingNumber(RuntimeAbi::Stage::TessellationControl, RuntimeAbi::Binding::FaultBuffer), "the rect-list control shader's fault buffer is not in the tessellation control binding group");
-    vertex.bindings.clear();
-    for (const auto version : {0x00010300u, 0x00010400u}) {
-        target.spirvVersion = version;
-        auto auxiliary = BuildRectListShaders(vertex, fragment, target);
-        const std::array<CompiledShader, 4> shaders{{{ShaderStage::Vertex, &vertex, 0}, {ShaderStage::TessellationControl, &auxiliary.control, 0}, {ShaderStage::TessellationEvaluation, &auxiliary.evaluation, 0}, {ShaderStage::Fragment, &fragment, 0}}};
-        for (const auto primitive : {7u, 17u}) {
-            auto queue = makeState();
-            queue.userConfig[0x242] = primitive;
-            queue.context[0x205] = 3;
-            auto state = DecodeState(queue);
-            Require(state.rectList && state.topology == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST && state.cullMode == VK_CULL_MODE_NONE, "rect-list state was not decoded");
-            Require(!state.stages.tessellation && state.stages.path == ShaderPath::Vertex, "rect-list changed guest shader routing");
-            ValidateShaders(shaders, state, VkPhysicalDeviceSubgroupProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES}, false);
-            const auto validate = [&] { ValidateShaders(shaders, state, VkPhysicalDeviceSubgroupProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES}, false); };
-            for (const auto role : {DescriptorRole::ShaderData, DescriptorRole::FlattenedSrt, DescriptorRole::GuestBuffers}) {
-                vertex.bindings.push_back(makeBinding(role, 5, 1, {1, 2, 3, 4}));
-                expectFailure(validate, "undeclared resources");
-                vertex.msl = std::vector<std::uint32_t>{0x314c534du, 1u};
-                if (role == DescriptorRole::GuestBuffers) expectFailure(validate, "undeclared resources");
-                else validate();
-                vertex.msl = SharedSpirv{};
-                vertex.bindings.clear();
-            }
-            state.rectList = false;
-            expectFailure([&] { ValidateShaders(shaders, state, VkPhysicalDeviceSubgroupProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES}, false); }, "stage count");
-        }
-    }
-    {
-        RecompileResult clipped;
-        clipped.spirv = makeModule({.clipDistanceLength = 2});
-        const std::array<std::uint32_t, 3> clipCapabilities{spv::CapabilityShader, spv::CapabilityTessellation, spv::CapabilityClipDistance};
-        auto clipTarget = target;
-        clipTarget.supportedCapabilities = clipCapabilities;
-        auto clippedRect = BuildRectListShaders(clipped, fragment, clipTarget);
-        for (const auto* stage : {&clippedRect.control, &clippedRect.lastVertexControl, &clippedRect.evaluation}) {
-            Require(!MemberBuiltIn(*stage, spv::BuiltInClipDistance) && VariableBuiltIns(*stage, spv::BuiltInClipDistance) == 2u, "a rect-list stage does not take and forward the vertex clip distances through variables of their own, as the vertex shader writes them");
-        }
-        const std::array<CompiledShader, 4> clippedShaders{{{ShaderStage::Vertex, &clipped, 0}, {ShaderStage::TessellationControl, &clippedRect.control, 0}, {ShaderStage::TessellationEvaluation, &clippedRect.evaluation, 0}, {ShaderStage::Fragment, &fragment, 0}}};
-        auto queue = makeState();
-        queue.userConfig[0x242] = 17;
-        ValidateShaders(clippedShaders, DecodeState(queue), VkPhysicalDeviceSubgroupProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES}, false, false, false, false, false, false, true);
-    }
-    vertex.spirv = makeModule({.parameterOutput = true});
-    fragment.spirv = makeModule({.fragment = true, .rectParameters = true});
-    vertex.parameterExports = {0};
-    fragment.fragmentParameters = {{0, 0, false, false}, {1, 0, true, false}};
-    auto auxiliary = BuildRectListShaders(vertex, fragment, target);
-    Require(!auxiliary.control.spirv.empty() && !auxiliary.evaluation.spirv.empty(), "rect-list parameter shaders are empty");
-    Require(faultAuxiliary.lastVertexControl.Identity() == faultAuxiliary.control.Identity() && auxiliary.lastVertexControl.Identity() != auxiliary.control.Identity() && auxiliary.lastVertexControl.bindings.size() == 1 && auxiliary.lastVertexControl.bdaAbiVersion == auxiliary.control.bdaAbiVersion, "the last-vertex rect-list control shader does not differ from the first-vertex one exactly when a flat parameter is present");
-    auto parameterQueue = makeState();
-    parameterQueue.userConfig[0x242] = 17;
-    const auto parameterState = DecodeState(parameterQueue);
-    for (const auto* control : {&auxiliary.control, &auxiliary.lastVertexControl}) {
-        const std::array<CompiledShader, 4> parameterShaders{{{ShaderStage::Vertex, &vertex, 0}, {ShaderStage::TessellationControl, control, 0}, {ShaderStage::TessellationEvaluation, &auxiliary.evaluation, 0}, {ShaderStage::Fragment, &fragment, 0}}};
-        ValidateShaders(parameterShaders, parameterState, VkPhysicalDeviceSubgroupProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES}, false);
-    }
-    fragment.fragmentParameters[0].perVertex = true;
-    auto explicitInterpolation = BuildRectListShaders(vertex, fragment, target);
-    Require(!explicitInterpolation.control.spirv.empty() && !explicitInterpolation.evaluation.spirv.empty(), "rect-list shaders for an explicitly interpolated parameter are empty");
-    fragment.fragmentParameters[0].custom = true;
-    const auto passThrough = BuildRectListShaders(vertex, fragment, target);
-    Require(std::ranges::equal(passThrough.control.spirv.Words(), explicitInterpolation.control.spirv.Words()) && std::ranges::equal(passThrough.evaluation.spirv.Words(), explicitInterpolation.evaluation.spirv.Words()), "a pass-through parameter read per vertex does not pass the rectangle's corners like an explicitly interpolated one");
-    fragment.fragmentParameters[0].perVertex = false;
-    fragment.fragmentParameters[0].custom = false;
-    vertex.parameterExports.clear();
-    auto unexported = BuildRectListShaders(vertex, fragment, target);
-    Require(!unexported.control.spirv.empty() && !unexported.evaluation.spirv.empty(), "rect-list shaders with an unexported parameter are empty");
-    fragment.fragmentParameters.clear();
-    target.tessellation->maxPatchSize = 3;
-    expectFailure([&] { static_cast<void>(BuildRectListShaders(vertex, fragment, target)); }, "device limits");
-    target.tessellation.reset();
-    expectFailure([&] { static_cast<void>(BuildRectListShaders(vertex, fragment, target)); }, "unavailable");
+    const auto vertex = standInVertex();
+    const auto fragment = standInPixel();
+    const std::array<CompiledShader, 3> shaders{{{ShaderStage::Vertex, &vertex, 0}, {ShaderStage::Fragment, &fragment, 0}, {ShaderStage::Fragment, &fragment, 0}}};
+    const auto validate = [&](const State& state, std::size_t count) { return ValidateShaders(std::span(shaders).first(count), state); };
     auto queue = makeState();
-    queue.userConfig[0x242] = 17;
+    queue.context[0x205] = 3;
+    for (const auto primitive : {7u, 17u}) {
+        queue.userConfig[0x242] = primitive;
+        auto state = DecodeState(queue);
+        Require(state.rectList && state.topology == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST && state.cullMode == VK_CULL_MODE_NONE, "rect-list state was not decoded");
+        Require(!state.stages.tessellation && state.stages.path == ShaderPath::Vertex, "rect-list changed guest shader routing");
+        Require(validate(state, 2) == std::set<std::uint32_t>{0u}, "a rect-list pipeline lost its color export");
+        for (const std::size_t count : {std::size_t{1}, std::size_t{3}}) expectFailure([&] { validate(state, count); }, "incorrect graphics stage count");
+        state.cullMode = VK_CULL_MODE_BACK_BIT;
+        expectFailure([&] { validate(state, 2); }, "invalid rect-list pipeline state");
+        state.cullMode = VK_CULL_MODE_NONE;
+        state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        expectFailure([&] { validate(state, 2); }, "invalid rect-list pipeline state");
+    }
     const auto state = DecodeState(queue);
     const Context context{};
     std::array<std::uint16_t, 8> indices{};
@@ -11679,7 +11231,7 @@ ShaderRecompiler::RecompileRequest orderedPixelRequest(std::uint32_t shaderContr
 }
 
 void orderedPixelShaderTests() {
-    const std::array<std::uint32_t, 2> interlock{spv::CapabilityShader, spv::CapabilityFragmentShaderPixelInterlockEXT};
+    const std::array<std::uint32_t, 2> interlock{ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::FragmentShaderPixelInterlock};
     for (const auto shaderControl : {0x30640u, 0x30600u}) {
         const auto queue = orderedPixelQueue(shaderControl);
         static_cast<void>(AgcDriver::Graphics::DecodeState(queue));
@@ -11810,8 +11362,8 @@ void stencilRefExportTests() {
         Require(!AgcDriver::Graphics::DecodePixelStageInfo(early.context, IdentityExports, true).stencilRefExportEnable, "a skipped pixel program exported the stencil operation value");
     }
     Require(AgcDriver::Graphics::DecodePixelStageInfo(stencilRefExportQueue(0x1012u, 2u).context, IdentityExports).earlyZ, "DEPTH_BEFORE_SHADER with a stencil reference export did not get early tests");
-    const std::array<std::uint32_t, 2> stencilExport{spv::CapabilityShader, spv::CapabilityStencilExportEXT};
-    const std::array<std::uint32_t, 1> plain{spv::CapabilityShader};
+    const std::array<std::uint32_t, 2> stencilExport{ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::StencilExport};
+    const std::array<std::uint32_t, 1> plain{ShaderRecompiler::DeviceFeature::Shader};
     const ShaderRecompiler::RequestSerializer serializer;
     std::set<std::vector<std::uint64_t>> keys;
     const std::array<std::pair<std::uint32_t, std::string_view>, 4> cases{{{0x52u, "stencil store "}, {0x12u, "stencil store "}, {0x50u, ""}, {0x10u, "early "}}};
@@ -11828,7 +11380,7 @@ void stencilRefExportTests() {
         state.stages.path = AgcDriver::Graphics::ShaderPath::Vertex;
         const auto vertex = standInVertex();
         const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &result, 0}}};
-        AgcDriver::Graphics::ValidateShaders(shaders, state, VkPhysicalDeviceSubgroupProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES}, false);
+        AgcDriver::Graphics::ValidateShaders(shaders, state);
     }
     Require(keys.size() == cases.size(), "the recompile cache key ignores STENCIL_TEST_VAL_EXPORT_ENABLE");
     const auto both = stencilRefShape(ShaderRecompiler::Recompile(stencilRefExportRequest(0x53u, stencilExport, DepthStencilRefExportCode)));
@@ -12168,36 +11720,24 @@ void LineStripTests() {
     Require(rejection.empty(), "the draw precheck rejected an indexed line strip with primitive restart: " + rejection);
 }
 
-std::uint32_t keyedGenerator = 0;
-std::size_t keyedWords = 0;
 std::vector<std::uint32_t> keyedCode;
 
 VKAPI_ATTR VkResult VKAPI_CALL keyedCreateShaderModule(VkDevice, const VkShaderModuleCreateInfo* info, const VkAllocationCallbacks*, VkShaderModule* module) {
-    keyedWords = info->codeSize / sizeof(std::uint32_t);
-    keyedGenerator = info->pCode[2];
-    keyedCode.assign(info->pCode, info->pCode + keyedWords);
+    keyedCode.assign(info->pCode, info->pCode + info->codeSize / sizeof(std::uint32_t));
     *module = makeHandle<VkShaderModule>();
     return VK_SUCCESS;
 }
 
 void ShaderModuleKeyTests() {
-    const std::array<std::uint32_t, 5> code{0x07230203u, 0x00010300u, 0x00080001u, 8u, 0u};
-    static_cast<void>(AgcDriver::Graphics::CreateShaderModule(keyedCreateShaderModule, VK_NULL_HANDLE, true, code.data(), sizeof(code), "keyed module"));
-    Require(keyedWords == code.size() && keyedGenerator == 0x00080001u, "a shader module with graphics pipeline libraries changed its generator word");
-    static_cast<void>(AgcDriver::Graphics::CreateShaderModule(keyedCreateShaderModule, VK_NULL_HANDLE, false, code.data(), sizeof(code), "keyed module"));
-    Require(keyedWords == code.size() && keyedGenerator == (0x00080001u ^ 0x8000u), "a shader module without graphics pipeline libraries kept the generator word of the other mode");
-    Require(code[2] == 0x00080001u, "keying a shader module changed its source words");
     ShaderRecompiler::MslProgram program;
     program.source = "void main0() {}";
     program.entryPoint = "main0";
     program.tessellationModes = ShaderRecompiler::MslModuleTessellationFlag | 1u | 3u << 8u | 3u << 16u;
     const auto text = ShaderRecompiler::PackMslModuleWords(program);
-    for (const bool libraries : {true, false}) {
-        static_cast<void>(AgcDriver::Graphics::CreateShaderModule(keyedCreateShaderModule, VK_NULL_HANDLE, libraries, text.data(), text.size() * sizeof(std::uint32_t), "Metal text module"));
-        Require(keyedCode == text, "creating a Metal text module changed its words");
-        const auto modes = ShaderRecompiler::MslModuleTessellationModes(keyedCode);
-        Require(modes.has_value() && modes->outputControlPoints == 3u && modes->inputControlPoints == 3u, "a Metal text module lost its patch control points");
-    }
+    static_cast<void>(AgcDriver::Graphics::CreateShaderModule(keyedCreateShaderModule, VK_NULL_HANDLE, text.data(), text.size() * sizeof(std::uint32_t), "Metal text module"));
+    Require(keyedCode == text, "creating a Metal text module changed its words");
+    const auto modes = ShaderRecompiler::MslModuleTessellationModes(keyedCode);
+    Require(modes.has_value() && modes->outputControlPoints == 3u && modes->inputControlPoints == 3u, "a Metal text module lost its patch control points");
 }
 
 void ProvokingVertexTests() {
@@ -12379,48 +11919,32 @@ void LastVertexPatchTests() {
     base.rectList = false;
     base.primitiveRestart = false;
     base.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    const auto module = [](std::initializer_list<std::uint32_t> instructions) {
-        std::vector<std::uint32_t> words{spv::MagicNumber, 0x10300u, 0u, 4u, 0u};
-        words.insert(words.end(), instructions);
-        return words;
-    };
-    ShaderRecompiler::RecompileResult vertex{};
-    vertex.spirv = module({});
-    ShaderRecompiler::RecompileResult fragment{};
-    fragment.spirv = module({});
-    fragment.fragmentParameters = {{0, 0, true, false}};
+    auto vertex = standInVertex();
+    auto fragment = standInPixel();
+    fragment.fragmentParameters = {{0, 0, true, false, true}};
     const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, 0}}};
     const auto patches = [&](const State& state, bool provokingVertexLast = false, bool tessellation = true, bool primitiveListRestart = false, bool indexed = false) {
         return LastVertexPatches(state, shaders, provokingVertexLast, tessellation, primitiveListRestart, indexed);
     };
-    Require(patches(base), "an observed last provoking vertex on a device without provokingVertexLast did not take the tessellation patches");
-    const std::vector<std::uint32_t> text{1u};
-    vertex.msl = ShaderRecompiler::SharedSpirv(text);
-    Require(patches(base), "a draw whose pixel shader has no Metal text did not take the tessellation patches");
-    fragment.msl = ShaderRecompiler::SharedSpirv(text);
-    Require(!patches(base) && RewritesLastVertex(base, shaders, false) && !RewritesLastVertex(base, shaders, true), "a draw with Metal text in both stages did not take the index rewrite");
-    fragment.fragmentParameters = {{0, 0, true, false, true}};
     Require(patches(base), "a flat input that is also read at the first vertex did not take the tessellation patches");
     fragment.fragmentParameters = {{0, 0, true, false}};
-    vertex.msl = ShaderRecompiler::SharedSpirv();
-    fragment.msl = ShaderRecompiler::SharedSpirv();
+    Require(!patches(base) && RewritesLastVertex(base, shaders, false) && !RewritesLastVertex(base, shaders, true), "a draw with Metal text in both stages did not take the index rewrite");
+    fragment.fragmentParameters = {{0, 0, true, false, true}};
     Require(!patches(base, true), "a device with provokingVertexLast took the tessellation patches");
     Require(!patches(base, false, false), "a device without tessellation took the tessellation patches");
     auto state = base;
     state.provokingVertexMode = VK_PROVOKING_VERTEX_MODE_FIRST_VERTEX_EXT;
     Require(!patches(state), "a first provoking vertex took the tessellation patches");
     fragment.fragmentParameters = {{0, 0, false, false}};
-    Require(!patches(base), "a pixel shader that does not observe the provoking vertex took the tessellation patches");
+    Require(!patches(base) && !RewritesLastVertex(base, shaders, false), "a pixel shader that does not observe the provoking vertex took the tessellation patches or the index rewrite");
     for (std::uint32_t read = 0; read < 4; ++read) {
         fragment.fragmentParameters = {{0, 0, false, false}, {1, 1, read == 0, read == 1, read == 2, read == 3, false}};
-        Require(patches(base), "a pixel shader input that observes the provoking vertex did not take the tessellation patches");
+        Require(RewritesLastVertex(base, shaders, false), "a pixel shader input that observes the provoking vertex did not take the index rewrite");
     }
-    fragment.fragmentParameters = {{0, 0, true, false}};
-    for (const std::uint32_t builtIn : {static_cast<std::uint32_t>(spv::BuiltInLayer), static_cast<std::uint32_t>(spv::BuiltInViewportIndex)}) {
-        vertex.spirv = module({(4u << 16u) | spv::OpDecorate, 1u, spv::DecorationBuiltIn, builtIn});
-        Require(!patches(base), "a vertex shader that writes the layer or viewport took the tessellation patches");
-    }
-    vertex.spirv = module({});
+    fragment.fragmentParameters = {{0, 0, true, false, true}};
+    vertex.facts.writesLayerOrViewport = true;
+    Require(!patches(base) && RewritesLastVertex(base, shaders, false), "a vertex shader that writes the layer or viewport did not take the index rewrite");
+    vertex.facts.writesLayerOrViewport = false;
     for (const auto topology : {VK_PRIMITIVE_TOPOLOGY_POINT_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN, VK_PRIMITIVE_TOPOLOGY_PATCH_LIST}) {
         state = base;
         state.topology = topology;
@@ -12453,12 +11977,7 @@ void UnobservedProvokingVertexTests() {
     auto last = DecodeState(makeState());
     last.provokingVertexMode = VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT;
     const Context unsupported{};
-    const auto module = [](std::initializer_list<std::uint32_t> instructions) {
-        std::vector<std::uint32_t> words{spv::MagicNumber, 0x10300u, 0u, 4u, 0u};
-        words.insert(words.end(), instructions);
-        return words;
-    };
-    ShaderRecompiler::RecompileResult fragment{};
+    auto fragment = standInPixel();
     const std::array<CompiledShader, 1> shaders{{{ShaderRecompiler::ShaderStage::Fragment, &fragment, 0}}};
     const ShaderRecompiler::FragmentParameter smooth{0, 0, false, false};
     const auto refused = [&](const State& state) {
@@ -12469,10 +11988,8 @@ void UnobservedProvokingVertexTests() {
         state.topology = topology;
         ValidateProvokingVertex(unsupported, state);
         fragment.fragmentParameters.clear();
-        fragment.spirv = module({});
         ValidateProvokingVertex(unsupported, state, shaders);
         fragment.fragmentParameters = {smooth};
-        fragment.spirv = module({(4u << 16u) | spv::OpDecorate, 1u, spv::DecorationLocation, 0u});
         ValidateProvokingVertex(unsupported, state, shaders);
         for (std::uint32_t read = 0; read < 4; ++read) {
             const ShaderRecompiler::FragmentParameter observed{1, 1, read == 0, read == 1, read == 2, read == 3, false};
@@ -12480,68 +11997,25 @@ void UnobservedProvokingVertexTests() {
             refused(state);
         }
         fragment.fragmentParameters = {smooth};
-        for (const std::uint32_t decoration : {static_cast<std::uint32_t>(spv::DecorationFlat), static_cast<std::uint32_t>(spv::DecorationPerVertexKHR)}) {
-            fragment.spirv = module({(3u << 16u) | spv::OpDecorate, 1u, decoration});
-            refused(state);
-            fragment.spirv = module({(4u << 16u) | spv::OpMemberDecorate, 1u, 0u, decoration});
-            refused(state);
-        }
-        fragment.spirv = module({(5u << 16u) | spv::OpDecorate, 1u, spv::DecorationLocation});
+        fragment.facts.readsProvokingVertex = true;
         refused(state);
-        fragment.spirv = std::vector<std::uint32_t>{};
-        refused(state);
+        fragment.facts.readsProvokingVertex = false;
     }
-    fragment.fragmentParameters = {smooth};
-    for (const std::uint32_t generated : {static_cast<std::uint32_t>(spv::BuiltInSampleId), static_cast<std::uint32_t>(spv::BuiltInFrontFacing), static_cast<std::uint32_t>(spv::BuiltInSubgroupLocalInvocationId)}) {
-        fragment.spirv = module({(4u << 16u) | spv::OpDecorate, 1u, spv::DecorationBuiltIn, generated, (3u << 16u) | spv::OpDecorate, 1u, spv::DecorationFlat});
-        ValidateProvokingVertex(unsupported, last, shaders);
-        fragment.spirv = module({(3u << 16u) | spv::OpDecorate, 1u, spv::DecorationFlat, (4u << 16u) | spv::OpDecorate, 1u, spv::DecorationBuiltIn, generated});
-        ValidateProvokingVertex(unsupported, last, shaders);
-        fragment.spirv = module({(5u << 16u) | spv::OpMemberDecorate, 1u, 0u, spv::DecorationBuiltIn, generated, (4u << 16u) | spv::OpMemberDecorate, 1u, 0u, spv::DecorationFlat});
-        ValidateProvokingVertex(unsupported, last, shaders);
-        fragment.spirv = module({(4u << 16u) | spv::OpDecorate, 1u, spv::DecorationBuiltIn, generated, (3u << 16u) | spv::OpDecorate, 2u, spv::DecorationFlat});
-        refused(last);
-        fragment.spirv = module({(5u << 16u) | spv::OpMemberDecorate, 1u, 0u, spv::DecorationBuiltIn, generated, (4u << 16u) | spv::OpMemberDecorate, 1u, 1u, spv::DecorationFlat});
-        refused(last);
-    }
-    for (const std::uint32_t passed : {static_cast<std::uint32_t>(spv::BuiltInLayer), static_cast<std::uint32_t>(spv::BuiltInViewportIndex), static_cast<std::uint32_t>(spv::BuiltInPrimitiveId)}) {
-        fragment.spirv = module({(4u << 16u) | spv::OpDecorate, 1u, spv::DecorationBuiltIn, passed, (3u << 16u) | spv::OpDecorate, 1u, spv::DecorationFlat});
-        refused(last);
-        fragment.spirv = module({(5u << 16u) | spv::OpMemberDecorate, 1u, 0u, spv::DecorationBuiltIn, passed, (4u << 16u) | spv::OpMemberDecorate, 1u, 0u, spv::DecorationFlat});
-        refused(last);
-    }
-    ShaderRecompiler::RecompileResult vertex{};
+    auto vertex = standInVertex();
     vertex.fragmentParameters = {{0, 0, true, true, true, true, true}};
-    vertex.spirv = module({(3u << 16u) | spv::OpDecorate, 1u, spv::DecorationFlat});
+    vertex.facts.readsProvokingVertex = true;
     fragment.fragmentParameters = {smooth};
-    fragment.spirv = module({});
     const std::array<CompiledShader, 2> stages{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, 0}}};
     ValidateProvokingVertex(unsupported, last, stages);
     Context supported{};
     supported.provokingVertexLast = true;
     for (const auto stage : {ShaderRecompiler::ShaderStage::Vertex, ShaderRecompiler::ShaderStage::TessellationEvaluation, ShaderRecompiler::ShaderStage::Geometry, ShaderRecompiler::ShaderStage::Mesh}) {
-        ShaderRecompiler::RecompileResult writer{};
+        auto writer = standInVertex();
         const std::array<CompiledShader, 2> written{{{stage, &writer, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, 0}}};
-        const auto refusedWrite = [&] {
-            expectFailure([&] { ValidateProvokingVertex(unsupported, last, written); }, "last provoking vertex requires VK_EXT_provoking_vertex with provokingVertexLast enabled");
-            ValidateProvokingVertex(supported, last, written);
-        };
-        for (const std::uint32_t selected : {static_cast<std::uint32_t>(spv::BuiltInLayer), static_cast<std::uint32_t>(spv::BuiltInViewportIndex)}) {
-            writer.spirv = module({(4u << 16u) | spv::OpDecorate, 1u, spv::DecorationBuiltIn, selected});
-            refusedWrite();
-            writer.spirv = module({(5u << 16u) | spv::OpMemberDecorate, 1u, 0u, spv::DecorationBuiltIn, selected});
-            refusedWrite();
-            writer.spirv = module({(5u << 16u) | spv::OpMemberDecorate, 1u, 0u, spv::DecorationBuiltIn, selected, (4u << 16u) | spv::OpMemberDecorate, 1u, 1u, spv::DecorationPerPrimitiveEXT});
-            refusedWrite();
-            writer.spirv = module({(4u << 16u) | spv::OpMemberDecorate, 1u, 0u, spv::DecorationPerPrimitiveEXT, (5u << 16u) | spv::OpMemberDecorate, 1u, 0u, spv::DecorationBuiltIn, selected});
-            ValidateProvokingVertex(unsupported, last, written);
-            writer.spirv = module({(4u << 16u) | spv::OpDecorate, 1u, spv::DecorationBuiltIn, selected, (3u << 16u) | spv::OpDecorate, 1u, spv::DecorationPerPrimitiveEXT});
-            ValidateProvokingVertex(unsupported, last, written);
-        }
-        writer.spirv = module({(4u << 16u) | spv::OpDecorate, 1u, spv::DecorationBuiltIn, spv::BuiltInPosition, (5u << 16u) | spv::OpMemberDecorate, 2u, 0u, spv::DecorationBuiltIn, spv::BuiltInPointSize});
         ValidateProvokingVertex(unsupported, last, written);
-        writer.spirv = std::vector<std::uint32_t>{};
-        refusedWrite();
+        writer.facts.writesLayerOrViewport = true;
+        expectFailure([&] { ValidateProvokingVertex(unsupported, last, written); }, "last provoking vertex requires VK_EXT_provoking_vertex with provokingVertexLast enabled");
+        ValidateProvokingVertex(supported, last, written);
     }
     const std::array<CompiledShader, 1> missing{{{ShaderRecompiler::ShaderStage::Fragment, nullptr, 0}}};
     expectFailure([&] { ValidateProvokingVertex(unsupported, last, missing); }, "last provoking vertex requires VK_EXT_provoking_vertex with provokingVertexLast enabled");
@@ -12655,23 +12129,6 @@ void ConservativeRasterizationTests() {
     }
 }
 
-void spirvFloatControlsTests() {
-    AgcDriver::Graphics::State state{};
-    state.stages.path = AgcDriver::Graphics::ShaderPath::Vertex;
-    ShaderRecompiler::RecompileResult vertex;
-    ShaderRecompiler::RecompileResult pixel;
-    const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &pixel, 0}}};
-    const VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
-    for (const auto width : {16u, 32u, 64u}) {
-        vertex.spirv = makeModule({.floatControlsWidth = width});
-        pixel.spirv = makeModule({.fragment = true, .floatControlsWidth = width});
-        AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false);
-    }
-    vertex.spirv = makeModule({.floatControlsWidth = 8u});
-    pixel.spirv = makeModule({.fragment = true});
-    expectFailure([&] { AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false); }, "float controls execution modes");
-}
-
 void pixelParameterSlotTests() {
     using Parameters = std::vector<ShaderRecompiler::FragmentParameter>;
     const auto perVertexSlots = [](const Parameters& parameters, std::initializer_list<std::uint32_t> locations) {
@@ -12697,7 +12154,7 @@ void pixelParameterSlotTests() {
     Require(metalInputs(pixel).empty(), "a defaulted input was declared as a parameter");
     const auto vertex = standInVertex();
     const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &pixel, 0}}};
-    AgcDriver::Graphics::ValidateShaders(shaders, AgcDriver::Graphics::DecodeState(makeState()), VkPhysicalDeviceSubgroupProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES}, true);
+    AgcDriver::Graphics::ValidateShaders(shaders, AgcDriver::Graphics::DecodeState(makeState()));
     const std::array<std::uint32_t, 7> vertices{0xc8120002u, 0xc8160000u, 0xc81a0001u, 0xc81e0302u, 0xf800180fu, 0x07060504u, 0xbf810000u};
     pixel = recompilePixel({0x423u}, vertices);
     requirePerVertexRefusal(pixel, "a pass-through input");
@@ -12918,7 +12375,7 @@ void unorm10_11_11TargetTests() {
     const auto vertex = standInVertex();
     const VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
     const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &packed, 0}}};
-    Require(AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false) == std::set<std::uint32_t>{0u}, "the packed export did not reach attachment 0");
+    Require(AgcDriver::Graphics::ValidateShaders(shaders, state) == std::set<std::uint32_t>{0u}, "the packed export did not reach attachment 0");
     auto uintExport = request;
     uintExport.context.pixel->targetOutputMode[0] = 7;
     expectFailure([&] { static_cast<void>(ShaderRecompiler::Recompile(uintExport)); }, "fragment output 0 has no color export packing path");
@@ -12962,7 +12419,7 @@ void unorm4_4_4_4TargetTests() {
         depthQueue.context[0x01e] = 0x1;
         depthQueue.context[0x008] = std::bit_cast<std::uint32_t>(0.25f);
         depthQueue.context[0x009] = std::bit_cast<std::uint32_t>(0.75f);
-        constexpr std::array<std::uint32_t, 2> mergeCapabilities{spv::CapabilityFragmentShaderPixelInterlockEXT, spv::CapabilityStorageImageReadWithoutFormat};
+        constexpr std::array<std::uint32_t, 2> mergeCapabilities{ShaderRecompiler::DeviceFeature::FragmentShaderPixelInterlock, ShaderRecompiler::DeviceFeature::StorageImageReadWithoutFormat};
         struct DepthStencilCase {
             std::uint32_t control;
             std::uint32_t ops;
@@ -13061,7 +12518,7 @@ void unorm4_4_4_4TargetTests() {
         constexpr std::array<std::uint32_t, 3> mergeCode{0xf800180fu, 0x07060504u, 0xbf810000u};
         auto merging = packedExportRequest(changed, partial, mergeCode);
         merging.context.pixel->targetMerges = AgcDriver::Graphics::ExportTargetMerges(partial);
-        const std::array<std::uint32_t, 3> capabilities{spv::CapabilityShader, spv::CapabilityFragmentShaderPixelInterlockEXT, spv::CapabilityStorageImageReadWithoutFormat};
+        const std::array<std::uint32_t, 3> capabilities{ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::FragmentShaderPixelInterlock, ShaderRecompiler::DeviceFeature::StorageImageReadWithoutFormat};
         merging.target.supportedCapabilities = capabilities;
         merging.target.registrationWordLimit = 1u << 20u;
         const ShaderRecompiler::RequestSerializer mergeSerializer;
@@ -13082,7 +12539,7 @@ void unorm4_4_4_4TargetTests() {
             const auto vertex = standInVertex();
             const VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
             const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &merged, 0}}};
-            Require(AgcDriver::Graphics::ValidateShaders(shaders, partial, subgroup, false) == std::set<std::uint32_t>{0u}, "a 4_4_4_4 merge program lost its export to attachment 0");
+            Require(AgcDriver::Graphics::ValidateShaders(shaders, partial) == std::set<std::uint32_t>{0u}, "a 4_4_4_4 merge program lost its export to attachment 0");
         }
         auto killing = merging;
         killing.context.pixel->pixelKillEnable = true;
@@ -13104,7 +12561,7 @@ void unorm4_4_4_4TargetTests() {
         counting.context.pixel->targetMerges = merging.context.pixel->targetMerges;
         counting.target = merging.target;
         counting.target.bdaAbiVersion = ShaderRecompiler::BdaAbi::Version;
-        static const std::array<std::uint32_t, 4> atomicCapabilities{spv::CapabilityShader, spv::CapabilityFragmentShaderPixelInterlockEXT, spv::CapabilityStorageImageReadWithoutFormat, spv::CapabilityInt64};
+        static const std::array<std::uint32_t, 4> atomicCapabilities{ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::FragmentShaderPixelInterlock, ShaderRecompiler::DeviceFeature::StorageImageReadWithoutFormat, ShaderRecompiler::DeviceFeature::Int64};
         counting.target.supportedCapabilities = atomicCapabilities;
         counting.context.pixel->earlyZ = false;
         static_cast<void>(requireMetalMerge(counting, "a counting 4_4_4_4 merge program of a draw without depth or stencil tests"));
@@ -13206,7 +12663,7 @@ void unorm4_4_4_4TargetTests() {
     const auto vertex = standInVertex();
     const VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
     const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &packed, 0}}};
-    Require(AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false) == std::set<std::uint32_t>{0u}, "the 4_4_4_4 packed export did not reach attachment 0");
+    Require(AgcDriver::Graphics::ValidateShaders(shaders, state) == std::set<std::uint32_t>{0u}, "the 4_4_4_4 packed export did not reach attachment 0");
 }
 
 void float11_11_10TargetTests() {
@@ -13269,7 +12726,7 @@ void float11_11_10TargetTests() {
         constexpr std::array<std::uint32_t, 3> mergeCode{0xf800180fu, 0x07060504u, 0xbf810000u};
         auto merging = packedExportRequest(changed, cube, mergeCode);
         merging.context.pixel->targetMerges = {cubeMerge};
-        const std::array<std::uint32_t, 4> capabilities{spv::CapabilityShader, spv::CapabilityFragmentShaderPixelInterlockEXT, spv::CapabilityStorageImageReadWithoutFormat, spv::CapabilityGeometry};
+        const std::array<std::uint32_t, 4> capabilities{ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::FragmentShaderPixelInterlock, ShaderRecompiler::DeviceFeature::StorageImageReadWithoutFormat, ShaderRecompiler::DeviceFeature::Geometry};
         merging.target.supportedCapabilities = capabilities;
         const ShaderRecompiler::RequestSerializer serializer;
         Require(serializer.Deserialize(serializer.Serialize(merging)).request.context.pixel->targetMerges == std::vector{cubeMerge}, "the layered 11_11_10 float target merge was lost in serialization");
@@ -13335,7 +12792,7 @@ void float11_11_10TargetTests() {
     const auto vertex = standInVertex();
     const VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
     const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &packed, 0}}};
-    Require(AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false) == std::set<std::uint32_t>{0u}, "the packed float export did not reach attachment 0");
+    Require(AgcDriver::Graphics::ValidateShaders(shaders, state) == std::set<std::uint32_t>{0u}, "the packed float export did not reach attachment 0");
     auto invalid = request;
     invalid.context.pixel->targetExportPacking[0] = static_cast<ColorExportPacking>(static_cast<std::uint8_t>(ColorExportPacking::UintMask10_10_10_2) + 1u);
     expectFailure([&] { static_cast<void>(ShaderRecompiler::Recompile(invalid)); }, "invalid prepared fragment export packing");
@@ -13483,7 +12940,7 @@ void DualSourceBlendTests() {
     const VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
     const auto validate = [&](const ShaderRecompiler::RecompileResult& pixel, const AgcDriver::Graphics::State& target) {
         const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &pixel, 0}}};
-        return AgcDriver::Graphics::ValidateShaders(shaders, target, subgroup, false);
+        return AgcDriver::Graphics::ValidateShaders(shaders, target);
     };
     Require(validate(dual, state) == std::set<std::uint32_t>{0u}, "the dual-source shader did not validate against its draw");
     expectFailure([&] { validate(standInPixel(), state); }, "needs a float4 second color at location 0 index 1");
@@ -13526,7 +12983,7 @@ void ReversedBlendShaderTests() {
     const VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
     const auto validate = [&](const ShaderRecompiler::RecompileResult& pixel, const AgcDriver::Graphics::State& target) {
         const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &pixel, 0}}};
-        return AgcDriver::Graphics::ValidateShaders(shaders, target, subgroup, false);
+        return AgcDriver::Graphics::ValidateShaders(shaders, target);
     };
     Require(validate(reversed, state) == std::set<std::uint32_t>{0u}, "the reversed-order blended shader did not validate against its draw");
     auto colorless = standInPixel();
@@ -13554,7 +13011,7 @@ void graphicsInterfaceTests() {
     state.stages.path = ShaderPath::Vertex;
     const auto validate = [&](const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, std::uint32_t pixelOffset = 0) {
         const std::array<CompiledShader, 2> shaders{{{Stage::Vertex, &vertex, 0}, {Stage::Fragment, &pixel, pixelOffset}}};
-        return ValidateShaders(shaders, state, VkPhysicalDeviceSubgroupProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES}, false);
+        return ValidateShaders(shaders, state);
     };
     const auto vertex = standInVertex();
     const auto pixel = standInPixel();
@@ -13611,10 +13068,24 @@ void graphicsInterfaceTests() {
     expectFailure([&] { validate(pushing, pixel, 8); }, "shader push constant range is not DWORD aligned");
     const std::array<CompiledShader, 2> swapped{{{Stage::Fragment, &pixel, 0}, {Stage::Vertex, &vertex, 0}}};
     const std::array<CompiledShader, 2> missing{{{Stage::Vertex, &vertex, 0}, {Stage::Fragment, nullptr, 0}}};
-    const VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
-    expectFailure([&] { ValidateShaders(swapped, state, subgroup, false); }, "graphics stage order disagrees");
-    expectFailure([&] { ValidateShaders(missing, state, subgroup, false); }, "missing compiled shader");
-    expectFailure([&] { ValidateShaders(std::span(swapped).first(1), state, subgroup, false); }, "incorrect graphics stage count");
+    expectFailure([&] { ValidateShaders(swapped, state); }, "graphics stage order disagrees");
+    expectFailure([&] { ValidateShaders(missing, state); }, "missing compiled shader");
+    expectFailure([&] { ValidateShaders(std::span(swapped).first(1), state); }, "incorrect graphics stage count");
+    auto untranslated = pixel;
+    untranslated.msl = std::vector<std::uint32_t>{};
+    expectFailure([&] { validate(vertex, untranslated); }, "cannot run on Metal: stage not written as MSL");
+    untranslated.mslRefusal = "opcode ShaderClock";
+    expectFailure([&] { validate(vertex, untranslated); }, "cannot run on Metal: opcode ShaderClock");
+    auto specialized = vertex;
+    specialized.facts.declaresStorePages = true;
+    expectFailure([&] { validate(specialized, pixel); }, "required pipeline specialization value is missing");
+    specialized.specialization.push_back({ShaderRecompiler::PipelineSpecialization::StorePages, 0u});
+    static_cast<void>(validate(specialized, pixel));
+    specialized.specialization.push_back({ShaderRecompiler::PipelineSpecialization::StorePages, 0u});
+    expectFailure([&] { validate(specialized, pixel); }, "duplicate pipeline specialization ID");
+    specialized = vertex;
+    specialized.facts.declaresAtomicLockTable = true;
+    expectFailure([&] { validate(specialized, pixel); }, "required pipeline specialization value is missing");
 }
 
 void tessellationInterfaceTests(bool onText) {
@@ -13623,31 +13094,23 @@ void tessellationInterfaceTests(bool onText) {
     State state{};
     state.stages.path = ShaderPath::Tessellation;
     state.stages.tessellation = ShaderRecompiler::TessellationConfiguration{3, 4, 1, 2, 3};
-    const auto patchStage = [](std::uint32_t domain, std::uint32_t partitioning, std::uint32_t topology, std::uint32_t inputPoints, std::uint32_t outputPoints) {
-        ShaderRecompiler::MslProgram program;
-        program.entryPoint = "main0";
-        program.tessellationModes = ShaderRecompiler::MslModuleTessellationFlag | domain | partitioning << 2u | topology << 4u | outputPoints << 8u | inputPoints << 16u;
-        ShaderRecompiler::RecompileResult result;
-        result.msl = ShaderRecompiler::PackMslModuleWords(program);
-        return result;
-    };
     auto local = standInStage(StandInVertexSource, "standInVertex", 0);
-    auto control = patchStage(1, 2, 3, 3, 4);
+    auto control = standInPatchStage(1, 2, 3, 3, 4);
     auto evaluation = control;
     evaluation.facts.exportsPosition = true;
     auto pixel = standInPixel();
     const auto validate = [&] {
         const std::array<CompiledShader, 4> shaders{{{Stage::Local, &local, 0}, {Stage::TessellationControl, &control, 0}, {Stage::TessellationEvaluation, &evaluation, 0}, {Stage::Fragment, &pixel, 0}}};
-        return ValidateShaders(shaders, state, VkPhysicalDeviceSubgroupProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES}, false);
+        return ValidateShaders(shaders, state);
     };
     if (!onText) {
-        expectFailure([&] { validate(); }, "SPIR-V header is truncated");
+        expectFailure([&] { validate(); }, "cannot run on Metal: in a tessellated pipeline with APS5_MSL_TESSELLATION=0");
         return;
     }
     Require(validate() == std::set<std::uint32_t>{0u}, "a tessellated draw from Metal text lost its color export");
     for (auto* stage : {&control, &evaluation}) {
         const auto agreed = stage->msl;
-        for (const auto& [other, reason] : {std::pair{patchStage(1, 2, 3, 4, 4), "control-point counts"}, std::pair{patchStage(1, 2, 3, 3, 3), "control-point counts"}, std::pair{patchStage(2, 2, 3, 3, 4), "domain, partitioning or output topology"}, std::pair{patchStage(1, 3, 3, 3, 4), "domain, partitioning or output topology"}, std::pair{patchStage(1, 2, 2, 3, 4), "domain, partitioning or output topology"}}) {
+        for (const auto& [other, reason] : {std::pair{standInPatchStage(1, 2, 3, 4, 4), "control-point counts"}, std::pair{standInPatchStage(1, 2, 3, 3, 3), "control-point counts"}, std::pair{standInPatchStage(2, 2, 3, 3, 4), "domain, partitioning or output topology"}, std::pair{standInPatchStage(1, 3, 3, 3, 4), "domain, partitioning or output topology"}, std::pair{standInPatchStage(1, 2, 2, 3, 4), "domain, partitioning or output topology"}}) {
             stage->msl = other.msl;
             expectFailure([&] { validate(); }, reason);
         }
@@ -13658,7 +13121,10 @@ void tessellationInterfaceTests(bool onText) {
     for (auto* stage : {&local, &control, &evaluation}) {
         const auto text = stage->msl;
         stage->msl = std::vector<std::uint32_t>{};
-        expectFailure([&] { validate(); }, stage == &local ? "invalid specialization module header" : "SPIR-V header is truncated");
+        expectFailure([&] { validate(); }, "cannot run on Metal: in a tessellated pipeline whose other tessellation stages have no Metal text");
+        stage->mslRefusal = "opcode ShaderClock";
+        expectFailure([&] { validate(); }, "cannot run on Metal: opcode ShaderClock");
+        stage->mslRefusal.clear();
         stage->msl = text;
     }
     evaluation.facts.exportsPosition = false;
@@ -13910,249 +13376,6 @@ void vertexFetchTests() {
     attribute.resource.fields = {0x1000, 12u << 16u, 3, 74u << 12u};
     expectFailure([&] { AgcDriver::Graphics::BuildVertexInputLayout(context, std::span(&attribute, 1)); }, "device does not support vertex format 106");
     expectFailure([&] { AgcDriver::Graphics::VertexReadBytes(attribute, VK_FORMAT_R32G32B32A32_SFLOAT); }, "is not a form of");
-}
-
-void spirvInspectionTests() {
-    AgcDriver::Graphics::State state{};
-    state.stages.path = AgcDriver::Graphics::ShaderPath::Vertex;
-    ShaderRecompiler::RecompileResult fragment;
-    fragment.spirv = makeModule({.fragment = true});
-    {
-        ShaderRecompiler::RecompileResult vertex;
-        vertex.spirv = makeModule({.parameterOutput = true});
-        ShaderRecompiler::RecompileResult pixel;
-        const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &pixel, 0}}};
-        const VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
-        for (const auto noPerspective : {false, true}) {
-            pixel.spirv = makeModule({.fragment = true, .barycentric = true, .barycentricNoPerspective = noPerspective, .perVertex = true});
-            AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, true);
-            expectFailure([&] { AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false); }, "fragmentShaderBarycentric");
-        }
-        pixel.spirv = makeModule({.fragment = true, .sampleId = true, .layer = true, .fragDepth = true, .sampleMaskLength = 1});
-        AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false, false, false, true, true);
-        expectFailure([&] { AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false, false, false, false, true); }, "unsupported device capability 2");
-        expectFailure([&] { AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false, false, false, true, false); }, "unsupported device capability 35");
-        pixel.spirv = makeModule({.fragment = true, .sampleMaskLength = 2});
-        expectFailure([&] { AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false); }, "unsupported fragment built-in");
-        pixel.spirv = makeModule({.fragment = true});
-        vertex.spirv = makeModule({.parameterOutput = true, .clipDistanceLength = 4, .cullDistanceLength = 4});
-        AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false, false, false, false, false, false, true, true);
-        state.paClVsOutCntl = 0x0040000fu;
-        vertex.spirv = makeModule({.parameterOutput = true, .clipDistanceLength = 4});
-        expectFailure([&] { AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false, false, false, false, false, false, false, true); }, "PA_CL_VS_OUT_CNTL=0x0040000f");
-        AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false, false, false, false, false, false, true, false);
-        vertex.spirv = makeModule({.parameterOutput = true, .cullDistanceLength = 4});
-        expectFailure([&] { AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false, false, false, false, false, false, true, false); }, "PA_CL_VS_OUT_CNTL=0x0040000f");
-        AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false, false, false, false, false, false, false, true);
-        ShaderRecompiler::RecompileResult tessVertex, tessControl, tessEvaluation;
-        tessVertex.spirv = makeModule({});
-        tessControl.spirv = makeModule({.push = true, .tessellationModel = spv::ExecutionModelTessellationControl});
-        tessEvaluation.spirv = makeModule({.cullDistanceLength = 4, .tessellationModel = spv::ExecutionModelTessellationEvaluation});
-        const std::array<AgcDriver::Graphics::CompiledShader, 4> tessShaders{{{ShaderRecompiler::ShaderStage::Local, &tessVertex, 0}, {ShaderRecompiler::ShaderStage::TessellationControl, &tessControl, 0}, {ShaderRecompiler::ShaderStage::TessellationEvaluation, &tessEvaluation, 0}, {ShaderRecompiler::ShaderStage::Fragment, &pixel, 0}}};
-        auto tessState = state;
-        tessState.stages.path = AgcDriver::Graphics::ShaderPath::Tessellation;
-        tessState.stages.tessellation = ShaderRecompiler::TessellationConfiguration{3, 3, 2, 1, 4, 128, 16, false};
-        AgcDriver::Graphics::ValidateShaders(tessShaders, tessState, subgroup, false, false, false, false, false, false, false, true);
-        expectFailure([&] { AgcDriver::Graphics::ValidateShaders(tessShaders, tessState, subgroup, false, false, false, false, false, false, true, false); }, "PA_CL_VS_OUT_CNTL=0x0040000f");
-        state.paClVsOutCntl = 0;
-        vertex.spirv = makeModule({.parameterOutput = true, .clipDistanceLength = 9});
-        expectFailure([&] { AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false, false, false, false, false, false, true, true); }, "clip or cull distance");
-        vertex.spirv = makeModule({.parameterOutput = true, .sampleId = true});
-        expectFailure([&] { AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false); }, "unsupported device capability 35");
-        vertex.spirv = makeModule({.parameterOutput = true});
-        pixel.spirv = makeModule({.fragment = true, .barycentric = true, .barycentricComponents = 4});
-        expectFailure([&] { AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, true); }, "invalid barycentric built-in");
-        pixel.spirv = makeModule({.fragment = true, .barycentric = true, .perVertex = true, .perVertexLength = 2});
-        expectFailure([&] { AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, true); }, "three vertices");
-        pixel.spirv = makeModule({.fragment = true, .perVertex = true});
-        expectFailure([&] { AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, true); }, "PerVertexKHR requires");
-        vertex.spirv = makeModule({.barycentric = true});
-        pixel.spirv = makeModule({.fragment = true});
-        expectFailure([&] { AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, true); }, "requires a fragment shader");
-        const auto validateTerminate = [&](bool enabled) {
-            return AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false, false, false, false, false, false, false, false, false, false, false, enabled);
-        };
-        vertex.spirv = makeModule({});
-        pixel.spirv = makeModule({.fragment = true, .terminateInvocation = true});
-        validateTerminate(true);
-        expectFailure([&] { validateTerminate(false); }, "shaderTerminateInvocation");
-        vertex.spirv = makeModule({.terminateInvocation = true});
-        pixel.spirv = makeModule({.fragment = true});
-        expectFailure([&] { validateTerminate(true); }, "fragment shader");
-        vertex.spirv = makeModule({});
-        pixel.spirv = makeModule({.fragment = true, .terminateInvocation = true, .omitTerminateExtension = true});
-        expectFailure([&] { validateTerminate(true); }, "OpTerminateInvocation requires SPV_KHR_terminate_invocation");
-        expectFailure([&] { validateTerminate(false); }, "OpTerminateInvocation requires enabled shaderTerminateInvocation");
-        vertex.spirv = makeModule({.terminateInvocation = true, .omitTerminateExtension = true});
-        pixel.spirv = makeModule({.fragment = true});
-        expectFailure([&] { validateTerminate(true); }, "OpTerminateInvocation requires enabled shaderTerminateInvocation in a fragment shader");
-        vertex.spirv = makeModule({});
-        pixel.spirv = ShaderRecompiler::SpecializeSpirv(makeModule({.fragment = true, .terminateInvocation = true}));
-        std::size_t terminates = 0;
-        std::size_t declarations = 0;
-        for (std::size_t at = 5; at < pixel.spirv.size(); at += pixel.spirv[at] >> 16u) {
-            const auto op = pixel.spirv[at] & 0xffffu;
-            if (op == spv::OpTerminateInvocation) ++terminates;
-            if (op == spv::OpExtension && std::string_view(reinterpret_cast<const char*>(&pixel.spirv[at + 1])) == "SPV_KHR_terminate_invocation") ++declarations;
-        }
-        Require(terminates == 1u && declarations == 1u, "specialization dropped OpTerminateInvocation or its extension declaration");
-        validateTerminate(true);
-    }
-    for (const auto capability : {spv::CapabilityInt64Atomics, spv::CapabilityInt64ImageEXT}) {
-        ShaderRecompiler::RecompileResult vertex;
-        vertex.spirv = makeModule({});
-        vertex.spirv.insert(vertex.spirv.begin() + 5, {(2u << 16u) | spv::OpCapability, static_cast<std::uint32_t>(capability)});
-        const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, 0}}};
-        const VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
-        expectFailure([&] { AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false); }, "unsupported device capability");
-        AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false, false, true);
-    }
-    {
-        ShaderRecompiler::RecompileResult vertex;
-        vertex.spirv = makeModule({});
-        vertex.spirv.insert(vertex.spirv.begin() + 5, {(2u << 16u) | spv::OpCapability, static_cast<std::uint32_t>(spv::CapabilityInt64Atomics)});
-        const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, 0}}};
-        const VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
-        expectFailure([&] { AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false); }, "unsupported device capability 12");
-        AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false, false, false, false, false, true);
-    }
-    {
-        ShaderRecompiler::RecompileResult vertex;
-        vertex.spirv = makeModule({});
-        vertex.spirv.insert(vertex.spirv.begin() + 5, {(2u << 16u) | spv::OpCapability, static_cast<std::uint32_t>(spv::CapabilityMinLod)});
-        const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, 0}}};
-        const VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
-        expectFailure([&] { AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false); }, "unsupported device capability 42");
-        AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false, false, false, false, false, false, false, false, false, false, false, false, true, true);
-    }
-    {
-        ShaderRecompiler::RecompileResult vertex;
-        vertex.spirv = makeModule({.layerOutput = true});
-        const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, 0}}};
-        const VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
-        expectFailure([&] { AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false); }, "VK_EXT_shader_viewport_index_layer");
-        AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false, false, false, false, false, false, false, false, true);
-    }
-    {
-        ShaderRecompiler::RecompileResult tessVertex, tessControl, tessEvaluation;
-        tessVertex.spirv = makeModule({});
-        tessControl.spirv = makeModule({.push = true, .tessellationModel = spv::ExecutionModelTessellationControl});
-        tessEvaluation.spirv = makeModule({.tessellationModel = spv::ExecutionModelTessellationEvaluation, .layerOutput = true});
-        const std::array<AgcDriver::Graphics::CompiledShader, 4> tessShaders{{{ShaderRecompiler::ShaderStage::Local, &tessVertex, 0}, {ShaderRecompiler::ShaderStage::TessellationControl, &tessControl, 0}, {ShaderRecompiler::ShaderStage::TessellationEvaluation, &tessEvaluation, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, 0}}};
-        auto tessState = state;
-        tessState.stages.path = AgcDriver::Graphics::ShaderPath::Tessellation;
-        tessState.stages.tessellation = ShaderRecompiler::TessellationConfiguration{3, 3, 2, 1, 4, 128, 16, false};
-        const VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
-        expectFailure([&] { AgcDriver::Graphics::ValidateShaders(tessShaders, tessState, subgroup, false); }, "VK_EXT_shader_viewport_index_layer");
-        AgcDriver::Graphics::ValidateShaders(tessShaders, tessState, subgroup, false, false, false, false, false, false, false, false, true);
-        tessEvaluation.spirv = makeModule({.tessellationModel = spv::ExecutionModelTessellationEvaluation});
-        tessControl.spirv = makeModule({.push = true, .tessellationModel = spv::ExecutionModelTessellationControl, .layerOutput = true});
-        expectFailure([&] { AgcDriver::Graphics::ValidateShaders(tessShaders, tessState, subgroup, false, false, false, false, false, false, false, false, true); }, "unsupported tessellation built-in");
-    }
-    for (const auto capability : {spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformShuffle}) {
-        ShaderRecompiler::RecompileResult vertex;
-        vertex.spirv = makeModule({});
-        vertex.spirv.insert(vertex.spirv.begin() + 5, {(2u << 16u) | spv::OpCapability, static_cast<std::uint32_t>(capability)});
-        const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, 0}}};
-        VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
-        subgroup.supportedStages = VK_SHADER_STAGE_VERTEX_BIT;
-        subgroup.supportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
-        AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false);
-        subgroup.supportedStages = VK_SHADER_STAGE_FRAGMENT_BIT;
-        expectFailure([&] { AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false); }, "unsupported for shader stage");
-        subgroup.supportedStages = VK_SHADER_STAGE_VERTEX_BIT;
-        subgroup.supportedOperations = capability == spv::CapabilityGroupNonUniform ? 0u : VK_SUBGROUP_FEATURE_BASIC_BIT;
-        expectFailure([&] { AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false); }, "device lacks operations");
-    }
-    {
-        ShaderRecompiler::RecompileResult vertex;
-        vertex.spirv = makeModule({});
-        vertex.spirv.insert(vertex.spirv.begin() + 5, {(2u << 16u) | spv::OpCapability, static_cast<std::uint32_t>(spv::CapabilityGroupNonUniformArithmetic)});
-        const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, 0}}};
-        VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
-        subgroup.supportedStages = VK_SHADER_STAGE_FRAGMENT_BIT;
-        subgroup.supportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
-        expectFailure([&] { AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false); }, "unsupported for shader stage");
-        subgroup.supportedStages = VK_SHADER_STAGE_VERTEX_BIT;
-        subgroup.supportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
-        expectFailure([&] { AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false); }, "device lacks operations");
-        subgroup.supportedOperations |= VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
-        AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false);
-    }
-    const std::vector<std::uint32_t> words(8, 0);
-    const auto validate = [&](const ShaderRecompiler::RecompileResult& vertex, std::uint32_t fragmentOffset) {
-        const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, fragmentOffset}}};
-        AgcDriver::Graphics::ValidateShaders(shaders, state, VkPhysicalDeviceSubgroupProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES}, false);
-    };
-    const auto pushed = [&](const ModuleShape& shape) {
-        ShaderRecompiler::RecompileResult vertex;
-        vertex.spirv = makeModule(shape);
-        vertex.pushConstants.assign(8, std::byte{1});
-        vertex.bindings.push_back(makeBinding(Role::GuestBuffers, 0, 2, words));
-        return vertex;
-    };
-    validate(pushed({.push = true, .bufferArray = 2}), 8);
-    {
-        ShaderRecompiler::RecompileResult vertex;
-        vertex.spirv = makeModule({.shaderData = true});
-        vertex.bindings.push_back(makeBinding(Role::ShaderData, 5, 1, {1, 2}));
-        validate(vertex, 0);
-    }
-    {
-        ShaderRecompiler::RecompileResult vertex;
-        vertex.spirv = makeModule({.bufferArray = 1, .shaderData = true});
-        vertex.bindings.push_back(makeBinding(Role::GuestBuffers, 0, 1, {1, 2, 3, 4}));
-        vertex.bindings.push_back(makeBinding(Role::ShaderData, 5, 1, {1, 2}));
-        validate(vertex, 0);
-    }
-    expectFailure([&] { validate(pushed({.push = true, .pushLength = 16, .bufferArray = 2}), 8); }, "32 elements");
-    expectFailure([&] { validate(pushed({.push = true, .pushStride = 8, .bufferArray = 2}), 8); }, "ArrayStride of 4");
-    expectFailure([&] { validate(pushed({.push = false, .bufferArray = 2}), 8); }, "push constant metadata disagrees with SPIR-V");
-    {
-        auto vertex = pushed({.push = true, .bufferArray = 2});
-        vertex.pushConstants.clear();
-        expectFailure([&] { validate(vertex, 8); }, "invalid push constant interface");
-    }
-    {
-        auto vertex = pushed({.push = true, .bufferArray = 3});
-        expectFailure([&] { validate(vertex, 8); }, "descriptor array length disagrees");
-    }
-    {
-        auto vertex = pushed({.push = true, .plainBuffer = true});
-        expectFailure([&] { validate(vertex, 8); }, "must be declared as a descriptor array");
-    }
-    {
-        auto vertex = pushed({.push = true, .bufferArray = 2});
-        vertex.bindings.front().readOnly = true;
-        expectFailure([&] { validate(vertex, 8); }, "read-only descriptor metadata is unsupported");
-    }
-    {
-        auto vertex = pushed({.push = true, .bufferArray = 2});
-        vertex.bindings.front().descriptorSet = 1;
-        expectFailure([&] { validate(vertex, 8); }, "descriptor set other than its stage's");
-    }
-    {
-        auto vertex = pushed({.push = true, .bufferArray = 2});
-        vertex.bindings.front().kind = Kind::UniformBuffer;
-        expectFailure([&] { validate(vertex, 8); }, "disagrees with recompiler binding metadata");
-    }
-    {
-        ShaderRecompiler::RecompileResult vertex;
-        vertex.spirv = makeModule({.shaderData = true});
-        vertex.bindings.push_back(makeBinding(Role::ShaderData, 5, 2, {1, 2}));
-        expectFailure([&] { validate(vertex, 0); }, "binding count of one");
-    }
-    {
-        ShaderRecompiler::RecompileResult vertex;
-        vertex.spirv = makeModule({.shaderData = true});
-        vertex.bindings.push_back(makeBinding(Role::GuestSamplers, 5, 1, {1, 2}));
-        expectFailure([&] { validate(vertex, 0); }, "descriptor role is unsupported");
-    }
-    {
-        ShaderRecompiler::RecompileResult vertex;
-        vertex.spirv = makeModule({.shaderData = true});
-        expectFailure([&] { validate(vertex, 0); }, "absent from recompiler binding metadata");
-    }
 }
 
 }
@@ -15073,77 +14296,6 @@ void pipelineStoreReplayGrowthTests() {
     Require(mock.live == 0, "pipeline store replay growth tests leaked Vulkan objects");
 }
 
-void pipelineJournalShaderTypeTests(bool mslFirst) {
-    using namespace AgcDriver::Graphics;
-    constexpr std::uint32_t mslMagic = 0x314c534du;
-    constexpr std::uint32_t spirvMagic = 0x07230203u;
-    constexpr std::uint64_t fingerprint = 0x5eed'0000'0000'0003ull;
-    const auto root = std::filesystem::temp_directory_path() / ("aps5-pipeline-journal-type-" + std::to_string(std::random_device{}()));
-    std::filesystem::create_directories(root);
-    struct Cleanup {
-        std::filesystem::path directory;
-        ~Cleanup() {
-            ShaderRecompiler::ShaderDiskCache::Shutdown();
-            std::error_code error;
-            std::filesystem::remove_all(directory, error);
-        }
-    } cleanup{root};
-    setenv("ANYPS5_NO_SHADER_CACHE", "0", 1);
-    setenv("ANYPS5_SHADER_CACHE_DIR", root.string().c_str(), 1);
-    setenv("APS5_PIPELINE_JOURNAL_THREADS", "1", 1);
-    Require(PipelineJournalEnabled(), "the journal is disabled with a shader cache directory set");
-    const auto run = [&](bool msl, std::uint32_t expectedLoaded, bool expectedBuilt) {
-        const auto what = std::string(msl ? "MSL" : "SPIR-V") + (mslFirst ? " (MSL recorded first)" : " (SPIR-V recorded first)");
-        mock = MockVulkan{};
-        auto context = mockContext();
-        context.device = makeHandle<VkDevice>();
-        context.graphicsPipelineLibrary = true;
-        context.pipelineLinkTimeOptimization = false;
-        context.limits.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT;
-        ShaderRecompiler::RecompileResult vertex, fragment;
-        vertex.spirv = makeModule({});
-        fragment.spirv = makeModule({.fragment = true});
-        if (msl) {
-            vertex.msl = std::vector<std::uint32_t>{mslMagic, 1u};
-            fragment.msl = std::vector<std::uint32_t>{mslMagic, 2u};
-        }
-        auto compute = vertex;
-        compute.specialization.push_back({3, 4});
-        const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
-        auto cache = std::make_unique<DescriptorCache>(context);
-        context.descriptorCache = cache.get();
-        const auto layouts = DescribeSetLayouts(context, shaders);
-        std::mutex computeMutex;
-        std::uint32_t sameCompute = 0;
-        auto replay = StartPipelineJournalReplay(context, fingerprint, {[&](const ShaderRecompiler::RecompileResult& shader, bool) {
-            std::lock_guard lock(computeMutex);
-            if (DescribedPipelineIdentity(shader) == DescribedPipelineIdentity(compute)) {
-                Require(shader.msl.empty() == !msl, "a replayed compute program of the other shader type took the identity of the " + what + " program");
-                ++sameCompute;
-            }
-            return true;
-        }});
-        Require(replay != nullptr, "the " + what + " replay did not start");
-        replay->Wait();
-        Require(PipelineJournalTotals().loadedRecipes == expectedLoaded, "the " + what + " run loaded " + std::to_string(PipelineJournalTotals().loadedRecipes) + " recorded pipelines instead of " + std::to_string(expectedLoaded));
-        Require(sameCompute == (expectedBuilt ? 0u : 1u), "the " + what + " run did not get its own compute program from the journal");
-        mock.moduleMagics.clear();
-        bool built = false;
-        Require(CachedPipeline(context, State{}, VertexInputLayout{}, layouts.View(), shaders, VK_IMAGE_LAYOUT_GENERAL, &built) != nullptr && built == expectedBuilt, "the " + what + " draw " + (expectedBuilt ? "took a pipeline of the other shader type" : "did not find its own pipeline"));
-        if (expectedBuilt) Require(mock.moduleMagics.size() == 2 && std::ranges::all_of(mock.moduleMagics, [&](std::uint32_t magic) { return magic == (msl ? mslMagic : spirvMagic); }), "the " + what + " pipeline was built from modules of the other shader type");
-        RecordComputePipeline(compute, false);
-        FlushPipelineJournal();
-        ClearCachedPipelines(context.device);
-        context.descriptorCache = nullptr;
-        cache.reset();
-        Require(mock.live == 0, "the pipeline journal shader type test leaked Vulkan objects");
-    };
-    run(mslFirst, 0, true);
-    run(!mslFirst, 2, true);
-    run(mslFirst, 4, false);
-    run(!mslFirst, 4, false);
-}
-
 void sampleMaskEarlyTestsTextTests() {
     using namespace AgcDriver::Graphics;
     mock = MockVulkan{};
@@ -15910,32 +15062,29 @@ void recordedDrawRetentionTests() {
     Require(!available(retentionVertex, sizeof(vertices), vertexUsage), "recorded vertices were recycled before completion");
     auto pipeline = recipe->pipeline.lock();
     Require(pipeline != nullptr, "recorded pipeline expired");
-    for (std::uint32_t size = 17; size < 30; ++size) pipeline->AcquireFramebuffer({}, {}, {size, size});
-    Require(!recipe->framebuffer.expired(), "recorded framebuffer was evicted before completion");
     pipeline.reset();
     ClearCachedPipelines(context.device);
     SharedResourceCache().Clear();
     Require(!recipe->pipeline.expired(), "recorded pipeline was released before completion");
     Require(!recipe->templateRef.expired(), "recorded resources were released before completion");
     recorder.OnComplete([&] {
-        Require(!recipe->pipeline.expired() && !recipe->framebuffer.expired() && !recipe->templateRef.expired(), "recorded owners expired before a completion action");
+        Require(!recipe->pipeline.expired() && !recipe->templateRef.expired(), "recorded owners expired before a completion action");
         throw std::runtime_error("retention completion failure");
     });
     recorder.Sync();
     Require(available(retentionIndex, sizeof(indices), indexUsage), "recorded indices survived completion");
     Require(available(retentionVertex, sizeof(vertices), vertexUsage), "recorded vertices survived completion");
-    Require(recipe->pipeline.expired() && recipe->framebuffer.expired() && recipe->templateRef.expired(), "recorded owners survived completion");
+    Require(recipe->pipeline.expired() && recipe->templateRef.expired(), "recorded owners survived completion");
 
     mock.deferFences = true;
     retentionFences.clear();
     std::shared_ptr<const AgcDriver::DrawRecipe> replayed;
     Draw(context, state, draw, shaders, {}, &replayed);
     Require(replayed != nullptr, "retention replay draw did not produce a recipe");
-    const auto owned = [&] { return !replayed->pipeline.expired() && !replayed->framebuffer.expired() && !replayed->templateRef.expired(); };
-    const auto released = [&] { return replayed->pipeline.expired() && replayed->framebuffer.expired() && replayed->templateRef.expired(); };
+    const auto owned = [&] { return !replayed->pipeline.expired() && !replayed->templateRef.expired(); };
+    const auto released = [&] { return replayed->pipeline.expired() && replayed->templateRef.expired(); };
     auto replayedPipeline = replayed->pipeline.lock();
     Require(replayedPipeline != nullptr, "retention replay pipeline expired");
-    for (std::uint32_t size = 17; size < 30; ++size) replayedPipeline->AcquireFramebuffer({}, {}, {size, size});
     replayedPipeline.reset();
     ClearCachedPipelines(context.device);
     SharedResourceCache().Clear();
@@ -16284,8 +15433,8 @@ void commandStateTests() {
         const std::array<std::uint32_t, 1> mainKey{41};
         const PipelineSetLayouts resources{makeHandle<VkDescriptorSetLayout>(), VK_NULL_HANDLE, false, mainKey, {}};
         {
-            Pipeline first(pipelineContext, state, VertexInputLayout{}, resources, shaders, VK_IMAGE_LAYOUT_GENERAL);
-            Pipeline second(pipelineContext, state, VertexInputLayout{}, resources, shaders, VK_IMAGE_LAYOUT_GENERAL);
+            Pipeline first(pipelineContext, state, VertexInputLayout{}, resources, shaders);
+            Pipeline second(pipelineContext, state, VertexInputLayout{}, resources, shaders);
             CommandState tracker;
             tracker.Begin(commands);
             stateLog.clear();
@@ -16310,21 +15459,20 @@ void commandStateTests() {
             first.Continue(tracker, moved);
             expectStateLog({stateLine("bind", 0u, bound)}, "the first pipeline again");
             const std::array<VkImageView, 1> passView{makeHandle<VkImageView>()};
-            const auto passFramebuffer = first.AcquireFramebuffer(passView, {}, {64, 64});
             CommandState passes;
             passes.Begin(commands);
             stateLog.clear();
-            first.Begin(passes, *passFramebuffer, {64, 64}, state);
+            first.Begin(passes, passView, {64, 64}, state);
             const auto firstPass = stateLog;
             Require(firstPass.size() == 5, "the first render pass of a batch did not bind and set every dynamic state");
             expectStateLog(firstPass, "the first render pass of a batch");
             EndRenderPass(pipelineContext, commands);
-            first.Begin(passes, *passFramebuffer, {64, 64}, state);
+            first.Begin(passes, passView, {64, 64}, state);
             expectStateLog({}, "a second render pass of the same batch with an identical draw");
             auto resized = state;
             resized.viewport.width = 32.0f;
             EndRenderPass(pipelineContext, commands);
-            first.Begin(passes, *passFramebuffer, {64, 64}, resized);
+            first.Begin(passes, passView, {64, 64}, resized);
             expectStateLog({stateLine("viewport", 0.0f, 0.0f, 32.0f, 64.0f, 0.0f, 1.0f)}, "a third render pass of the same batch that changes the viewport");
             CommandState unsuppressed;
             unsuppressed.Begin(commands, false);
@@ -16343,7 +15491,7 @@ void commandStateTests() {
             stored.depthBiasPerFace = true;
             stored.backDepthBiasConstant = 5.0f;
             stored.backDepthBiasSlope = 4.0f;
-            Pipeline scaled(converted, stored, VertexInputLayout{}, resources, shaders, VK_IMAGE_LAYOUT_GENERAL);
+            Pipeline scaled(converted, stored, VertexInputLayout{}, resources, shaders);
             Require(scaled.SplitsFaces(), "the converted depth format pipeline did not split its faces");
             CommandState scaledTracker;
             scaledTracker.Begin(commands);
@@ -16370,7 +15518,7 @@ void commandStateTests() {
             convertedLibraries.pipelineLinkTimeOptimization = false;
             auto storedWhole = stored;
             storedWhole.depthBiasPerFace = false;
-            Pipeline scaledLibraries(convertedLibraries, storedWhole, VertexInputLayout{}, resources, shaders, VK_IMAGE_LAYOUT_GENERAL);
+            Pipeline scaledLibraries(convertedLibraries, storedWhole, VertexInputLayout{}, resources, shaders);
             CommandState librariesTracker;
             librariesTracker.Begin(commands);
             stateLog.clear();
@@ -16389,7 +15537,7 @@ void commandStateTests() {
                 blockOptimizedLink = true;
                 releaseOptimizedLink = false;
             }
-            Pipeline linked(optimizing, state, VertexInputLayout{}, resources, shaders, VK_IMAGE_LAYOUT_GENERAL);
+            Pipeline linked(optimizing, state, VertexInputLayout{}, resources, shaders);
             CommandState swapTracker;
             swapTracker.Begin(commands);
             linked.Continue(swapTracker, state);
@@ -16508,11 +15656,6 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--pipeline-journal-replay-priority") {
             pipelineJournalReplayPriorityTests();
             std::cout << "the pipeline journal replay builds at a lower thread priority\n";
-            return 0;
-        }
-        if (argc == 2 && (std::string_view(argv[1]) == "--pipeline-journal-spirv-then-msl" || std::string_view(argv[1]) == "--pipeline-journal-msl-then-spirv")) {
-            pipelineJournalShaderTypeTests(std::string_view(argv[1]) == "--pipeline-journal-msl-then-spirv");
-            std::cout << "each shader type replays and builds its own pipelines from one journal\n";
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--metal-text-only") {
@@ -16872,8 +16015,8 @@ int main(int argc, char** argv) {
         pipelineLibraryClearWaitsForBuildTests();
         tessellationPipelineLibraryCacheTests();
         tessellationTextTests(true);
-        refusedBeforeSpirvTests();
-        framebufferOwnerTests();
+        refusedWithoutTextTests();
+        drawPassTests();
         hdrComponentSwapTests();
         depthMaintenanceTests();
         depthExpandPassTests();
@@ -16941,7 +16084,6 @@ int main(int argc, char** argv) {
         MsaaEnableSingleSampleTests();
         multisampledDepthTests();
         clipDistanceTests();
-        framebufferLayerTests();
         msaaEnableClearOneSampleTargetTests();
         UnwrittenSampleLocationTests();
         sampleLocationGridFallbackTests();
@@ -17008,7 +16150,6 @@ int main(int argc, char** argv) {
         graphicsInterfaceTests();
         tessellationInterfaceTests(true);
         vertexFetchTests();
-        spirvInspectionTests();
         vertexCopyTests();
         vertexCopyStartTests();
         highestDrawIndexTests();
@@ -17025,7 +16166,6 @@ int main(int argc, char** argv) {
         pixelParameterSlotTests();
         rectListTests();
         quadListTests();
-        spirvFloatControlsTests();
         barycentricEmulationTests();
         copiedWriterIndirectOverlapTests();
         hostImportMemoryTypeTests();

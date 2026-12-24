@@ -11,7 +11,6 @@ ROOT = Path(__file__).resolve().parent.parent
 DIRECTORIES = ("tools", "core/libs/nid/tests")
 NEED_A_BUILD = {
     "core/libs/nid/tests/test_patch_dependencies.py",
-    "core/libs/nid/tests/test_pe_references.py",
 }
 SLOW = {"tools/tests/" + name + ".py" for name in (
     "test_check_compile", "test_check_compile_modes", "test_check_conventions_comments", "test_configure_seed", "test_performance_bisect",

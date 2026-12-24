@@ -205,14 +205,18 @@ static id<MTLFunction> FunctionOf(Device& device, const ShaderRequest& request, 
 
 id<MTLFunction> TranslatedFunction(Device& device, const ShaderRequest& request, MTLSize* workgroup, std::size_t* sourceBytes) {
     const bool written = IsMslModule(request.spirv);
-    const bool guarded = written && Graphics::LogsEmptySlots();
-    auto translation = written ? MslModuleTranslation(request, guarded) : CachedTranslation(request);
+    auto translation = written ? MslModuleTranslation(request, true) : CachedTranslation(request);
     id<MTLFunction> function = nil;
     try {
         function = FunctionOf(device, request, translation);
     } catch (const std::runtime_error& error) {
-        const auto missing = guarded ? Graphics::MissingSlotBindings(error.what()) : std::vector<std::uint32_t>{};
+        const auto missing = written ? Graphics::MissingSlotBindings(error.what()) : std::vector<std::uint32_t>{};
         if (missing.empty()) throw;
+        if (!Graphics::LogsEmptySlots()) {
+            std::string text = "Metal backend: " + ProgramName(request, translation.source) + " reads slots its binding list lacks:";
+            for (const auto binding : missing) text += " " + std::to_string(binding);
+            throw std::runtime_error(text);
+        }
         const auto program = ShaderRecompiler::SharedSpirv(std::vector<std::uint32_t>(request.spirv.begin(), request.spirv.end())).ContentHash().low;
         for (const auto binding : missing) Graphics::NoteEmptySlot({Graphics::EmptySlotKind::Missing, StageText(request.stage), "slot", 0u, program, binding, 0u}, {});
         translation = MslModuleTranslation(request);

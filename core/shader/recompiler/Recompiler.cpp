@@ -1355,7 +1355,7 @@ struct MslSlotReport {
     std::uint64_t withoutText = 0;
     std::uint64_t pipelineConstants = 0;
     ~MslSlotReport() {
-        std::fprintf(stderr, "[msl-bindings] equal %llu, equal but for unused shader data %llu, different %llu, slots not read %llu, without Metal text %llu, pipeline constants missing %llu\n", static_cast<unsigned long long>(equal),
+        std::fprintf(stderr, "[msl-bindings] equal %llu, equal but for unused shader data %llu, different %llu, kept on the SPIR-V list %llu, without Metal text %llu, pipeline constants missing %llu\n", static_cast<unsigned long long>(equal),
             static_cast<unsigned long long>(unusedShaderData), static_cast<unsigned long long>(different), static_cast<unsigned long long>(unread), static_cast<unsigned long long>(withoutText), static_cast<unsigned long long>(pipelineConstants));
     }
 };
@@ -1373,7 +1373,10 @@ void verifyMslSlots(const CompiledShaderArtifact& artifact, const SpecializedMod
     for (const auto& constant : module.specialization) {
         if (std::ranges::find(named, constant.id) != named.end()) continue;
         ++report.pipelineConstants;
-        std::fprintf(stderr, "[msl-bindings] the Metal text does not name pipeline constant %u, program 0x%llx\n", constant.id, static_cast<unsigned long long>(request.shader.codeAddress));
+        char line[160];
+        std::snprintf(line, sizeof(line), "[msl-bindings] the Metal text does not name pipeline constant %u, program 0x%llx", constant.id, static_cast<unsigned long long>(request.shader.codeAddress));
+        std::fprintf(stderr, "%s\n", line);
+        throw std::runtime_error(std::string("APS5_VERIFY_MSL_BINDINGS: ") + line);
     }
     if (!artifact.mslSlots.complete) {
         ++report.unread;
@@ -1381,12 +1384,17 @@ void verifyMslSlots(const CompiledShaderArtifact& artifact, const SpecializedMod
     }
     std::map<std::uint32_t, std::uint32_t> values;
     for (const auto& constant : constants) values.insert_or_assign(constant.id, constant.value);
-    const auto difference = CompareMslSlots(ReachedMslSlots(artifact.mslSlots, values), module.bindings, module.pushData);
+    const auto reached = ReachedMslSlots(artifact.mslSlots, values);
+    if (!reached.uncertain.empty()) {
+        ++report.unread;
+        return;
+    }
+    const auto difference = CompareMslSlots(reached, module.bindings, module.pushData);
     if (difference.Equal()) {
         ++(difference.unusedShaderData.empty() ? report.equal : report.unusedShaderData);
         return;
     }
-    if (++report.different > 20u) return;
+    ++report.different;
     const auto list = [](const std::vector<std::uint32_t>& bindings) {
         std::string text;
         for (const auto binding : bindings) text += " " + std::to_string(binding);
@@ -1399,7 +1407,11 @@ void verifyMslSlots(const CompiledShaderArtifact& artifact, const SpecializedMod
         std::snprintf(entry, sizeof(entry), " %u=%x", id, value);
         line += entry;
     }
-    std::fprintf(stderr, "%s, program 0x%llx\n", line.c_str(), static_cast<unsigned long long>(request.shader.codeAddress));
+    char program[32];
+    std::snprintf(program, sizeof(program), ", program 0x%llx", static_cast<unsigned long long>(request.shader.codeAddress));
+    line += program;
+    std::fprintf(stderr, "%s\n", line.c_str());
+    throw std::runtime_error("APS5_VERIFY_MSL_BINDINGS: " + line);
 }
 
 std::optional<MslReachedSlots> slotsFromText(const CompiledShaderArtifact& artifact, std::span<const PipelineSpecializationConstant> constants) {

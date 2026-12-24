@@ -445,8 +445,8 @@ def shaders(root, changes=None):
 
 def shader_default(root):
     area = {
-        "title": "Shaders: what games use",
-        "means": "Which route each kind of game shader takes when nothing is set. A shader the MSL route cannot write yet still goes through SPIR-V.",
+        "title": "Shaders: compute, vertex and pixel on Metal by default",
+        "means": "Which route compute, vertex and pixel shaders take when nothing is set. Other kinds, such as tessellation, are not counted here, and a shader the MSL route cannot write yet still goes through SPIR-V.",
         "command": "the default of APS5_SHADER_BACKEND in VulkanDevice.cpp and the stages Recompiler.cpp gives to the MSL route",
         "note": "", "converted": 0, "total": None, "unit": "shader kinds on MSL by default", "rows": [], "problem": None,
     }
@@ -518,7 +518,7 @@ def platform(root, changes=None):
         "title": "Platform: Linux and x86-64 code removed",
         "means": "Of the lines only Linux or x86-64 used when the fork began removing other platforms, the share that is gone. New arm64 code does not raise it.",
         "command": "lines inside #if blocks naming __linux__ or __x86_64__ under core/, tests excluded; start: " + str(PLATFORM_START["linux"]) + " Linux and " + str(PLATFORM_START["x86_64"]) + " x86-64 lines on " + PLATFORM_START["commit"] + " (" + PLATFORM_START["date"] + ")",
-        "note": str(totals["linux"]) + " Linux lines and " + str(totals["x86_64"]) + " x86-64 lines are left. For information: " + str(totals["arm64"]) + " lines are for arm64 only.",
+        "note": str(totals["linux"]) + " Linux lines and " + str(totals["x86_64"]) + " x86-64 lines are left; Windows lines, not part of the share: " + str(totals["windows"]) + ". For information: " + str(totals["arm64"]) + " lines are for arm64 only.",
         "converted": max(0, start - left), "total": max(start, left) if paths else None, "unit": "lines removed", "rows": rows,
         "problem": None if paths else "the engine's sources were not found", "uses_open_work": True,
         **waiting_fields(removed, waiting),
@@ -530,7 +530,7 @@ STYLE = """
 :root { --fg:#1f2328; --bg:#ffffff; --muted:#59636e; --line:#d1d9e0; --original:#b35900; --direct:#0a7d55; --progress:#1f6feb; --waiting:#8250df; --removed:#6e7781; }
 @media (prefers-color-scheme: dark) { :root { --fg:#e6edf3; --bg:#0d1117; --muted:#9198a1; --line:#3d444d; --original:#f0a95a; --direct:#3fc28f; --progress:#6cb6ff; --waiting:#c297ff; --removed:#9198a1; } }
 body { font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color:var(--fg); background:var(--bg); max-width:760px; margin:0 auto; padding:24px 16px; }
-h1, h2 { margin:1.2em 0 .4em; } p, li { color:var(--fg); } .muted { color:var(--muted); }
+h1, h2 { margin:1.2em 0 .4em; } h3 { margin:1.2em 0 0; } h3 + p { margin:0 0 .4em; } p, li { color:var(--fg); } .muted { color:var(--muted); }
 code { font-size:12px; word-break:break-all; }
 .state { font-weight:600; white-space:nowrap; } .s-original { color:var(--original); } .s-direct { color:var(--direct); } .s-progress { color:var(--progress); } .s-waiting { color:var(--waiting); } .s-removed { color:var(--removed); text-decoration:line-through; }
 .bar { display:flex; height:18px; border:1px solid var(--line); border-radius:4px; overflow:hidden; margin:4px 0 2px; }
@@ -574,20 +574,33 @@ def open_work_text(changes, unread):
     return "Could not be read, so missing here: " + labels_text(unread) + "." if unread else ""
 
 
-GOALS = ("Graphics", "Shaders", "Platform")
+STEPS = (
+    ("1. Remove SPIR-V", "Goal: no shader goes through SPIR-V, and its code and libraries are gone.", "Shaders"),
+    ("2. Direct Metal", "Goal: the graphics driver calls Metal itself, without the Vulkan calls in between.", "Graphics"),
+    ("3. The app on this engine", "Goal: the launcher takes a game from install to play as a native app, without Rosetta. There is no figure for this step.", None),
+    ("4. Remove Linux and Windows code", "Goal: only code the Mac uses is left.", "Platform"),
+    ("5. Performance", "Waits for the steps before it. There is no figure for this step.", None),
+)
 
 
 def render(areas, steps=None, changes=None, unread=()):
     out = ["<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
            "<title>Fork progress</title><style>" + STYLE + "</style></head><body>",
            "<h1>Fork progress</h1>",
-           "<p>PS5 games as native Mac programs, with as few layers as possible in between. The engine and the translated games run as arm64 code, without Rosetta or MoltenVK, and the shader recompiler writes Metal's own shading language. What is left is to record the graphics straight into Metal, without the Vulkan calls in between.</p>"]
-    goals = [area for area in areas if area["title"].startswith(GOALS)]
-    for heading, group in (("What is left", goals), ("Builds and tests", [area for area in areas if area not in goals])):
-        if group:
-            out.append("<h2>" + heading + "</h2>")
-            for area in group:
+           "<p>PS5 games as native Mac programs, with as few layers as possible in between. The engine and the translated games run as arm64 code, without Rosetta or MoltenVK. Five steps are ahead, in this order; the <a href=\"" + REPOSITORY + "/blob/main/docs/ROADMAP.md\">roadmap</a> lists what each one contains.</p>"]
+    out.append("<h2>The path</h2>")
+    placed = []
+    for heading, text, prefix in STEPS:
+        out.append("<h3>" + escape(heading) + '</h3><p class="muted">' + escape(text) + "</p>")
+        for area in areas:
+            if prefix and area["title"].startswith(prefix):
+                placed.append(area)
                 out += share_lines(area)
+    rest = [area for area in areas if area not in placed]
+    if rest:
+        out.append("<h2>The base: native arm64</h2>")
+        for area in rest:
+            out += share_lines(area)
     text = open_work_text(changes, unread)
     if text:
         out.append('<p class="missing">' + escape(text) + "</p>")

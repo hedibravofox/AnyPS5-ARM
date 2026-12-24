@@ -3,6 +3,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/DepthSurface.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestTextureResource.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureTiling.hpp"
+#include "prx/libSceAgcDriver/tests/TestShader.hpp"
 #include "BdaAbi.hpp"
 #include "Recompiler.hpp"
 #include <algorithm>
@@ -123,7 +124,7 @@ int main() {
         auto readingTable = withBinding(ShaderRecompiler::DescriptorRole::FaultBuffer);
         readingTable.bindings.push_back(withBinding(ShaderRecompiler::DescriptorRole::BdaPagetable).bindings.back());
         readingTable.bdaWrites = false;
-        readingTable.spirv = std::vector<std::uint32_t>{0x07230203u, 0x00010300u, 0u, 1u, 0u};
+        readingTable.msl = TestShaderText("");
         static_cast<void>(AgcDriver::DriverDetail::DispatchWriteRanges(readingTable, bounded));
         Require(bounded, "a dispatch that only reads through its address table is not bounded");
         auto storingTable = readingTable;
@@ -195,11 +196,11 @@ int main() {
         auto drawReadingTable = imageWriter;
         drawReadingTable.bindings.push_back(bound(ShaderRecompiler::DescriptorRole::BdaPagetable));
         drawReadingTable.bdaWrites = false;
-        drawReadingTable.spirv = std::vector<std::uint32_t>{0x07230203u, 0x00010300u, 0u, 1u, 0u};
+        drawReadingTable.msl = TestShaderText("");
         auto drawStoringTable = drawReadingTable;
         drawStoringTable.bdaWrites = true;
         auto unreadableTable = drawReadingTable;
-        unreadableTable.spirv = ShaderRecompiler::SharedSpirv{};
+        unreadableTable.msl = ShaderRecompiler::SharedSpirv{};
         auto drawGds = imageWriter;
         drawGds.bindings.push_back(bound(ShaderRecompiler::DescriptorRole::Gds));
         auto missingWords = imageWriter;

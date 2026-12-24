@@ -59,8 +59,6 @@ MslFixedCondition Opposite(MslFixedCondition condition) {
     case MslFixedTest::NotEqual: condition.test = MslFixedTest::Equal; break;
     case MslFixedTest::Below: condition.test = MslFixedTest::AtLeast; break;
     case MslFixedTest::AtLeast: condition.test = MslFixedTest::Below; break;
-    case MslFixedTest::AnyBit: condition.test = MslFixedTest::NoBit; break;
-    case MslFixedTest::NoBit: condition.test = MslFixedTest::AnyBit; break;
     }
     return condition;
 }
@@ -71,8 +69,6 @@ bool Holds(const MslFixedCondition& condition, std::uint32_t value) {
     case MslFixedTest::NotEqual: return value != condition.value;
     case MslFixedTest::Below: return value < condition.value;
     case MslFixedTest::AtLeast: return value >= condition.value;
-    case MslFixedTest::AnyBit: return (value & condition.value) != 0u;
-    case MslFixedTest::NoBit: return (value & condition.value) == 0u;
     }
     throw std::logic_error("MSL slot uses: unknown test");
 }
@@ -212,13 +208,6 @@ private:
         if (end - begin == 1u) {
             if (const auto id = Suffix(tokens[begin], SpecPrefix)) return MslFixedCondition{*id, MslFixedTest::NotEqual, 0u};
             return std::nullopt;
-        }
-        if (end - begin == 7u && tokens[begin] == "(" && partner[begin] == begin + 4u && tokens[begin + 2u] == "&") {
-            const auto masked = Suffix(tokens[begin + 1u], SpecPrefix);
-            const auto mask = Number(tokens[begin + 3u]);
-            const auto test = tokens[begin + 5u];
-            if (!masked || !mask || Number(tokens[begin + 6u]) != 0u || (test != "!=" && test != "==")) return std::nullopt;
-            return MslFixedCondition{*masked, test == "!=" ? MslFixedTest::AnyBit : MslFixedTest::NoBit, *mask};
         }
         if (end - begin != 3u) return std::nullopt;
         auto id = Suffix(tokens[begin], SpecPrefix);

@@ -79,16 +79,6 @@ void DisabledStore() {
     Expect(store, {{1u, 0x16facu}}, {0u}, "a formatted store through a buffer");
 }
 
-void Masks() {
-    const std::string access = "if (v1 && (APS5_SPEC_1 & 0x7f000u) != 0u) { APS5_BUFFER_0_0(0); }";
-    Expect(access, {{1u, 0u}}, {}, "a raw access through a disabled buffer");
-    Expect(access, {{1u, 0x30000fffu}}, {}, "a raw access through a buffer without a format");
-    Expect(access, {{1u, 0x16facu}}, {0u}, "a raw access through a buffer");
-    const std::string sides = "if ((APS5_SPEC_1 & 1u) == 0u) { APS5_BUFFER_0_1(0); } else { APS5_BUFFER_0_2(0); }";
-    Expect(sides, {{1u, 2u}}, {1u}, "a masked fixed value without its bit");
-    Expect(sides, {{1u, 3u}}, {2u}, "a masked fixed value with its bit");
-}
-
 void NoLanes() {
     Expect("if (false) { APS5_IMAGE_0_38(0); } else { APS5_BUFFER_0_1(0); }", {}, {1u}, "an access without a lane");
     Expect("if ((false && APS5_SPEC_1 != 0u)) { APS5_BUFFER_0_0(0); }\nAPS5_BUFFER_0_2(0);", {{1u, 1u}}, {2u}, "a store without a lane");
@@ -96,10 +86,10 @@ void NoLanes() {
 }
 
 void Uncertain() {
-    Expect("if ((APS5_SPEC_1 + 1u) != 0u) { APS5_BUFFER_0_1(0); } else { APS5_BUFFER_0_2(0); }", {{1u, 1u}}, {}, "a computed fixed value", false, {1u, 2u});
+    Expect("if ((APS5_SPEC_1 & 1u) != 0u) { APS5_BUFFER_0_1(0); } else { APS5_BUFFER_0_2(0); }", {{1u, 1u}}, {}, "a masked fixed value", false, {1u, 2u});
     Expect("if (APS5_SPEC_1 == 1u || v1) { APS5_BUFFER_0_1(0); }\nAPS5_BUFFER_0_2(0);", {{1u, 1u}}, {2u}, "an either-or with a fixed value", false, {1u});
     Expect("if (APS5_SPEC_1 == 1u) { APS5_BUFFER_0_1(0); }", {}, {}, "a fixed value nobody supplies", false, {1u});
-    Expect("if ((APS5_SPEC_1 + 1u) != 0u) { APS5_BUFFER_0_1(0); }\nAPS5_BUFFER_0_1(0);", {{1u, 0u}}, {1u}, "a slot that is also read for certain");
+    Expect("if ((APS5_SPEC_1 & 1u) != 0u) { APS5_BUFFER_0_1(0); }\nAPS5_BUFFER_0_1(0);", {{1u, 0u}}, {1u}, "a slot that is also read for certain");
 }
 
 void SuppliedLater() {
@@ -109,7 +99,7 @@ void SuppliedLater() {
 }
 
 void Compared() {
-    const auto reached = ReachedMslSlots(CollectMslSlotUses("void f() { APS5_BUFFER_0_1(0); APS5_BUFFER_0_5(0); APS5_BUFFER_0_61(0); if ((APS5_SPEC_1 + 1u) != 0u) { APS5_BUFFER_0_7(0); } }"), {{1u, 0u}});
+    const auto reached = ReachedMslSlots(CollectMslSlotUses("void f() { APS5_BUFFER_0_1(0); APS5_BUFFER_0_5(0); APS5_BUFFER_0_61(0); if ((APS5_SPEC_1 & 1u) != 0u) { APS5_BUFFER_0_7(0); } }"), {{1u, 0u}});
     const auto difference = CompareMslSlots(reached, Slots{0u, 1u}, true);
     Require(difference == MslSlotDifference{{0u}, {5u}, {61u}, {7u}, true} && !difference.Equal(), "a missing, an extra and an uncertain slot are not told apart");
     const auto unused = CompareMslSlots({{1u, 61u, 62u}, {}, true}, Slots{1u}, true);
@@ -142,7 +132,6 @@ int main() {
         Choices();
         TargetMerges();
         DisabledStore();
-        Masks();
         NoLanes();
         Uncertain();
         SuppliedLater();

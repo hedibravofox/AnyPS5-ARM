@@ -10,7 +10,7 @@
 
 namespace ShaderRecompiler {
 
-enum class MslFixedTest : std::uint32_t { Equal, NotEqual, Below, AtLeast, AnyBit, NoBit };
+enum class MslFixedTest : std::uint32_t { Equal, NotEqual, Below, AtLeast };
 
 struct MslFixedCondition {
     std::uint32_t id = 0;

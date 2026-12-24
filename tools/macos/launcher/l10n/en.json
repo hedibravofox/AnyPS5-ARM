@@ -2356,5 +2356,11 @@
   "nativeSavesStay": "Save Sync is off for this version",
   "nativeSavesStayDetail": "Native versions keep their saves on this Mac for now. Your online saves are not changed.",
   "nativeCloseFirst": "Close %@ first: its saves are copied into the native version.",
-  "nativeToolsMissing": "This Mac needs Apple's command line tools for native games. Install them in Apple's window, then try again."
+  "nativeToolsMissing": "This Mac needs Apple's command line tools for native games. Install them in Apple's window, then try again.",
+  "nativeOlderEngine": "AnyPS5 now has a native engine, but an older one is chosen. You can switch in Settings › Engine.",
+  "nativeUseEngine": "Use the native engine",
+  "nativeUseEngineDetail": "An older engine is chosen, so games you unlock now need Rosetta. This makes the native engine inside the app the default. Your installed games and the older engine stay.",
+  "nativeEngineUsed": "The native engine is now the default",
+  "nativeNoGitEngine": "Update from Git is not available with the native engine",
+  "nativeNoGitEngineDetail": "It cannot make a native engine from a checkout yet. The engine made before stays in the list above."
 }

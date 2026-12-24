@@ -122,6 +122,7 @@ struct Preferences: Codable, Equatable {
     /// Settings › Engine › Update from Git Before Playing: the checkout's remote asked before each
     /// game starts; nil is off, as on Windows and Linux.
     var engineGitBeforePlay: Bool?
+    var olderEngineTold: String?
     /// Settings → Game Library: new games unlocked in the background (PrepareQueue); nil means on.
     var prepareNewGames: Bool?
     /// Settings › Library › Emulator games: the games folders' PS1, PS2 and PS3 discs are listed
@@ -744,7 +745,7 @@ final class AppModel: ObservableObject {
     @Published var translocated = AppLocation.isTranslocated
 
     /// The toolkit inside the app (or ANYPS5_TOOLKIT); the default engine.
-    let builtInToolkit = Toolkit.locate()
+    var builtInToolkit = Toolkit.locate()
     /// Downloaded engine toolkits (Settings → Engine); the previews keep theirs apart.
     let toolkitStore: ToolkitStore
     @Published var installedToolkits: [InstalledToolkit] = []

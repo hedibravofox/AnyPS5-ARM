@@ -2356,5 +2356,11 @@
   "nativeSavesStay": "Bu sürümde Kayıt senkronu kapalı",
   "nativeSavesStayDetail": "Yerel sürümlerin kayıtları şimdilik bu Mac'te kalır. Çevrimiçi kayıtların değişmez.",
   "nativeCloseFirst": "Önce %@ oyununu kapat: kayıtları yerel sürüme kopyalanacak.",
-  "nativeToolsMissing": "Yerel oyunlar için bu Mac'te Apple'ın komut satırı araçları gerekiyor. Apple'ın penceresinden kur, sonra tekrar dene."
+  "nativeToolsMissing": "Yerel oyunlar için bu Mac'te Apple'ın komut satırı araçları gerekiyor. Apple'ın penceresinden kur, sonra tekrar dene.",
+  "nativeOlderEngine": "AnyPS5'in artık yerel bir motoru var ama eski bir motor seçili. Ayarlar › Motor bölümünden geçebilirsin.",
+  "nativeUseEngine": "Yerel motoru kullan",
+  "nativeUseEngineDetail": "Eski bir motor seçili, bu yüzden şimdi kilidini açtığın oyunlar Rosetta ister. Bu, uygulamanın içindeki yerel motoru varsayılan yapar. Yüklü oyunların ve eski motor kalır.",
+  "nativeEngineUsed": "Varsayılan artık yerel motor",
+  "nativeNoGitEngine": "Git'ten güncelleme yerel motorla kullanılamıyor",
+  "nativeNoGitEngineDetail": "Bir kopyadan henüz yerel motor yapamaz. Önceden yapılan motor yukarıdaki listede kalır."
 }

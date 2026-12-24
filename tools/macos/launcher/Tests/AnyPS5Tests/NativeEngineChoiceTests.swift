@@ -1,0 +1,106 @@
+@testable import AnyPS5
+@testable import AnyPS5Core
+import XCTest
+
+@MainActor
+final class NativeEngineChoiceTests: XCTestCase {
+    private func toolkit(native: Bool, version: String) throws -> Toolkit {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.appendingPathComponent("engine-choice-\(UUID().uuidString)")
+        addTeardownBlock { try? fileManager.removeItem(at: root) }
+        for folder in ["libs", "patches", "translator", "scripts"] { try fileManager.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true) }
+        try Data((version + "\n").utf8).write(to: root.appendingPathComponent("version.txt"))
+        for program in ["relinker"] + (native ? ["translator/aps5-translator"] : []) {
+            try Data().write(to: root.appendingPathComponent(program))
+            try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.appendingPathComponent(program).path)
+        }
+        if native { for file in ["host_abi.c", "scripts/package_native_title.py"] { try Data().write(to: root.appendingPathComponent(file)) } }
+        return Toolkit(root: root)
+    }
+
+    private func checkout() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("checkout-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        for folder in ["core/relinker", "core/libs", "tools/macos/patches", ".git"] { try FileManager.default.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true) }
+        try Data().write(to: root.appendingPathComponent("CMakeLists.txt"))
+        return root
+    }
+
+    private func model(builtInNative: Bool = true, customNative: Bool = false, configure: (inout Preferences) -> Void = { _ in }) throws -> AppModel {
+        let model = try LauncherFixture.model(games: 1) { preferences in
+            preferences.engine = "custom"
+            configure(&preferences)
+        }
+        model.builtInToolkit = try toolkit(native: builtInNative, version: "0.3.0-aaaaaaaaaaaa")
+        model.customToolkit = try toolkit(native: customNative, version: "0.2.43-bbbbbbbbbbbb")
+        return model
+    }
+
+    private func rows(_ model: AppModel) -> [PanelRow] { model.engineRows() }
+
+    func testAnOlderChosenEngineIsNamedAndOneActionSwitches() throws {
+        let model = try model()
+        let game = try XCTUnwrap(model.games.first)
+        XCTAssertEqual(model.toolkit(for: game)?.kind, .rosetta)
+        let row = try XCTUnwrap(rows(model).first)
+        XCTAssertEqual(row.id, "engineUseNative")
+        guard case .action(_, let run) = row.kind else { return XCTFail("no action") }
+        run()
+        XCTAssertNil(model.preferences.engine)
+        XCTAssertEqual(model.toolkit(for: game)?.kind, .native)
+        XCTAssertNotNil(model.customToolkit)
+        XCTAssertFalse(rows(model).contains { $0.id == "engineUseNative" })
+    }
+
+    func testItIsSaidOncePerOlderEngineAndNothingChanges() throws {
+        let model = try model()
+        model.tellOlderEngine()
+        XCTAssertEqual(model.preferences.olderEngineTold, "0.2.43-bbbbbbbbbbbb")
+        XCTAssertEqual(model.preferences.engine, "custom")
+        XCTAssertEqual(model.toast?.text, TNative.text(.olderEngine))
+        model.toast = nil
+        model.tellOlderEngine()
+        XCTAssertNil(model.toast)
+    }
+
+    func testANativeFolderOrAnOlderAppSaysNothing() throws {
+        for model in [try model(customNative: true), try model(builtInNative: false)] {
+            model.tellOlderEngine()
+            XCTAssertNil(model.preferences.olderEngineTold)
+            XCTAssertFalse(rows(model).contains { $0.id == "engineUseNative" })
+        }
+    }
+
+    func testAnInstalledOlderGameOffersItsNativeVersionWhateverEngineIsChosen() throws {
+        let model = try model()
+        let game = try XCTUnwrap(model.games.first)
+        XCTAssertFalse(model.canMakeNative(game))
+        let root = try XCTUnwrap(model.root(of: game))
+        let bundle = Installer.bundle(for: game, root: root, kind: .rosetta)
+        let resources = bundle.appendingPathComponent("Contents/Resources")
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: bundle.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+        try Data().write(to: bundle.appendingPathComponent("Contents/MacOS/eboot"))
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(InstallRecord(source: game.folder.path, titleID: game.titleID, toolkit: "0.2.43-bbbbbbbbbbbb", date: Date())).write(to: resources.appendingPathComponent("anyps5-install.json"))
+        model.preview(games: model.games, root: root)
+        XCTAssertTrue(model.canMakeNative(game))
+        XCTAssertEqual(model.state(of: game), .installed(outdated: false))
+    }
+
+    func testUpdateFromGitRestsWhileTheAppsEngineIsNative() throws {
+        let folder = try checkout()
+        let choose: (inout Preferences) -> Void = { $0.engineCheckout = folder.path; $0.engineGitBeforePlay = true }
+        let native = try model(configure: choose)
+        XCTAssertNotNil(native.engineCheckout)
+        XCTAssertEqual(native.engineGitRows().map(\.id), ["engineGitOff"])
+        XCTAssertFalse(native.updatesBeforePlay)
+        native.updateEngineFromGit()
+        XCTAssertNil(native.engineGit.step)
+        XCTAssertTrue(rows(native).contains { $0.id == "engineFolderReset" })
+        let older = try model(builtInNative: false, configure: choose)
+        XCTAssertTrue(older.engineGitRows().contains { $0.id == "engineGitUpdate" })
+        XCTAssertTrue(older.updatesBeforePlay)
+    }
+}

@@ -21,6 +21,8 @@ extension Toolkit {
         return native ? .native : .rosetta
     }
 
+    public static func isOlder(_ chosen: Toolkit?, than builtIn: Toolkit?) -> Bool { builtIn?.kind == .native && chosen?.kind == .rosetta }
+
     func translatorDigest() throws -> String {
         let libraries = translator.appendingPathComponent("lib")
         let names = ((try? FileManager.default.contentsOfDirectory(atPath: libraries.path)) ?? []).sorted()

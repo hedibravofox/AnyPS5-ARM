@@ -507,10 +507,10 @@ extension AppModel {
                 self?.stopRunningGame()
             }), at: 0)
         }
-        if case .installed = state, olderKind(game) {
+        if case .installed = state, canMakeNative(game) {
             rows.insert(PanelRow(id: "makeNative", title: TNative.text(.makeNative), detail: TNative.text(.makeNativeDetail), symbol: "cpu", kind: .action(destructive: false) { [weak self] in
                 self?.closeOverlay()
-                self?.unlock(game)
+                self?.makeNative(game)
             }, wraps: true), at: 0)
         } else if case .installed = state {
             rows.append(PanelRow(id: "reinstall", title: T.text(.reinstall), symbol: "arrow.triangle.2.circlepath", kind: .action(destructive: false) { [weak self] in

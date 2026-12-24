@@ -3,7 +3,7 @@
 
 #include "RuntimeAbi.hpp"
 #include "ShaderModuleFacts.hpp"
-#include "MslBackend/MslSlotUses.hpp"
+#include "MslSlotUses.hpp"
 #include "PipelineSpecialization.hpp"
 #include "ImageOverwrite.hpp"
 #include "prx/libc/include/general/AtomicSharedPtr.hpp"

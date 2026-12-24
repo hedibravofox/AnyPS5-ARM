@@ -11,11 +11,7 @@
 #include "prx/libc/include/General.hpp"
 #include "prx/libkernel/Pthread/include/ThreadLifecycle.hpp"
 #include <dlfcn.h>
-#ifdef __APPLE__
 #include <mach-o/loader.h>
-#else
-#include <link.h>
-#endif
 
 
 namespace {
@@ -27,7 +23,6 @@ std::multimap<const void*, void*> threadAtexitReferences;
 
 const void* imageContaining(const void* address, bool reference, void*& handle, const char* caller) {
     handle = nullptr;
-#if defined(__APPLE__)
     Dl_info info{};
     if (!dladdr(address, &info) || !info.dli_fbase) return nullptr;
     const auto* header = static_cast<const mach_header_64*>(info.dli_fbase);
@@ -36,16 +31,6 @@ const void* imageContaining(const void* address, bool reference, void*& handle, 
         if (!handle) throw std::runtime_error(std::string(caller) + ": cannot reference " + info.dli_fname);
     }
     return info.dli_fbase;
-#else
-    Dl_info info{};
-    link_map* image = nullptr;
-    if (!dladdr1(address, &info, reinterpret_cast<void**>(&image), RTLD_DL_LINKMAP) || !image) return nullptr;
-    if (reference && image->l_name && *image->l_name) {
-        handle = dlopen(image->l_name, RTLD_LAZY | RTLD_NOLOAD);
-        if (!handle) throw std::runtime_error(std::string(caller) + ": cannot reference " + image->l_name);
-    }
-    return image;
-#endif
 }
 
 int referenceThreadAtexitImage(const void* address, const char* caller) {

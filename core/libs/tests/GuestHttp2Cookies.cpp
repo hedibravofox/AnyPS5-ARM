@@ -19,11 +19,7 @@ static void Check(bool value, int line) {
 }
 #define Require(value) Check((value), __LINE__)
 
-#if defined(__APPLE__)
 static constexpr long MaxRssGrowth = 64L * 1024 * 1024;
-#else
-static constexpr long MaxRssGrowth = 64L * 1024;
-#endif
 
 static constexpr int NotFound = static_cast<int>(0x817B1025);
 static constexpr int InvalidId = static_cast<int>(0x817B1100);

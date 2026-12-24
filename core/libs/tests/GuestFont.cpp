@@ -26,9 +26,6 @@
 #include <vector>
 #include <sys/mman.h>
 #include <unistd.h>
-#ifdef __GLIBC__
-#include <malloc.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -233,9 +230,6 @@ static void CheckWritingDoesNotOwnCharacters(const FontMemory* memory, FontHandl
         while (sceFontWritingRefersRenderStep(writing) != nullptr) ++count;
         return count;
     };
-#ifdef __GLIBC__
-    const auto before = mallinfo2().uordblks;
-#endif
     const int allocationsBefore = allocations;
     for (int i = 0; i < 512; ++i) {
         FontString string = create();
@@ -244,9 +238,6 @@ static void CheckWritingDoesNotOwnCharacters(const FontMemory* memory, FontHandl
         Require(sceFontDestroyString(&string) == SCE_FONT_OK);
     }
     Require(allocations == allocationsBefore);
-#ifdef __GLIBC__
-    Require(static_cast<long long>(mallinfo2().uordblks) - static_cast<long long>(before) < 256 * 1024);
-#endif
     FontString string = create();
     FontWriting first{};
     Require(sceFontWritingInit(&first, string, characters) == SCE_FONT_OK);

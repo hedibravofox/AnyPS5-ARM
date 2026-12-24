@@ -31,13 +31,6 @@
 #include "prx/libc/include/X87Math.hpp"
 
 
-#if defined(__GLIBC__)
-extern "C" {
-int __isoc99_vsscanf(const char*, const char*, std::va_list) noexcept;
-int __isoc99_vfscanf(std::FILE*, const char*, std::va_list);
-}
-#endif
-
 namespace {
 
 constexpr int guestEinval = 22;
@@ -222,14 +215,7 @@ const char* HostScanFormat(const char* format, std::string& normalized) {
 int HostVsscanf(const char* input, const char* format, std::va_list args) {
     std::string normalized;
     format = HostScanFormat(format, normalized);
-#if defined(__GLIBC__)
-    const int savedError = errno;
-    const int result = __isoc99_vsscanf(input, format, args);
-    if (result == EOF && errno == 0) errno = savedError;
-    return result;
-#else
     return std::vsscanf(input, format, args);
-#endif
 }
 
 int HostSscanf(const char* input, const char* format, ...) {
@@ -263,14 +249,7 @@ int HostScanTarget(const char* input, const char* directive, void* target, int* 
 int HostVfscanf(std::FILE* stream, const char* format, std::va_list args) {
     std::string normalized;
     format = HostScanFormat(format, normalized);
-#if defined(__GLIBC__)
-    const int savedError = errno;
-    const int result = __isoc99_vfscanf(stream, format, args);
-    if (result == EOF && errno == 0) errno = savedError;
-    return result;
-#else
     return std::vfscanf(stream, format, args);
-#endif
 }
 
 int HostFscanf(std::FILE* stream, const char* format, ...) {
@@ -423,7 +402,6 @@ public:
         return ReadHost([&] { return suppress ? HostFscanf(file, directive, count) : HostFscanf(file, directive, target, count); });
     }
 
-#ifdef __APPLE__
     // macOS's fscanf ungets a float field back to its longest valid number: "0x" converts to 0 and
     // leaves the x, "infi" converts to inf and leaves the i. glibc, Windows and C17 7.21.6.2 read the
     // longest prefix of a number with one character of look-ahead and fail the conversion when that
@@ -492,7 +470,6 @@ private:
         for (; at < text.size() && std::isdigit(static_cast<unsigned char>(text[at])); ++at) exponent = true;
         return at == text.size() ? FloatFieldState{true, exponent} : FloatFieldState{false, false};
     }
-#endif
 };
 
 constexpr std::uint64_t ConsoleScanSizeLimit = std::uint64_t{1} << 61;
@@ -712,9 +689,6 @@ int ScanSource(TSource source, const char* format, bool secure, NextPointer next
         directive += specifier;
         directive += "%n";
         const bool floating = std::strchr("aAeEfFgG", conversion) != nullptr;
-#if defined(__aarch64__) && !defined(__APPLE__)
-        if constexpr (!TSource::Contiguous) if (floating && !suppress && length == "L") NotImplemented_nid_no_patch(__func__);
-#endif
         if constexpr (TSource::Contiguous) if (floating || std::strchr("xXip", conversion) != nullptr) {
             const HexPrefix prefix = CheckHexPrefix(source.Remaining(), width, floating);
             if (prefix == HexPrefix::InputFailure) return finish(converted ? assigned : EOF);
@@ -735,9 +709,7 @@ int ScanSource(TSource source, const char* format, bool secure, NextPointer next
             }
         }
         if (!scanned) matched = [&] {
-#ifdef __APPLE__
             if constexpr (!TSource::Contiguous) if (floating) return source.ScanFloat(directive.c_str(), suppress, target, &consumed, width);
-#endif
             return source.Scan(directive.c_str(), suppress, narrowInteger ? &wideInteger : target, &consumed);
         }();
         if constexpr (TSource::Contiguous) if (floating) {
@@ -869,16 +841,12 @@ int APS5_VABI vfprintf_nid_postfix(FileStream* stream, const char* format, VaLis
     va_copy(copy, *reinterpret_cast<std::va_list*>(args));
     const int previousError = errno;
     errno = 0;
-#ifdef __APPLE__
     // macOS's vfprintf, like FreeBSD's, returns EOF whenever the stream's error indicator is set, even
     // after it wrote everything; the indicator stays set, as glibc and the other writes here leave it.
     const bool hadError = std::ferror(native) != 0;
     native->_flags &= static_cast<short>(~__SERR);
     const int result = std::vfprintf(native, format, copy);
     if (hadError) native->_flags |= __SERR;
-#else
-    const int result = std::vfprintf(native, format, copy);
-#endif
     errno = errno != 0 ? GuestErrnoFromHost_nid_no_patch(errno) : previousError;
     va_end(copy);
     stream->SyncStatus();

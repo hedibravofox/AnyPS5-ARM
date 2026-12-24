@@ -983,8 +983,7 @@ class ProgressTests(unittest.TestCase):
             good.write_text("{}", encoding="utf-8")
             repeated = Path(directory) / "repeated.json"
             repeated.write_text('{"libraries": {}, "nested": {"done_names": ["a", "b"], "done_names": ["a"]}}', encoding="utf-8")
-            for arguments in (["--compare", str(good), str(repeated)], ["--compare", str(repeated), str(good)],
-                              ["--open-pr-estimate", str(repeated), str(Path(directory) / "output")]):
+            for arguments in (["--compare", str(good), str(repeated)], ["--compare", str(repeated), str(good)]):
                 with self.subTest(arguments[0], first=arguments[1] == str(repeated)):
                     stderr = io.StringIO()
                     with patch("sys.stderr", stderr), self.assertRaises(SystemExit) as raised:

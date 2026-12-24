@@ -6,11 +6,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <system_error>
-#ifdef __APPLE__
 #include <sys/random.h>
-#else
-#include <unistd.h>
-#endif
 
 void HostEntropy_nid_no_patch(void* buffer, std::size_t size) {
     if (size == 0)

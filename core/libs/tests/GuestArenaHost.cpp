@@ -20,10 +20,6 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#if !defined(__APPLE__)
-#error These tests cover the macOS guest arena reservation
-#endif
-
 using namespace GuestArena;
 
 extern "C" [[noreturn]] void NotImplementedAt_nid_no_patch(const char* name, const char*, int) {

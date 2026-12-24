@@ -264,7 +264,6 @@ void GnmDrawupImage() {
         errno = 71;
         Require(sceFontGraphicsGnmDrawupFillTextureImage(frame, &f.surface, reinterpret_cast<void**>(0x10), 0.0f, 0.0f, 8.0f, 8.0f) == InvalidParameter);
         Require(errno == 71);
-#if defined(__unix__) || defined(__linux__) || defined(__APPLE__)
         void* none = mmap(nullptr, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (none != MAP_FAILED) {
             errno = 71;
@@ -272,7 +271,6 @@ void GnmDrawupImage() {
             Require(errno == 71);
             munmap(none, 4096);
         }
-#endif
     }
     {
         DrawupFixture f;

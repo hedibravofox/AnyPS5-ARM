@@ -35,24 +35,18 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#ifdef __APPLE__
 #include <sys/stat.h>
-#endif
 static int NativeOpen(const std::filesystem::path& p, int nativeFlags, std::uint16_t mode) {
     return ::open(p.c_str(), nativeFlags, static_cast<mode_t>(mode));
 }
 static std::int64_t NativeLseek(int fd, std::int64_t offset, int whence) {
     const auto result = File::SeekSharedMemory_nid_no_patch(fd, offset, whence);
     if (result != -2) return result;
-#ifdef __APPLE__
     const auto appending = File::LockAppendingTransfer(fd);
-#endif
     return ::lseek(fd, static_cast<off_t>(offset), whence);
 }
 static std::int64_t NativeRead(int fd, void* buf, std::size_t n) {
-#ifdef __APPLE__
     const auto appending = File::LockAppendingTransfer(fd);
-#endif
     const iovec whole{buf, n};
     const auto parts = File::TransferInParts(fd, &whole, 1, nullptr, false);
     return parts == -2 ? ::read(fd, buf, n) : parts;
@@ -60,9 +54,7 @@ static std::int64_t NativeRead(int fd, void* buf, std::size_t n) {
 static std::int64_t NativeWrite(int fd, const void* buf, std::size_t n) {
     const auto result = File::WriteSharedMemory_nid_no_patch(fd, buf, n);
     if (result != -2) return result;
-#ifdef __APPLE__
     const auto appending = File::LockAppendingTransfer(fd);
-#endif
     const iovec whole{const_cast<void*>(buf), n};
     const auto parts = File::TransferInParts(fd, &whole, 1, nullptr, true);
     return parts == -2 ? ::write(fd, buf, n) : parts;
@@ -86,10 +78,8 @@ static int MapFlags(int sceFlags) {
     if (sceFlags & SCE_KERNEL_O_SYNC) f |= O_SYNC;
     if (sceFlags & SCE_KERNEL_O_DIRECTORY) f |= O_DIRECTORY;
     if (sceFlags & SCE_KERNEL_O_CLOEXEC) f |= O_CLOEXEC;
-#ifdef __APPLE__
     if (sceFlags & (SCE_KERNEL_O_SHLOCK | SCE_KERNEL_O_EXLOCK))
         f |= (sceFlags & SCE_KERNEL_O_EXLOCK) ? O_EXLOCK : O_SHLOCK;
-#endif
     return f;
 }
 
@@ -157,14 +147,11 @@ static int OpenNative(const std::filesystem::path& native, int requestedFlags, s
         std::error_code error;
         if (std::filesystem::is_symlink(native, error)) return SceErrorFromErrno(GuestEmlink);
     }
-#ifdef __APPLE__
     if (lockedAtOpen) {
         flags = requestedFlags;
         *lockedAtOpen = true;
     }
-#endif
     int fd = NativeOpen(native, MapFlags(flags), mode);
-#ifdef __APPLE__
     if (fd < 0 && lockedAtOpen && errno == EWOULDBLOCK) return SCE_KERNEL_ERROR_EWOULDBLOCK;
     if (fd >= 0 && (flags & (SCE_KERNEL_O_CREAT | SCE_KERNEL_O_EXCL)) == SCE_KERNEL_O_CREAT) {
         struct stat opened{};
@@ -174,8 +161,6 @@ static int OpenNative(const std::filesystem::path& native, int requestedFlags, s
             errno = EISDIR;
         }
     }
-#endif
-#ifdef __APPLE__
     // macOS opens an existing directory under O_CREAT without O_EXCL; FreeBSD and Linux refuse it with EISDIR.
     if (fd >= 0 && (flags & SCE_KERNEL_O_CREAT)) {
         struct stat info{};
@@ -185,7 +170,6 @@ static int OpenNative(const std::filesystem::path& native, int requestedFlags, s
             errno = EISDIR;
         }
     }
-#endif
     if (fd < 0 && (errno == EISDIR || errno == EINVAL)) {
         const int openError = errno;
         const int lookupError = TrailingSlashCreationError(native, flags);

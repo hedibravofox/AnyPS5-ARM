@@ -31,13 +31,9 @@ int main() {
         thrown = true;
         caught = __cxa_current_exception_type_nid_postfix();
     }
-#ifdef __APPLE__
     // macOS has no symbol aliases: this host catch goes through libc++abi's __cxa_begin_catch, so the guest
     // runtime does not record it as caught, and there is no current exception type to read.
     static_cast<void>(caught);
     Require(thrown);
-#else
-    Require(thrown && caught != nullptr && caught->name() != nullptr && std::strcmp(caught->name(), type.name) == 0);
-#endif
     return 0;
 }

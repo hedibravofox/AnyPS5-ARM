@@ -13,10 +13,8 @@
 #if defined(__x86_64__)
 #include <xmmintrin.h>
 #endif
-#ifdef __APPLE__
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include <sys/mman.h>
-#endif
 
 using Entry = void (APS5_VABI*)(std::uint64_t, std::uint64_t);
 
@@ -560,7 +558,6 @@ void RunContextlessOptions() {
     return result;
 }
 
-#ifdef __APPLE__
 std::uint64_t CollectedBytes(void* region, std::size_t bytes) {
     std::uint64_t total = 0;
     Require(GuestWriteWatch::GuestWriteWatchCollect_nid_postfix(reinterpret_cast<std::uintptr_t>(region), bytes, [](void* count, std::uintptr_t begin, std::uintptr_t end) { *static_cast<std::uint64_t*>(count) += end - begin; }, &total), "collect the watched region");
@@ -586,7 +583,6 @@ void CheckContextLeavesWriteWatch() {
     GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(region, bytes);
     munmap(region, bytes);
 }
-#endif
 
 FiberStorage g_unwritableAStorage;
 FiberStorage g_unwritableBStorage;
@@ -635,9 +631,7 @@ int main(int argc, char** argv) {
     }
     Require(argc == 1, "known test arguments");
     RunSmallContextFirst();
-#ifdef __APPLE__
     CheckContextLeavesWriteWatch();
-#endif
     FiberObject* self = nullptr;
     Require(sceFiberGetSelf(&self) == FiberErrorPermission, "no fiber on the thread");
     Require(sceFiberOptParamInitialize(nullptr) == FiberErrorNull, "null opt param");

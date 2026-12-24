@@ -40,7 +40,6 @@ GCC_GLOBAL_ALIAS(_Unwind_DeleteException, _Unwind_DeleteException_nid_postfix);
 [[noreturn]] void APS5_VABI __cxa_call_unexpected_nid_postfix(void* exception) { __cxa_call_terminate_nid_postfix(exception); }
 
 
-#ifdef __APPLE__
 static_assert(LibcException::PrimaryClass == 0x414e5950432b2b00);
 
 extern "C" void* LibcSystemUnwindResume() {
@@ -87,5 +86,4 @@ __Unwind_Resume:
     ldp x29, x30, [sp], #32
     br x16
 )");
-#endif
 #endif

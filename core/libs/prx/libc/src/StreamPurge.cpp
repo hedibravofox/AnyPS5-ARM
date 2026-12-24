@@ -5,9 +5,6 @@
 #include <cstdio>
 #include <string>
 #include <unistd.h>
-#if defined(__linux__)
-#include <stdio_ext.h>
-#endif
 
 namespace {
 
@@ -47,11 +44,7 @@ extern "C" int APS5_VABI fpurge_nid_postfix(FileStream* stream) {
         }
     }
     stream->ClearPushback();
-#if defined(__linux__)
-    if (resume < 0) ::__fpurge(native);
-#else
     if (resume < 0 && ::fpurge(native) != 0) return -1;
-#endif
     if (resume >= 0) {
         SeekDescriptor(native, resume);
         for (const char byte : kept) stream->PushBack(static_cast<unsigned char>(byte));

@@ -25,12 +25,8 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#ifdef __APPLE__
 #include <sys/param.h>
-#endif
-#ifdef __APPLE__
 #include <sys/param.h>
-#endif
 
 namespace {
 
@@ -39,16 +35,12 @@ std::filesystem::path HostPath(const std::filesystem::path& path) {
 }
 
 std::filesystem::path HostDescriptorTarget(int fd, std::error_code& error) {
-#ifdef __APPLE__
     char buffer[MAXPATHLEN];
     if (::fcntl(fd, F_GETPATH, buffer) != 0) {
         error = std::error_code(errno, std::generic_category());
         return {};
     }
     return std::filesystem::path(buffer);
-#else
-    return std::filesystem::read_symlink(std::filesystem::path("/proc/self/fd") / std::to_string(fd), error);
-#endif
 }
 
 constexpr std::uint8_t GuestUnknownType = 0;
@@ -211,43 +203,24 @@ bool IsNativeDirectoryDescriptor(int fd) {
     return state && state->nativeBacked;
 }
 
-#ifdef __APPLE__
 // macOS has no /proc; the kernel reports a descriptor's path through F_GETPATH.
 static std::optional<std::filesystem::path> HostDescriptorPath(int fd) {
     char buffer[MAXPATHLEN];
     if (::fcntl(fd, F_GETPATH, buffer) != 0) return std::nullopt;
     return std::filesystem::path(buffer);
 }
-#endif
 
 std::optional<std::filesystem::path> DirectoryDescriptorPath(int fd) {
     if (const auto state = Find(fd)) {
         if (!state->nativeBacked) return state->path;
-#if defined(__APPLE__)
         if (fd < 0) return std::nullopt;
         return HostDescriptorPath(fd);
-#else
-        if (fd < 0) return std::nullopt;
-        std::error_code error;
-        const auto target = HostDescriptorTarget(fd, error);
-        if (error) return std::nullopt;
-        return target;
-#endif
     }
-#if defined(__APPLE__)
     if (fd < 0) return std::nullopt;
     std::error_code error;
     auto target = HostDescriptorPath(fd);
     if (!target || !std::filesystem::is_directory(*target, error)) return std::nullopt;
     return target;
-#else
-    if (fd < 0) return std::nullopt;
-    std::error_code error;
-    const auto target = HostDescriptorTarget(fd, error);
-    if (error) return std::nullopt;
-    if (!std::filesystem::is_directory(target, error)) return std::nullopt;
-    return target;
-#endif
 }
 
 void ForgetDirectoryDescriptor(int fd) {

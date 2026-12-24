@@ -147,7 +147,7 @@ The table groups saved outcomes by title and by cold or warm run label. A run wi
 
 `title_run.py` still converts titles with the relinker, to x86-64 programs. Those cannot load this fork's arm64 libraries, so on this engine only its `compare` command is of use until it packages titles with the translator. The rest of this section describes its performance profile.
 
-Use the opt-in performance profile from an interactive terminal to produce the native evidence required by the [performance report](../../.github/ISSUE_TEMPLATE/performance.yml):
+Use the opt-in performance profile from an interactive terminal to capture native evidence for a performance report:
 
 ```sh
 python tools/title_run.py PPSA00001 --games games --build build --profile performance --trace-seconds 30:10 --warmup-seconds 60 --seconds 120 --runs 1 --scene "Level and position, fixed camera, default settings"

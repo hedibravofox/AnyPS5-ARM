@@ -29,11 +29,7 @@ extern const void* const _ZTVSt12system_error_nid_postfix[5];
 
 namespace {
 
-#if defined(__APPLE__)
 constexpr bool HostCatchesGuestExceptions = false;
-#else
-constexpr bool HostCatchesGuestExceptions = true;
-#endif
 
 using GuestWhat = const char* (APS5_VABI *)(const void*);
 

@@ -64,11 +64,7 @@ if(BUILD_TESTING)
     add_test(NAME guest_png_enc_writes COMMAND guest_png_enc_writes_tests $<TARGET_FILE:libScePngEnc> raw)
     add_test(NAME guest_png_enc_writes_nid COMMAND guest_png_enc_writes_tests ${PNG_ENC_WRITES_MODULE_DIR}/libScePngEnc.prx nid)
     set_tests_properties(guest_png_enc_writes guest_png_enc_writes_nid PROPERTIES TIMEOUT 20)
-    if(APPLE)
-        set(PNG_ENC_WRITES_PATH DYLD_LIBRARY_PATH)
-    else()
-        set(PNG_ENC_WRITES_PATH LD_LIBRARY_PATH)
-    endif()
+    set(PNG_ENC_WRITES_PATH DYLD_LIBRARY_PATH)
     set_tests_properties(guest_png_enc_writes PROPERTIES ENVIRONMENT_MODIFICATION
         "${PNG_ENC_WRITES_PATH}=path_list_prepend:$<TARGET_FILE_DIR:libScePngEnc>")
     set_tests_properties(guest_png_enc_writes_nid PROPERTIES ENVIRONMENT_MODIFICATION

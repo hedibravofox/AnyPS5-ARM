@@ -80,6 +80,7 @@ void requireSameArtifact(const CompiledShaderArtifact& left, const CompiledShade
     const std::string prefix = std::string(what) + ": ";
     require(left.spirv == right.spirv, prefix + "SPIR-V differs");
     require(left.msl == right.msl, prefix + "MSL differs");
+    require(left.mslSlots == right.mslSlots, prefix + "MSL slot uses differ");
     require(left.emittedSpirvWords == right.emittedSpirvWords, prefix + "SPIR-V word counts differ");
     require(left.atomicLockTable == right.atomicLockTable, prefix + "atomic lock table flags differ");
     require(left.meshWindowBuffer == right.meshWindowBuffer, prefix + "mesh window buffer flags differ");
@@ -97,11 +98,8 @@ void requireSameArtifact(const CompiledShaderArtifact& left, const CompiledShade
     require(left.vertexOffsetSgpr == right.vertexOffsetSgpr && left.instanceOffsetSgpr == right.instanceOffsetSgpr, prefix + "offset SGPRs differ");
     require(left.vertexOffsetShared == right.vertexOffsetShared && left.instanceOffsetShared == right.instanceOffsetShared && left.vertexOffsetConflict == right.vertexOffsetConflict && left.instanceOffsetConflict == right.instanceOffsetConflict, prefix + "offset flags differ");
     require(left.parameterExports == right.parameterExports, prefix + "parameter exports differ");
-    require(left.stencilReferences == right.stencilReferences, prefix + "stencil reference set differs");
-    require(left.stencilReplaySafe == right.stencilReplaySafe, prefix + "stencil replay proof differs");
     require(left.bdaWrites == right.bdaWrites, prefix + "BDA write flag differs");
     require(left.layerReplaySafe == right.layerReplaySafe, prefix + "layer replay proof differs");
-    require(left.stencilReferenceDword == right.stencilReferenceDword, prefix + "stencil replay push offset differs");
     require(left.fragmentParameters.size() == right.fragmentParameters.size(), prefix + "fragment parameter count differs");
     for (std::size_t i = 0; i < left.fragmentParameters.size(); ++i) {
         const auto& a = left.fragmentParameters[i];
@@ -187,6 +185,7 @@ RecompileResult sampleResult() {
     words[0] = 0x07230203u;
     result.spirv = std::move(words);
     result.msl = std::vector<std::uint32_t>(600u, 0x20202020u);
+    result.mslSlots = {true, {{3u, false, {{7u, MslFixedTest::Below, 2u}, {9u, MslFixedTest::NotEqual, 0u}}}, {MslPushDataUse, true, {}}}, {{7u, 1u}, {9u, 0xffffffffu}}};
     result.emittedSpirvWords = 1234u;
     result.atomicLockTable = true;
     result.bindings = {sampleBinding(1), sampleBinding(2)};
@@ -218,11 +217,8 @@ RecompileResult sampleResult() {
     result.instanceOffsetConflict = true;
     result.parameterExports = {0, 3, 7};
     result.fragmentParameters = {{0, 1, true, false, true}, {2, 3, false, true}};
-    result.stencilReferences = {0u, 17u, 255u};
-    result.stencilReplaySafe = true;
     result.bdaWrites = true;
     result.layerReplaySafe = true;
-    result.stencilReferenceDword = 23u;
     result.poisonedSrtReads = 3;
     result.shaderDataUserWords = {2u, 0xffffffffu, 9u};
     result.barycentricEmulation = {true, false, true};
@@ -328,7 +324,6 @@ CompiledVariant sampleVariant() {
     info.bindings.pushDataStartDword = 2;
     info.bindings.memoryOffsetDword = 1;
     info.bindings.memoryOffsetCount = 5;
-    info.bindings.stencilReferenceDword = 23u;
     info.bindings.userDataRegisters = {4, 5, 9};
     info.bindings.descriptors = {{DescriptorBindingKind::Buffers, {0, 1}}, {DescriptorBindingKind::FlattenedSrt, {}}};
     variant.bindings.layout = info.bindings;

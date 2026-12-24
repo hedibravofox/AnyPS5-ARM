@@ -1,3 +1,4 @@
+#include "MslText.hpp"
 #include "Recompiler.hpp"
 #include <spirv/unified1/spirv.hpp>
 #include <array>
@@ -34,6 +35,20 @@ void requireInvariantPositions(const ShaderRecompiler::RecompileResult& result, 
     }
 }
 
+void requireInvariantMslPosition(const ShaderRecompiler::RecompileResult& result, const std::string& what) {
+    const auto text = MslSource(result, what);
+    constexpr std::string_view position = "float4 position [[position, invariant]];";
+    const auto accepts = [&](const std::string& candidate) { return CountText(candidate, "[[position") == 1u && CountText(candidate, position) == 1u; };
+    RequireMslText(text, ReplaceText(text, "[[position, invariant]]", "[[position]]"), what + ": the Metal position output is not invariant", accepts);
+}
+
+void requireMslClipDistances(const ShaderRecompiler::RecompileResult& result, std::uint32_t length, const std::string& what) {
+    const auto text = MslSource(result, what);
+    const auto declaration = "float clip [[clip_distance]] [" + std::to_string(length) + "];";
+    const auto accepts = [&](const std::string& candidate) { return CountText(candidate, "[[clip_distance]]") == 1u && CountText(candidate, declaration) == 1u; };
+    RequireMslText(text, ReplaceText(text, declaration, "float clip [[clip_distance]] [" + std::to_string(length - 1u) + "];"), what + ": the Metal text does not declare " + std::to_string(length) + " clip distances", accepts);
+}
+
 constexpr std::array<std::uint32_t, 3> PositionExport{0xf80008cfu, 0u, 0xbf810000u};
 
 constexpr std::array<std::uint32_t, 1> VertexCapabilities{spv::CapabilityClipDistance};
@@ -48,6 +63,7 @@ ShaderRecompiler::RecompileRequest baseRequest(ShaderRecompiler::ShaderStage sta
     request.target.spirvVersion = 0x00010300u;
     request.target.subgroupSize = 64;
     request.target.supportedCapabilities = VertexCapabilities;
+    request.target.mslModules = true;
     request.layout.pushConstantSizeBytes = 128;
     request.useCache = false;
     return request;
@@ -55,7 +71,9 @@ ShaderRecompiler::RecompileRequest baseRequest(ShaderRecompiler::ShaderStage sta
 
 void verifyVertex() {
     using namespace ShaderRecompiler;
-    requireInvariantPositions(Recompile(baseRequest(ShaderStage::Vertex)), "vertex shader");
+    const auto result = Recompile(baseRequest(ShaderStage::Vertex));
+    requireInvariantPositions(result, "vertex shader");
+    requireInvariantMslPosition(result, "vertex shader");
 }
 
 std::uint32_t clipDistanceLength(const ShaderRecompiler::RecompileResult& result) {
@@ -94,8 +112,12 @@ void verifyGuestClipDistances() {
         request.shader.code = DistanceExports;
         request.target.supportedCapabilities = capabilities;
         request.context.vertex->paClVsOutCntl = 0x00c00000u | enabled;
-        const auto length = clipDistanceLength(Recompile(request));
+        const auto result = Recompile(request);
+        const auto length = clipDistanceLength(result);
         if (length != expected) throw std::runtime_error("clip and cull distance enables " + std::to_string(enabled) + " gave a clip distance array of " + std::to_string(length));
+        const auto what = "clip and cull distance enables " + std::to_string(enabled);
+        if ((enabled & 0xff00u) == 0u) requireMslClipDistances(result, expected, what);
+        else if (!result.msl.empty() || result.mslRefusal.find("cull distance") == std::string::npos) throw std::runtime_error(what + ": the Metal writer does not refuse the cull distances: " + result.mslRefusal);
     }
 }
 

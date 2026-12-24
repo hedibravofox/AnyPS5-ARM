@@ -1,6 +1,6 @@
 add_test_executable(agc_driver_cmask_fast_clear_tests EXCLUDE_FROM_ALL
         tests/CmaskFastClear.cpp
-        ${agcCoverShaderHeaders}
+        ${agcTestMslHeaders}
 )
 
 target_include_directories(agc_driver_cmask_fast_clear_tests PRIVATE

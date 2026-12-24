@@ -2,6 +2,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
+#include "prx/libSceAgcDriver/tests/MslText.hpp"
 #include <spirv/unified1/GLSL.std.450.h>
 #include <spirv/unified1/spirv.hpp>
 #include <algorithm>
@@ -104,6 +105,23 @@ F16Decode ScanF16Decode(std::span<const std::uint32_t> words) {
     return decode;
 }
 
+void CheckMslDecode(const ShaderRecompiler::RecompileResult& result, bool preserve, std::optional<bool> nanBits, const std::string& name) {
+    const auto text = MslMain(MslSource(result, name), name);
+    constexpr std::string_view integer = " = aps5_f16_decoded(";
+    constexpr std::string_view plain = " = float(as_type<half2>(";
+    constexpr std::string_view rebuilt = " = (isnan(float(as_type<half2>(";
+    const auto accepts = [&](const std::string& candidate) {
+        const auto rebuilds = CountText(candidate, rebuilt);
+        const auto unpacks = CountText(candidate, plain) + rebuilds;
+        if (!preserve) return unpacks == 0u && CountText(candidate, integer) != 0u;
+        return unpacks != 0u && (!nanBits.has_value() || rebuilds == (*nanBits ? unpacks : 0u));
+    };
+    const std::string other(preserve ? integer : plain);
+    const std::string used(preserve ? CountText(text, rebuilt) != 0u ? rebuilt : plain : integer);
+    RequireMslText(text, ReplaceText(text, used, other), name + ": the Metal text does not decode f16 values " + (preserve ? "with as_type<half2>" : "with integer instructions"), accepts);
+    if (preserve && nanBits.has_value()) RequireMslText(text, ReplaceText(text, used, *nanBits ? plain : rebuilt), name + ": the Metal text " + (*nanBits ? "does not rebuild" : "rebuilds") + " NaN results", accepts);
+}
+
 void VerifySpirv() {
     constexpr std::array<std::uint32_t, 8> capabilities{
         spv::CapabilityShader, spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot,
@@ -125,6 +143,7 @@ void VerifySpirv() {
     target.maxWorkgroupSize = {1024, 1024, 64};
     target.maxWorkgroupInvocations = 1024;
     target.maxWorkgroupSharedMemoryBytes = 49152;
+    target.mslModules = true;
     struct Program {
         std::span<const std::uint32_t> code;
         const char* name;
@@ -140,8 +159,10 @@ void VerifySpirv() {
         for (const bool preserve : {false, true}) {
             target.float16DenormPreserve = preserve;
             const std::string flag = std::string(" with float16DenormPreserve=") + (preserve ? "true" : "false");
-            const auto decode = ScanF16Decode(ShaderRecompiler::Recompile(Request(program.code, target, userData, memory)).spirv.Words());
+            const auto result = ShaderRecompiler::Recompile(Request(program.code, target, userData, memory));
+            const auto decode = ScanF16Decode(result.spirv.Words());
             const std::string name = std::string("f16 to f32 unpack: ") + program.name;
+            CheckMslDecode(result, preserve, program.nanBits, name + flag);
             Require(decode.denormPreserve16 == preserve, name + (preserve ? " lacks" : " has") + " DenormPreserve 16" + flag);
             Require(preserve ? decode.unpacks != 0u : decode.unpacks == 0u, name + " has " + std::to_string(decode.unpacks) + " UnpackHalf2x16" + flag);
             if (program.nanBits.has_value()) {

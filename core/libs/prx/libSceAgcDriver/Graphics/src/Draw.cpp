@@ -2860,7 +2860,7 @@ void CompactIndirectListRestart(const Context& context, const Pm4::DrawParameter
 
 // The draw commands of one draw: the vertex and index buffer binds, then the direct draw, the
 // GPU-side indirect draw from `argumentBuffer` or the CPU-read records with the driver's rules.
-bool recordDrawCommandsImpl(const Context& context, VkCommandBuffer commands, const State& state, const Pm4::DrawParameters& draw, const DrawInputs& inputs, const IndirectRecord* indirect, VkBuffer argumentBuffer, VkDeviceSize argumentOffset, const DrawTraceContext* trace, std::uint32_t& subdraw, std::optional<std::uint32_t> pieceFirstIndex = std::nullopt) {
+bool recordDrawCommandsImpl(const Context& context, VkCommandBuffer commands, const State& state, const Pm4::DrawParameters& draw, const DrawInputs& inputs, const IndirectRecord* indirect, VkBuffer argumentBuffer, VkDeviceSize argumentOffset, const DrawTraceContext* trace, std::uint32_t& subdraw) {
     bool emitted = false;
     if (context.recorder != nullptr) context.recorder->NoteSampledDraw(commands);
     const auto recorded = [&](std::uint32_t index) {
@@ -2903,7 +2903,7 @@ bool recordDrawCommandsImpl(const Context& context, VkCommandBuffer commands, co
     if (args == nullptr) {
         if (draw.indexed) {
             CountVkDraw(VkDrawKind::Indexed);
-            RecordDrawIndexed(context, commands, pieceFirstIndex ? draw.indexCount : inputs.indexCount.value_or(draw.indexCount), draw.instanceCount, pieceFirstIndex.value_or(0u), static_cast<std::int32_t>(draw.firstVertex), draw.firstInstance);
+            RecordDrawIndexed(context, commands, inputs.indexCount.value_or(draw.indexCount), draw.instanceCount, 0u, static_cast<std::int32_t>(draw.firstVertex), draw.firstInstance);
             recorded(subdraw++);
             emitted = true;
         } else {
@@ -2964,8 +2964,8 @@ void NoteGuestWorkIn(const Context& context, VkCommandBuffer commands) {
     NoteGuestWorkOnCommandBuffer(commands);
 }
 
-void recordDrawCommands(const Context& context, VkCommandBuffer commands, const State& state, const Pm4::DrawParameters& draw, const DrawInputs& inputs, const IndirectRecord* indirect, VkBuffer argumentBuffer, VkDeviceSize argumentOffset, const DrawTraceContext* trace, std::uint32_t& subdraw, std::optional<std::uint32_t> pieceFirstIndex = std::nullopt) {
-    if (recordDrawCommandsImpl(context, commands, state, draw, inputs, indirect, argumentBuffer, argumentOffset, trace, subdraw, pieceFirstIndex)) NoteGuestWorkIn(context, commands);
+void recordDrawCommands(const Context& context, VkCommandBuffer commands, const State& state, const Pm4::DrawParameters& draw, const DrawInputs& inputs, const IndirectRecord* indirect, VkBuffer argumentBuffer, VkDeviceSize argumentOffset, const DrawTraceContext* trace, std::uint32_t& subdraw) {
+    if (recordDrawCommandsImpl(context, commands, state, draw, inputs, indirect, argumentBuffer, argumentOffset, trace, subdraw)) NoteGuestWorkIn(context, commands);
 }
 
 // The GPU-side records of an indirect draw, recorded outside the render pass: the stores that
@@ -3244,7 +3244,6 @@ struct BorrowedDraw {
     bool waited = false;
     const std::array<std::byte, PipelinePushConstantBytes>* pushBytes = nullptr;
     VkShaderStageFlags pushStages = 0;
-    std::vector<std::pair<std::uint32_t, std::shared_ptr<Pipeline>>> stencilReplay;
     std::optional<DepthSampleLocations> depthLocations;
     std::shared_ptr<std::shared_ptr<const void>>* spaceKeep = nullptr;
 };
@@ -3256,105 +3255,6 @@ void patchDepthRemapPush(std::array<std::byte, PipelinePushConstantBytes>& block
     static_assert(ShaderRecompiler::DepthRemapPushOffsetBytes + ShaderRecompiler::DepthRemapPushBytes <= PipelinePushSlotBytes);
     const std::array<float, ShaderRecompiler::DepthRemapPushBytes / 4> words{state.depthRemap.scale, state.depthRemap.offset};
     std::memcpy(block.data() + ShaderRecompiler::DepthRemapPushOffsetBytes, words.data(), sizeof(words));
-}
-
-VkFrontFace FlippedFrontFace(VkFrontFace face) {
-    return face == VK_FRONT_FACE_CLOCKWISE ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
-}
-
-bool StencilReplaySplits(std::size_t references) {
-    return references > 1u;
-}
-
-bool StencilReplayStrip(const Context& context, const State& state, std::span<const CompiledShader> shaders, bool splits) {
-    const auto same = [](const VkStencilOpState& left, const VkStencilOpState& right) {
-        return left.failOp == right.failOp && left.passOp == right.passOp && left.depthFailOp == right.depthFailOp && left.compareOp == right.compareOp && left.compareMask == right.compareMask && left.writeMask == right.writeMask && left.reference == right.reference;
-    };
-    if (state.topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP) return false;
-    Require(!splits || context.graphicsPipelineLibrary || !ReadsFrontFacing(shaders), "stencil replay of a triangle strip whose pixel shader reads FrontFacing needs graphics pipeline libraries to flip the front face of its odd triangles");
-    return (state.cullMode == VK_CULL_MODE_NONE || context.graphicsPipelineLibrary) && same(state.stencilFront, state.stencilBack) &&
-        std::ranges::all_of(shaders, [](const CompiledShader& shader) { return shader.program != nullptr && std::ranges::none_of(shader.program->fragmentParameters, [](const ShaderRecompiler::FragmentParameter& parameter) { return parameter.flat || parameter.perVertex || parameter.flatP10 || parameter.flatP20 || parameter.vertexOrder; }); });
-}
-
-struct StencilReplayPass {
-    std::uint32_t word;
-    std::uint32_t reference;
-    std::uint32_t stencilBits;
-    bool colorAndDepth;
-};
-
-std::vector<StencilReplayPass> StencilReplayPasses(const State& state, const Pipeline& pipeline, std::span<const std::pair<std::uint32_t, std::shared_ptr<Pipeline>>> replay, bool& bitwise) {
-    std::uint32_t bits = 0;
-    for (const auto& [reference, unused] : replay) bits |= reference;
-    bits &= (state.stencilFront.writeMask | state.stencilBack.writeMask) & 0xffu;
-    const auto replaces = [&](const VkStencilOpState& face) { return face.compareOp == VK_COMPARE_OP_ALWAYS && face.passOp == VK_STENCIL_OP_REPLACE && (face.depthFailOp == VK_STENCIL_OP_KEEP || !state.depthTest); };
-    bitwise = state.stencilTest && replaces(state.stencilFront) && replaces(state.stencilBack) && pipeline.MasksStencilReplayPasses(state) && 2u + static_cast<std::size_t>(std::popcount(bits)) < replay.size();
-    std::vector<StencilReplayPass> passes;
-    if (!bitwise) {
-        for (const auto& [reference, unused] : replay) passes.push_back({reference, reference, 0xffu, true});
-        return passes;
-    }
-    passes.push_back({0xff00u, 0u, 0xffu, false});
-    for (std::uint32_t bit = 1u; bit <= 0x80u; bit <<= 1u) {
-        if ((bits & bit) != 0u) passes.push_back({bit | ((~bit & 0xffu) << 8u), 0xffu, bit, false});
-    }
-    passes.push_back({0xff00u, 0u, 0u, true});
-    static std::once_flag logged;
-    std::call_once(logged, [&] { APS5_LOG_OUT("Stencil replay: a draw writes its exported stencil one bit per pass, recording %zu passes per triangle and instance in place of %zu", passes.size(), replay.size()); });
-    return passes;
-}
-
-void recordStencilReplay(const Context& context, CommandState& recording, const State& state, const State* masked, const Pm4::DrawParameters& draw, const DrawInputs& inputs, std::span<const std::pair<std::uint32_t, std::shared_ptr<Pipeline>>> replay, std::span<const CompiledShader> shaders, const ShaderResources& resources, const std::array<std::byte, PipelinePushConstantBytes>* bytes = nullptr, VkShaderStageFlags stages = 0) {
-    const auto commands = recording.Commands();
-    State selected = state;
-    auto block = bytes != nullptr ? *bytes : AssemblePushConstants(shaders);
-    if (bytes == nullptr) {
-        resources.PatchPushConstants(block);
-        stages = PushConstantStages(shaders);
-    }
-    patchDepthRemapPush(block, state);
-    const auto fragment = std::ranges::find_if(shaders, [](const CompiledShader& shader) { return shader.stage == ShaderRecompiler::ShaderStage::Fragment && !shader.program->stencilReferences.empty(); });
-    Require(fragment != shaders.end(), "stencil replay fragment stage is missing");
-    const auto referenceOffset = fragment->pushConstantOffset + fragment->program->stencilReferenceDword * sizeof(std::uint32_t);
-    Require(referenceOffset <= block.size() - sizeof(std::uint32_t), "stencil replay reference exceeds the push block");
-    const bool faceDynamic = state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP && context.graphicsPipelineLibrary;
-    Require(!replay.empty(), "stencil replay has no reference values");
-    const auto& pipeline = *replay.front().second;
-    bool bitwise = false;
-    const auto passes = StencilReplayPasses(state, pipeline, replay, bitwise);
-    const auto run = [&](const Pm4::DrawParameters& piece, std::optional<std::uint32_t> firstIndex, bool reversed) {
-        std::uint32_t unusedSubdraw = 0;
-        for (const auto& pass : passes) {
-            selected.stencilReplayReference = pass.reference;
-            if (faceDynamic) recording.SetFrontFace(context, reversed ? FlippedFrontFace(state.frontFace) : state.frontFace);
-            if (bitwise) pipeline.SetStencilReplayMasks(recording, state, masked, pass.colorAndDepth, pass.stencilBits);
-            selected.stencilFront.reference = pass.reference;
-            selected.stencilBack.reference = pass.reference;
-            recording.SetStencilReference(context, VK_STENCIL_FACE_FRONT_AND_BACK, pass.reference);
-            std::memcpy(block.data() + referenceOffset, &pass.word, sizeof(pass.word));
-            pipeline.PushConstants(commands, stages, block);
-            recordDrawCommands(context, commands, selected, piece, inputs, nullptr, VK_NULL_HANDLE, 0, nullptr, unusedSubdraw, firstIndex);
-        }
-    };
-    if (!StencilReplaySplits(replay.size())) {
-        run(draw, std::nullopt, false);
-        return;
-    }
-    const auto indexCount = draw.indexed ? inputs.indexCount.value_or(draw.indexCount) : draw.indexCount;
-    const bool strip = state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
-    const std::uint32_t triangles = strip ? (indexCount >= 3u ? indexCount - 2u : 0u) : indexCount / 3u;
-    for (std::uint32_t instance = 0; instance < draw.instanceCount; ++instance) {
-        for (std::uint32_t triangle = 0; triangle < triangles; ++triangle) {
-            const std::uint32_t first = strip ? triangle : triangle * 3u;
-            auto piece = draw;
-            piece.instanceCount = 1u;
-            piece.firstInstance = draw.firstInstance + instance;
-            piece.indexCount = 3u;
-            if (!draw.indexed) piece.firstVertex += first;
-            run(piece, draw.indexed ? first : 0u, strip && (triangle & 1u) != 0u);
-        }
-    }
-    if (bitwise) pipeline.SetStencilReplayMasks(recording, state, masked, true, 0xffu);
 }
 
 void pushDrawConstants(const Pipeline& pipeline, VkCommandBuffer commands, const State& state, const Pm4::DrawParameters& draw, std::span<const CompiledShader> shaders, const ShaderResources& resources, const std::array<std::byte, PipelinePushConstantBytes>* bytes, VkShaderStageFlags stages, VkDeviceAddress meshArguments = 0, bool restartTable = false, std::uint32_t meshLayerStride = 0) {
@@ -3669,7 +3569,7 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
     const auto* drawVerifier = InstalledDrawVerifier();
     const char* verifySkip = nullptr;
     if (drawVerifier != nullptr && record.pipeline->Twin() != VK_NULL_HANDLE) {
-        verifySkip = parallelThis ? "parallel" : !record.stencilReplay.empty() ? "stencil replay" : DrawVerifySkip(state, shaders, record.indirect != nullptr, inputs.emulatedMesh != nullptr || !inputs.restartTable.empty() || captured, record.depthLocations || !record.multisampleImages.empty(), capture);
+        verifySkip = parallelThis ? "parallel" : DrawVerifySkip(state, shaders, record.indirect != nullptr, inputs.emulatedMesh != nullptr || !inputs.restartTable.empty() || captured, record.depthLocations || !record.multisampleImages.empty(), capture);
         if (verifySkip != nullptr && drawVerifier->skipped != nullptr) drawVerifier->skipped(verifySkip);
     }
     const bool verifyThis = drawVerifier != nullptr && record.pipeline->Twin() != VK_NULL_HANDLE && verifySkip == nullptr;
@@ -3797,11 +3697,7 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
         }
     }
     noteDrawFaultToken(context, *recorder, cb, shaders, draw, static_cast<std::uint32_t>(state.stages.mesh.has_value() ? AgcDriver::FaultStage::mesh : AgcDriver::FaultStage::graphics), record.indirect != nullptr ? record.indirect->args : nullptr);
-    if (record.stencilReplay.empty()) recordDrawCommands(context, cb, state, draw, inputs, record.indirect, argumentBuffer, argumentOffset, trace, subdraw);
-    else {
-        recordStencilReplay(context, rec, state, record.masked, draw, inputs, record.stencilReplay, shaders, resources, pushBytes, pushStages);
-        for (const auto& [reference, pipeline] : record.stencilReplay) recorder->Keep(pipeline);
-    }
+    recordDrawCommands(context, cb, state, draw, inputs, record.indirect, argumentBuffer, argumentOffset, trace, subdraw);
     if (record.pipeline->SplitsFaces()) {
         record.pipeline->ContinueBackFaces(rec, state, record.masked);
         recordDrawCommands(context, cb, state, draw, inputs, record.indirect, argumentBuffer, argumentOffset, trace, subdraw);
@@ -3981,7 +3877,6 @@ struct PreparedDraw {
     const std::vector<std::uint32_t>* contentKey = nullptr;
     bool passAttachments = false;
     bool attachmentsFromMemo = false;
-    std::vector<std::uint32_t> stencilReferences;
     std::optional<PerformanceTimer> timing;
     DrawTimer timer;
     DrawOutcome outcome;
@@ -4003,7 +3898,6 @@ struct PreparedDraw {
     bool lean = false;
     bool multisampled = false;
     std::optional<State> masked;
-    std::vector<std::pair<std::uint32_t, std::shared_ptr<Pipeline>>> stencilReplay;
     std::shared_ptr<Pipeline> pipeline;
     std::vector<std::shared_ptr<StorageTexture>> owners;
     std::vector<std::shared_ptr<void>> framebufferOwners;
@@ -4628,29 +4522,6 @@ const char* targetObligation(const Context& context, const State& state, std::sp
 
 bool prepareDraw(const Context& context, const State& state, const Pm4::DrawParameters& draw, std::span<const CompiledShader> shaders, std::span<const GuestMemorySnapshot> snapshots, PreparedDraw& prepared) {
     auto*& recipeOut = prepared.recipeOut;
-    auto& stencilReferences = prepared.stencilReferences;
-    for (const auto& shader : shaders) {
-        if (shader.program != nullptr && !shader.program->stencilReferences.empty()) {
-            Require(shader.stage == ShaderRecompiler::ShaderStage::Fragment && stencilReferences.empty(), "stencil replay requires exactly one fragment stage");
-            stencilReferences = shader.program->stencilReferences;
-        }
-    }
-    if (!stencilReferences.empty()) {
-        Require(!draw.indirect && !state.primitiveRestart && !state.rectList && !state.quadList && !state.stages.mesh && !state.stages.tessellation && (state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || StencilReplayStrip(context, state, shaders, StencilReplaySplits(stencilReferences.size()))), "stencil replay supports direct triangle lists, and triangle strips whose triangles share one face state and have no flat parameters, without restart, mesh or tessellation");
-        Require(!state.depthBiasPerFace && !ShadersWriteMemory(shaders), "stencil replay refuses face splits and shader memory writes");
-        Require(std::ranges::all_of(shaders, [](const CompiledShader& shader) { return shader.program != nullptr && shader.program->stencilReplaySafe && (shader.stage == ShaderRecompiler::ShaderStage::Vertex || shader.stage == ShaderRecompiler::ShaderStage::Fragment); }), "stencil replay refuses stages with side effects, clocks, subgroup dependencies or primitive ID inputs");
-        if (stencilReferences.size() == 256u) {
-            static std::once_flag unbounded;
-            std::call_once(unbounded, [] { APS5_LOG_CHARS_OUT("Stencil replay: a draw replays all 256 stencil reference values because its pixel shader's export is not bounded"); });
-        }
-        for (const auto& shader : shaders) {
-            if (shader.stage != ShaderRecompiler::ShaderStage::Vertex) continue;
-            Require((shader.program->hostSubgroupSize == 1u || shader.program->hostSubgroupSize == context.subgroup.subgroupSize) && shader.program->spirv.size() >= 5u && shader.program->spirv[1] >= 0x00010000u && shader.program->spirv[1] < 0x00010600u, "stencil replay vertex subgroup contract differs from the physical device");
-        }
-        Require(static_cast<std::uint64_t>(draw.firstInstance) + draw.instanceCount <= 0x100000000ull && (draw.indexed || static_cast<std::uint64_t>(draw.firstVertex) + draw.indexCount <= 0x100000000ull), "stencil replay draw indices overflow");
-        Require(!state.depth || HasStencil(state.depth->format), "stencil replay requires an eight-bit stencil format");
-        recipeOut = nullptr;
-    }
     if (state.quadList || StripPatches(state, shaders)) recipeOut = nullptr;
     if (context.recorder != nullptr) context.recorder->BoundKeptBytes();
     auto& timing = prepared.timing.emplace("Graphics.Draw");
@@ -4923,44 +4794,6 @@ bool prepareDraw(const Context& context, const State& state, const Pm4::DrawPara
         inputs.result = DrawResult::NeedsIndividualRecords;
         return false;
     }
-    if (!stencilReferences.empty() && resources->ChecksFaults()) recordable = false;
-    if (!stencilReferences.empty()) {
-        const auto readImages = resources->StorageImages();
-        const auto inputOverlaps = [&](std::uint64_t address, std::uint64_t bytes) {
-            return std::ranges::any_of(inputs.inPlaceReads, [&](const auto& range) { return address < range.second && range.first < address + bytes; });
-        };
-        for (const auto& target : targets) {
-            const bool imageRead = target.resident != nullptr && std::ranges::any_of(readImages, [&](const auto& image) { return image.first == target.resident->Image(); });
-            Require(!imageRead && !resources->ReadsImage(target.resident.get()) && !resources->ReadsOverlap(target.color.MemoryAddress(), static_cast<std::size_t>(target.color.bytes)) && !inputOverlaps(target.color.MemoryAddress(), target.color.bytes), "stencil replay refuses attachment feedback reads");
-        }
-        if (state.depth) {
-            const bool d16 = state.depth->format == VK_FORMAT_D16_UNORM || state.depth->format == VK_FORMAT_D16_UNORM_S8_UINT;
-            const auto planeBytes = [&](std::uint32_t bytesPerTexel) {
-                return static_cast<std::size_t>(state.depth->samples > 1u ? MultisampledDepthBytes_nid_no_patch(state.depth->extent, bytesPerTexel, state.depth->samples) : DepthSliceBytes(state.depth->extent, bytesPerTexel));
-            };
-            const auto depthBytes = planeBytes(d16 ? 2u : 4u);
-            const auto stencilBytes = state.depth->stencilAddress != 0u ? planeBytes(1u) : std::size_t{0};
-            const auto planeRead = [&](std::uint64_t plane, std::size_t length) { return length != 0u && (resources->ReadsOverlap(plane, length) || inputOverlaps(plane, length)); };
-            Require(!planeRead(state.depth->address, depthBytes) && !planeRead(state.depth->stencilAddress, stencilBytes), "stencil replay refuses depth or stencil feedback reads");
-            const auto boundPlane = [&](std::uint64_t address, std::uint64_t length) {
-                const auto overlaps = [&](std::uint64_t plane, std::uint64_t planeLength) { return plane != 0u && planeLength != 0u && address < plane + planeLength && plane < address + length; };
-                return overlaps(state.depth->address, depthBytes) || overlaps(state.depth->stencilAddress, stencilBytes);
-            };
-            for (const auto& shader : shaders) {
-                for (const auto& binding : shader.program->bindings) {
-                    if (binding.role != ShaderRecompiler::DescriptorRole::GuestImages && binding.role != ShaderRecompiler::DescriptorRole::ImageTable) continue;
-                    for (std::size_t offset = 0; offset + 8u <= binding.guestDescriptor.size(); offset += 8u) {
-                        const auto words = std::span<const std::uint32_t>(binding.guestDescriptor).subspan(offset, 8u);
-                        if (words[0] == 0u && (words[1] & 0xffu) == 0u) continue;
-                        const auto texture = DecodeTextureResource(words);
-                        if (!DepthSurfaceAt(context, words, texture)) continue;
-                        const auto sampledBytes = static_cast<std::uint64_t>(texture.width) * texture.height * 4u * std::max(texture.samples, 1u) * (static_cast<std::uint64_t>(texture.depthOrLastArray) + 1u);
-                        Require(!boundPlane(texture.baseAddress, sampledBytes), "stencil replay refuses sampled depth-surface feedback");
-                    }
-                }
-            }
-        }
-    }
     const auto& contentKey = resolved.contentKey;
     const bool cacheable = resolved.cacheable;
     built = resolved.built;
@@ -5116,40 +4949,26 @@ bool prepareDraw(const Context& context, const State& state, const Pm4::DrawPara
         const auto built = resources->SetLayouts();
         Require(described.layouts.main == built.main && described.layouts.fragment == built.fragment && described.layouts.split == built.split && std::ranges::equal(described.mainKey, built.mainKey) && std::ranges::equal(described.fragmentKey, built.fragmentKey), "set layouts described from the shaders differ from the draw's");
     }
-    auto& stencilReplay = prepared.stencilReplay;
-    for (const auto reference : stencilReferences) {
-        auto selected = pipelineState;
-        selected.stencilReplayReference = reference;
-        selected.stencilFront.reference = reference;
-        selected.stencilBack.reference = reference;
-        auto selectedPipeline = stencilReplay.empty() ? CachedPipeline(context, selected, inputs.VertexLayout(), *resources, shaders, lean ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) : stencilReplay.front().second;
-        Require(!selectedPipeline->SplitsFaces() && !selectedPipeline->SplitsSecondChannel(), "stencil replay refuses pipeline face or channel splits");
-        stencilReplay.emplace_back(reference, std::move(selectedPipeline));
-    }
     auto& pipeline = prepared.pipeline;
     const auto attachmentLayout = lean ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    if (!stencilReplay.empty()) {
-        pipeline = stencilReplay.front().second;
-    } else {
-        const bool memoized = stencilReferences.empty() && std::none_of(targets.begin(), targets.end(), [](const TargetBinding& binding) { return binding.proxied || binding.multisampled; });
-        const auto layouts = resources->SetLayouts();
-        std::uint64_t storeHash = 0;
-        if (memoized) pipeline = shapePipeline(context, prepared.shape, inputs.VertexLayout(), layouts, shaders, attachmentLayout, inputs.fragmentOutputs);
-        if (pipeline != nullptr && VerifyShapeMemo()) {
-            Require(CachedPipeline(context, pipelineState, inputs.VertexLayout(), layouts, shaders, attachmentLayout) == pipeline, "APS5_VERIFY_SHAPE_MEMO: the shape memo's pipeline differs from the pipeline store's");
-            noteShapeMemoVerified(true);
-        }
-        const bool repeated = pipeline != nullptr;
-        if (!repeated && DefersPipelineBuild(shaders)) {
-            pipeline = ResidentPipelineOrDeferredBuild(context, pipelineState, inputs.VertexLayout(), layouts, shaders, attachmentLayout, &storeHash);
-            if (pipeline == nullptr) {
-                report(" pipeline building in the background");
-                return false;
-            }
-        }
-        if (!repeated && pipeline == nullptr) pipeline = CachedPipeline(context, pipelineState, inputs.VertexLayout(), layouts, shaders, attachmentLayout, nullptr, &storeHash);
-        if (memoized) rememberShape(context, prepared.shape, targets, repeated ? nullptr : &pipeline, storeHash, inputs.VertexLayout(), layouts, shaders, attachmentLayout, inputs.fragmentOutputs);
+    const bool memoized = std::none_of(targets.begin(), targets.end(), [](const TargetBinding& binding) { return binding.proxied || binding.multisampled; });
+    const auto layouts = resources->SetLayouts();
+    std::uint64_t storeHash = 0;
+    if (memoized) pipeline = shapePipeline(context, prepared.shape, inputs.VertexLayout(), layouts, shaders, attachmentLayout, inputs.fragmentOutputs);
+    if (pipeline != nullptr && VerifyShapeMemo()) {
+        Require(CachedPipeline(context, pipelineState, inputs.VertexLayout(), layouts, shaders, attachmentLayout) == pipeline, "APS5_VERIFY_SHAPE_MEMO: the shape memo's pipeline differs from the pipeline store's");
+        noteShapeMemoVerified(true);
     }
+    const bool repeated = pipeline != nullptr;
+    if (!repeated && DefersPipelineBuild(shaders)) {
+        pipeline = ResidentPipelineOrDeferredBuild(context, pipelineState, inputs.VertexLayout(), layouts, shaders, attachmentLayout, &storeHash);
+        if (pipeline == nullptr) {
+            report(" pipeline building in the background");
+            return false;
+        }
+    }
+    if (!repeated && pipeline == nullptr) pipeline = CachedPipeline(context, pipelineState, inputs.VertexLayout(), layouts, shaders, attachmentLayout, nullptr, &storeHash);
+    if (memoized) rememberShape(context, prepared.shape, targets, repeated ? nullptr : &pipeline, storeHash, inputs.VertexLayout(), layouts, shaders, attachmentLayout, inputs.fragmentOutputs);
     // Resident targets' views are stable while their storage image lives, so the framebuffer is
     // reused with the pipeline; a per-draw RenderTarget gets a framebuffer of its own.
     auto& owners = prepared.owners;
@@ -5182,7 +5001,6 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
     auto& ownWaitedMs = prepared.ownWaitedMs;
     const auto report = [&](const char* suffix) { reportDrawEnd(state, timer, built, outcome, waitedBefore, ownWaitedMs, suffix); };
     auto* recipeOut = prepared.recipeOut;
-    const auto& stencilReferences = prepared.stencilReferences;
     auto& inputs = prepared.inputs;
     const auto* args = prepared.args;
     const int dumpLimit = prepared.dumpLimit;
@@ -5200,7 +5018,6 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
     const bool lean = prepared.lean;
     const bool multisampled = prepared.multisampled;
     const auto& masked = prepared.masked;
-    const auto& stencilReplay = prepared.stencilReplay;
     const auto& pipeline = prepared.pipeline;
     const auto& owners = prepared.owners;
     const auto& framebuffer = prepared.framebuffer;
@@ -5225,7 +5042,6 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
         record.listed = listed;
         record.completion = completion;
         record.waited = outcome.waited;
-        record.stencilReplay = stencilReplay;
         record.depthLocations = depthLocations;
         record.spaceKeep = &prepared.spaceKeep;
         record.masked = prepared.masked.has_value() ? &*prepared.masked : nullptr;
@@ -5385,7 +5201,7 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
     const auto* drawVerifier = InstalledDrawVerifier();
     std::shared_ptr<VerifiedDraw> verified;
     if (drawVerifier != nullptr && pipeline->Twin() != VK_NULL_HANDLE) {
-        const char* verifySkip = !stencilReplay.empty() ? "stencil replay" : DrawVerifySkip(state, shaders, args != nullptr, !inputs.restartTable.empty() || inputs.emulatedMesh != nullptr, depthLocations.has_value(), false);
+        const char* verifySkip = DrawVerifySkip(state, shaders, args != nullptr, !inputs.restartTable.empty() || inputs.emulatedMesh != nullptr, depthLocations.has_value(), false);
         if (verifySkip == nullptr) verified = MakeVerifiedDraw(context, framebuffer->Views(), pipeline->DepthFormat(), state, shaders, *resources);
         else if (drawVerifier->skipped != nullptr) drawVerifier->skipped(verifySkip);
     }
@@ -5417,11 +5233,7 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
     APS5_LOG_CHARS_OUT_DEBUG("Push constants recorded");
     std::uint32_t subdraw = 0;
     if (recorded) noteDrawFaultToken(context, *recorder, commands, shaders, draw, static_cast<std::uint32_t>(state.stages.mesh.has_value() ? AgcDriver::FaultStage::mesh : AgcDriver::FaultStage::graphics), args);
-    if (stencilReplay.empty()) recordDrawCommands(context, commands, state, draw, inputs, args != nullptr ? &indirect : nullptr, argumentBuffer, argumentOffset, prepared.trace, subdraw);
-    else {
-        recordStencilReplay(context, recording, state, masked.has_value() ? &*masked : nullptr, draw, inputs, stencilReplay, shaders, *resources);
-        if (recorded) for (const auto& [reference, selectedPipeline] : stencilReplay) recorder->Keep(selectedPipeline);
-    }
+    recordDrawCommands(context, commands, state, draw, inputs, args != nullptr ? &indirect : nullptr, argumentBuffer, argumentOffset, prepared.trace, subdraw);
     if (pipeline->SplitsFaces()) {
         pipeline->ContinueBackFaces(recording, state, masked.has_value() ? &*masked : nullptr);
         recordDrawCommands(context, commands, state, draw, inputs, args != nullptr ? &indirect : nullptr, argumentBuffer, argumentOffset, prepared.trace, subdraw);
@@ -5525,7 +5337,6 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
         const auto ownBefore = profile ? Recorder::ThreadWaitedMs() : 0.0;
         batch->SubmitAndWait();
         if (batchVerification.has_value()) batchVerification->Completed();
-        if (!stencilReferences.empty()) resources->CheckFaults();
         if (profile) ownWaitedMs += Recorder::ThreadWaitedMs() - ownBefore;
     }
     if (checkRecords) checkRecords();
@@ -5704,7 +5515,7 @@ DrawResult Draw(const Context& context, const State& state, const Pm4::DrawParam
                 keepHeldSpace(prepared);
                 return DrawResult::Handled;
             }
-            sharePrepared = !draw.indirect && prepared.lean && !prepared.multisampled && prepared.stencilReplay.empty() && prepared.resolved.resources != nullptr && !prepared.resolved.resources->SpaceReuse() && !prepared.targets.empty() && std::none_of(prepared.targets.begin(), prepared.targets.end(), [](const TargetBinding& binding) { return binding.resident == nullptr || binding.proxied || binding.dump != nullptr; });
+            sharePrepared = !draw.indirect && prepared.lean && !prepared.multisampled && prepared.resolved.resources != nullptr && !prepared.resolved.resources->SpaceReuse() && !prepared.targets.empty() && std::none_of(prepared.targets.begin(), prepared.targets.end(), [](const TargetBinding& binding) { return binding.resident == nullptr || binding.proxied || binding.dump != nullptr; });
             const bool finalCompletion = prepared.completion;
             const bool finalWaited = prepared.outcome.waited;
             if (sharePrepared) {

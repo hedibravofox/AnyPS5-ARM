@@ -52,11 +52,7 @@ if(BUILD_TESTING)
 endif()
 
 target_sources(libSceFreeType PRIVATE src/List.cpp)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_link_options(libSceFreeType PRIVATE LINKER:--exclude-libs,ALL)
-elseif(APPLE)
-    target_link_options(libSceFreeType PRIVATE LINKER:-load_hidden,$<TARGET_FILE:freetype>)
-endif()
+target_link_options(libSceFreeType PRIVATE LINKER:-load_hidden,$<TARGET_FILE:freetype>)
 if(BUILD_TESTING)
     add_test_executable(guest_freetype_subglyph_tests ${LIBS_INCLUDE_DIR}/tests/GuestFreeTypeSubGlyph.cpp)
     target_include_directories(guest_freetype_subglyph_tests PRIVATE ${LIBS_INCLUDE_DIR})
@@ -74,9 +70,7 @@ if(BUILD_TESTING AND Python3_Interpreter_FOUND)
     set_tests_properties(guest_freetype_arithmetic PROPERTIES TIMEOUT 30)
     # Its standard output is one result line per input, many of them alike; on macOS the libc it links
     # filters repeated lines from the host stdout as a game log, which drops results.
-    if(APPLE)
-        set_tests_properties(guest_freetype_arithmetic PROPERTIES ENVIRONMENT APS5_NO_LOG_REPEAT_FILTER=1)
-    endif()
+    set_tests_properties(guest_freetype_arithmetic PROPERTIES ENVIRONMENT APS5_NO_LOG_REPEAT_FILTER=1)
 endif()
 
 target_sources(libSceFreeType PRIVATE src/Sfnt.cpp)

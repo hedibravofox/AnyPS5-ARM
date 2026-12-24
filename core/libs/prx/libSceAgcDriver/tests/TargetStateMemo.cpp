@@ -14,8 +14,9 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "Recompiler.hpp"
-#include "Cover_vert_spv.h"
-#include "Cover_frag_spv.h"
+#include "CoverFrag_msl.h"
+#include "CoverVert_msl.h"
+#include "prx/libSceAgcDriver/tests/TestShader.hpp"
 #include <sys/mman.h>
 #include <algorithm>
 #include <array>
@@ -176,9 +177,11 @@ struct CoverShaders {
         {ShaderRecompiler::ShaderStage::Fragment, &fragment, 0}
     }};
     CoverShaders() {
-        vertex.spirv = std::vector<std::uint32_t>(std::begin(COVER_VERT_SPV), std::end(COVER_VERT_SPV));
+        vertex.msl = TestShaderText(COVER_VERT_MSL);
+        vertex.facts = TestVertexFacts({}, {});
         vertex.variantId = 1;
-        fragment.spirv = std::vector<std::uint32_t>(std::begin(COVER_FRAG_SPV), std::end(COVER_FRAG_SPV));
+        fragment.msl = TestShaderText(COVER_FRAG_MSL);
+        fragment.facts = TestFragmentFacts({});
         fragment.variantId = 2;
     }
 };

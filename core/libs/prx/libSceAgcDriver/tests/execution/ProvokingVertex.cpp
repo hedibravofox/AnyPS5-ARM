@@ -2,7 +2,9 @@
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "VulkanTestDevice.hpp"
 #include "ProvokingVertex_vert_spv.h"
-#include "ProvokingVertex_frag_spv.h"
+#include "ProvokingVertexFrag_msl.h"
+#include "ProvokingVertexVert_msl.h"
+#include "prx/libSceAgcDriver/tests/TestShader.hpp"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -28,13 +30,6 @@ constexpr Color Green{0, 255, 0, 255};
 constexpr Color Blue{0, 0, 255, 255};
 constexpr Color Yellow{255, 255, 0, 255};
 constexpr Color Magenta{255, 0, 255, 255};
-
-ShaderRecompiler::RecompileResult Shader(std::span<const std::uint32_t> words, std::uint64_t variant) {
-    ShaderRecompiler::RecompileResult result{};
-    result.spirv = std::vector<std::uint32_t>(words.begin(), words.end());
-    result.variantId = variant;
-    return result;
-}
 
 ShaderRecompiler::RecompileResult GuestPixel(const ShaderRecompiler::SpirvTarget& target, bool emulateBarycentrics = false) {
     alignas(256) static constexpr std::array<std::uint32_t, 7> code{0xc8120002u, 0xc8160102u, 0xc81a0202u, 0xc81e0302u, 0xf800180fu, 0x07060504u, 0xbf810000u};
@@ -110,7 +105,7 @@ void CheckPanels(VkPrimitiveTopology topology, bool useLast, std::string_view sh
     }
 }
 
-void Run(AgcDriver::VulkanDevice& device, VkPrimitiveTopology topology, std::span<const AgcDriver::Graphics::CompiledShader> shaders, bool useLast = true, std::string_view shaderName = "GLSL") {
+void Run(AgcDriver::VulkanDevice& device, VkPrimitiveTopology topology, std::span<const AgcDriver::Graphics::CompiledShader> shaders, bool useLast = true, std::string_view shaderName = "test shaders") {
     Pixels.fill(Sentinel);
     auto state = PanelState(topology);
     for (std::uint32_t panel = 0; panel < 3; ++panel) {
@@ -187,8 +182,8 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        const auto vertex = Shader(PROVOKING_VERTEX_VERT_SPV, 1);
-        const auto fragment = Shader(PROVOKING_VERTEX_FRAG_SPV, 2);
+        const auto vertex = TestShader(PROVOKING_VERTEX_VERT_MSL, 1, TestVertexFacts({}, {0u}));
+        const auto fragment = TestShader(PROVOKING_VERTEX_FRAG_MSL, 2, TestFragmentFacts({0u}, true));
         const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{
             {ShaderRecompiler::ShaderStage::Vertex, &vertex, 0},
             {ShaderRecompiler::ShaderStage::Fragment, &fragment, 0}
@@ -201,6 +196,7 @@ int main() {
         }};
         for (const auto topology : {VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP}) Run(*device, topology, guestShaders, true, "guest P0");
         auto exporting = vertex;
+        exporting.spirv = std::vector<std::uint32_t>(std::begin(PROVOKING_VERTEX_VERT_SPV), std::end(PROVOKING_VERTEX_VERT_SPV));
         exporting.parameterExports = {0};
         RunRectangle(*device, exporting, guestPixel);
         // Without provokingVertexLast the driver takes upstream's barycentric patch stages on a device that
@@ -210,7 +206,7 @@ int main() {
             for (const auto topology : {VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP}) RunPatches(*device, topology, exporting, emulatedPixel);
             std::puts("guest P0 through emulated barycentric patches passed, triangle list and strip, first/last/first");
         }
-        std::puts(device->ProvokingVertexLast() ? "provoking vertex rendering tests passed: GLSL and guest P0, triangle list and strip, guest P0 rect list, first/last/first" : "provoking vertex rendering tests passed through the last-vertex-first index rewrite: GLSL and guest P0, triangle list and strip, guest P0 rect list, first/last/first");
+        std::puts(device->ProvokingVertexLast() ? "provoking vertex rendering tests passed: test shaders and guest P0, triangle list and strip, guest P0 rect list, first/last/first" : "provoking vertex rendering tests passed through the last-vertex-first index rewrite: test shaders and guest P0, triangle list and strip, guest P0 rect list, first/last/first");
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

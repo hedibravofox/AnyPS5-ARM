@@ -1,9 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 project(SharedMemoryTests LANGUAGES CXX)
 enable_testing()
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    message(FATAL_ERROR "Standalone shared-memory tests require Linux")
-endif()
+message(FATAL_ERROR "Standalone shared-memory tests require Linux")
 set(LIBS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 add_executable(guest_named_shm_open_tests
     ../GuestNamedShmOpen.cpp

@@ -35,7 +35,7 @@ function(add_shader_recompiler target runtimeTarget)
 
     add_library(${target} STATIC EXCLUDE_FROM_ALL
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Recompiler.cpp
-            ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/StencilReplay.cpp
+            ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/LayerReplay.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/ShaderDiskCache.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/ShaderCachePack.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/SpirvBackend/src/RectListShaders.cpp
@@ -144,6 +144,7 @@ function(add_shader_recompiler target runtimeTarget)
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/src/MslFloat64.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/src/MslImageAtomics.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/src/MslReciprocal.cpp
+            ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/src/MslSlotUses.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/src/MslWordAtomics.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/src/MslAtomics64.cpp
 
@@ -447,6 +448,17 @@ function(add_shader_recompiler target runtimeTarget)
         set_target_properties(spanned_uniformity_tests PROPERTIES CXX_EXTENSIONS OFF)
         add_test(NAME spanned_uniformity COMMAND spanned_uniformity_tests)
         set_tests_properties(spanned_uniformity PROPERTIES TIMEOUT 20)
+    endif()
+    if(BUILD_TESTING AND NOT TARGET msl_slot_uses_tests)
+        add_test_executable(msl_slot_uses_tests
+            "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/MslSlotUsesTests.cpp"
+            "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/src/MslSlotUses.cpp")
+        target_include_directories(msl_slot_uses_tests PRIVATE
+            "${CMAKE_CURRENT_FUNCTION_LIST_DIR}"
+            "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/include")
+        set_target_properties(msl_slot_uses_tests PROPERTIES CXX_EXTENSIONS OFF)
+        add_test(NAME msl_slot_uses COMMAND msl_slot_uses_tests)
+        set_tests_properties(msl_slot_uses PROPERTIES TIMEOUT 20)
     endif()
     if(BUILD_TESTING AND NOT TARGET ir_opcode_traits_tests)
         add_test_executable(ir_opcode_traits_tests

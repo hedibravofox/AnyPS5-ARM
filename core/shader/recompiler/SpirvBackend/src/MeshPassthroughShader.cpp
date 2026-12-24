@@ -1,4 +1,5 @@
 #include "Recompiler.hpp"
+#include "MslBackend/MslEmitter.hpp"
 #include "MslBackend/MslMesh.hpp"
 #include "SpirvBackend/SpirvModule.hpp"
 #include <algorithm>
@@ -182,15 +183,15 @@ RecompileResult BuildMeshPassthroughVertexShader(const RecompileResult& mesh, co
         parameters.push_back({input.location, static_cast<std::uint32_t>(found - mesh.parameterExports.begin()) + 1u, found == mesh.parameterExports.end()});
     }
     const auto recordSlots = static_cast<std::uint32_t>(mesh.parameterExports.size()) + 1u;
-    std::vector<std::uint32_t> key{target.vulkanVersion, target.spirvVersion, recordSlots, layered ? 1u : 0u, mesh.hostSubgroupSize, target.mslModules ? 1u : 0u};
+    std::vector<std::uint32_t> key{target.vulkanVersion, target.spirvVersion, recordSlots, layered ? 1u : 0u, mesh.hostSubgroupSize, target.mslModules ? 1u : 0u, target.omitSpirv ? 1u : 0u};
     for (const auto& parameter : parameters) key.insert(key.end(), {parameter.location, parameter.slot, parameter.missing ? 1u : 0u});
     static std::mutex cacheMutex;
     static std::map<std::vector<std::uint32_t>, RecompileResult> cache;
     std::lock_guard lock(cacheMutex);
     if (const auto found = cache.find(key); found != cache.end()) return found->second;
-    PassthroughEmitter emitter(target.spirvVersion, recordSlots, parameters, layered);
     RecompileResult result;
-    result.spirv = emitter.Emit();
+    if (!target.mslModules || !target.omitSpirv) result.spirv = PassthroughEmitter(target.spirvVersion, recordSlots, parameters, layered).Emit();
+    NoteCompiledProgram(!result.spirv.empty());
     result.meshEmulation = MeshEmulationRole::Passthrough;
     if (target.mslModules) {
         std::vector<MslMeshParameter> members;

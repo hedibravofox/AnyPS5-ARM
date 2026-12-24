@@ -1,4 +1,5 @@
 #include "Recompiler.hpp"
+#include "MslBackend/MslEmitter.hpp"
 #include "SpirvBackend/SpirvModule.hpp"
 #include <algorithm>
 #include <stdexcept>
@@ -156,6 +157,7 @@ RecompileResult BuildTessellationCaptureGeometryShader(const MeshConfiguration& 
     TessellationCaptureEmitter emitter(target.spirvVersion);
     RecompileResult result;
     result.spirv = emitter.Emit(geometry.esgsItemSize, geometry.primitivesPerGroup);
+    NoteCompiledProgram(true);
     return result;
 }
 

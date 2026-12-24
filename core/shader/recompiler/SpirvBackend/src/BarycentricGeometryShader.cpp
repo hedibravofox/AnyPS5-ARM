@@ -1,4 +1,5 @@
 #include "Recompiler.hpp"
+#include "MslBackend/MslEmitter.hpp"
 #include "SpirvBackend/SpirvClipDistances.hpp"
 #include "SpirvBackend/SpirvModule.hpp"
 #include <algorithm>
@@ -430,6 +431,7 @@ RecompileResult BuildBarycentricGeometryShader(const RecompileResult& vertex, co
     BarycentricGeometryEmitter emitter(target.spirvVersion);
     RecompileResult result;
     result.spirv = emitter.Emit(emulated.passed, emulated.perVertex, emulated.layout);
+    NoteCompiledProgram(true);
     return result;
 }
 
@@ -453,6 +455,7 @@ BarycentricTessellationShaders BuildBarycentricTessellationShaders(const Recompi
     for (const auto& parameter : emulated.perVertex) sourceSet.insert(parameter.sourceLocation);
     const std::vector<std::uint32_t> sources(sourceSet.begin(), sourceSet.end());
     BarycentricTessellationShaders shaders;
+    for (std::uint32_t module = 0; module < 2u; ++module) NoteCompiledProgram(true);
     shaders.control.spirv = BarycentricTessellationEmitter(target.spirvVersion, clipDistances).EmitControl(sources);
     shaders.evaluation.spirv = BarycentricTessellationEmitter(target.spirvVersion, clipDistances).EmitEvaluation(sources, emulated.passed, emulated.passedFlat, emulated.perVertex, emulated.layout, provokingVertex);
     return shaders;

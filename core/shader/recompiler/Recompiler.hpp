@@ -1049,12 +1049,9 @@ struct CompiledShaderArtifact {
     BarycentricEmulation barycentricEmulation;
     MeshEmulationRole meshEmulation = MeshEmulationRole::None;
     std::optional<MeshBarycentricLayout> meshBarycentrics;
-    std::vector<std::uint32_t> stencilReferences;
-    bool stencilReplaySafe = false;
     bool bdaWrites = false;
     bool layerReplaySafe = false;
     bool atomicLockTable = false;
-    std::uint32_t stencilReferenceDword = 0xffffffffu;
     std::uint64_t variantId = 0;
 
     [[nodiscard]] bool HasModule() const { return !msl.empty() || (spirv.size() >= 5u && spirv[0] == SpirvModuleMagic); }

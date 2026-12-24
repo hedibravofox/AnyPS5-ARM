@@ -7433,7 +7433,6 @@ static inline float aps5_quantize(float texel, uint4 words) {
                 continue;
             }
             if (output.kind == StageOutputKind::StencilRef) {
-                if (std::find(target.supportedCapabilities.begin(), target.supportedCapabilities.end(), static_cast<std::uint32_t>(spv::CapabilityStencilExportEXT)) == target.supportedCapabilities.end()) throw MslNotYet("stencil reference replay");
                 writesStencil = true;
                 continue;
             }

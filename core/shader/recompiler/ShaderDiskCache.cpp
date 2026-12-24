@@ -661,12 +661,9 @@ void encodeArtifact(Writer& writer, const CompiledShaderArtifact& result, WordSt
             out.Value(parameter.perVertex);
         });
     }
-    writer.Values(std::span<const std::uint32_t>(result.stencilReferences));
-    writer.Value(result.stencilReplaySafe);
     writer.Value(result.bdaWrites);
     writer.Value(result.layerReplaySafe);
     writer.Value(result.atomicLockTable);
-    writer.Value(result.stencilReferenceDword);
 }
 
 void decodeArtifact(Reader& reader, CompiledShaderArtifact& result, WordStorage storage) {
@@ -747,12 +744,9 @@ void decodeArtifact(Reader& reader, CompiledShaderArtifact& result, WordStorage 
         });
         result.meshBarycentrics = std::move(layout);
     }
-    reader.Values(result.stencilReferences);
-    reader.Value(result.stencilReplaySafe);
     reader.Value(result.bdaWrites);
     reader.Value(result.layerReplaySafe);
     reader.Value(result.atomicLockTable);
-    reader.Value(result.stencilReferenceDword);
     result.variantId = 0;
 }
 
@@ -837,7 +831,6 @@ void decodeInvocation(Reader& reader, ShaderInvocation& invocation) {
 
 void encodeLayout(Writer& writer, const IrBindingLayout& layout) {
     writer.Value(layout.pushDataStartDword);
-    writer.Value(layout.stencilReferenceDword);
     writer.Value(layout.memoryOffsetDword);
     writer.Value(layout.memoryOffsetCount);
     writer.Value(layout.dispatchThreadLimit);
@@ -854,7 +847,6 @@ void encodeLayout(Writer& writer, const IrBindingLayout& layout) {
 
 void decodeLayout(Reader& reader, IrBindingLayout& layout) {
     reader.Value(layout.pushDataStartDword);
-    reader.Value(layout.stencilReferenceDword);
     reader.Value(layout.memoryOffsetDword);
     reader.Value(layout.memoryOffsetCount);
     reader.Value(layout.dispatchThreadLimit);

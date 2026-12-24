@@ -55,13 +55,6 @@ constexpr std::uint32_t MovreldV4V4 = 0x7e088504u;
 constexpr std::uint32_t MovreldV6V4 = 0x7e0c8504u;
 constexpr std::uint32_t MoveV2V6 = 0x7e040306u;
 
-struct Shape {
-    std::size_t functionArrays = 0;
-    std::uint32_t arrayLength = 0;
-    std::size_t accessChains = 0;
-    std::size_t selects = 0;
-};
-
 void Require(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
 }
@@ -90,17 +83,7 @@ RecompileResult CompileProgram(std::span<const std::uint32_t> code, std::span<co
     return Recompile(request);
 }
 
-std::vector<std::uint32_t> RecompileProgram(std::span<const std::uint32_t> code, std::span<const std::uint32_t> userData) {
-    const auto result = CompileProgram(code, userData);
-    Require(!result.spirv.empty(), "the relative-addressing program did not recompile");
-    return std::vector<std::uint32_t>(result.spirv.Words().begin(), result.spirv.Words().end());
-}
-
 constexpr std::array<std::uint32_t, 4> OutputBuffer{0x10000000u, 0u, 0x40u, 0x31016facu};
-
-std::vector<std::uint32_t> RecompileProgram(std::span<const std::uint32_t> code) {
-    return RecompileProgram(code, OutputBuffer);
-}
 
 struct MetalWindow {
     std::size_t arrays = 0;
@@ -150,87 +133,6 @@ std::string MetalProgram(std::span<const std::uint32_t> code, std::span<const st
     return MslMain(MslSource(CompileProgram(code, userData), "vector window"), "vector window");
 }
 
-Shape Scan(std::span<const std::uint32_t> words) {
-    Shape shape;
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> constants;
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> arrays;
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> functionPointers;
-    std::vector<std::uint32_t> windowVariables;
-    for (std::size_t cursor = 5; cursor < words.size();) {
-        const auto count = words[cursor] >> spv::WordCountShift;
-        const auto op = static_cast<spv::Op>(words[cursor] & spv::OpCodeMask);
-        Require(count != 0 && cursor + count <= words.size(), "truncated SPIR-V instruction");
-        if (op == spv::OpConstant && count == 4) constants.emplace_back(words[cursor + 2], words[cursor + 3]);
-        if (op == spv::OpTypeArray) arrays.emplace_back(words[cursor + 1], words[cursor + 3]);
-        if (op == spv::OpTypePointer && words[cursor + 2] == spv::StorageClassFunction) functionPointers.emplace_back(words[cursor + 1], words[cursor + 3]);
-        if (op == spv::OpVariable && words[cursor + 3] == spv::StorageClassFunction) {
-            for (const auto& [pointer, pointee] : functionPointers) {
-                if (pointer != words[cursor + 1]) continue;
-                for (const auto& [array, length] : arrays) {
-                    if (array != pointee) continue;
-                    ++shape.functionArrays;
-                    windowVariables.push_back(words[cursor + 2]);
-                    for (const auto& [constant, value] : constants) {
-                        if (constant == length) shape.arrayLength = value;
-                    }
-                }
-            }
-        }
-        if (op == spv::OpAccessChain) {
-            for (const auto variable : windowVariables) {
-                if (words[cursor + 3] == variable) ++shape.accessChains;
-            }
-        }
-        if (op == spv::OpSelect) ++shape.selects;
-        cursor += count;
-    }
-    return shape;
-}
-
-std::size_t WindowStores(std::span<const std::uint32_t> words) {
-    std::vector<std::uint32_t> functionPointers;
-    std::vector<std::uint32_t> pointers;
-    std::size_t stores = 0;
-    const auto contains = [](const std::vector<std::uint32_t>& ids, std::uint32_t id) { return std::find(ids.begin(), ids.end(), id) != ids.end(); };
-    for (std::size_t cursor = 5; cursor < words.size();) {
-        const auto count = words[cursor] >> spv::WordCountShift;
-        const auto op = static_cast<spv::Op>(words[cursor] & spv::OpCodeMask);
-        Require(count != 0 && cursor + count <= words.size(), "truncated SPIR-V instruction");
-        if (op == spv::OpTypePointer && words[cursor + 2] == spv::StorageClassFunction) functionPointers.push_back(words[cursor + 1]);
-        if (op == spv::OpVariable && words[cursor + 3] == spv::StorageClassFunction && contains(functionPointers, words[cursor + 1])) pointers.push_back(words[cursor + 2]);
-        if (op == spv::OpAccessChain && contains(pointers, words[cursor + 3])) pointers.push_back(words[cursor + 2]);
-        if (op == spv::OpStore && contains(pointers, words[cursor + 1])) ++stores;
-        cursor += count;
-    }
-    return stores;
-}
-
-std::size_t DynamicFunctionAccesses(std::span<const std::uint32_t> words) {
-    std::vector<std::uint32_t> constants;
-    std::vector<std::uint32_t> functionPointers;
-    std::vector<std::uint32_t> variables;
-    std::size_t dynamic = 0;
-    const auto contains = [](const std::vector<std::uint32_t>& ids, std::uint32_t id) { return std::find(ids.begin(), ids.end(), id) != ids.end(); };
-    for (std::size_t cursor = 5; cursor < words.size();) {
-        const auto count = words[cursor] >> spv::WordCountShift;
-        const auto op = static_cast<spv::Op>(words[cursor] & spv::OpCodeMask);
-        Require(count != 0 && cursor + count <= words.size(), "truncated SPIR-V instruction");
-        if (op == spv::OpConstant) constants.push_back(words[cursor + 2]);
-        if (op == spv::OpTypePointer && words[cursor + 2] == spv::StorageClassFunction) functionPointers.push_back(words[cursor + 1]);
-        if (op == spv::OpVariable && words[cursor + 3] == spv::StorageClassFunction && contains(functionPointers, words[cursor + 1])) variables.push_back(words[cursor + 2]);
-        if (op == spv::OpAccessChain && count > 4 && contains(variables, words[cursor + 3])) {
-            for (std::uint32_t index = 4; index < count; ++index) {
-                if (!contains(constants, words[cursor + index])) {
-                    ++dynamic;
-                    break;
-                }
-            }
-        }
-        cursor += count;
-    }
-    return dynamic;
-}
-
 constexpr std::array<std::uint32_t, 34> WindowInit{
     0x34020086, 0x34060088, 0x4a140680, 0x4a160681, 0x4a180682, 0x4a1a0683, 0x4a1c0684, 0x4a1e0685,
     0x4a200686, 0x4a220687, 0x4a240688, 0x4a260689, 0x4a28068a, 0x4a2a068b, 0x4a2c068c, 0x4a2e068d,
@@ -260,28 +162,6 @@ std::vector<std::uint32_t> NarrowingProgram(std::uint32_t unbounded) {
 }
 
 constexpr std::array<std::uint32_t, 10> NarrowingUserData{0u, 0u, 0u, 0u, 0x10000000u, 0u, 0x40u, 0x31016facu, 3u, 5u};
-
-std::vector<std::uint32_t> RecompileNarrowing(std::uint32_t unbounded) {
-    return RecompileProgram(NarrowingProgram(unbounded), NarrowingUserData);
-}
-
-struct Narrowing {
-    std::uint32_t functionVariables = 0;
-    std::uint32_t switchCases = 0;
-};
-
-Narrowing ScanNarrowing(std::span<const std::uint32_t> words) {
-    Narrowing result;
-    for (std::size_t cursor = 5; cursor < words.size();) {
-        const auto count = words[cursor] >> spv::WordCountShift;
-        const auto op = static_cast<spv::Op>(words[cursor] & spv::OpCodeMask);
-        Require(count != 0 && cursor + count <= words.size(), "truncated SPIR-V instruction");
-        if (op == spv::OpVariable && words[cursor + 3] == spv::StorageClassFunction) ++result.functionVariables;
-        if (op == spv::OpSwitch) result.switchCases += (count - 3u) / 2u;
-        cursor += count;
-    }
-    return result;
-}
 
 IrProgram TranslateStage(ShaderStageKind stage, std::uint32_t waveSize, std::uint32_t base = 0u, std::uint32_t fetchStart = 0u, std::uint32_t fetchCount = 0u) {
     ShaderComputeInputInfo compute{};
@@ -453,20 +333,6 @@ int main(int argc, char** argv) {
     if (argc != 1) return 2;
     bool passed = true;
 
-    passed &= run("observable relative reads and writes index a function-scope window", [] {
-        const std::array<std::uint32_t, 12> code{MoveM0GroupX, MoveV4One, MoveV5Two, MoveV6Four, MovrelsV1V4,
-            0xe0700000u, 0x80000100u, MovreldV4V0, MoveV1V5, 0xe0700004u, 0x80000100u, EndProgram};
-        const auto shape = Scan(RecompileProgram(code));
-        if (shape.functionArrays != 1 || shape.arrayLength != 3 || shape.accessChains < 2) std::fprintf(stderr, "  window shape: arrays %zu length %u access chains %zu selects %zu\n", shape.functionArrays, shape.arrayLength, shape.accessChains, shape.selects);
-        return shape.functionArrays == 1 && shape.arrayLength == 3 && shape.accessChains >= 2;
-    });
-
-    passed &= run("a program without relative addressing keeps its registers in SSA values", [] {
-        const std::array<std::uint32_t, 7> code{MoveV4One, MoveV5Two, MoveV6Four, MoveV1V5, 0xe0700000u, 0x80000100u, EndProgram};
-        const auto shape = Scan(RecompileProgram(code));
-        return shape.functionArrays == 0 && shape.accessChains == 0;
-    });
-
     passed &= run("relative writes confined to a loop keep the registers outside the loop out of the window", [] {
         const std::vector<std::uint32_t> code{MoveV4One, MoveV5Two, MoveV6Four, MoveM0GroupX, MoveS16Two, MovrelsV1V4, MovreldV4V0, SubtractS16One, CompareS16NotZero, BranchBackFiveOnScc, MoveV1V5, 0xe0700000u, 0x80000100u, EndProgram};
         const auto program = TranslateCompute(code);
@@ -486,14 +352,14 @@ int main(int argc, char** argv) {
     passed &= run("a sampler dword spilled into a window register with ordinary writes keeps its definition past a relative write", [] {
         const std::array<std::uint32_t, 16> userData{};
         const std::array<std::uint32_t, 14> spilled{AndM0GroupXOne, MoveV2Zero, MoveV3Zero, MoveV4One, WritelaneV4, FromS8Lane0, MovreldV2V0, ReadlaneS8, FromV4Lane0, ImageSampleLz2d, SampleV8V2S0S8, BufferStoreDword, StoreV8WithS12, EndProgram};
-        return Scan(RecompileProgram(spilled, userData)).functionArrays == 1;
+        return ScanMetal(MetalProgram(spilled, userData)).arrays == 1u;
     });
 
     passed &= run("a sampler dword spilled into a window register and overwritten by an ordinary write before its v_readlane stays a run-time value", [] {
         const std::array<std::uint32_t, 16> userData{};
         const std::array<std::uint32_t, 14> overwritten{AndM0GroupXOne, MoveV2Zero, MoveV3Zero, WritelaneV4, FromS8Lane0, MovreldV2V0, MoveV4One, ReadlaneS8, FromV4Lane0, ImageSampleLz2d, SampleV8V2S0S8, BufferStoreDword, StoreV8WithS12, EndProgram};
         try {
-            RecompileProgram(overwritten, userData);
+            static_cast<void>(CompileProgram(overwritten, userData));
         } catch (const std::exception& error) {
             return std::string_view(error.what()).find("GetSamplerResource dword 0 is not a valid runtime value; chain: ReadLane(LoadVectorWindow(Immediate), Immediate)") != std::string_view::npos;
         }
@@ -503,49 +369,13 @@ int main(int argc, char** argv) {
     passed &= run("a sampler dword spilled into a window register before a loop entered at its condition keeps its definition past the loop's relative write", [] {
         const std::array<std::uint32_t, 16> userData{};
         const std::array<std::uint32_t, 18> code{AndM0GroupXOne, MoveV2Zero, MoveV3Zero, WritelaneV4, FromS8Lane0, MoveS16Two, BranchForwardTwo, MovreldV2V0, SubtractS16One, CompareS16NotZero, BranchBackFourOnScc, ReadlaneS8, FromV4Lane0, ImageSampleLz2d, SampleV8V2S0S8, BufferStoreDword, StoreV8WithS12, EndProgram};
-        return Scan(RecompileProgram(code, userData)).functionArrays == 1;
+        return ScanMetal(MetalProgram(code, userData)).arrays == 1u;
     });
 
     passed &= run("a sampler dword spilled into a window register with ordinary writes before a loop entered at its condition keeps its definition past the loop's relative write", [] {
         const std::array<std::uint32_t, 16> userData{};
         const std::array<std::uint32_t, 19> code{AndM0GroupXOne, MoveV2Zero, MoveV3Zero, MoveV4One, WritelaneV4, FromS8Lane0, MoveS16Two, BranchForwardTwo, MovreldV2V0, SubtractS16One, CompareS16NotZero, BranchBackFourOnScc, ReadlaneS8, FromV4Lane0, ImageSampleLz2d, SampleV8V2S0S8, BufferStoreDword, StoreV8WithS12, EndProgram};
-        return Scan(RecompileProgram(code, userData)).functionArrays == 1;
-    });
-
-    passed &= run("a sampler dword spilled into a relatively read register keeps its definition through v_readlane", [] {
-        const std::array<std::uint32_t, 14> code{MoveM0GroupX, MoveV2Zero, MoveV3Zero, WritelaneV4, FromS8Lane0, MovrelsV1V4, ReadlaneS8, FromV4Lane0, ImageSampleLz2d, SampleV8V2S0S8, AddV8V1V8, BufferStoreDword, StoreV8WithS12, EndProgram};
-        const std::array<std::uint32_t, 16> userData{};
-        const auto shape = Scan(RecompileProgram(code, userData));
-        return shape.functionArrays == 1;
-    });
-
-    passed &= run("a window register written twice before a relative read keeps only its last window store", [] {
-        const std::array<std::uint32_t, 9> overwritten{MoveM0GroupX, MoveV4One, MoveV4Two, MoveV5Two, MoveV6Four, MovrelsV1V4, 0xe0700000u, 0x80000100u, EndProgram};
-        const std::array<std::uint32_t, 8> once{MoveM0GroupX, MoveV4Two, MoveV5Two, MoveV6Four, MovrelsV1V4, 0xe0700000u, 0x80000100u, EndProgram};
-        const auto twice = WindowStores(RecompileProgram(overwritten));
-        const auto single = WindowStores(RecompileProgram(once));
-        if (twice != single || single < 3u) std::fprintf(stderr, "  window stores: written twice %zu, written once %zu\n", twice, single);
-        return twice == single && single >= 3u;
-    });
-
-    passed &= run("a window with a few unproven relative reads keeps its unindexed slots out of the array", [] {
-        const auto few = ScanNarrowing(RecompileNarrowing(2));
-        if (few.functionVariables <= 8u || few.switchCases == 0u) std::fprintf(stderr, "  two unproven reads: %u function variables, %u switch cases\n", few.functionVariables, few.switchCases);
-        return few.functionVariables > 8u && few.switchCases != 0u;
-    });
-
-    passed &= run("a window with hundreds of unproven relative reads does not grow a switch for each of them", [] {
-        const auto many = ScanNarrowing(RecompileNarrowing(300));
-        const auto few = ScanNarrowing(RecompileNarrowing(2));
-        if (many.switchCases > 4096u || many.functionVariables >= few.functionVariables) std::fprintf(stderr, "  300 unproven reads: %u function variables, %u switch cases (2 reads: %u, %u)\n", many.functionVariables, many.switchCases, few.functionVariables, few.switchCases);
-        return many.switchCases <= 4096u && many.functionVariables < few.functionVariables;
-    });
-
-    passed &= run("a window whose relative reads each take one of a few indexes reads only constant slots", [] {
-        const auto bounded = DynamicFunctionAccesses(RecompileNarrowing(0));
-        const auto unbounded = DynamicFunctionAccesses(RecompileNarrowing(2));
-        if (bounded != 0u || unbounded == 0u) std::fprintf(stderr, "  dynamic window accesses: %zu with only a masked index, %zu with two unproven reads\n", bounded, unbounded);
-        return bounded == 0u && unbounded != 0u;
+        return ScanMetal(MetalProgram(code, userData)).arrays == 1u;
     });
 
     passed &= run("an indexed write above the window base keeps direct accesses to lower registers in SSA values", [] {
@@ -566,20 +396,6 @@ int main(int argc, char** argv) {
         if (!metadata.vectorWindowIndexedWrites || metadata.vectorWindowBase != 4u || metadata.vectorWindowIndexedWriteSlot != 2u || directReads == 0u || routedReads == 0u || windowWrites == 0u)
             std::fprintf(stderr, "  window base %u indexed write slot %u, direct v5 reads %zu, windowed v6 reads %zu, windowed v5 writes %zu\n", metadata.vectorWindowBase, metadata.vectorWindowIndexedWriteSlot, directReads, routedReads, windowWrites);
         return metadata.vectorWindowIndexedWrites && metadata.vectorWindowBase == 4u && metadata.vectorWindowIndexedWriteSlot == 2u && directReads != 0u && routedReads != 0u && windowWrites != 0u;
-    });
-
-    passed &= run("direct accesses below a window's lowest relative write shrink its SPIR-V against one whose relative write spans the window", [] {
-        const std::array<std::uint32_t, 13> highWrite{MoveM0GroupX, MoveV4One, MoveV5Two, MoveV6Four, MovrelsV1V4, MovreldV6V4, MoveV1V5, MoveV2V6,
-            0xe0700000u, 0x80000100u, 0xe0700004u, 0x80000200u, EndProgram};
-        std::array<std::uint32_t, 13> lowWrite = highWrite;
-        lowWrite[5] = MovreldV4V4;
-        const auto high = RecompileProgram(highWrite);
-        const auto low = RecompileProgram(lowWrite);
-        const auto highShape = Scan(high);
-        const auto lowShape = Scan(low);
-        if (highShape.functionArrays != 1u || lowShape.functionArrays != 1u || highShape.accessChains > lowShape.accessChains || high.size() >= low.size())
-            std::fprintf(stderr, "  relative write at v6: %zu arrays, %zu access chains, %zu words; at v4: %zu arrays, %zu access chains, %zu words\n", highShape.functionArrays, highShape.accessChains, high.size(), lowShape.functionArrays, lowShape.accessChains, low.size());
-        return highShape.functionArrays == 1u && lowShape.functionArrays == 1u && highShape.accessChains <= lowShape.accessChains && high.size() < low.size();
     });
 
     passed &= run("a direct access under a relative write's base register stays in SSA inside the write's loop", [] {

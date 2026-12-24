@@ -59,18 +59,7 @@ void CheckSplitText(const RecompileResult& result, const std::string& name, std:
 
 void CheckSplitModule(const RecompileResult& result, std::string_view name, bool usesState = true, std::uint32_t waveSize = 32u) {
     CheckSplitText(result, std::string(name), waveSize, usesState);
-    const auto& words = result.spirv.Words();
-    Check(words.size() >= 5 && words[0] == spv::MagicNumber, std::string(name) + ": missing SPIR-V module");
     Check(result.splitStateLanes == 64u, std::string(name) + ": does not report its split state buffer");
-    bool splitSet = false;
-    for (std::size_t offset = 5; offset < words.size();) {
-        const auto count = words[offset] >> spv::WordCountShift;
-        const auto opcode = words[offset] & spv::OpCodeMask;
-        Check(count != 0 && count <= words.size() - offset, std::string(name) + ": malformed SPIR-V instruction");
-        if (opcode == spv::OpDecorate && count == 4 && words[offset + 2] == spv::DecorationDescriptorSet && words[offset + 3] == SplitStateDescriptorSet) splitSet = true;
-        offset += count;
-    }
-    Check(splitSet, std::string(name) + ": has no split state descriptor set");
 }
 
 SpirvTarget SplitTarget() {

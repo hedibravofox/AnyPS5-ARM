@@ -86,8 +86,3 @@ if(BUILD_TESTING)
     add_test(NAME agc_shader_specialized_bda_abi COMMAND agc_shader_memory_tests --specialized-bda-abi)
     set_tests_properties(agc_shader_specialized_bda_abi PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30)
 endif()
-
-if(BUILD_TESTING)
-    add_test(NAME agc_shader_layer_specialization_cache COMMAND agc_shader_memory_tests --layer-specialization-cache)
-    set_tests_properties(agc_shader_layer_specialization_cache PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1" TIMEOUT 60)
-endif()

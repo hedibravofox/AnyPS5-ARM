@@ -9,7 +9,6 @@
 #include <exception>
 #include <functional>
 #include <initializer_list>
-#include <set>
 #include <span>
 #include <spirv/unified1/spirv.hpp>
 #include <stdexcept>
@@ -122,21 +121,6 @@ bool KeepsOneMslFlush(const RecompileResult& result) {
     const auto accepts = [&](const std::string& candidate) { return CountText(candidate, flush) == 1u; };
     RequireMslText(text, text + "    v999 = (v998" + std::string(flush), name + ": the Metal text has " + std::to_string(CountText(text, flush)) + " f32 exponent masks, expected 1", accepts);
     return true;
-}
-
-std::size_t ExponentMasks(std::span<const std::uint32_t> words) {
-    if (words.size() < 5 || words[0] != spv::MagicNumber) throw std::runtime_error("the recompiler returned no SPIR-V module");
-    std::set<std::uint32_t> exponents;
-    std::size_t masks = 0;
-    for (std::size_t offset = 5; offset < words.size();) {
-        const auto count = words[offset] >> spv::WordCountShift;
-        if (count == 0 || count > words.size() - offset) throw std::runtime_error("the recompiler returned a malformed SPIR-V instruction");
-        const auto opcode = words[offset] & spv::OpCodeMask;
-        if (opcode == spv::OpConstant && count == 4 && words[offset + 3] == 0x7f800000u) exponents.insert(words[offset + 2]);
-        if (opcode == spv::OpBitwiseAnd && count == 5 && (exponents.contains(words[offset + 3]) || exponents.contains(words[offset + 4]))) ++masks;
-        offset += count;
-    }
-    return masks;
 }
 
 }
@@ -449,10 +433,7 @@ int main() {
             0xe0700000u, 0x80000200u,
             0xbf810000u,
         };
-        const auto result = Recompiled(code);
-        const auto masks = ExponentMasks(result.spirv.Words());
-        if (masks != 1u) std::fprintf(stderr, "  %zu f32 exponent masks, expected 1\n", masks);
-        return masks == 1u && KeepsOneMslFlush(result);
+        return KeepsOneMslFlush(Recompiled(code));
     });
 
     passed &= run("a v_fract_f32 keeps only the flush of its source", [] {
@@ -461,10 +442,7 @@ int main() {
             0xe0700000u, 0x80000100u,
             0xbf810000u,
         };
-        const auto result = Recompiled(code);
-        const auto masks = ExponentMasks(result.spirv.Words());
-        if (masks != 1u) std::fprintf(stderr, "  %zu f32 exponent masks, expected 1\n", masks);
-        return masks == 1u && KeepsOneMslFlush(result);
+        return KeepsOneMslFlush(Recompiled(code));
     });
 
     return passed ? 0 : 1;

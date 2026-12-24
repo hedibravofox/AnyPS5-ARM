@@ -11,18 +11,20 @@
 namespace {
 
 constexpr std::array<std::uint32_t, 4> BarrierExport{0xbf8a0000u, 0xf80008cfu, 0u, 0xbf810000u};
-constexpr std::array<std::uint32_t, 6> BarrierLdsExport{0xd8340000u, 0u, 0xbf8a0000u, 0xf80008cfu, 0u, 0xbf810000u};
+constexpr std::array<std::uint32_t, 6> StoreBarrierExport{0xe0700000u, 0x80000000u, 0xbf8a0000u, 0xf80008cfu, 0u, 0xbf810000u};
 constexpr std::array<std::uint32_t, 6> LeadingBarrierLds{0xbf8a0000u, 0xd8340000u, 0u, 0xf80008cfu, 0u, 0xbf810000u};
 constexpr std::array<std::uint32_t, 7> ScalarBarrierLds{0xbe8003c1u, 0xbf8a0000u, 0xd8340000u, 0u, 0xf80008cfu, 0u, 0xbf810000u};
 
 constexpr std::array<std::uint32_t, 1> VertexCapabilities{spv::CapabilityClipDistance};
 
 ShaderRecompiler::RecompileRequest vertexRequest(std::span<const std::uint32_t> code) {
+    static constexpr std::array<std::uint32_t, 4> buffer{0x10000000u, 0u, 0x1000u, 0x31016facu};
     using namespace ShaderRecompiler;
     RecompileRequest request{};
     request.shader = {ShaderStage::Vertex, 0x10000u, code, 0, {}};
     request.context.waveSize = 32;
     request.context.vertex = ShaderVertexStageInfo{};
+    request.context.userData = buffer;
     request.target.vulkanVersion = 0x00401000u;
     request.target.spirvVersion = 0x00010300u;
     request.target.subgroupSize = 32;
@@ -33,38 +35,25 @@ ShaderRecompiler::RecompileRequest vertexRequest(std::span<const std::uint32_t> 
     return request;
 }
 
-bool hasControlBarrier(const ShaderRecompiler::RecompileResult& result) {
-    const auto& words = result.spirv.Words();
-    for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-        if (static_cast<spv::Op>(words[at] & 0xffffu) == spv::OpControlBarrier) return true;
-    }
-    return false;
+void requireNoBarrier(std::span<const std::uint32_t> code, const std::string& message) {
+    const auto text = MslMain(MslSource(ShaderRecompiler::Recompile(vertexRequest(code)), "vertex s_barrier"), "vertex s_barrier");
+    RequireMslText(text, ReplaceText(text, "return", "threadgroup_barrier(mem_flags::mem_threadgroup); return"), message, [](const std::string& body) { return CountText(body, "_barrier(") == 0; });
 }
 
 void verifyBarrierWithoutMemory() {
-    const auto result = ShaderRecompiler::Recompile(vertexRequest(BarrierExport));
-    if (hasControlBarrier(result)) throw std::runtime_error("a vertex program's s_barrier became a workgroup OpControlBarrier, which the Vertex execution model does not allow");
-    const auto text = MslMain(MslSource(result, "vertex s_barrier"), "vertex s_barrier");
-    RequireMslText(text, ReplaceText(text, "return", "threadgroup_barrier(mem_flags::mem_threadgroup); return"), "a vertex program's s_barrier became a barrier in the Metal vertex function", [](const std::string& body) {
-        return CountText(body, "_barrier(") == 0;
-    });
+    requireNoBarrier(BarrierExport, "a vertex program's s_barrier became a barrier in the Metal vertex function");
 }
 
 void verifyBarrierBeforeLds() {
     for (const auto code : {std::span<const std::uint32_t>(LeadingBarrierLds), std::span<const std::uint32_t>(ScalarBarrierLds)}) {
         const auto result = ShaderRecompiler::Recompile(vertexRequest(code));
-        if (hasControlBarrier(result)) throw std::runtime_error("an s_barrier before every memory access of a vertex program became a workgroup OpControlBarrier");
+        if (!result.msl.empty() || result.mslRefusal != "LDS in a vertex function") throw std::runtime_error("a vertex program with an s_barrier before its LDS access is not refused for its LDS access: " + result.mslRefusal);
     }
 }
 
-void verifyBarrierWithLds() {
-    try {
-        (void)ShaderRecompiler::Recompile(vertexRequest(BarrierLdsExport));
-    } catch (const std::exception& error) {
-        if (std::string(error.what()).find("s_barrier in a vertex program that accesses LDS or GDS or writes memory is not implemented") != std::string::npos) return;
-        throw;
-    }
-    throw std::runtime_error("a vertex program with s_barrier and an LDS write compiled");
+void verifyBarrierAfterStore() {
+    const auto result = ShaderRecompiler::Recompile(vertexRequest(StoreBarrierExport));
+    if (!result.msl.empty() || result.mslRefusal != "s_barrier in a vertex function that accesses LDS or GDS or writes memory") throw std::runtime_error("a vertex program with an s_barrier after a memory write is not refused: " + result.mslRefusal);
 }
 
 } // namespace
@@ -73,7 +62,7 @@ int main() {
     try {
         verifyBarrierWithoutMemory();
         verifyBarrierBeforeLds();
-        verifyBarrierWithLds();
+        verifyBarrierAfterStore();
         std::cout << "vertex barrier tests passed\n";
         return 0;
     } catch (const std::exception& error) {

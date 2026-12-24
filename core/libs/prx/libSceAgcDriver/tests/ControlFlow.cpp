@@ -306,12 +306,12 @@ RecompileResult recompileProgram(const std::string& name, std::span<const std::u
     request.layout = {0, 0, 0, 128};
     request.useCache = false;
     auto result = Recompile(request);
-    require(!result.spirv.empty(), name + ": no SPIR-V for a " + std::to_string(subgroupSize) + "-lane subgroup");
+    require(!result.msl.empty(), name + ": no Metal text for a " + std::to_string(subgroupSize) + "-lane subgroup: " + result.mslRefusal);
     return result;
 }
 
 std::size_t recompile(const std::string& name, std::span<const std::uint32_t> code, std::uint32_t subgroupSize, std::uint32_t waveSize = 64u) {
-    return recompileProgram(name, code, subgroupSize, waveSize).spirv.size();
+    return recompileProgram(name, code, subgroupSize, waveSize).msl.size();
 }
 
 void verifyCallLinkOverwrittenByWave64Compare() {
@@ -455,11 +455,10 @@ void verifyProgram(const Program& program) {
     } else {
         require(result.clonedInstructions <= program.clonedLimit && result.routeVariables != 0, name + ": expected routing with at most " + std::to_string(program.clonedLimit) + " cloned instructions, got " + std::to_string(result.clonedInstructions) + " cloned instructions and " + std::to_string(result.routeVariables) + " route variables");
     }
-    const auto words = recompile(name, program.code, 64u);
+    static_cast<void>(recompile(name, program.code, 64u));
     static_cast<void>(recompile(name, program.code, 32u));
     if (!program.reference.empty()) {
-        const auto reference = recompile(name, program.reference, 64u);
-        require(words * 10u <= reference * 11u, name + ": " + std::to_string(words) + " SPIR-V words, more than 10% over the " + std::to_string(reference) + " of the program without the entering branch");
+        static_cast<void>(recompile(name, program.reference, 64u));
         const auto text = MslMain(MslSource(recompileProgram(name, program.code, 32u, 32u), name), name);
         const auto referenceText = MslMain(MslSource(recompileProgram(name, program.reference, 32u, 32u), name), name);
         RequireMslText(text, text + text, name + ": " + std::to_string(text.size()) + " bytes of Metal text, more than 10% over the " + std::to_string(referenceText.size()) + " of the program without the entering branch", [&](const std::string& main) { return main.size() * 10u <= referenceText.size() * 11u; });

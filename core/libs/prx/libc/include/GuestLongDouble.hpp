@@ -17,14 +17,10 @@ static_assert(std::numeric_limits<X87LongDouble>::digits == 64 || std::numeric_l
 
 template<typename TList>
 X87LongDouble NextLongDouble(TList& args) {
-#if defined(__aarch64__)
     struct alignas(16) Storage {
         unsigned char bytes[GuestLongDoubleBytes];
     };
     return std::bit_cast<X87LongDouble>(va_arg(args, Storage));
-#else
-    return va_arg(args, X87LongDouble);
-#endif
 }
 
 inline X87LongDouble GuestLongDoubleLoad(const void* source) {

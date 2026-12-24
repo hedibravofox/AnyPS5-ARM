@@ -12,7 +12,6 @@ extern "C" {
 
 void GuestSigprocmaskRegister_nid_no_patch(Sigprocmask sigprocmask);
 
-#if defined(__aarch64__)
 struct GuestJumpState {
     std::uint64_t returnAddress;
     std::uint64_t rbx;
@@ -26,7 +25,6 @@ struct GuestJumpState {
 bool GuestJumpCapture_nid_no_patch(GuestJumpState* state);
 
 void GuestJumpResume_nid_no_patch(const GuestJumpState* state, int value);
-#endif
 
 }
 

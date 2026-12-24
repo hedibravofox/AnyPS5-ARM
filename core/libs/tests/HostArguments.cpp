@@ -84,7 +84,6 @@ void CheckCounts() {
     Require(Sum(12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, -12) == 54, "twelve int arguments are wrong");
 }
 
-#if defined(__aarch64__)
 constexpr std::uint64_t GuestCallMark = 0x4150533556415247ull;
 
 struct GuestCall {
@@ -173,17 +172,14 @@ void CheckMark() {
     guest.fp_offset = 48;
     Require(!LibcDetail::IsHostArgumentList(guest), "a fresh guest list reads as a host list");
 }
-#endif
 
 }
 
 int main() {
     CheckMixed();
     CheckCounts();
-#if defined(__aarch64__)
     CheckMark();
     CheckGuest();
-#endif
     std::puts("host_arguments: passed");
     return 0;
 }

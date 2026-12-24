@@ -1,7 +1,5 @@
 #include "prx/libc/include/GuestGs.hpp"
-#if defined(__aarch64__)
 #include "prx/libc/include/GuestCpu.hpp"
-#endif
 #include "prx/libkernel/Pthread/include/ThreadLifecycle.hpp"
 #include "prx/libkernel/Pthread/include/Cancel.hpp"
 #include "prx/libkernel/include/Api.hpp"
@@ -122,18 +120,11 @@ static bool HostStackLimits(std::uintptr_t* low, std::uintptr_t* high) {
 }
 
 static bool TranslatedGuestStack(std::size_t requestedBytes, std::uintptr_t* low, std::size_t* size) {
-#if defined(__aarch64__)
     using GuestThreadStackFunction = void (*)(std::size_t, std::uintptr_t*, std::size_t*);
     static const auto query = reinterpret_cast<GuestThreadStackFunction>(dlsym(RTLD_DEFAULT, "aps5_guest_thread_stack"));
     if (query == nullptr) return false;
     query(requestedBytes, low, size);
     return true;
-#else
-    (void)requestedBytes;
-    (void)low;
-    (void)size;
-    return false;
-#endif
 }
 
 static void SetAdoptedStack(PthreadPrivate* thread) {
@@ -686,7 +677,6 @@ void ThreadCancel::EndWait() {
 
 extern "C" void* APS5_VABI Aps5CallGuestEntry_nid_no_patch(PthreadEntry entry, void* arg);
 
-#if defined(__aarch64__)
 extern "C" void* APS5_VABI Aps5CallGuestEntryFrame_nid_no_patch(PthreadEntry entry, void* arg);
 
 asm(".text\n"
@@ -713,34 +703,6 @@ extern "C" void* APS5_VABI Aps5CallGuestEntry_nid_no_patch(PthreadEntry entry, v
     GuestCpu::SetMxcsr(0x9fc0);
     return Aps5CallGuestEntryFrame_nid_no_patch(entry, arg);
 }
-#else
-asm(".text\n"
-    APS5_ASM_FUNCTION("Aps5CallGuestEntry_nid_no_patch") R"(
-    .cfi_startproc
-    push %rbp
-    .cfi_adjust_cfa_offset 8
-    .cfi_rel_offset %rbp, 0
-    push $0
-    .cfi_adjust_cfa_offset 8
-    push $0
-    .cfi_adjust_cfa_offset 8
-    mov %rsp, %rbp
-    sub $16, %rsp
-    .cfi_adjust_cfa_offset 16
-    movl $0x9fc0, (%rsp)
-    ldmxcsr (%rsp)
-    mov %rdi, %rax
-    mov %rsi, %rdi
-    call *%rax
-    add $32, %rsp
-    .cfi_adjust_cfa_offset -32
-    pop %rbp
-    .cfi_adjust_cfa_offset -8
-    .cfi_restore %rbp
-    ret
-    .cfi_endproc
-)" APS5_ASM_FUNCTION_END("Aps5CallGuestEntry_nid_no_patch"));
-#endif
 
 static void RunThread(std::unique_ptr<ThreadArgs> args) {
     APS5_LOG_OUT("RunThread entry=0x%llx arg=%p self=%p", static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(args->entry)), args->arg, static_cast<void*>(args->self));
@@ -750,11 +712,7 @@ static void RunThread(std::unique_ptr<ThreadArgs> args) {
     BindHostCpuClock(self);
     TimedWait::BindThreadWaitState(&self->waitCount);
     CurrentGuestState().current = self;
-#if defined(__aarch64__)
     GuestCpu::SetX87Control(GUEST_THREAD_FPU_CONTROL);
-#else
-    asm volatile("fldcw %0" : : "m"(GUEST_THREAD_FPU_CONTROL));
-#endif
     RegisterStack(self);
     sigprocmask_nid_postfix(3, &args->guestSignalMask, nullptr);
     const sigset_t signalMask = args->signalMask;
@@ -765,11 +723,7 @@ static void RunThread(std::unique_ptr<ThreadArgs> args) {
     KeepHostFaultSignalsUnblocked(hostMask);
     pthread_sigmask(SIG_SETMASK, &hostMask, nullptr);
     finishThread(self, Aps5CallGuestEntry_nid_no_patch(entry, arg));
-#if defined(__aarch64__)
     GuestCpu::SetMxcsr(self->hostMxcsr);
-#else
-    asm volatile("ldmxcsr %0" : : "m"(self->hostMxcsr));
-#endif
     CurrentGuestState().current = nullptr;
 }
 
@@ -862,11 +816,7 @@ static void* StartNativeThread(void* opaque) {
     std::size_t guestSize = 0;
     const bool translated = TranslatedGuestStack(self->stackSize, &guestLow, &guestSize);
     std::uint32_t incomingMxcsr = 0;
-#if defined(__aarch64__)
     incomingMxcsr = GuestCpu::Mxcsr();
-#else
-    asm volatile("stmxcsr %0" : "=m"(incomingMxcsr));
-#endif
     self->hostMxcsr = incomingMxcsr;
     std::uintptr_t hostStackEnd = 0;
     try {
@@ -906,11 +856,7 @@ static void* StartNativeThread(void* opaque) {
         RunThread(std::unique_ptr<ThreadArgs>(guest));
     }
     threadExitJump = nullptr;
-#if defined(__aarch64__)
     GuestCpu::SetMxcsr(self->hostMxcsr);
-#else
-    asm volatile("ldmxcsr %0" : : "m"(self->hostMxcsr));
-#endif
     return nullptr;
 }
 
@@ -1101,11 +1047,7 @@ void APS5_VABI scePthreadExit(void* retval) {
     while (CurrentGuestState().cleanupHandlers) __pthread_cleanup_pop_imp_nid_postfix(1);
     finishThread(self, retval);
     CurrentGuestState().current = nullptr;
-#if defined(__aarch64__)
     GuestCpu::SetMxcsr(self->hostMxcsr);
-#else
-    asm volatile("ldmxcsr %0" : : "m"(self->hostMxcsr));
-#endif
     if (threadExitJump)
         _longjmp(*threadExitJump, 1);
     pthread_exit(retval);
@@ -1116,11 +1058,7 @@ Pthread APS5_VABI scePthreadSelf() {
     if (!CurrentGuestState().current) {
         adoptedThread = std::make_unique<PthreadPrivate>();
         std::uint32_t currentMxcsr = 0x1f80;
-#if defined(__aarch64__)
         currentMxcsr = GuestCpu::Mxcsr();
-#else
-        asm volatile("stmxcsr %0" : "=m"(currentMxcsr));
-#endif
         adoptedThread->hostMxcsr = currentMxcsr;
         adoptedThread->_detached = true;
         adoptedThread->_adopted = true;

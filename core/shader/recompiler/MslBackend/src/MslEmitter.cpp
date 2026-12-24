@@ -2,6 +2,8 @@
 #include "MslBackend/MslDataCounters.hpp"
 #include "MslBackend/MslFloat64.hpp"
 #include "MslBackend/MslImageAtomics.hpp"
+#include "MslBackend/MslReciprocal.hpp"
+#include "MslBackend/MslTargetMerge.hpp"
 #include "MslBackend/MslWordAtomics.hpp"
 #include "MslBackend/MslAtomics64.hpp"
 #include "IntermediateRepresentation/IrBlock.hpp"
@@ -1573,10 +1575,12 @@ public:
         result.source += singleLaneHost ? OneLanePrelude : SimdLanePrelude;
         if (faults) result.source += BdaPrelude(program.Info().bdaWrites);
         if (!imageKinds.empty() || formatsBuffers) result.source += ImagePrelude();
-        if (storesImages) result.source += StorePrelude();
+        if (storesImages || halfComponents) result.source += StorePrelude();
+        if (halfComponents) result.source += HalfPrelude();
         if (atomicImages) result.source += MslImageAtomicPrelude();
         if (wordAtomics) result.source += MslWordAtomicPrelude();
         if (float64) result.source += MslFloat64Prelude();
+        if (exactReciprocal) result.source += MslReciprocalPrelude();
         if (atomicLocks) result.source += MslAtomicLockPrelude();
         if (atomics64) result.source += MslAtomic64Prelude();
         if (tables) result.source += TablePrelude();
@@ -1585,6 +1589,7 @@ public:
         if (flatLds && ldsDwords != 0u) result.source += FlatLdsPrelude;
         if (scratch) result.source += PrivatePrelude;
         result.source += Definitions();
+        if (!mergeTextures.empty()) result.source += MslTargetMergePrelude();
         if (vertexStage) {
             result.source += VertexInterface();
             result.expandsRectLists = ExpandsRectLists();
@@ -1603,6 +1608,9 @@ public:
             result.source += Parameters();
             if (!usesPosition) result.source += std::string("\n#if APS5_MSL_DEPTH16\n") + (Parameters().empty() ? "" : ", ") + "float4 aps5_position [[position]]\n#endif\n";
             result.source += ")\n{\n    aps5_pixel_out aps5_out = {};\n";
+            if (!mergeTextures.empty()) result.source += "    constant aps5_set0_slots& aps5_set0 = reinterpret_cast<constant aps5_set0_slots&>(aps5_merges);\n" + MslMergeDeclarations(*inputInfo.pixel);
+            if (usesBarycentric) result.source += "#ifdef APS5_MSL_LAST_VERTEX_FIRST\n    aps5_barycentric = aps5_barycentric.yzx;\n#endif\n";
+            if (usesLinearBarycentric) result.source += "#ifdef APS5_MSL_LAST_VERTEX_FIRST\n    aps5_linear_barycentric = aps5_linear_barycentric.yzx;\n#endif\n";
             result.source += SampleInputs();
             if (!writesDepth) result.source += "#if APS5_MSL_DEPTH16\n    aps5_out.depth = aps5_position.z;\n#endif\n";
             if (readsHelper || writesFromPixels) result.source += "    const bool aps5_helper = simd_is_helper_thread();\n";
@@ -1692,6 +1700,8 @@ private:
     bool privateLds = false;
     bool usesWindow = false;
     bool formatsBuffers = false;
+    bool halfComponents = false;
+    bool exactReciprocal = false;
     bool tables = false;
     bool interpolates = false;
     struct TableState {
@@ -1725,6 +1735,7 @@ private:
     bool usesFrontFacing = false;
     bool usesBarycentric = false;
     bool usesLayerInput = false;
+    std::vector<MslMergeTexture> mergeTextures;
     bool writesDepth = false;
     bool writesStencil = false;
     bool usesLinearBarycentric = false;
@@ -2776,13 +2787,72 @@ private:
         }
     }
 
-    struct GpuRead {
+    std::string HalfComponent(const BufferFormatInfo& info, std::uint32_t component, const std::string& raw) const {
+        const auto bits = info.componentBits[component];
+        if (info.type != FormatComponentType::Float && bits > 16u) {
+            if (info.type == FormatComponentType::Uint) return "min(" + raw + ", 0xffffu)";
+            if (info.type == FormatComponentType::Sint) return "(as_type<uint>(min(max(as_type<int>(" + raw + "), -32768), 32767)) & 0xffffu)";
+            throw std::runtime_error("MSL emitter: D16 conversion of a component wider than 16 bits is not supported");
+        }
+        switch (info.type) {
+        case FormatComponentType::Uint:
+        case FormatComponentType::Sint: return "(" + raw + " & 0xffffu)";
+        case FormatComponentType::Unorm: return "aps5_norm_half(" + raw + ", " + Hex((1u << bits) - 1u) + ")";
+        case FormatComponentType::Snorm: {
+            const auto maximum = Hex((1u << (bits - 1u)) - 1u);
+            return "(aps5_half_sign(" + raw + ") | aps5_norm_half(min(aps5_magnitude(" + raw + "), " + maximum + "), " + maximum + "))";
+        }
+        case FormatComponentType::Uscaled: return "aps5_integer_half(" + raw + ")";
+        case FormatComponentType::Sscaled: return "(aps5_half_sign(" + raw + ") | aps5_integer_half(aps5_magnitude(" + raw + ")))";
+        case FormatComponentType::Float:
+            if (bits == 16u) return "(" + raw + " & 0xffffu)";
+            return "aps5_small_float_rtz(" + BufferComponent(info, component, raw) + ", 10u, true)";
+        default: throw std::runtime_error("MSL emitter: buffer format component type is not supported");
+        }
+    }
+
+    static std::string HalfPrelude() {
+        return R"(static inline uint aps5_half_sign(uint raw) {
+    return as_type<int>(raw) < 0 ? 0x8000u : 0u;
+}
+static inline uint aps5_magnitude(uint raw) {
+    return as_type<int>(raw) < 0 ? 0u - raw : raw;
+}
+static inline uint aps5_norm_half(uint value, uint maximum) {
+    if (value == 0u) return 0u;
+    const uint width = 32u - clz(maximum);
+    const uint first = 9u + width - (31u - clz(value));
+    const uint shift = min((value << first) < 1024u * maximum ? first + 1u : first, 24u);
+    const uint scaled = value << shift;
+    const uint quotient = scaled / maximum;
+    const uint remainder = scaled % maximum;
+    const uint rounded = quotient + (remainder > (maximum >> 1u) ? 1u : 0u);
+    return ((25u - shift) << 10u) + rounded - 1024u;
+}
+static inline uint aps5_integer_half(uint value) {
+    if (value == 0u) return 0u;
+    const uint msb = 31u - clz(value);
+    const bool wide = msb > 10u;
+    const uint left = wide ? 0u : 10u - msb;
+    const uint right = wide ? msb - 10u : 0u;
+    const uint quotient = (value << left) >> right;
+    const uint unit = 1u << right;
+    const uint remainder = value & (unit - 1u);
+    const uint halfway = unit >> 1u;
+    const bool up = wide && (remainder > halfway || (remainder == halfway && (quotient & 1u) != 0u));
+    const uint rounded = quotient + (up ? 1u : 0u);
+    return min(((msb + 15u) << 10u) + rounded - 1024u, 0x7bffu);
+}
+)";
+    }
+
+    struct GpuAccess {
         std::string pc;
         std::string coherent;
         std::string probe;
     };
 
-    void FormattedComponents(const IrValue& instruction, const MemoryInfo& memory, const BufferFormatInfo& info, std::uint32_t components, const std::string& base, const std::string& prefix, const std::string& target, const GpuRead* gpu = nullptr) {
+    void FormattedComponents(const IrValue& instruction, const MemoryInfo& memory, const BufferFormatInfo& info, std::uint32_t components, const std::string& base, const std::string& prefix, const std::string& target, const GpuAccess* gpu = nullptr) {
         if (info.componentCount == 0u || info.componentCount > 4u) throw std::runtime_error("MSL emitter: a buffer format has no components");
         std::string selectors[4];
         std::string selected[4];
@@ -2833,13 +2903,13 @@ private:
                 raw = IsSignedFormatComponent(info.type) ? "as_type<uint>(extract_bits(as_type<int>(" + raw + "), " + offset + ", " + Decimal(bits) + "u))" : "extract_bits(" + raw + ", " + offset + ", " + Decimal(bits) + "u)";
             }
             Line("const uint " + value + "_raw = " + raw + ";");
-            Line(value + " = " + BufferComponent(info, component, value + "_raw") + ";");
+            Line(value + " = " + (memory.d16 ? HalfComponent(info, component, value + "_raw") : BufferComponent(info, component, value + "_raw")) + ";");
             --indent;
             Line("}");
             values[component] = value;
         }
         const bool integer = info.type == FormatComponentType::Uint || info.type == FormatComponentType::Sint;
-        const auto one = Hex(integer ? 1u : 0x3f800000u);
+        const auto one = Hex(integer ? 1u : memory.d16 ? 0x3c00u : 0x3f800000u);
         for (std::uint32_t output = 0; output < components; ++output) {
             auto value = values[0];
             for (std::uint32_t component = 1; component < info.componentCount; ++component) value = "(" + selected[output] + " == " + Hex(component) + " ? " + values[component] + " : " + value + ")";
@@ -2872,10 +2942,64 @@ private:
         return SubgroupLane();
     }
 
+    void WriteGuest(const std::string& address, const std::string& value, std::uint32_t bytes, const GpuAccess& access) {
+        const auto overflow = "aps5_bda_overflow(aps5_b, " + address + ", " + Decimal(bytes) + "u, " + access.pc + ", aps5_stop);";
+        Line(bytes == 4u ? "if (!aps5_stop && (" + address + " & 3ul) != 0ul) " + overflow : "if (!aps5_stop) " + overflow);
+        Line("if (!aps5_stop) aps5_bda_store(aps5_b, " + address + ", " + value + ", " + Decimal(bytes) + "u, " + access.pc + ", " + access.coherent + ");");
+    }
+
+    void GpuFormattedStore(const IrValue& instruction, const MemoryInfo& memory, std::uint32_t components) {
+        if (!dma || !program.Info().bdaWrites) throw std::runtime_error("MSL emitter: a buffer store through a GPU descriptor in a program without BDA writes");
+        const IrValue& handle = *instruction.Argument(0)->Resolve();
+        if (handle.Opcode() != IrOpcode::GetBufferResource || handle.ArgumentCount() != 4u) throw MslNotYet("buffer handle that is not a four-dword V#");
+        formatsBuffers = true;
+        storesImages = true;
+        const auto prefix = "s" + Name(instruction) + "_";
+        const auto data = Arg(instruction, instruction.ArgumentCount() - 2u);
+        const GpuAccess access{Pc(instruction), Coherent(memory), std::string()};
+        Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
+        ++indent;
+        GpuDescriptorSetup(instruction, handle, prefix, GpuBufferLane(), access.pc);
+        const IrValue* word = handle.Argument(3)->Resolve();
+        if (memory.typed) {
+            const auto info = GetFormatInfo(DecodeTBufferFormat(memory.dataFormat, memory.numberFormat));
+            if (info.type == FormatComponentType::Unknown) throw std::runtime_error("MSL emitter: a typed buffer access has an invalid format");
+            FormattedStoreComponents(instruction, memory, info, components, prefix, prefix, data, &access);
+        } else if (word->HasImmediate()) {
+            const auto format = static_cast<IrBufferFormat>((word->ImmediateU32() >> 12u) & 0x7fu);
+            if (format == IrBufferFormat::Invalid) throw std::runtime_error("MSL emitter: a formatted buffer access has an invalid constant format");
+            FormattedStoreComponents(instruction, memory, GetFormatInfo(format), components, prefix, prefix, data, &access);
+        } else {
+            constexpr auto count = static_cast<std::uint32_t>(IrBufferFormat::Format32_32_32_32Float);
+            Line("if (!aps5_stop) {");
+            ++indent;
+            Line("switch (extract_bits(" + prefix + "w3, 12u, 7u)) {");
+            for (std::uint32_t index = 1; index <= count; ++index) {
+                Line("case " + Decimal(index) + "u: {");
+                ++indent;
+                FormattedStoreComponents(instruction, memory, GetFormatInfo(static_cast<IrBufferFormat>(index)), components, prefix, prefix + "f" + Decimal(index) + "_", data, &access);
+                Line("break;");
+                --indent;
+                Line("}");
+            }
+            Line("default:");
+            Line("    aps5_bda_fault(aps5_b, " + Decimal(static_cast<std::uint32_t>(BdaAbi::FaultReason::InvalidDescriptor)) + "u, " + prefix + "base, 0u, " + access.pc + ");");
+            Line("    aps5_stop = true;");
+            Line("    break;");
+            Line("}");
+            --indent;
+            Line("}");
+        }
+        StopCheckpoint();
+        --indent;
+        Line("}");
+        FoldStop(instruction);
+    }
+
     void GpuBufferStore(const IrValue& instruction, const MemoryInfo& memory, std::uint32_t components) {
         if (memory.kind != ResourceKind::Buffer) throw MslNotYet("buffer access of resource kind " + Decimal(static_cast<std::uint32_t>(memory.kind)));
-        if (memory.formatted) throw MslNotYet("formatted buffer store through a GPU descriptor");
         if (GcnGuestShaders()) throw MslNotYet("GCN buffer through a GPU descriptor");
+        if (memory.formatted) return GpuFormattedStore(instruction, memory, components);
         if (memory.dataBits != 32u && !(components == 1u && (memory.dataBits == 8u || memory.dataBits == 16u))) throw MslNotYet("buffer access of " + Decimal(memory.dataBits) + " bits");
         if (!dma || !program.Info().bdaWrites) throw std::runtime_error("MSL emitter: a buffer store through a GPU descriptor in a program without BDA writes");
         const IrValue& handle = *instruction.Argument(0)->Resolve();
@@ -2884,7 +3008,7 @@ private:
         const auto prefix = "s" + Name(instruction) + "_";
         const auto pc = Pc(instruction);
         const auto bytes = memory.dataBits / 8u;
-        const auto coherent = Coherent(memory);
+        const GpuAccess access{pc, Coherent(memory), std::string()};
         const auto data = Arg(instruction, instruction.ArgumentCount() - 2u);
         Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
         ++indent;
@@ -2898,12 +3022,7 @@ private:
             Line("if (!aps5_stop) " + g + " = aps5_bda_move(aps5_b, " + prefix + "base, ulong(" + a + ".x), false, " + pc + ", aps5_stop);");
             Line("if (!aps5_stop && " + a + ".y != 0u) {");
             ++indent;
-            if (bytes == 4u) {
-                Line("if ((" + g + " & 3ul) != 0ul) aps5_bda_overflow(aps5_b, " + g + ", 4u, " + pc + ", aps5_stop);");
-            } else {
-                Line("aps5_bda_overflow(aps5_b, " + g + ", " + Decimal(bytes) + "u, " + pc + ", aps5_stop);");
-            }
-            Line("if (!aps5_stop) aps5_bda_store(aps5_b, " + g + ", " + value + ", " + Decimal(bytes) + "u, " + pc + ", " + coherent + ");");
+            WriteGuest(g, value, bytes, access);
             --indent;
             Line("}");
         }
@@ -2914,13 +3033,13 @@ private:
     }
 
     void GpuFormattedLoad(const IrValue& instruction, const MemoryInfo& memory, std::uint32_t components) {
-        if (memory.d16) throw MslNotYet("D16 formatted buffer access");
+        halfComponents |= memory.d16;
         const IrValue& handle = *instruction.Argument(0)->Resolve();
         if (handle.Opcode() != IrOpcode::GetBufferResource || handle.ArgumentCount() != 4u) throw MslNotYet("buffer handle that is not a four-dword V#");
         formatsBuffers = true;
         const auto name = Name(instruction);
         const auto prefix = name + "_";
-        const GpuRead read{Pc(instruction), Coherent(memory), BdaByteReads() ? std::string("false") : std::string("true")};
+        const GpuAccess read{Pc(instruction), Coherent(memory), BdaByteReads() ? std::string("false") : std::string("true")};
         const auto invalid = "aps5_bda_fault(aps5_b, " + Decimal(static_cast<std::uint32_t>(BdaAbi::FaultReason::InvalidDescriptor)) + "u, " + prefix + "base, 0u, " + read.pc + ");";
         Line(Declare(instruction) + " = " + Zero(instruction.Type()) + ";");
         Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
@@ -3047,7 +3166,7 @@ private:
 
     void FormattedLoad(const IrValue& instruction, const MemoryInfo& memory, std::uint32_t components) {
         CheckBuffer(instruction, memory, false, true);
-        if (memory.d16) throw MslNotYet("D16 formatted buffer access");
+        halfComponents |= memory.d16;
         formatsBuffers = true;
         const auto name = Name(instruction);
         const auto prefix = name + "_";
@@ -5089,7 +5208,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     void SharedFloatAtomic(const IrValue& instruction) {
         const auto& memory = Memory(instruction);
-        if (memory.kind != ResourceKind::Lds) throw MslNotYet("GDS access");
+        if (memory.kind == ResourceKind::Gds && instruction.Opcode() == IrOpcode::SharedAtomicSwap32) return GdsAtomic(instruction, "atomic_exchange_explicit", false);
+        if (memory.kind != ResourceKind::Lds) throw MslNotYet("GDS atomic that retries");
         const auto privateAddress = LdsAddress(instruction);
         if (privateLds) return PrivateSharedUpdate(instruction, privateAddress, [&](const std::string& old) {
             if (instruction.Opcode() == IrOpcode::SharedAtomicSwap32) return Arg(instruction, 1);
@@ -5235,11 +5355,32 @@ static inline float aps5_quantize(float texel, uint4 words) {
         Line("}");
     }
 
+    void GdsAtomic(const IrValue& instruction, const std::string& operation, bool isSigned) {
+        const auto name = instruction.HasUses() ? Name(instruction) : "s" + Decimal(Number(instruction)) + (halves == 2u ? "_h" + Decimal(half) : std::string());
+        const auto binding = UseBinding(RuntimeAbi::Binding::Gds, 0u);
+        const auto offset = Memory(instruction).offset;
+        const auto index = name + "_i";
+        const auto value = Arg(instruction, instruction.ArgumentCount() - 2u);
+        auto condition = Arg(instruction, instruction.ArgumentCount() - 1u) + " && " + index + " < uint(APS5_BUFFER_BYTES_0_" + binding + "(0) >> 2u)";
+        if (pixelStage) condition += " && " + PixelWrites();
+        else if (masksWrites) condition += " && !" + Faulted(half);
+        if (instruction.HasUses()) Line(Declare(instruction) + " = 0u;");
+        Line("const uint " + index + " = (" + Arg(instruction, 0) + " + " + Hex(offset) + ") >> 2u;");
+        Line("if (" + condition + ") {");
+        ++indent;
+        const std::string type = isSigned ? "atomic_int" : "atomic_uint";
+        const auto call = operation + "(reinterpret_cast<device " + type + "*>(APS5_BUFFER_0_" + binding + "(0) + " + index + "), " + (isSigned ? "as_type<int>(" + value + ")" : value) + ", memory_order_relaxed)";
+        Line((instruction.HasUses() ? name + " = " : std::string()) + (isSigned ? "as_type<uint>(" + call + ")" : call) + ";");
+        if (!AtomicBarrierDisabled()) Line(DeviceAtomicFence());
+        --indent;
+        Line("}");
+    }
+
     void SharedAtomic(const IrValue& instruction) {
         const auto reduction = SharedReduction(instruction.Opcode());
         if (!reduction) throw MslNotYet("opcode " + std::string(IrOpcodeName(instruction.Opcode())));
         const auto& memory = Memory(instruction);
-        if (memory.kind != ResourceKind::Lds) throw MslNotYet("GDS access");
+        if (memory.kind == ResourceKind::Gds) return GdsAtomic(instruction, reduction->atomic, reduction->isSigned);
         const auto privateAddress = LdsAddress(instruction);
         if (privateLds) return PrivateSharedUpdate(instruction, privateAddress, [&](const std::string& old) {
             const auto value = Arg(instruction, instruction.ArgumentCount() - 2u);
@@ -5496,7 +5637,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return "aps5_write_bits(" + prefix + "b, " + address + ", " + value + ", " + Decimal(bits) + "u, " + (ByteStores(memory) ? "true" : "false") + ");";
     }
 
-    void FormattedStoreComponents(const IrValue& instruction, const MemoryInfo& memory, const BufferFormatInfo& info, std::uint32_t components, const std::string& base, const std::string& prefix, const std::string& data) {
+    void FormattedStoreComponents(const IrValue& instruction, const MemoryInfo& memory, const BufferFormatInfo& info, std::uint32_t components, const std::string& base, const std::string& prefix, const std::string& data, const GpuAccess* gpu = nullptr) {
         if (info.componentCount == 0u || info.componentCount > 4u) throw std::runtime_error("MSL emitter: a buffer format has no components");
         std::string inBounds = "true";
         std::string addresses[4];
@@ -5505,26 +5646,35 @@ static inline float aps5_quantize(float texel, uint4 words) {
             const auto bytes = info.packedBitfield ? 4u : info.componentBits[component] / 8u;
             Line("const uint2 " + addresses[component] + " = aps5_byte_address(" + base + "d, " + Arg(instruction, 2) + " + " + Hex(memory.offset + GetFormatComponentByteOffset(info, component)) + ", " + Arg(instruction, 3) + ", " + Decimal(bytes) + "u);");
             inBounds = "(" + inBounds + " && " + addresses[component] + ".y != 0u)";
+            if (gpu != nullptr) {
+                Line("ulong " + prefix + "g" + Decimal(component) + " = 0ul;");
+                Line("if (!aps5_stop) " + prefix + "g" + Decimal(component) + " = aps5_bda_move(aps5_b, " + base + "base, ulong(" + addresses[component] + ".x), false, " + gpu->pc + ", aps5_stop);");
+            }
         }
-        Line("if (" + inBounds + ") {");
+        const auto write = [&](std::uint32_t component, const std::string& value, std::uint32_t bits) {
+            if (gpu == nullptr) return Line(WriteBuffer(memory, base, addresses[component] + ".x", value, bits));
+            WriteGuest(prefix + "g" + Decimal(component), value, bits / 8u, *gpu);
+        };
+        Line("if (" + std::string(gpu != nullptr ? "!aps5_stop && " : "") + inBounds + ") {");
         ++indent;
         std::string packed = "0u";
         for (std::uint32_t component = 0; component < info.componentCount; ++component) {
-            const auto encoded = component >= components ? std::string("0u") : FormatStoreComponent(info, component, components == 1u ? data : data + "." + "xyzw"[component]);
+            const auto value = components == 1u ? data : data + "." + "xyzw"[component];
+            const auto encoded = component >= components ? std::string("0u") : memory.d16 ? D16StoreComponent(info, component, value) : FormatStoreComponent(info, component, value);
             if (info.packedBitfield) {
                 packed = "(" + packed + " | ((" + encoded + " & " + Hex((1u << info.componentBits[component]) - 1u) + ") << " + Decimal(info.componentBitOffset[component]) + "u))";
             } else {
-                Line(WriteBuffer(memory, base, addresses[component] + ".x", encoded, info.componentBits[component]));
+                write(component, encoded, info.componentBits[component]);
             }
         }
-        if (info.packedBitfield) Line(WriteBuffer(memory, base, addresses[0] + ".x", packed, 32u));
+        if (info.packedBitfield) write(0u, packed, 32u);
         --indent;
         Line("}");
     }
 
     void FormattedStore(const IrValue& instruction, const MemoryInfo& memory, std::uint32_t components) {
         CheckBuffer(instruction, memory, false, true);
-        if (memory.d16) throw MslNotYet("D16 formatted buffer access");
+        halfComponents |= memory.d16;
         formatsBuffers = true;
         storesImages = true;
         const auto prefix = "s" + Name(instruction) + "_";
@@ -5742,6 +5892,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
         if (pixelStage) {
             facts.earlyFragmentTests = DeclaresEarlyTests();
+            facts.fragmentInterlock = !mergeTextures.empty();
             facts.perSampleShading = std::ranges::any_of(program.Info().inputs, [](const StageInput& input) { return input.kind == StageInputKind::SampleId; });
             facts.readsFrontFacing = usesFrontFacing;
             facts.readsProvokingVertex = usesLayerInput || std::ranges::any_of(pixelInputs, [](const auto& input) { return input.second == "flat"; });
@@ -5760,10 +5911,10 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return faultBuffer || WritesResources();
     }
 
-    bool WritesResources() const {
+    bool WritesResources(bool countsMerges = true) const {
         const auto& info = program.Info();
         const auto stored = [](const auto& resource) { return resource.written || resource.atomic; };
-        if (info.bdaWrites || std::ranges::any_of(info.buffers, stored) || std::ranges::any_of(info.images, stored)) return true;
+        if (info.bdaWrites || std::ranges::any_of(info.buffers, stored) || std::ranges::any_of(info.images, [&](const auto& image) { return (countsMerges || !image.targetMerge) && stored(image); })) return true;
         return std::ranges::any_of(program.BlockOrder(), [&](const auto* block) {
             return std::ranges::any_of(block->Instructions(), [&](const auto* instruction) { return WritesGuestMemory(instruction->Opcode()); });
         });
@@ -6954,6 +7105,10 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::FPMedTri32: return Define(instruction, "aps5_med3(" + a(0) + ", " + a(1) + ", " + a(2) + ")");
         case IrOpcode::BitCastF16U16:
         case IrOpcode::BitCastU16F16: return Define(instruction, a(0));
+        case IrOpcode::PackHalf2x16: {
+            const char* convert = NarrowHalfNans() ? "aps5_f16_rte_narrow((" : "aps5_f16_rte((";
+            return Define(instruction, "(" + std::string(convert) + a(0) + ").x) | (" + convert + a(0) + ").y) << 16u))");
+        }
         case IrOpcode::PackFloat2x16Rtz: {
             const char* convert = NarrowHalfNans() ? "aps5_f16_rtz_narrow(" : "aps5_f16_rtz(";
             return Define(instruction, "(" + std::string(convert) + a(0) + ") | (" + convert + a(1) + ") << 16u))");
@@ -6973,7 +7128,10 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::NanPropagateF32: return NanPropagate(instruction);
         case IrOpcode::FPRecip32:
         case IrOpcode::FPRecipIFlag32:
-            if (std::getenv("APS5_EXACT_RCP") != nullptr) throw MslNotYet("exact reciprocal");
+            if (std::getenv("APS5_EXACT_RCP") != nullptr) {
+                exactReciprocal = true;
+                return Define(instruction, "aps5_rcp(" + a(0) + ")");
+            }
             return Define(instruction, "(1.0f / " + a(0) + ")");
         case IrOpcode::FPFma32: return Define(instruction, "aps5_fma(" + a(0) + ", " + a(1) + ", " + a(2) + ")");
         case IrOpcode::FPInterpolateF32:
@@ -7429,6 +7587,15 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
         Line(vector + " " + name + " = " + vector + "(" + mapped[0] + ", " + mapped[1] + ", " + mapped[2] + ", " + mapped[3] + ");");
         if (exp.index == 0u && !uintOutput && inputInfo.pixel->psAlphaToCoverage) AlphaCoverage(name);
+        const auto& merges = inputInfo.pixel->merges;
+        if (const auto merge = std::ranges::find(merges, exp.index, &TargetMerge::target); merge != merges.end()) {
+            if (uintOutput || mode == 5u || mode == 6u) throw std::runtime_error("MSL emitter: a color target merge cannot take an integer or 16-bit normalized export");
+            const auto entry = static_cast<std::size_t>(merge - merges.begin());
+            storesImages = true;
+            if (!merge->blend.enabled && merge->packing != ColorExportPacking::Float11_11_10 && merge->packing != ColorExportPacking::Unorm4_4_4_4) throw std::runtime_error("MSL emitter: a color target merge into an unsupported packing");
+            const auto packed = merge->blend.enabled ? std::string() : PackExport(merge->packing == ColorExportPacking::Float11_11_10 ? IrBufferFormat::Format10_11_11Float : IrBufferFormat::Format4_4_4_4UNorm, "aps5_merge" + std::to_string(entry) + "_color");
+            Line("{ " + MslMergeExport(*merge, entry, name, packed) + " }");
+        }
         if (!uintOutput && mode != 5u && mode != 6u) ExportPacking(name, exp.index, mode);
         const auto location = Decimal(output->second);
         if (output->second == 0u && !uintOutput) {
@@ -7491,13 +7658,35 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return text;
     }
 
-    bool DeclaresEarlyTests() const { return inputInfo.pixel->psEarlyZ && !inputInfo.pixel->psAlphaToCoverage && !inputInfo.pixel->QuadMasked(); }
+    bool DeclaresEarlyTests() const { return !inputInfo.pixel->merges.empty() || (inputInfo.pixel->psEarlyZ && !inputInfo.pixel->psAlphaToCoverage && !inputInfo.pixel->QuadMasked()); }
+
+    void PrepareMerges() {
+        const auto& images = program.Info().images;
+        const auto first = static_cast<std::size_t>(std::ranges::find_if(images, &ImageResource::targetMerge) - images.begin());
+        const auto& descriptors = program.Metadata().bindings.descriptors;
+        for (std::size_t entry = 0; entry < inputInfo.pixel->merges.size(); ++entry) {
+            const auto resource = static_cast<std::uint32_t>(first + entry);
+            const auto& image = images.at(resource);
+            if (!image.targetMerge) throw std::runtime_error("MSL emitter: a color target merge image was not collected");
+            (void)Texture(image, resource);
+            const auto kind = DescriptorBindingForImage(image);
+            const auto group = std::ranges::find(descriptors, kind, [](const auto& descriptor) { return descriptor.kind; });
+            const auto element = static_cast<std::uint32_t>(std::ranges::find(group->resources, resource) - group->resources.begin());
+            mergeTextures.push_back({"APS5_SLOT_0_" + Decimal(BindingNumber(kind)) + " + " + Spec(PipelineSpecialization::DescriptorIndex(static_cast<std::uint32_t>(kind), element)), TextureType(image)});
+        }
+        usesPosition = true;
+    }
 
     void PreparePixel() {
         if (inputInfo.pixel == nullptr) throw std::runtime_error("MSL emitter: pixel input info is missing");
         const auto& pixel = *inputInfo.pixel;
         const auto& metadata = program.Metadata();
-        if (!pixel.merges.empty()) throw MslNotYet("color target merge");
+        if (!pixel.merges.empty()) {
+            if (pixel.mergeSamples > 1u) throw MslNotYet("multisampled color target merge");
+            const auto exports = [&](StageOutputKind kind) { return std::ranges::any_of(program.Info().outputs, [&](const auto& output) { return output.kind == kind; }); };
+            CheckMslTargetMerges(pixel, exports(StageOutputKind::Depth), exports(StageOutputKind::StencilRef), WritesResources(false));
+            PrepareMerges();
+        }
         if (pixel.psOrderedPixelShader) throw MslNotYet("ordered pixel shader");
         readsSampleId = pixel.psIteratesSamples;
         if (pixel.QuadMasked() || (pixel.psAlphaToCoverage && pixel.psDitheredAlphaToCoverage)) usesPosition = true;
@@ -7641,7 +7830,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (readsHelper) keep += " || aps5_helper";
         const std::string kill = pixelValidMask ? "if (!(" + keep + ")) discard_fragment(); " : std::string();
         const std::string stop = masksWrites ? "if (" + Faulted(0u) + ") { discard_fragment(); return aps5_out; } " : std::string();
-        text += "#define APS5_PIXEL_RETURN { " + stop + kill + "APS5_DEPTH_FINISH APS5_COVERAGE_FINISH return aps5_out; }\n";
+        if (!mergeTextures.empty()) text += MslMergeArguments(mergeTextures);
+        text += "#define APS5_PIXEL_RETURN { " + stop + MslMergeFlush(*inputInfo.pixel, pixelValidMask) + kill + "APS5_DEPTH_FINISH APS5_COVERAGE_FINISH return aps5_out; }\n";
         return text;
     }
 
@@ -7783,6 +7973,13 @@ static inline float aps5_quantize(float texel, uint4 words) {
         std::string text = "#if APS5_MSL_RECT_LIST\n";
         text += "#ifndef APS5_SLOT_0_" + fault + "\n#error a rect list needs the fault buffer in its vertex stage\n#endif\n";
         text += "#if !defined(APS5_MSL_RECT_FLAT) || !defined(APS5_MSL_RECT_FLAT_VERTEX)\n#error a rect list needs the flat parameters of its pixel stage\n#endif\n";
+        text += "#ifndef APS5_MSL_RECT_DRAW_BUFFER\n#error a rect list needs the buffer that describes its draw\n#endif\n";
+        text += "struct aps5_rect_draw {\n    device const uchar* indices;\n    uint base;\n    uint first;\n    uint limit;\n    uint bytes;\n};\n";
+        text += "static inline uint aps5_rect_guest(constant aps5_rect_draw& draw, uint base, uint number)\n{\n";
+        text += "    if (draw.bytes == 0u) return base + number;\n";
+        text += "    const uint at = draw.first + number;\n";
+        text += "    if (at < number || at >= draw.limit) return draw.base;\n";
+        text += "    return draw.base + (draw.bytes == 2u ? uint(reinterpret_cast<device const ushort*>(draw.indices)[at]) : reinterpret_cast<device const uint*>(draw.indices)[at]);\n}\n";
         text += "struct aps5_rect_slots {\n    device uint* slot [[id(0)]] [APS5_SLOT_0_" + fault + " + 1u];\n};\n";
         text += "static inline void aps5_rect_fault(device uint* fault)\n{\n";
         text += "    const uint previous = atomic_fetch_or_explicit(reinterpret_cast<device atomic_uint*>(fault + " + word(offsetof(BdaAbi::Fault, claim)) + "), " + Decimal(BdaAbi::FaultClaimed | BdaAbi::FaultClaimOtherFaults) + "u, memory_order_relaxed);\n";
@@ -7804,9 +8001,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
         text += "APS5_VERTEX_RESULT main0(" + Parameters(ParameterUse::RectListEntry) + ")\n{\n";
         text += "    const uint aps5_host = aps5_vertex_id - aps5_base_vertex;\n";
-        text += "    const uint aps5_first = aps5_base_vertex + aps5_host / 6u * 3u;\n";
         text += "    aps5_vertex_out aps5_v[3];\n";
-        text += "    for (uint aps5_i = 0u; aps5_i < 3u; ++aps5_i) aps5_v[aps5_i] = aps5_guest_vertex(" + Parameters(ParameterUse::GuestCall) + ");\n";
+        text += "    for (uint aps5_i = 0u; aps5_i < 3u; ++aps5_i) {\n        const uint aps5_guest = aps5_rect_guest(aps5_rect_list, aps5_base_vertex, aps5_host / 6u * 3u + aps5_i);\n        aps5_v[aps5_i] = aps5_guest_vertex(" + Parameters(ParameterUse::GuestCall) + ");\n    }\n";
         text += "    const aps5_rect aps5_r = aps5_rectangle(aps5_v[0].position, aps5_v[1].position, aps5_v[2].position);\n";
         text += "    if (!aps5_r.valid && !aps5_r.empty) aps5_rect_fault(reinterpret_cast<constant aps5_rect_slots&>(aps5_set0).slot[APS5_SLOT_0_" + fault + "]);\n";
         text += "#if APS5_MSL_RASTERIZATION_DISABLED\n    return;\n#else\n";
@@ -7832,12 +8028,13 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (usesLayerInput) parameters.push_back("uint aps5_layer [[render_target_array_index]]");
         if (usesBarycentric) parameters.push_back("float3 aps5_barycentric [[barycentric_coord, center_perspective]]");
         if (usesLinearBarycentric) parameters.push_back("float3 aps5_linear_barycentric [[barycentric_coord, center_no_perspective]]");
+        if (use == ParameterUse::RectListEntry) parameters.push_back("constant aps5_rect_draw& aps5_rect_list [[buffer(APS5_MSL_RECT_DRAW_BUFFER)]]");
         if (use == ParameterUse::RectListEntry) parameters.push_back("uint aps5_base_vertex [[base_vertex]]");
         if (usesVertexId || use == ParameterUse::RectListEntry) parameters.push_back("uint aps5_vertex_id [[vertex_id]]");
         if (usesInstanceId || (use == ParameterUse::RectListEntry && !vertexAttributes.empty())) parameters.push_back("uint aps5_instance_id [[instance_id]]");
         if (usesBaseInstance) parameters.push_back("uint aps5_base_instance [[base_instance]]");
         if (!usesSet && use == ParameterUse::RectListEntry) parameters.push_back("constant aps5_rect_slots& aps5_set0 [[buffer(" + Decimal(RuntimeAbi::DescriptorSet) + ")]]");
-        if (usesSet) parameters.push_back("constant aps5_set0_slots& aps5_set0 [[buffer(" + Decimal(RuntimeAbi::DescriptorSet) + ")]]");
+        if (usesSet) parameters.push_back(std::string(mergeTextures.empty() ? "constant aps5_set0_slots& aps5_set0" : "constant aps5_merge_slots& aps5_merges") + " [[buffer(" + Decimal(RuntimeAbi::DescriptorSet) + ")]]");
         if (usesPush) parameters.push_back("constant uint* aps5_push [[buffer(8)]]");
         if (usesGroup) parameters.push_back("uint3 aps5_group [[threadgroup_position_in_grid]]");
         if (usesLocal) parameters.push_back("uint3 aps5_local [[thread_position_in_threadgroup]]");
@@ -7849,9 +8046,9 @@ static inline float aps5_quantize(float texel, uint4 words) {
             for (auto& parameter : parameters) {
                 parameter.resize(parameter.find(" [["));
                 if (use == ParameterUse::GuestCall) parameter.erase(0, parameter.rfind(' ') + 1u);
-                if (parameter == "aps5_vertex_id") parameter = "aps5_first + aps5_i";
+                if (parameter == "aps5_vertex_id") parameter = "aps5_guest";
                 if (use == ParameterUse::GuestCall && parameter == "aps5_in") {
-                    parameter = "aps5_pull_attributes(aps5_first + aps5_i, aps5_instance_id";
+                    parameter = "aps5_pull_attributes(aps5_guest, aps5_instance_id";
                     for (const auto& [location, attribute] : vertexAttributes) parameter += ", aps5_attribute_" + Decimal(location);
                     parameter += ")";
                 }
@@ -7960,7 +8157,7 @@ std::vector<std::uint32_t> PackMslModuleWords(const MslProgram& program) {
     words[5] = program.workgroup[2];
     words[6] = static_cast<std::uint32_t>(program.entryPoint.size());
     words[7] = static_cast<std::uint32_t>(program.source.size());
-    words[8] = (program.storesMemory ? MslModuleStoresMemoryFlag : 0u) | (program.expandsRectLists ? MslModuleExpandsRectListsFlag : 0u) | (program.readsBarycentrics ? MslModuleReadsBarycentricsFlag : 0u) | (program.pullsVertexAttributes ? MslModulePullsVertexAttributesFlag : 0u) | (static_cast<std::uint32_t>(program.rectListRefusal) << MslModuleRectListRefusalShift);
+    words[8] = (program.storesMemory ? MslModuleStoresMemoryFlag : 0u) | (program.expandsRectLists ? MslModuleExpandsRectListsFlag : 0u) | (program.readsBarycentrics ? MslModuleReadsBarycentricsFlag : 0u) | (program.pullsVertexAttributes ? MslModulePullsVertexAttributesFlag : 0u) | (program.drawsRectLists ? MslModuleDrawsRectListsFlag : 0u) | (static_cast<std::uint32_t>(program.rectListRefusal) << MslModuleRectListRefusalShift);
     std::memcpy(words.data() + MslModuleHeaderWords, program.entryPoint.data(), program.entryPoint.size());
     std::memcpy(words.data() + MslModuleHeaderWords + entryWords, program.source.data(), program.source.size());
     auto tail = words.begin() + static_cast<std::ptrdiff_t>(MslModuleHeaderWords + entryWords + sourceWords);
@@ -7977,6 +8174,7 @@ MslProgram UnpackMslModuleWords(std::span<const std::uint32_t> words) {
     program.expandsRectLists = (words[8] & MslModuleExpandsRectListsFlag) != 0u;
     program.readsBarycentrics = (words[8] & MslModuleReadsBarycentricsFlag) != 0u;
     program.pullsVertexAttributes = (words[8] & MslModulePullsVertexAttributesFlag) != 0u;
+    program.drawsRectLists = (words[8] & MslModuleDrawsRectListsFlag) != 0u;
     program.rectListRefusal = static_cast<MslRectListRefusal>((words[8] >> MslModuleRectListRefusalShift) & 0xffu);
     program.entryPoint.assign(reinterpret_cast<const char*>(words.data() + MslModuleHeaderWords), layout.entryBytes);
     program.source.assign(reinterpret_cast<const char*>(words.data() + MslModuleHeaderWords + layout.entryWords), layout.sourceBytes);
@@ -8015,6 +8213,11 @@ std::string_view MslModuleRectListRefusal(std::span<const std::uint32_t> words) 
 bool MslModuleReadsBarycentrics(std::span<const std::uint32_t> words) {
     ModuleLayout(words);
     return (words[8] & MslModuleReadsBarycentricsFlag) != 0u;
+}
+
+bool MslModuleDrawsRectLists(std::span<const std::uint32_t> words) {
+    ModuleLayout(words);
+    return (words[8] & MslModuleDrawsRectListsFlag) != 0u;
 }
 
 bool MslModulePullsVertexAttributes(std::span<const std::uint32_t> words) {

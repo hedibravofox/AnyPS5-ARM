@@ -3,9 +3,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#if defined(__x86_64__)
-#include <immintrin.h>
-#endif
 #include <limits>
 
 #include "prx/libc/include/general/VabiMacros.hpp"
@@ -105,20 +102,6 @@ double Signed(std::uint32_t value) {
     return static_cast<double>(static_cast<std::int32_t>(value));
 }
 
-#if defined(__x86_64__)
-double SquareRoot(double x) {
-    return _mm_cvtsd_f64(_mm_sqrt_sd(_mm_setzero_pd(), _mm_set_sd(x)));
-}
-
-const bool HardwareFma = [] {
-    __builtin_cpu_init();
-    return __builtin_cpu_supports("fma") != 0;
-}();
-
-[[gnu::target("fma")]] double HardwareFused(double a, double b, double c) {
-    return _mm_cvtsd_f64(_mm_fmadd_sd(_mm_set_sd(a), _mm_set_sd(b), _mm_set_sd(c)));
-}
-#else
 double SquareRoot(double x) {
     asm volatile("fsqrt %d0, %d0" : "+w"(x));
     return x;
@@ -130,7 +113,6 @@ double HardwareFused(double a, double b, double c) {
     asm volatile("fmadd %d[c], %d[a], %d[b], %d[c]" : [c] "+w"(c) : [a] "w"(a), [b] "w"(b));
     return c;
 }
-#endif
 
 double Fused(double a, double b, double c) {
     return HardwareFma ? HardwareFused(a, b, c) : std::fma(a, b, c);

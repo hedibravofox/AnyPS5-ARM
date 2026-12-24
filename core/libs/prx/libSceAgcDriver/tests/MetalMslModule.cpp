@@ -182,6 +182,10 @@ void AppendOutputsTravelWithTheModule() {
     const auto expandingWords = ShaderRecompiler::PackMslModuleWords(expanding);
     Expect(ShaderRecompiler::MslModuleExpandsRectLists(expandingWords) && !ShaderRecompiler::MslModuleExpandsRectLists(readingWords) && !ShaderRecompiler::MslModuleExpandsRectLists(words), "a module does not say whether it expands rect lists");
     Expect(!ShaderRecompiler::MslModuleStoresMemory(expandingWords) && ShaderRecompiler::UnpackMslModuleWords(expandingWords).expandsRectLists, "a module that expands rect lists does not unpack as it was packed");
+    auto drawing = ShaderRecompiler::UnpackMslModuleWords(expandingWords);
+    drawing.drawsRectLists = true;
+    const auto drawingWords = ShaderRecompiler::PackMslModuleWords(drawing);
+    Expect(ShaderRecompiler::MslModuleDrawsRectLists(drawingWords) && ShaderRecompiler::MslModuleDrawsRectLists(ShaderRecompiler::SpecializeMslModule(drawingWords, constants)) && !ShaderRecompiler::MslModuleDrawsRectLists(expandingWords), "a module does not record that it draws rect lists");
     Expect(ShaderRecompiler::MslModuleExpandsRectLists(ShaderRecompiler::SpecializeMslModule(expandingWords, constants)), "specialization changes whether a module expands rect lists");
     auto barycentric = reading;
     barycentric.readsBarycentrics = true;

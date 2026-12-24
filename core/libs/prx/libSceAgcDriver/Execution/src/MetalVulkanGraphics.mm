@@ -472,6 +472,7 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
             request.pulledAttributes = PulledAttributesOf(info.pVertexInputState);
             pullsAttributes = true;
         }
+        if (stage.stage == VK_SHADER_STAGE_VERTEX_BIT && IsMslModule(words)) pipeline->rectList = ShaderRecompiler::MslModuleDrawsRectLists(words);
         id<MTLFunction> function = TranslatedFunction(device, request, nullptr);
         if (stage.stage == VK_SHADER_STAGE_VERTEX_BIT) {
             descriptor.vertexFunction = function;

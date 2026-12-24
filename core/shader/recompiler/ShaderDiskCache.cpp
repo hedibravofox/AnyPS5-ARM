@@ -7,9 +7,7 @@
 #include "ShaderCacheDirectory.hpp"
 #include "ThreadOwned.hpp"
 #include "Optimization/ResourceMaterializer.hpp"
-#if defined(__APPLE__)
 #include <mach-o/dyld.h>
-#endif
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -45,15 +43,11 @@ std::filesystem::path ShaderCacheDirectory() {
     const char* directory = std::getenv("ANYPS5_SHADER_CACHE_DIR");
     if (directory != nullptr && *directory != '\0') return std::filesystem::path(directory);
     std::error_code error;
-#ifdef __APPLE__
     std::uint32_t size = 0;
     _NSGetExecutablePath(nullptr, &size);
     std::vector<char> buffer(size);
     if (_NSGetExecutablePath(buffer.data(), &size) != 0) return {};
     const auto executable = std::filesystem::canonical(buffer.data(), error);
-#else
-    const auto executable = std::filesystem::read_symlink("/proc/self/exe", error);
-#endif
     if (error) return {};
     return executable.parent_path() / "shader_cache";
 }
@@ -61,42 +55,6 @@ std::filesystem::path ShaderCacheDirectory() {
 }
 
 namespace ShaderRecompiler::ShaderDiskCache {
-
-#if defined(__linux__) && defined(__x86_64__) && defined(__GLIBCXX__)
-static_assert(sizeof(CompiledShaderArtifact) == 312, "CompiledShaderArtifact changed: update the artifact encoder");
-static_assert(sizeof(ShaderInvocation) == 216, "ShaderInvocation changed: update the invocation encoder");
-#if defined(__cpp_lib_atomic_shared_ptr)
-static_assert(sizeof(RecompileResult) == 568, "RecompileResult changed: update EncodeResult and DecodeResult");
-#endif
-static_assert(sizeof(DescriptorBinding) == 944, "DescriptorBinding changed: update the binding encoder");
-static_assert(sizeof(VertexAttribute) == 32, "VertexAttribute changed: update the attribute encoder");
-static_assert(sizeof(VertexInput) == 16, "VertexInput changed: update the vertex input encoder");
-static_assert(sizeof(FragmentParameter) == 16, "FragmentParameter changed: update the parameter encoder");
-static_assert(sizeof(CompiledShaderInfo) == 376, "CompiledShaderInfo changed: update the info encoder");
-static_assert(sizeof(ShaderInfo) == 232, "ShaderInfo changed: update the info encoder");
-static_assert(sizeof(BufferResource) == 32, "BufferResource changed: update the info encoder");
-static_assert(sizeof(ImageResource) == 244, "ImageResource changed: update the info encoder");
-static_assert(sizeof(SamplerResource) == 24, "SamplerResource changed: update the info encoder");
-static_assert(sizeof(SampledResourcePair) == 16, "SampledResourcePair changed: update the info encoder");
-static_assert(sizeof(StageInput) == 56, "StageInput changed: update the info encoder");
-static_assert(sizeof(StageOutput) == 48, "StageOutput changed: update the info encoder");
-static_assert(sizeof(IrBindingLayout) == 104, "IrBindingLayout changed: update the layout encoder");
-static_assert(sizeof(IrDescriptorBinding) == 32, "IrDescriptorBinding changed: update the layout encoder");
-static_assert(sizeof(BindingAllocationResult) == 208, "BindingAllocationResult changed: update the allocation encoder");
-static_assert(sizeof(CompiledBindingLayout) == 112, "CompiledBindingLayout changed: update the allocation encoder");
-static_assert(sizeof(BindingLayout) == 16, "BindingLayout changed: update BuildKey");
-static_assert(sizeof(IrResourcePlan) == 728, "IrResourcePlan changed: update EncodePlan and DecodePlan");
-static_assert(sizeof(IrValue) == 144, "IrValue changed: update the plan value encoder");
-static_assert(sizeof(GuestRegister) == 8, "GuestRegister changed: update the plan value encoder");
-static_assert(sizeof(MemoryInfo) == 80, "MemoryInfo changed: update the plan encoder");
-static_assert(sizeof(DescriptorSource) == 224, "DescriptorSource changed: update the plan encoder");
-static_assert(sizeof(TableColumn) == 120, "TableColumn changed: update the plan encoder");
-static_assert(sizeof(KeyDomain) == 16, "KeyDomain changed: update the plan encoder");
-static_assert(sizeof(ResourceBlock) == 104, "ResourceBlock changed: update the plan encoder");
-static_assert(sizeof(SrtRead) == 16, "SrtRead changed: update the plan encoder");
-static_assert(sizeof(UniformFill) == 28, "UniformFill changed: update the plan encoder");
-static_assert(sizeof(UniformFillPlan) == 64, "UniformFillPlan changed: update the plan encoder");
-#endif
 
 namespace {
 

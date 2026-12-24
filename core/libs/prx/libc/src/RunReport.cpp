@@ -19,9 +19,6 @@
 #include <set>
 #include <system_error>
 #include <thread>
-#if defined(__x86_64__) || defined(__i386__)
-#include <cpuid.h>
-#endif
 #include <tuple>
 
 #include <sys/utsname.h>
@@ -226,21 +223,6 @@ std::string CollapseSpaces(std::string_view text) {
 }
 
 std::optional<std::string> CpuBrand() {
-#if defined(__x86_64__) || defined(__i386__)
-    unsigned eax = 0, ebx = 0, ecx = 0, edx = 0;
-    if (__get_cpuid(0x80000000u, &eax, &ebx, &ecx, &edx) && eax >= 0x80000004u) {
-        char brand[49] = {};
-        for (unsigned leaf = 0; leaf < 3u; ++leaf) {
-            __get_cpuid(0x80000002u + leaf, &eax, &ebx, &ecx, &edx);
-            std::memcpy(brand + leaf * 16u, &eax, 4);
-            std::memcpy(brand + leaf * 16u + 4u, &ebx, 4);
-            std::memcpy(brand + leaf * 16u + 8u, &ecx, 4);
-            std::memcpy(brand + leaf * 16u + 12u, &edx, 4);
-        }
-        auto text = CollapseSpaces(brand);
-        if (!text.empty()) return text;
-    }
-#endif
     return std::nullopt;
 }
 

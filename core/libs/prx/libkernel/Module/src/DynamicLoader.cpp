@@ -150,15 +150,11 @@ struct TranslatedModules {
 };
 
 const TranslatedModules* TranslatedModulesRuntime() {
-#if defined(__aarch64__)
     static const TranslatedModules runtime{
         reinterpret_cast<int (*)(const char*)>(::dlsym(RTLD_DEFAULT, "aps5_guest_module_find")),
         reinterpret_cast<bool (*)(int)>(::dlsym(RTLD_DEFAULT, "aps5_guest_module_started")),
         reinterpret_cast<int (*)(int, std::size_t, const void*)>(::dlsym(RTLD_DEFAULT, "aps5_guest_module_start"))};
     return runtime.find != nullptr && runtime.started != nullptr && runtime.start != nullptr ? &runtime : nullptr;
-#else
-    return nullptr;
-#endif
 }
 
 int FindTranslatedModule(std::string_view path, const ModulePaths& paths) {

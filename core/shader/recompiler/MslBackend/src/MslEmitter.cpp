@@ -8904,6 +8904,10 @@ MslProgram EmitMsl(const IrProgram& program, const ShaderStageInputInfo& inputIn
     return Emitter(program, inputInfo, bindings, target).Emit();
 }
 
+std::string_view MslInterpolationText() {
+    return InterpolatePrelude;
+}
+
 bool WritesNoMslText(IrOpcode opcode) {
     switch (opcode) {
         case IrOpcode::Reference:

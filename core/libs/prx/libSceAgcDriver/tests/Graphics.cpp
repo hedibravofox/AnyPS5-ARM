@@ -1680,24 +1680,17 @@ void hostInterpolationTests(std::uint32_t inputs) {
     Require(CountText(text, "aps5_in.p0.x") == 1u && CountText(text, "aps5_in.p1.x") == 1u && !readsBarycentrics(text) && !readsLinearBarycentrics(text), "host interpolation did not read each parameter once: " + name);
 }
 
+void requirePerVertexRefusal(const ShaderRecompiler::RecompileResult& pixel, const std::string& name) {
+    Require(pixel.msl.empty() && pixel.mslRefusal.find("per-vertex pixel input") != std::string::npos, name + " did not stop the Metal text for its per-vertex inputs: " + pixel.mslRefusal);
+}
+
 void explicitInterpolationTests(std::uint32_t inputs) {
-    const auto result = ShaderRecompiler::Recompile(pixelParametersRequest(true, inputs));
-    const auto& words = result.spirv.Words();
-    std::uint32_t perVertex = 0;
-    bool noPerspective = false;
-    bool perspectiveBarycentrics = false;
-    bool linearBarycentrics = false;
-    for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-        if (static_cast<spv::Op>(words[at] & 0xffffu) != spv::OpDecorate) continue;
-        noPerspective |= words[at + 2] == spv::DecorationNoPerspective;
-        perVertex += words[at + 2] == spv::DecorationPerVertexKHR ? 1u : 0u;
-        if (words[at + 2] == spv::DecorationBuiltIn) {
-            perspectiveBarycentrics |= words[at + 3] == spv::BuiltInBaryCoordKHR;
-            linearBarycentrics |= words[at + 3] == spv::BuiltInBaryCoordNoPerspKHR;
-        }
-    }
-    Require(perVertex == 2u && perspectiveBarycentrics && linearBarycentrics, "explicit interpolation must preserve both parameter vertices and both barycentric inputs: inputs " + std::to_string(inputs));
-    Require(!noPerspective, "explicit interpolation must not interpolate parameter arrays a second time: inputs " + std::to_string(inputs));
+    auto request = pixelParametersRequest(true, inputs);
+    request.target.mslModules = true;
+    const auto result = ShaderRecompiler::Recompile(request);
+    const auto name = "explicit interpolation with inputs " + std::to_string(inputs);
+    requirePerVertexRefusal(result, name);
+    Require(result.fragmentParameters.size() == 2 && std::ranges::all_of(result.fragmentParameters, [](const auto& parameter) { return parameter.perVertex && !parameter.flat; }), name + " did not keep both parameters per vertex");
 }
 
 void ComputeScratchTests() {
@@ -5800,10 +5793,10 @@ void quadPixelMaskTests() {
 
     AgcDriver::Graphics::Context context{};
     ShaderRecompiler::RecompileResult early;
-    early.spirv = std::vector<std::uint32_t>{spv::MagicNumber, 0x10300u, 0u, 2u, 0u, (3u << 16u) | spv::OpExecutionMode, 1u, spv::ExecutionModeEarlyFragmentTests, (5u << 16u) | spv::OpFunction, 0u, 1u, 0u, 0u};
+    early.msl = std::vector<std::uint32_t>{0x314c534du, 1u};
+    early.facts.earlyFragmentTests = true;
     ShaderRecompiler::RecompileResult late;
-    late.spirv = std::vector<std::uint32_t>{spv::MagicNumber, 0x10300u, 0u, 2u, 0u, (3u << 16u) | spv::OpExecutionMode, 1u, spv::ExecutionModeOriginUpperLeft};
-    Require(AgcDriver::Graphics::DeclaresEarlyFragmentTests(early) && !AgcDriver::Graphics::DeclaresEarlyFragmentTests(late), "early fragment tests were not read from the SPIR-V execution modes");
+    late.msl = std::vector<std::uint32_t>{0x314c534du, 2u};
     using Stage = ShaderRecompiler::ShaderStage;
     AgcDriver::Graphics::State uniform{};
     uniform.samples = 4;
@@ -5865,14 +5858,6 @@ void quadPixelMaskTests() {
     Require(SampleMaskAfterEarlyTests(context, multisampled, storing), "a 4x mask that covers whole pixels did not take early fragment tests");
     multisampled.quadSampleMask = {0xf, 3, 0, 0xf};
     expectFailure([&] { AgcDriver::Graphics::ValidateSampleMask(context, multisampled, storing); }, "removes some but not all samples of a pixel");
-    const std::vector<std::uint32_t> module{spv::MagicNumber, 0x10300u, 0u, 2u, 0u, (5u << 16u) | spv::OpEntryPoint, spv::ExecutionModelFragment, 1u, 0x6e69616du, 0u, (3u << 16u) | spv::OpExecutionMode, 1u, spv::ExecutionModeOriginUpperLeft, (5u << 16u) | spv::OpFunction, 0u, 1u, 0u, 0u};
-    const auto declared = AgcDriver::Graphics::WithEarlyFragmentTests(module);
-    const std::vector<std::uint32_t> mode{(3u << 16u) | spv::OpExecutionMode, 1u, spv::ExecutionModeEarlyFragmentTests};
-    Require(declared.size() == module.size() + mode.size() && std::equal(module.begin(), module.begin() + 10, declared.begin()) && std::equal(mode.begin(), mode.end(), declared.begin() + 10) && std::equal(module.begin() + 10, module.end(), declared.begin() + 13), "early fragment tests were not declared right after the fragment entry point");
-    ShaderRecompiler::RecompileResult patched;
-    patched.spirv = declared;
-    Require(AgcDriver::Graphics::DeclaresEarlyFragmentTests(patched), "the patched module does not declare early fragment tests");
-    expectFailure([&] { static_cast<void>(AgcDriver::Graphics::WithEarlyFragmentTests(std::span(module).first(5))); }, "fragment SPIR-V has no entry point");
 }
 
 void DepthRemapTests() {
@@ -6622,6 +6607,7 @@ struct MockVulkan {
     std::vector<bool> preRasterizationBiasEnableDynamic;
     std::uint32_t pipelineCreateCount = 0;
     std::vector<std::uint32_t> moduleMagics;
+    std::vector<std::uint32_t> lastModule;
     struct DiscardPipeline {
         std::size_t fragmentStages = 0;
         std::uint32_t colorAttachments = ~0u;
@@ -6931,6 +6917,7 @@ VKAPI_ATTR void VKAPI_CALL mockDestroyPipelineLayout(VkDevice, VkPipelineLayout,
 
 VKAPI_ATTR VkResult VKAPI_CALL mockCreateShaderModule(VkDevice, const VkShaderModuleCreateInfo* info, const VkAllocationCallbacks*, VkShaderModule* module) {
     if (info != nullptr && info->pCode != nullptr && info->codeSize >= sizeof(std::uint32_t)) mock.moduleMagics.push_back(info->pCode[0]);
+    if (info != nullptr && info->pCode != nullptr) mock.lastModule.assign(info->pCode, info->pCode + info->codeSize / sizeof(std::uint32_t));
     *module = makeHandle<VkShaderModule>();
     ++mock.live;
     return VK_SUCCESS;
@@ -9708,7 +9695,6 @@ struct ModuleShape {
     std::uint32_t bufferArray = 0;
     bool plainBuffer = false;
     bool shaderData = false;
-    bool vertexInput = false;
     bool barycentric = false;
     bool barycentricNoPerspective = false;
     std::uint32_t barycentricComponents = 3;
@@ -9717,7 +9703,6 @@ struct ModuleShape {
     bool parameterOutput = false;
     std::uint32_t parameterLocation = 0;
     bool rectParameters = false;
-    bool secondTarget = false;
     bool sampleId = false;
     bool layer = false;
     bool fragDepth = false;
@@ -9752,8 +9737,6 @@ std::vector<std::uint32_t> makeModule(const ModuleShape& shape) {
     const auto output = id();
     const auto main = id();
     const auto label = id();
-    const auto inputPointer = id();
-    const auto input = id();
     std::vector<std::uint32_t> extraInterface;
     emit(declarations, spv::OpTypeVoid, {voidType});
     emit(declarations, spv::OpTypeFunction, {functionType, voidType});
@@ -9775,12 +9758,6 @@ std::vector<std::uint32_t> makeModule(const ModuleShape& shape) {
         emit(declarations, spv::OpVariable, {pointer, layer, spv::StorageClassOutput});
         emit(annotations, spv::OpDecorate, {layer, spv::DecorationBuiltIn, spv::BuiltInLayer});
         extraInterface.push_back(layer);
-    }
-    if (shape.secondTarget) {
-        const auto target = id();
-        emit(declarations, spv::OpVariable, {outputPointer, target, spv::StorageClassOutput});
-        emit(annotations, spv::OpDecorate, {target, spv::DecorationLocation, 1});
-        extraInterface.push_back(target);
     }
     if (shape.rectParameters) {
         const auto pointer = id();
@@ -9874,11 +9851,6 @@ std::vector<std::uint32_t> makeModule(const ModuleShape& shape) {
         emit(annotations, spv::OpDecorate, {variable, spv::DecorationPerVertexKHR});
         extraInterface.push_back(variable);
     }
-    if (shape.vertexInput) {
-        emit(declarations, spv::OpTypePointer, {inputPointer, spv::StorageClassInput, vectorType});
-        emit(declarations, spv::OpVariable, {inputPointer, input, spv::StorageClassInput});
-        emit(annotations, spv::OpDecorate, {input, spv::DecorationLocation, 0});
-    }
     if (shape.fragment || shape.noPosition) emit(annotations, spv::OpDecorate, {output, spv::DecorationLocation, 0});
     else emit(annotations, spv::OpDecorate, {output, spv::DecorationBuiltIn, spv::BuiltInPosition});
     if (shape.push) {
@@ -9961,8 +9933,7 @@ std::vector<std::uint32_t> makeModule(const ModuleShape& shape) {
     }
     emit(words, spv::OpMemoryModel, {spv::AddressingModelLogical, spv::MemoryModelGLSL450});
     const auto entryPointOffset = words.size();
-    if (shape.vertexInput) emit(words, spv::OpEntryPoint, {spv::ExecutionModelVertex, main, 0x6e69616du, 0, output, input});
-    else emit(words, spv::OpEntryPoint, {shape.tessellationModel ? *shape.tessellationModel : shape.fragment ? spv::ExecutionModelFragment : spv::ExecutionModelVertex, main, 0x6e69616du, 0, output});
+    emit(words, spv::OpEntryPoint, {shape.tessellationModel ? *shape.tessellationModel : shape.fragment ? spv::ExecutionModelFragment : spv::ExecutionModelVertex, main, 0x6e69616du, 0, output});
     words[entryPointOffset] += static_cast<std::uint32_t>(extraInterface.size()) << 16u;
     words.insert(words.end(), extraInterface.begin(), extraInterface.end());
     if (shape.fragmentMode) emit(words, spv::OpExecutionMode, {main, *shape.fragmentMode});
@@ -10700,16 +10671,11 @@ void tessellationPipelineLibraryCacheTests() {
         State state{};
         state.stages.path = ShaderPath::Tessellation;
         state.stages.tessellation = ShaderRecompiler::TessellationConfiguration{3, 3, 2, 1, 4, 128, 16, false};
-        ShaderRecompiler::RecompileResult vertex, control, evaluation, fragment;
-        vertex.spirv = makeModule({});
-        control.spirv = makeModule({});
-        evaluation.spirv = makeModule({});
-        fragment.spirv = makeModule({.fragment = true});
-        vertex.variantId = 201;
-        control.variantId = 202;
-        evaluation.variantId = 203;
-        fragment.variantId = 204;
-        const std::array<CompiledShader, 4> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::TessellationControl, &control, 0}, {ShaderRecompiler::ShaderStage::TessellationEvaluation, &evaluation, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
+        const auto vertex = standInVertex(201);
+        const auto control = standInStage(StandInVertexSource, "standInVertex", 202);
+        const auto evaluation = standInVertex(203);
+        const auto fragment = standInPixel(204);
+        const std::array<CompiledShader, 4> shaders{{{ShaderRecompiler::ShaderStage::Local, &vertex, 0}, {ShaderRecompiler::ShaderStage::TessellationControl, &control, 0}, {ShaderRecompiler::ShaderStage::TessellationEvaluation, &evaluation, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
         std::array<std::uint32_t, 1> mainKey{31};
         const PipelineSetLayouts resources{makeHandle<VkDescriptorSetLayout>(), VK_NULL_HANDLE, false, mainKey, {}};
         Require(Pipeline::Prebuild(context, state, VertexInputLayout{}, resources, shaders) == shared, shared ? "tessellation pipelines skipped graphics pipeline libraries with a shared pipeline cache" : "tessellation pipelines without the pipeline cache were built from graphics pipeline libraries");
@@ -11539,32 +11505,6 @@ ShaderRecompiler::RecompileResult recompilePixel(std::initializer_list<std::uint
     return ShaderRecompiler::Recompile(request);
 }
 
-struct VertexInput {
-    std::uint32_t location;
-    bool flat;
-    bool perVertex;
-};
-
-std::vector<VertexInput> locatedInputs(std::span<const std::uint32_t> words) {
-    std::map<std::uint32_t, VertexInput> decorated;
-    std::set<std::uint32_t> inputs;
-    for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-        const auto op = static_cast<spv::Op>(words[at] & 0xffffu);
-        if (op == spv::OpVariable && words[at + 3] == spv::StorageClassInput) inputs.insert(words[at + 2]);
-        if (op != spv::OpDecorate) continue;
-        auto& input = decorated[words[at + 1]];
-        if (words[at + 2] == spv::DecorationLocation) input.location = words[at + 3] + 1u;
-        if (words[at + 2] == spv::DecorationFlat) input.flat = true;
-        if (words[at + 2] == spv::DecorationPerVertexKHR) input.perVertex = true;
-    }
-    std::vector<VertexInput> result;
-    for (const auto& [id, input] : decorated) {
-        if (input.location != 0 && inputs.contains(id)) result.push_back({input.location - 1u, input.flat, input.perVertex});
-    }
-    std::sort(result.begin(), result.end(), [](const auto& a, const auto& b) { return a.location < b.location; });
-    return result;
-}
-
 constexpr std::array<std::uint32_t, 3> DepthExportCode{0xf8001881u, 2u, 0xbf810000u};
 
 AgcDriver::QueueState depthExportQueue(std::uint32_t shaderControl) {
@@ -11713,7 +11653,6 @@ void earlyFragmentTestsTests() {
 }
 
 constexpr std::array<std::uint32_t, 5> OrderedPixelCode{0x7e0e02f2u, 0xbf900007u, 0xf800180fu, 0x07070707u, 0xbf810000u};
-constexpr std::array<std::uint32_t, 12> OrderedBdaPixelCode{0x7e040f00u, 0x7e060280u, 0xdc208001u, 0x047d0002u, 0xdc308008u, 0x057d0002u, 0xbf8c3f70u, 0x4a080b04u, 0x7e0e0d04u, 0xf800180fu, 0x07070707u, 0xbf810000u};
 
 AgcDriver::QueueState orderedPixelQueue(std::uint32_t shaderControl) {
     auto queue = makeState();
@@ -11733,80 +11672,14 @@ ShaderRecompiler::RecompileRequest orderedPixelRequest(std::uint32_t shaderContr
     request.target.spirvVersion = 0x00010300u;
     request.target.subgroupSize = 64;
     request.target.supportedCapabilities = capabilities;
+    request.target.mslModules = true;
     request.layout.pushConstantSizeBytes = 128;
     request.useCache = false;
     return request;
 }
 
-std::string interlockShape(std::span<const std::uint32_t> words) {
-    std::string shape;
-    for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-        const auto op = static_cast<spv::Op>(words[at] & 0xffffu);
-        if (op == spv::OpCapability && words[at + 1] == spv::CapabilityFragmentShaderPixelInterlockEXT) shape += "capability ";
-        if (op == spv::OpExtension && std::string_view(reinterpret_cast<const char*>(&words[at + 1])) == "SPV_EXT_fragment_shader_interlock") shape += "extension ";
-        if (op == spv::OpExecutionMode && words[at + 2] == spv::ExecutionModePixelInterlockOrderedEXT) shape += "ordered ";
-        if (op == spv::OpBeginInvocationInterlockEXT) shape += "begin ";
-        if (op == spv::OpEndInvocationInterlockEXT) shape += "end ";
-    }
-    return shape;
-}
-
-std::string interlockExits(std::span<const std::uint32_t> words, std::size_t& kills, std::size_t& terminates) {
-    struct Block {
-        std::vector<spv::Op> ops;
-        std::vector<std::uint32_t> next;
-    };
-    std::map<std::uint32_t, Block> blocks;
-    std::uint32_t entry = 0, function = 0, label = 0, first = 0;
-    for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-        const auto op = static_cast<spv::Op>(words[at] & 0xffffu);
-        const auto end = at + (words[at] >> 16u);
-        if (op == spv::OpEntryPoint) entry = words[at + 2];
-        if (op == spv::OpFunction) {
-            function = words[at + 2];
-            label = 0;
-        }
-        if (op == spv::OpLabel) label = words[at + 1];
-        if (op == spv::OpLabel && function == entry && first == 0) first = label;
-        if (function != entry) {
-            if (op == spv::OpBeginInvocationInterlockEXT || op == spv::OpEndInvocationInterlockEXT || op == spv::OpKill || op == spv::OpTerminateInvocation) return "an interlock instruction, OpKill or OpTerminateInvocation outside the entry point";
-            continue;
-        }
-        if (label == 0) continue;
-        auto& block = blocks[label];
-        block.ops.push_back(op);
-        if (op == spv::OpBranch) block.next = {words[at + 1]};
-        if (op == spv::OpBranchConditional) block.next = {words[at + 2], words[at + 3]};
-        if (op == spv::OpSwitch) {
-            block.next = {words[at + 2]};
-            for (auto target = at + 4; target < end; target += 2) block.next.push_back(words[target]);
-        }
-    }
-    std::map<std::uint32_t, int> state{{first, 0}};
-    std::vector<std::uint32_t> work{first};
-    while (!work.empty()) {
-        const auto current = work.back();
-        work.pop_back();
-        auto stage = state[current];
-        for (const auto op : blocks[current].ops) {
-            if (op == spv::OpBeginInvocationInterlockEXT && stage++ != 0) return "block " + std::to_string(current) + " begins the interlock twice";
-            if (op == spv::OpEndInvocationInterlockEXT && stage++ != 1) return "block " + std::to_string(current) + " ends the interlock outside it";
-            if ((op == spv::OpKill || op == spv::OpReturn || op == spv::OpReturnValue || op == spv::OpUnreachable || op == spv::OpTerminateInvocation) && stage != 2) return "an exit in block " + std::to_string(current) + " skips OpEndInvocationInterlockEXT";
-            if (op == spv::OpKill) ++kills;
-            if (op == spv::OpTerminateInvocation) ++terminates;
-        }
-        for (const auto next : blocks[current].next) {
-            const auto [known, added] = state.emplace(next, stage);
-            if (!added && known->second != stage) return "block " + std::to_string(next) + " is reached both inside and outside the interlock";
-            if (added) work.push_back(next);
-        }
-    }
-    return {};
-}
-
 void orderedPixelShaderTests() {
     const std::array<std::uint32_t, 2> interlock{spv::CapabilityShader, spv::CapabilityFragmentShaderPixelInterlockEXT};
-    const std::array<std::uint32_t, 1> plain{spv::CapabilityShader};
     for (const auto shaderControl : {0x30640u, 0x30600u}) {
         const auto queue = orderedPixelQueue(shaderControl);
         static_cast<void>(AgcDriver::Graphics::DecodeState(queue));
@@ -11818,110 +11691,20 @@ void orderedPixelShaderTests() {
         expectFailure([&] { static_cast<void>(AgcDriver::Graphics::DecodeState(queue)); }, "ordered fragment execution");
         Require(!AgcDriver::Graphics::DrawRejection(queue, false).empty(), "the precheck accepted POPS_OVERLAP_NUM_SAMPLES in DB_SHADER_CONTROL " + std::to_string(shaderControl));
     }
-    const ShaderRecompiler::RequestSerializer serializer;
     std::set<std::vector<std::uint64_t>> keys;
-    for (const auto& [shaderControl, expected] : std::array<std::pair<std::uint32_t, std::string_view>, 2>{{{0x30600u, "capability extension ordered begin end "}, {0x20600u, ""}}}) {
+    for (const auto& [shaderControl, ordered] : std::array<std::pair<std::uint32_t, bool>, 2>{{{0x30600u, true}, {0x20600u, false}}}) {
         const auto request = orderedPixelRequest(shaderControl, interlock);
-        const auto replayed = serializer.Deserialize(serializer.Serialize(request));
-        Require(replayed.request.context.pixel->orderedPixelShader == (shaderControl == 0x30600u), "the serialized request lost PRIMITIVE_ORDERED_PIXEL_SHADER");
-        const auto result = ShaderRecompiler::Recompile(request);
-        Require(interlockShape(result.spirv.Words()) == expected && interlockShape(ShaderRecompiler::Recompile(replayed.request).spirv.Words()) == expected, "DB_SHADER_CONTROL " + std::to_string(shaderControl) + " declared the wrong pixel interlock: " + interlockShape(result.spirv.Words()));
+        const auto replayed = replayMetalRequest(request);
+        Require(replayed.request.context.pixel->orderedPixelShader == ordered, "the serialized request lost PRIMITIVE_ORDERED_PIXEL_SHADER");
+        for (const auto& compiled : {request, replayed.request}) {
+            const auto result = ShaderRecompiler::Recompile(compiled);
+            Require(result.msl.empty() == ordered && (result.mslRefusal.find("ordered pixel shader") != std::string::npos) == ordered, "DB_SHADER_CONTROL " + std::to_string(shaderControl) + (ordered ? " did not stop the Metal text for its primitive order: " : " has no Metal text: ") + result.mslRefusal);
+        }
         std::vector<std::uint64_t> key;
         ShaderRecompiler::RecompileCacheKey::Build(request, key);
         keys.insert(key);
-        AgcDriver::Graphics::State state{};
-        state.stages.path = AgcDriver::Graphics::ShaderPath::Vertex;
-        ShaderRecompiler::RecompileResult vertex;
-        vertex.spirv = makeModule({});
-        const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &result, 0}}};
-        AgcDriver::Graphics::ValidateShaders(shaders, state, VkPhysicalDeviceSubgroupProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES}, false);
     }
     Require(keys.size() == 2, "the recompile cache key ignores PRIMITIVE_ORDERED_PIXEL_SHADER");
-    const std::array<std::uint32_t, 5> bdaInterlock{spv::CapabilityShader, spv::CapabilityFragmentShaderPixelInterlockEXT, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess};
-    const std::array<std::string_view, 2> bdaExtensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
-    auto faulting = orderedPixelRequest(0x30600u, bdaInterlock, OrderedBdaPixelCode);
-    faulting.target.supportedExtensions = bdaExtensions;
-    faulting.target.bdaAbiVersion = ShaderRecompiler::BdaAbi::Version;
-    std::size_t kills = 0, terminates = 0;
-    const auto exits = interlockExits(ShaderRecompiler::Recompile(faulting).spirv.Words(), kills, terminates);
-    Require(exits.empty() && kills == 6u && terminates == 0u, "a primitive-ordered pixel shader with BDA reads: " + (exits.empty() ? std::to_string(kills) + " OpKill and " + std::to_string(terminates) + " OpTerminateInvocation, not the valid-mask kill and 5 BDA fault kills" : exits));
-    const std::array<std::string_view, 3> terminateExtensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage", "SPV_KHR_terminate_invocation"};
-    auto terminating = faulting;
-    terminating.target.supportedExtensions = terminateExtensions;
-    const auto terminated = ShaderRecompiler::Recompile(terminating).spirv.Copy();
-    std::size_t terminatedKills = 0, terminatedStops = 0;
-    const auto terminatedExits = interlockExits(terminated, terminatedKills, terminatedStops);
-    Require(terminatedExits.empty() && terminatedKills == 1u && terminatedStops == 5u, "a primitive-ordered pixel shader with BDA reads and SPV_KHR_terminate_invocation: " + (terminatedExits.empty() ? std::to_string(terminatedKills) + " OpKill and " + std::to_string(terminatedStops) + " OpTerminateInvocation, not the valid-mask kill and 5 BDA fault terminations" : terminatedExits));
-    std::size_t terminateDeclarations = 0;
-    for (std::size_t at = 5; at < terminated.size() && (terminated[at] >> 16u) != 0; at += terminated[at] >> 16u) {
-        if ((terminated[at] & 0xffffu) == spv::OpExtension && std::string_view(reinterpret_cast<const char*>(&terminated[at + 1])) == "SPV_KHR_terminate_invocation") ++terminateDeclarations;
-    }
-    Require(terminateDeclarations == 1u, "the module declared SPV_KHR_terminate_invocation " + std::to_string(terminateDeclarations) + " times");
-    const auto countOps = [](std::span<const std::uint32_t> words) {
-        std::map<spv::Op, std::size_t> counts;
-        for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) ++counts[static_cast<spv::Op>(words[at] & 0xffffu)];
-        return counts;
-    };
-    const std::array<std::uint32_t, 4> bdaCapabilities{spv::CapabilityShader, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess};
-    auto unordered = orderedPixelRequest(0x20600u, bdaCapabilities, OrderedBdaPixelCode);
-    unordered.target.bdaAbiVersion = ShaderRecompiler::BdaAbi::Version;
-    unordered.target.supportedExtensions = terminateExtensions;
-    const auto entryOps = [](std::span<const std::uint32_t> words) {
-        std::map<spv::Op, std::size_t> counts;
-        std::uint32_t entry = 0, function = 0;
-        for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-            const auto op = static_cast<spv::Op>(words[at] & 0xffffu);
-            if (op == spv::OpEntryPoint) entry = words[at + 2];
-            if (op == spv::OpFunction) function = words[at + 2];
-            if (function != 0 && function == entry) ++counts[op];
-        }
-        return counts;
-    };
-    const auto unorderedWords = ShaderRecompiler::Recompile(unordered).spirv.Copy();
-    const auto unorderedOps = countOps(unorderedWords);
-    Require(!unorderedOps.contains(spv::OpBeginInvocationInterlockEXT), "a pixel shader without PRIMITIVE_ORDERED_PIXEL_SHADER began the interlock");
-    Require(unorderedOps.at(spv::OpTerminateInvocation) == 1u && entryOps(unorderedWords).at(spv::OpTerminateInvocation) == 1u && unorderedOps.at(spv::OpKill) == 1u, "a pixel shader with BDA reads and SPV_KHR_terminate_invocation did not end its BDA faults through one OpTerminateInvocation in its entry point (" + std::to_string(unorderedOps.at(spv::OpTerminateInvocation)) + " in the module)");
-    unordered.target.supportedExtensions = bdaExtensions;
-    const auto unorderedKillWords = ShaderRecompiler::Recompile(unordered).spirv.Copy();
-    const auto unorderedKills = countOps(unorderedKillWords);
-    Require(!unorderedKills.contains(spv::OpTerminateInvocation) && unorderedKills.at(spv::OpKill) == 2u && entryOps(unorderedKillWords).at(spv::OpKill) == 1u, "a pixel shader with BDA reads and no SPV_KHR_terminate_invocation did not end its BDA faults through one OpKill in its entry point (" + std::to_string(unorderedKills.at(spv::OpKill)) + " OpKill in the module)");
-    auto unreadPixel = orderedPixelRequest(0x20600u, bdaCapabilities);
-    unreadPixel.target.bdaAbiVersion = ShaderRecompiler::BdaAbi::Version;
-    for (const auto extensions : {std::span<const std::string_view>(terminateExtensions), std::span<const std::string_view>(bdaExtensions)}) {
-        unreadPixel.target.supportedExtensions = extensions;
-        const auto unread = ShaderRecompiler::Recompile(unreadPixel);
-        const auto unreadOps = countOps(unread.spirv.Words());
-        const auto unreadEntry = entryOps(unread.spirv.Words());
-        Require(!unreadOps.contains(spv::OpTerminateInvocation) && !unreadEntry.contains(spv::OpKill), "a pixel shader without BDA reads ended its entry point through a BDA fault exit (" + std::to_string(extensions.size()) + " extensions)");
-        AgcDriver::Graphics::State state{};
-        state.stages.path = AgcDriver::Graphics::ShaderPath::Vertex;
-        ShaderRecompiler::RecompileResult vertex;
-        vertex.spirv = makeModule({});
-        const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &unread, 0}}};
-        AgcDriver::Graphics::ValidateShaders(shaders, state, VkPhysicalDeviceSubgroupProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES}, false);
-    }
-    static constexpr std::array<std::uint32_t, 12> vertexBdaCode{0x7e040f00u, 0x7e060280u, 0xdc208001u, 0x047d0002u, 0xdc308008u, 0x057d0002u, 0xbf8c3f70u, 0x4a080b04u, 0x7e0e0d04u, 0xf80008cfu, 0x07070707u, 0xbf810000u};
-    const std::array<std::uint32_t, 5> vertexCapabilities{spv::CapabilityShader, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess, spv::CapabilityClipDistance};
-    const auto vertexWords = [&](std::span<const std::string_view> extensions) {
-        ShaderRecompiler::RecompileRequest request{};
-        request.shader = {ShaderRecompiler::ShaderStage::Vertex, 0x10000u, vertexBdaCode, 0, {}};
-        request.context.waveSize = 64;
-        request.context.vertex = ShaderRecompiler::ShaderVertexStageInfo{};
-        request.target.vulkanVersion = 0x00401000u;
-        request.target.spirvVersion = 0x00010300u;
-        request.target.subgroupSize = 64;
-        request.target.supportedCapabilities = vertexCapabilities;
-        request.target.supportedExtensions = extensions;
-        request.target.bdaAbiVersion = ShaderRecompiler::BdaAbi::Version;
-        request.layout.pushConstantSizeBytes = 128;
-        request.useCache = false;
-        return ShaderRecompiler::Recompile(request).spirv.Copy();
-    };
-    const auto vertexStops = vertexWords(bdaExtensions);
-    const auto vertexTerminate = vertexWords(terminateExtensions);
-    const auto vertexOps = countOps(vertexTerminate);
-    Require(std::ranges::equal(vertexStops, vertexTerminate) && !vertexOps.contains(spv::OpTerminateInvocation) && !vertexOps.contains(spv::OpKill) && vertexOps.at(spv::OpReturn) > 1u, "a vertex shader with BDA reads changed its fault exit when SPV_KHR_terminate_invocation was advertised");
-    expectFailure([&] { static_cast<void>(ShaderRecompiler::Recompile(orderedPixelRequest(0x30600u, plain))); }, "fragmentShaderPixelInterlock");
 }
 
 constexpr std::array<std::uint32_t, 4> StencilRefExportCode{0x7e0e02f2u, 0xf8001882u, 0x700u, 0xbf810000u};
@@ -12366,55 +12149,6 @@ void stencilLogicOperationTests() {
         }
     }
     std::cout << "Stencil logic operations matched AND, OR, XOR and XNOR under the write mask for " << accepted << " register states\n";
-}
-
-std::set<std::string> bufferViews(std::span<const std::uint32_t> words) {
-    std::set<std::string> views;
-    for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-        if (static_cast<spv::Op>(words[at] & 0xffffu) != spv::OpName) continue;
-        const std::string name(reinterpret_cast<const char*>(&words[at + 2]));
-        if (name.starts_with("buffers")) views.insert(name);
-    }
-    return views;
-}
-
-void aliasedBufferViewTests() {
-    constexpr std::array<std::uint32_t, 5> capabilities{spv::CapabilityShader, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess, spv::CapabilityInt64Atomics};
-    constexpr std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
-    constexpr std::array<std::uint32_t, 12> userData{0u, 0u, 0u, 0u, 0x10000000u, 0u, 0x1000u, 0x31016facu, 0x20000000u, 0u, 0x1000u, 0x31038facu};
-    const auto code = [](std::uint32_t store, std::uint32_t resource) {
-        return std::array<std::uint32_t, 9>{0xe0000000u, 0x80010a00u, 0xbf8c3f70u, store, resource, 0x7e0e02f2u, 0xf800180fu, 0x07070707u, 0xbf810000u};
-    };
-    const std::array<std::pair<std::array<std::uint32_t, 9>, std::set<std::string>>, 3> cases{{
-        {code(0xe0104000u, 0x80010a00u), {"buffers", "buffers_coherent"}},
-        {code(0xe1480000u, 0x80010a00u), {"buffers", "buffers_u64"}},
-        {code(0xe0100000u, 0x80020a00u), {"buffers", "buffers_u8"}},
-    }};
-    AgcDriver::Graphics::State state{};
-    state.stages.path = AgcDriver::Graphics::ShaderPath::Vertex;
-    ShaderRecompiler::RecompileResult vertex;
-    vertex.spirv = makeModule({});
-    const VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
-    for (const auto& [words, views] : cases) {
-        auto request = orderedPixelRequest(0x20600u, capabilities, words);
-        request.target.supportedExtensions = extensions;
-        request.target.bdaAbiVersion = ShaderRecompiler::BdaAbi::Version;
-        request.context.userDataBaseRegister = 0;
-        request.context.userData = userData;
-        auto pixel = ShaderRecompiler::Recompile(request);
-        const auto declared = bufferViews(pixel.spirv.Words());
-        std::string names;
-        for (const auto& name : declared) names += " " + name;
-        Require(declared == views, "the pixel shader declared the guest buffers as" + names + ", not as the expected " + std::to_string(views.size()) + " aliased variables");
-        const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &pixel, 0}}};
-        AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false, false, false, false, false, true);
-        auto unaliased = pixel.spirv.Copy();
-        for (std::size_t at = 5; at < unaliased.size() && (unaliased[at] >> 16u) != 0; at += unaliased[at] >> 16u) {
-            if (static_cast<spv::Op>(unaliased[at] & 0xffffu) == spv::OpDecorate && unaliased[at + 2] == spv::DecorationAliased) unaliased[at + 2] = spv::DecorationRestrict;
-        }
-        pixel.spirv = std::move(unaliased);
-        expectFailure([&] { AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false, false, false, false, false, true); }, "duplicate SPIR-V resource binding");
-    }
 }
 
 void LineStripTests() {
@@ -12921,7 +12655,7 @@ void ConservativeRasterizationTests() {
     }
 }
 
-void floatControlsModeTests() {
+void spirvFloatControlsTests() {
     AgcDriver::Graphics::State state{};
     state.stages.path = AgcDriver::Graphics::ShaderPath::Vertex;
     ShaderRecompiler::RecompileResult vertex;
@@ -12939,44 +12673,38 @@ void floatControlsModeTests() {
 }
 
 void pixelParameterSlotTests() {
-    using AgcDriver::Graphics::CompiledShader;
-    const VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
-    auto state = AgcDriver::Graphics::DecodeState(makeState());
-    ShaderRecompiler::RecompileResult vertex;
-    vertex.spirv = makeModule({.parameterOutput = true});
+    using Parameters = std::vector<ShaderRecompiler::FragmentParameter>;
+    const auto perVertexSlots = [](const Parameters& parameters, std::initializer_list<std::uint32_t> locations) {
+        std::set<std::uint32_t> read;
+        for (const auto& parameter : parameters) {
+            if (!parameter.perVertex) return false;
+            read.insert(parameter.location);
+        }
+        return read == std::set<std::uint32_t>(locations);
+    };
     const std::array<std::uint32_t, 8> mixed{0xc8100000u, 0xc8110001u, 0xc8160402u, 0xc81a0802u, 0xc81e0f02u, 0xf800180fu, 0x07060504u, 0xbf810000u};
     auto pixel = recompilePixel({0x0u, 0x400u, 0x22u, 0x320u}, mixed);
-    auto inputs = locatedInputs(pixel.spirv.Words());
-    Require(inputs.size() == 1 && inputs[0].location == 0 && inputs[0].perVertex, "a slot read flat and interpolated did not become one per-vertex input");
-    std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &pixel, 0}}};
-    AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, true);
+    requirePerVertexRefusal(pixel, "a slot read flat and interpolated");
+    Require(perVertexSlots(pixel.fragmentParameters, {0u}), "a slot read flat and interpolated was not recorded as read per vertex");
     const std::array<std::uint32_t, 7> shared{0xc8100000u, 0xc8110001u, 0xc8140500u, 0xc8150501u, 0xf800180fu, 0x05040504u, 0xbf810000u};
     pixel = recompilePixel({0x3u, 0x3u}, shared);
-    inputs = locatedInputs(pixel.spirv.Words());
-    Require(inputs.size() == 1 && inputs[0].location == 3 && inputs[0].perVertex && !inputs[0].flat, "inputs reading one slot were not declared once at the slot");
+    requirePerVertexRefusal(pixel, "two inputs of slot 3");
+    Require(perVertexSlots(pixel.fragmentParameters, {3u}), "inputs reading one slot were not recorded at the slot");
     pixel = recompilePixel({0x404u, 0x0u}, shared);
-    inputs = locatedInputs(pixel.spirv.Words());
-    Require(inputs.size() == 2 && inputs[0].location == 0 && inputs[0].perVertex && inputs[1].location == 4 && inputs[1].perVertex, "flat and interpolated inputs of different slots moved");
+    requirePerVertexRefusal(pixel, "inputs of slots 0 and 4");
+    Require(perVertexSlots(pixel.fragmentParameters, {0u, 4u}), "flat and interpolated inputs of different slots moved");
     pixel = recompilePixel({0x20u, 0x2320u}, shared);
     Require(metalInputs(pixel).empty(), "a defaulted input was declared as a parameter");
-    AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, true);
+    const auto vertex = standInVertex();
+    const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &pixel, 0}}};
+    AgcDriver::Graphics::ValidateShaders(shaders, AgcDriver::Graphics::DecodeState(makeState()), VkPhysicalDeviceSubgroupProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES}, true);
     const std::array<std::uint32_t, 7> vertices{0xc8120002u, 0xc8160000u, 0xc81a0001u, 0xc81e0302u, 0xf800180fu, 0x07060504u, 0xbf810000u};
-    const auto subtracts = [](std::span<const std::uint32_t> words) {
-        std::size_t count = 0;
-        for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) count += (words[at] & 0xffffu) == spv::OpFSub;
-        return count;
-    };
     pixel = recompilePixel({0x423u}, vertices);
-    inputs = locatedInputs(pixel.spirv.Words());
-    Require(inputs.size() == 1 && inputs[0].location == 3 && inputs[0].perVertex, "a pass-through input (OFFSET bit 5 with FLAT_SHADE) was not read per vertex at its slot");
-    Require(subtracts(pixel.spirv.Words()) == 0, "v_interp_mov p10/p20 of a pass-through input subtracted vertex 0");
-    ShaderRecompiler::RecompileResult slotVertex;
-    slotVertex.spirv = makeModule({.parameterOutput = true, .parameterLocation = 3});
-    const std::array<CompiledShader, 2> slotShaders{{{ShaderRecompiler::ShaderStage::Vertex, &slotVertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &pixel, 0}}};
-    AgcDriver::Graphics::ValidateShaders(slotShaders, state, subgroup, true);
+    requirePerVertexRefusal(pixel, "a pass-through input");
+    Require(perVertexSlots(pixel.fragmentParameters, {3u}) && pixel.fragmentParameters.front().custom, "a pass-through input (OFFSET bit 5 with FLAT_SHADE) was not recorded as read per vertex at its slot");
     pixel = recompilePixel({0x403u}, vertices);
-    inputs = locatedInputs(pixel.spirv.Words());
-    Require(inputs.size() == 1 && inputs[0].location == 3 && inputs[0].perVertex && subtracts(pixel.spirv.Words()) == 2, "v_interp_mov p10/p20 of a flat input did not read differences to vertex 0");
+    requirePerVertexRefusal(pixel, "v_interp_mov p10/p20 of a flat input");
+    Require(perVertexSlots(pixel.fragmentParameters, {3u}) && !pixel.fragmentParameters.front().custom, "v_interp_mov p10/p20 of a flat input was recorded as passed through");
     expectFailure([&] { recompilePixel({0x423u, 0x3u}, shared); }, "passes its vertices through unchanged");
 }
 
@@ -13819,7 +13547,306 @@ void ReversedBlendShaderTests() {
     expectFailure([&] { static_cast<void>(ShaderRecompiler::Recompile(both)); }, "reversed-order blending cannot be combined with dual-source blending");
 }
 
-void validationTests() {
+void graphicsInterfaceTests() {
+    using namespace AgcDriver::Graphics;
+    using Stage = ShaderRecompiler::ShaderStage;
+    State state{};
+    state.stages.path = ShaderPath::Vertex;
+    const auto validate = [&](const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, std::uint32_t pixelOffset = 0) {
+        const std::array<CompiledShader, 2> shaders{{{Stage::Vertex, &vertex, 0}, {Stage::Fragment, &pixel, pixelOffset}}};
+        return ValidateShaders(shaders, state, VkPhysicalDeviceSubgroupProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES}, false);
+    };
+    const auto vertex = standInVertex();
+    const auto pixel = standInPixel();
+    auto twoTargets = pixel;
+    twoTargets.facts.outputs = {0u, 1u};
+    Require(state.colors.empty() && validate(vertex, twoTargets) == std::set<std::uint32_t>{0u}, "an export past the attachments was not dropped");
+    state.blends.resize(2);
+    Require(validate(vertex, twoTargets) == std::set<std::uint32_t>{0u, 1u}, "an export to the second attachment was dropped");
+    state.colors.resize(1);
+    state.colors[0].exportIndex = 0;
+    auto words = pixel;
+    words.facts.uintOutputs = {0u};
+    expectFailure([&] { validate(vertex, words); }, "fragment shader must export float4 colors");
+    state.colors[0].uintExport = true;
+    static_cast<void>(validate(vertex, words));
+    expectFailure([&] { validate(vertex, pixel); }, "fragment shader must export uint4 colors to its unsigned integer attachments");
+    state.colors.clear();
+    state.blends.clear();
+    auto hidden = vertex;
+    hidden.facts.exportsPosition = false;
+    expectFailure([&] { validate(hidden, pixel); }, "vertex shader does not export position");
+    state.rasterizerDiscard = true;
+    static_cast<void>(validate(hidden, pixel));
+    state.rasterizerDiscard = false;
+    auto reading = pixel;
+    reading.facts.inputs = {3u};
+    expectFailure([&] { validate(vertex, reading); }, "graphics interfaces disagree at location 3");
+    auto writing = vertex;
+    writing.facts.outputs = {2u, 3u};
+    static_cast<void>(validate(writing, reading));
+    auto fetching = vertex;
+    fetching.facts.inputs = {0u};
+    expectFailure([&] { validate(fetching, pixel); }, "vertex attribute metadata disagrees with shader input");
+    const ShaderRecompiler::VertexAttribute attribute{0, 4, {{0x1000, 32u << 16u, 3, 77u << 12u}}, 0};
+    fetching.vertexAttributes = {attribute};
+    static_cast<void>(validate(fetching, pixel));
+    fetching.vertexAttributes = {attribute, attribute};
+    expectFailure([&] { validate(fetching, pixel); }, "duplicate vertex attribute metadata");
+    fetching.vertexAttributes = {attribute};
+    fetching.vertexAttributes[0].location = 1u;
+    expectFailure([&] { validate(fetching, pixel); }, "vertex attribute metadata disagrees with shader input");
+    auto bound = vertex;
+    bound.bindings.push_back(makeBinding(Role::GuestBuffers, 0, 2, std::vector<std::uint32_t>(8)));
+    static_cast<void>(validate(bound, pixel));
+    bound.bindings[0].descriptorSet = ShaderRecompiler::RuntimeAbi::FragmentDescriptorSet;
+    expectFailure([&] { validate(bound, pixel); }, "descriptor set other than its stage's");
+    auto shaded = pixel;
+    shaded.bindings = bound.bindings;
+    static_cast<void>(validate(vertex, shaded));
+    auto pushing = vertex;
+    pushing.pushConstants.assign(8, std::byte{1});
+    static_cast<void>(validate(pushing, pixel, 8));
+    pushing.pushConstants.resize(6);
+    expectFailure([&] { validate(pushing, pixel, 8); }, "shader push constant range is not DWORD aligned");
+    const std::array<CompiledShader, 2> swapped{{{Stage::Fragment, &pixel, 0}, {Stage::Vertex, &vertex, 0}}};
+    const std::array<CompiledShader, 2> missing{{{Stage::Vertex, &vertex, 0}, {Stage::Fragment, nullptr, 0}}};
+    const VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+    expectFailure([&] { ValidateShaders(swapped, state, subgroup, false); }, "graphics stage order disagrees");
+    expectFailure([&] { ValidateShaders(missing, state, subgroup, false); }, "missing compiled shader");
+    expectFailure([&] { ValidateShaders(std::span(swapped).first(1), state, subgroup, false); }, "incorrect graphics stage count");
+}
+
+void vertexFetchTests() {
+    ShaderRecompiler::VertexAttribute attribute{0, 4, {{0x1000, 32u << 16u, 3, 77u << 12u}}, 0};
+    Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 2, 1) == 80, "incorrect strided vertex range");
+    Require(AgcDriver::Graphics::VertexBufferReadOffset(attribute, 2, 7) == 64, "vertex range includes records before the first vertex");
+    Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 3, 1) == 112, "an index past the records still spans its fetch");
+    {
+        Require(AgcDriver::Graphics::VertexDescriptorEnd(attribute, 0) == 0x1000 + 80, "a descriptor's end is not its last record's end");
+        Require(AgcDriver::Graphics::VertexDescriptorEnd(attribute, 4) == 0x1000 + 84, "a descriptor's end left out the widened bytes");
+        auto instanced = attribute;
+        instanced.fetchIndex = 1;
+        Require(AgcDriver::Graphics::VertexDescriptorEnd(instanced, 0) == 0x1000 + 80, "an instance attribute's descriptor end differs");
+        auto empty = attribute;
+        empty.resource.fields[2] = 0;
+        Require(AgcDriver::Graphics::VertexDescriptorEnd(empty, 0) == 0, "a descriptor without records has an end");
+        auto constant = attribute;
+        constant.resource.fields[1] = 0;
+        Require(AgcDriver::Graphics::VertexDescriptorEnd(constant, 0) == 0, "a zero-stride descriptor has an end");
+    }
+    {
+        using AgcDriver::Graphics::GrownVertexCopyBytes;
+        using AgcDriver::Graphics::VertexBindingBytes;
+        Require(VertexBindingBytes(80, 32) == 96 && VertexBindingBytes(96, 32) == 96 && VertexBindingBytes(17, 0) == 17, "a strided vertex binding did not cover its whole final record");
+        constexpr std::size_t mib = std::size_t{1} << 20u;
+        Require(GrownVertexCopyBytes(1000, 0) == 1000 && GrownVertexCopyBytes(1000, 1000) == 1000, "a vertex copy grew without room past its read");
+        Require(GrownVertexCopyBytes(1000, 2000) == 1250 && GrownVertexCopyBytes(3, 2000) == 3, "a vertex copy did not grow by a quarter of its read");
+        Require(GrownVertexCopyBytes(1000, 1100) == 1100, "a vertex copy grew past its limit");
+        Require(GrownVertexCopyBytes(800 * mib, 2048 * mib) == 1000 * mib && GrownVertexCopyBytes(900 * mib, 1024 * mib) == 1024 * mib, "a vertex copy within the draw input budget did not grow");
+        Require(GrownVertexCopyBytes(900 * mib, 1025 * mib) == 900 * mib && GrownVertexCopyBytes(900 * mib, 2048 * mib) == 900 * mib, "a vertex copy grew past the draw input budget");
+    }
+    {
+        using AgcDriver::Graphics::DepthTarget;
+        using AgcDriver::Graphics::VertexCopyGrowEnd;
+        const AgcDriver::Graphics::State none{};
+        Require(VertexCopyGrowEnd(none, 0x2000, 0x3000) == 0x3000, "a vertex copy's limit was cut without a target");
+        Require(VertexCopyGrowEnd(none, 0x2000, 0x1800) == 0x2000, "a vertex copy's limit fell before its read's end");
+        auto color = none;
+        color.hasColorTarget = true;
+        color.color.address = 0x2800;
+        Require(VertexCopyGrowEnd(color, 0x2000, 0x3000) == 0x2800, "a vertex copy's limit passed the color target");
+        Require(VertexCopyGrowEnd(color, 0x2800, 0x3000) == 0x2800, "a color target at a vertex copy's read end left it headroom");
+        Require(VertexCopyGrowEnd(color, 0x2000, 0x2700) == 0x2700 && VertexCopyGrowEnd(color, 0x2000, 0x2800) == 0x2800 && VertexCopyGrowEnd(color, 0x2900, 0x3000) == 0x3000, "a color target outside a vertex copy's headroom moved its limit");
+        color.hasColorTarget = false;
+        Require(VertexCopyGrowEnd(color, 0x2000, 0x3000) == 0x3000, "an unbound color target cut a vertex copy's limit");
+        auto colors = none;
+        colors.colors.resize(3);
+        colors.colors[0].address = 0x2c00;
+        colors.colors[1].address = 0x2400;
+        colors.colors[2].address = 0x2a00;
+        Require(VertexCopyGrowEnd(colors, 0x2000, 0x3000) == 0x2400, "a vertex copy's limit passed a color target of the set");
+        for (const auto member : {&DepthTarget::address, &DepthTarget::stencilAddress, &DepthTarget::htileAddress}) {
+            auto depth = none;
+            depth.depth = DepthTarget{};
+            (*depth.depth).*member = 0x2600;
+            Require(VertexCopyGrowEnd(depth, 0x2000, 0x3000) == 0x2600, "a vertex copy's limit passed a depth, stencil or HTILE address");
+        }
+    }
+    {
+        auto wider = attribute;
+        wider.resource.fields[2] = 9;
+        auto instanced = attribute;
+        instanced.fetchIndex = 1;
+        instanced.resource.fields[2] = 1000;
+        auto constant = attribute;
+        constant.resource.fields[1] = 0;
+        const std::array attributes{attribute, wider, instanced, constant};
+        Require(AgcDriver::Graphics::ZeroFetchVertex(attributes) == 9u, "the first vertex reading zeros is not past the largest per-vertex record count");
+        auto clamped = attribute;
+        clamped.resource.fields[3] |= 2u << 28u;
+        const std::array selective{attribute, clamped};
+        Require(!AgcDriver::Graphics::ZeroFetchVertex(selective).has_value(), "an attribute with out-of-bounds select 2 was taken to read zeros past its records");
+        std::array<std::uint32_t, 4> indices{0xffffffffu, 2u, 0x12345u, 0xffffffffu};
+        const auto clampedTo = [](const auto& bounds, std::uint32_t lowest, std::uint32_t highest) { return bounds.has_value() && bounds->lowest == lowest && bounds->highest == highest; };
+        Require(clampedTo(AgcDriver::Graphics::ClampDrawIndices(std::as_writable_bytes(std::span(indices)), 4, true, 9u), 2u, 9u) && indices == std::array<std::uint32_t, 4>{0xffffffffu, 2u, 9u, 0xffffffffu}, "clamping kept an index past the limit or moved a restart index");
+        Require(clampedTo(AgcDriver::Graphics::ClampDrawIndices(std::as_writable_bytes(std::span(indices)), 4, false, 9u), 2u, 9u) && indices == std::array<std::uint32_t, 4>{9u, 2u, 9u, 9u}, "clamping without restart kept a 0xffffffff index");
+        std::array<std::uint16_t, 2> narrow{0xffffu, 1u};
+        Require(clampedTo(AgcDriver::Graphics::ClampDrawIndices(std::as_writable_bytes(std::span(narrow)), 2, false, 4u), 1u, 4u) && narrow[0] == 4u && narrow[1] == 1u, "clamping 16-bit indices failed");
+        std::array<std::uint32_t, 3> past{0x30000u, 0xffffffffu, 0x20000u};
+        Require(clampedTo(AgcDriver::Graphics::ClampDrawIndices(std::as_writable_bytes(std::span(past)), 4, true, 9u), 9u, 9u) && past == std::array<std::uint32_t, 3>{9u, 0xffffffffu, 9u}, "clamping every index kept a lowest index past the limit");
+        std::array<std::uint16_t, 2> restarts{0xffffu, 0xffffu};
+        Require(!AgcDriver::Graphics::ClampDrawIndices(std::as_writable_bytes(std::span(restarts)), 2, true, 4u).has_value(), "a draw of only restart indices reached a vertex after clamping");
+    }
+    attribute.fetchIndex = 1;
+    Require(AgcDriver::Graphics::VertexBufferReadOffset(attribute, 2, 7) == 224, "instance range includes records before the first instance");
+    Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 100, 2) == 48, "instance attributes used the vertex index");
+    Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 100, 2, 1) == 80, "first instance was ignored");
+    Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 0, 2, 2) == 112, "a first instance past the records still spans its fetch");
+    expectFailure([&] { AgcDriver::Graphics::VertexBufferReadSize(attribute, 0, 2, 0xffffffffu); }, "instance range overflow");
+    Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 0, 4) == 112, "an instance range past the records still spans its fetch");
+    attribute.fetchIndex = 0;
+    attribute.resource.fields[3] = 0x1004dfacu;
+    Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 3, 1) == 112, "oob_select 1 past the records still spans its fetch");
+    attribute.resource.fields[3] = 0x2004dfacu;
+    expectFailure([&] { AgcDriver::Graphics::VertexBufferReadSize(attribute, 3, 1); }, "record count");
+    expectFailure([&] { AgcDriver::Graphics::VertexBufferReadSize(attribute, 3, 1); }, "vertex fetch exceeds descriptor record count: OOB_SELECT 2, stride 32, NUM_RECORDS 3, vertex index 3");
+    attribute.resource.fields[3] = 0x3004dfacu;
+    Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 3, 1) == 16 && AgcDriver::Graphics::VertexBufferExtent(attribute) == 16, "a short select-3 descriptor did not use the zero binding");
+    attribute.resource.fields[3] = 77u << 12u;
+    attribute.fetchIndex = 1;
+    attribute.resource.fields[1] = 0;
+    const auto zeroStride = [&](std::uint32_t select, std::uint32_t records) {
+        attribute.resource.fields[3] = (77u << 12u) | (select << 28u);
+        attribute.resource.fields[2] = records;
+    };
+    for (const auto records : {0u, 1u, 16u, 0xffffffffu}) {
+        zeroStride(0, records);
+        Require(AgcDriver::Graphics::VertexFetchOutOfRange(attribute), "OOB_SELECT 0 must read every zero-stride fetch as zero");
+        Require(AgcDriver::Graphics::ZeroStrideAvailableBytes(attribute) == 0, "OOB_SELECT 0 zero-stride fetch has bytes to read");
+        Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 0, 1) == 16, "a zero fetch did not size its constant host binding");
+        Require(AgcDriver::Graphics::VertexBufferExtent(attribute) == 16, "a zero indirect fetch did not size its constant host binding");
+    }
+    zeroStride(1, 16);
+    Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 100, 2) == 16, "zero stride must repeat one value");
+    Require(AgcDriver::Graphics::VertexBufferReadOffset(attribute, 100, 7) == 0, "zero-stride input skipped its repeated value");
+    Require(AgcDriver::Graphics::VertexBufferExtent(attribute) == 16, "OOB_SELECT 1 extent must cover the whole fetch");
+    zeroStride(1, 0);
+    Require(AgcDriver::Graphics::VertexFetchOutOfRange(attribute), "OOB_SELECT 1 without records must read zero");
+    zeroStride(1, 8);
+    Require(!AgcDriver::Graphics::VertexFetchOutOfRange(attribute), "OOB_SELECT 1 counted NUM_RECORDS in bytes");
+    Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 0, 8) == 16, "OOB_SELECT 1 must read the whole element for every index below NUM_RECORDS");
+    Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 0, 1, 7) == 16, "OOB_SELECT 1 must read the whole element for the last index below NUM_RECORDS");
+    expectFailure([&] { AgcDriver::Graphics::VertexBufferReadSize(attribute, 0, 9); }, "record count");
+    expectFailure([&] { AgcDriver::Graphics::VertexBufferReadSize(attribute, 0, 1, 8); }, "record count");
+    expectFailure([&] { AgcDriver::Graphics::VertexBufferReadSize(attribute, 0, 1, 8); }, "vertex fetch exceeds descriptor record count: OOB_SELECT 1, stride 0, NUM_RECORDS 8, instance index 8");
+    zeroStride(1, 1);
+    Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 0, 1) == 16, "OOB_SELECT 1 with one record must read the element at index 0");
+    expectFailure([&] { AgcDriver::Graphics::VertexBufferReadSize(attribute, 0, 2); }, "record count");
+    attribute.fetchIndex = 0;
+    zeroStride(1, 3);
+    Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 2, 1) == 16, "OOB_SELECT 1 must read the element for index 2 of 3 records");
+    expectFailure([&] { AgcDriver::Graphics::VertexBufferReadSize(attribute, 3, 1); }, "record count");
+    attribute.fetchIndex = 1;
+    zeroStride(2, 1);
+    Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 100, 2) == 16, "OOB_SELECT 2 must read a zero-stride fetch whole while NUM_RECORDS is nonzero");
+    Require(AgcDriver::Graphics::VertexBufferExtent(attribute) == 16, "OOB_SELECT 2 extent must cover the whole fetch");
+    Require(!AgcDriver::Graphics::VertexFetchOutOfRange(attribute), "OOB_SELECT 2 with records was treated as out of range");
+    zeroStride(2, 0);
+    Require(AgcDriver::Graphics::VertexFetchOutOfRange(attribute), "OOB_SELECT 2 without records must read zero");
+    zeroStride(3, 0);
+    Require(AgcDriver::Graphics::VertexFetchOutOfRange(attribute), "OOB_SELECT 3 without records must read zero");
+    for (const auto records : {1u, 8u, 15u}) {
+        zeroStride(3, records);
+        Require(AgcDriver::Graphics::VertexFetchOutOfRange(attribute), "OOB_SELECT 3 must read a fetch that only partly fits as zero");
+        Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 0, 1) == 16, "a zero fetch did not size its constant host binding");
+    }
+    for (const auto records : {16u, 17u, 0xffffffffu}) {
+        zeroStride(3, records);
+        Require(!AgcDriver::Graphics::VertexFetchOutOfRange(attribute), "OOB_SELECT 3 with the whole fetch in range was treated as out of range");
+        Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 100, 2) == 16, "OOB_SELECT 3 must read a fetch inside the range, whatever the index");
+        Require(AgcDriver::Graphics::VertexBufferExtent(attribute) == 16, "OOB_SELECT 3 extent must cover only the fetch");
+    }
+    attribute.resource.fields[3] = (22u << 12u) | (3u << 28u);
+    attribute.resource.fields[2] = 4;
+    Require(!AgcDriver::Graphics::VertexFetchOutOfRange(attribute), "OOB_SELECT 3 compared NUM_RECORDS with the wrong fetch size");
+    attribute.resource.fields[2] = 3;
+    Require(AgcDriver::Graphics::VertexFetchOutOfRange(attribute), "OOB_SELECT 3 read a 4-byte fetch past 3 bytes");
+    attribute.resource.fields[3] = (113u << 12u) | (3u << 28u);
+    expectFailure([&] { AgcDriver::Graphics::VertexFetchOutOfRange(attribute); }, "unsupported vertex format");
+    {
+        ShaderRecompiler::VertexAttribute perVertex{0, 4, {{0x1000, 40u << 16u, 50000, 77u << 12u}}, 0};
+        ShaderRecompiler::VertexAttribute perInstance{1, 4, {{0x2000, 64u << 16u, 90000, 77u << 12u}}, 1};
+        ShaderRecompiler::VertexAttribute narrow{2, 4, {{0x3000, 16u << 16u, 70000, 77u << 12u}}, 0};
+        const std::array fetches{perVertex, perInstance, narrow};
+        const auto records = AgcDriver::Graphics::IndexedFetchRecords(fetches);
+        Require(records.records == 70000 && records.stride == 40, "the zero vertex must follow the largest per-vertex record count");
+        std::array<std::uint32_t, 6> quad{0xffffffffu, 0xffffffffu, 0xffffffffu, 3, 69999, 70000};
+        const auto highest = AgcDriver::Graphics::RedirectIndicesPastRecords(std::as_writable_bytes(std::span(quad)), 4, false, 0, records.records);
+        Require(highest == 70000u && quad == std::array<std::uint32_t, 6>{70000, 70000, 70000, 3, 69999, 70000}, "indices past the records were not redirected to the zero vertex");
+        quad = {0xffffffffu, 0xffffffffu, 0xffffffffu, 2, 9, 10};
+        Require(AgcDriver::Graphics::RedirectIndicesPastRecords(std::as_writable_bytes(std::span(quad)), 4, true, 5, 15) == 10u && quad == std::array<std::uint32_t, 6>{0xffffffffu, 0xffffffffu, 0xffffffffu, 2, 9, 10}, "a skipped restart index or the first vertex was mishandled");
+        std::array<std::uint16_t, 3> narrowIndices{0xfffe, 1, 0xffff};
+        Require(AgcDriver::Graphics::RedirectIndicesPastRecords(std::as_writable_bytes(std::span(narrowIndices)), 2, true, 0, 4) == 4u && narrowIndices == std::array<std::uint16_t, 3>{4, 1, 0xffff}, "16-bit indices past the records were not redirected");
+        Require(!AgcDriver::Graphics::RedirectIndicesPastRecords(std::as_writable_bytes(std::span(narrowIndices)), 2, true, 0, 0xffff), "a zero vertex at the restart index was accepted");
+    }
+    attribute.resource.fields[3] = 113u << 12u;
+    expectFailure([&] { AgcDriver::Graphics::DecodeVertexFormat(attribute); }, "unsupported vertex format");
+    attribute.resource.fields[3] = 50u << 12u;
+    Require(AgcDriver::Graphics::DecodeVertexFormat(attribute).format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 && AgcDriver::Graphics::DecodeVertexFormat(attribute).bytes == 4, "2_10_10_10 vertex format was not decoded");
+    attribute.resource.fields[3] = 55u << 12u;
+    Require(AgcDriver::Graphics::DecodeVertexFormat(attribute).format == VK_FORMAT_A2B10G10R10_SINT_PACK32 && std::string_view(AgcDriver::Graphics::DecodeVertexFormat(attribute).scalar) == "i32", "2_10_10_10 sint vertex format was not decoded");
+    attribute.resource.fields[3] = 36u << 12u;
+    Require(AgcDriver::Graphics::DecodeVertexFormat(attribute).format == VK_FORMAT_B10G11R11_UFLOAT_PACK32, "10_11_11 float vertex format was not decoded");
+    for (std::uint32_t format = 1; format < 128u; ++format) {
+        attribute.resource.fields[3] = format << 12u;
+        std::string_view scalar;
+        try {
+            scalar = AgcDriver::Graphics::DecodeVertexFormat(attribute).scalar;
+        } catch (const std::exception&) {
+            continue;
+        }
+        const auto numeric = ShaderRecompiler::VertexInputNumericClass(static_cast<ShaderRecompiler::IrBufferFormat>(format));
+        Require((scalar == "u32") == (numeric == ShaderRecompiler::IrTextureNumericClass::Uint) && (scalar == "i32") == (numeric == ShaderRecompiler::IrTextureNumericClass::Sint), "vertex format " + std::to_string(format) + " declares a shader input of another numeric type than its attribute");
+    }
+    attribute.resource.fields[3] = 43u << 12u;
+    expectFailure([&] { AgcDriver::Graphics::DecodeVertexFormat(attribute); }, "unsupported vertex format");
+    attribute.resource.fields = {0x1000, 32u << 16u, 3, 77u << 12u};
+    attribute.components = 2;
+    AgcDriver::Graphics::Context context{};
+    context.limits.maxVertexInputBindings = 16;
+    context.limits.maxVertexInputAttributes = 16;
+    context.limits.maxVertexInputBindingStride = 2048;
+    context.formatProperties = [](VkPhysicalDevice, VkFormat format, VkFormatProperties* properties) {
+        *properties = {};
+        if (format == VK_FORMAT_R32G32_SFLOAT) properties->bufferFeatures = VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT;
+    };
+    const auto layout = AgcDriver::Graphics::BuildVertexInputLayout(context, std::span(&attribute, 1));
+    Require(layout.bindings.size() == 1 && layout.bindings[0].stride == 32 && layout.bindings[0].inputRate == VK_VERTEX_INPUT_RATE_INSTANCE, "incorrect instance input binding");
+    Require(layout.attributes[0].format == VK_FORMAT_R32G32_SFLOAT && layout.attributes[0].offset == 0 && layout.attributes[0].location == 0, "incorrect vertex attribute format or offset");
+    attribute.components = 4;
+    expectFailure([&] { AgcDriver::Graphics::BuildVertexInputLayout(context, std::span(&attribute, 1)); }, "device does not support vertex format");
+    attribute.components = 2;
+    attribute.resource.fields[1] |= 0x80000000u;
+    expectFailure([&] { AgcDriver::Graphics::BuildVertexInputLayout(context, std::span(&attribute, 1)); }, "descriptor flags");
+    attribute.resource.fields = {0x1000, 8u << 16u, 3, 71u << 12u};
+    attribute.components = 3;
+    context.formatProperties = [](VkPhysicalDevice, VkFormat format, VkFormatProperties* properties) {
+        *properties = {};
+        if (format == VK_FORMAT_R16G16B16A16_SFLOAT || format == VK_FORMAT_R8G8B8A8_UNORM) properties->bufferFeatures = VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT;
+    };
+    Require(AgcDriver::Graphics::DecodeVertexFormat(attribute).format == VK_FORMAT_R16G16B16_SFLOAT && AgcDriver::Graphics::DecodeVertexFormat(attribute).bytes == 6, "a 3-component 16_16_16_16 float attribute was not decoded as 3 components");
+    const auto widened = AgcDriver::Graphics::BuildVertexInputLayout(context, std::span(&attribute, 1));
+    Require(widened.attributes[0].format == VK_FORMAT_R16G16B16A16_SFLOAT && widened.bindings[0].stride == 8 && AgcDriver::Graphics::VertexReadBytes(attribute, widened.attributes[0].format) == 8, "a 3-component 16_16_16_16 float attribute was not widened to the format the device supports");
+    Require(AgcDriver::Graphics::VertexAttributeSignature(attribute) == "f32x3", "widening the vertex format changed the shader input");
+    attribute.resource.fields = {0x1000, 4u << 16u, 3, 56u << 12u};
+    Require(AgcDriver::Graphics::BuildVertexInputLayout(context, std::span(&attribute, 1)).attributes[0].format == VK_FORMAT_R8G8B8A8_UNORM, "a 3-component 8_8_8_8 unorm attribute was not widened to the format the device supports");
+    attribute.resource.fields = {0x1000, 12u << 16u, 3, 74u << 12u};
+    expectFailure([&] { AgcDriver::Graphics::BuildVertexInputLayout(context, std::span(&attribute, 1)); }, "device does not support vertex format 106");
+    expectFailure([&] { AgcDriver::Graphics::VertexReadBytes(attribute, VK_FORMAT_R32G32B32A32_SFLOAT); }, "is not a form of");
+}
+
+void spirvInspectionTests() {
     AgcDriver::Graphics::State state{};
     state.stages.path = AgcDriver::Graphics::ShaderPath::Vertex;
     ShaderRecompiler::RecompileResult fragment;
@@ -13904,252 +13931,6 @@ void validationTests() {
         }
         Require(terminates == 1u && declarations == 1u, "specialization dropped OpTerminateInvocation or its extension declaration");
         validateTerminate(true);
-    }
-    {
-        ShaderRecompiler::RecompileResult vertex;
-        vertex.spirv = makeModule({});
-        ShaderRecompiler::RecompileResult pixel;
-        pixel.spirv = makeModule({.fragment = true, .secondTarget = true});
-        const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &pixel, 0}}};
-        const VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
-        Require(state.colors.empty() && AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false) == std::set<std::uint32_t>{0u}, "an export past the attachments was not dropped");
-    }
-    {
-        ShaderRecompiler::RecompileResult vertex;
-        vertex.spirv = makeModule({.vertexInput = true});
-        ShaderRecompiler::VertexAttribute attribute{0, 4, {{0x1000, 32u << 16u, 3, 77u << 12u}}, 0};
-        const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, 0}}};
-        const VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
-        expectFailure([&] { AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false); }, "missing attribute metadata");
-        vertex.vertexAttributes.push_back(attribute);
-        AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false);
-        vertex.vertexAttributes[0].components = 2;
-        expectFailure([&] { AgcDriver::Graphics::ValidateShaders(shaders, state, subgroup, false); }, "metadata disagrees");
-        Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 2, 1) == 80, "incorrect strided vertex range");
-        Require(AgcDriver::Graphics::VertexBufferReadOffset(attribute, 2, 7) == 64, "vertex range includes records before the first vertex");
-        Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 3, 1) == 112, "an index past the records still spans its fetch");
-        {
-            Require(AgcDriver::Graphics::VertexDescriptorEnd(attribute, 0) == 0x1000 + 80, "a descriptor's end is not its last record's end");
-            Require(AgcDriver::Graphics::VertexDescriptorEnd(attribute, 4) == 0x1000 + 84, "a descriptor's end left out the widened bytes");
-            auto instanced = attribute;
-            instanced.fetchIndex = 1;
-            Require(AgcDriver::Graphics::VertexDescriptorEnd(instanced, 0) == 0x1000 + 80, "an instance attribute's descriptor end differs");
-            auto empty = attribute;
-            empty.resource.fields[2] = 0;
-            Require(AgcDriver::Graphics::VertexDescriptorEnd(empty, 0) == 0, "a descriptor without records has an end");
-            auto constant = attribute;
-            constant.resource.fields[1] = 0;
-            Require(AgcDriver::Graphics::VertexDescriptorEnd(constant, 0) == 0, "a zero-stride descriptor has an end");
-        }
-        {
-            using AgcDriver::Graphics::GrownVertexCopyBytes;
-            using AgcDriver::Graphics::VertexBindingBytes;
-            Require(VertexBindingBytes(80, 32) == 96 && VertexBindingBytes(96, 32) == 96 && VertexBindingBytes(17, 0) == 17, "a strided vertex binding did not cover its whole final record");
-            constexpr std::size_t mib = std::size_t{1} << 20u;
-            Require(GrownVertexCopyBytes(1000, 0) == 1000 && GrownVertexCopyBytes(1000, 1000) == 1000, "a vertex copy grew without room past its read");
-            Require(GrownVertexCopyBytes(1000, 2000) == 1250 && GrownVertexCopyBytes(3, 2000) == 3, "a vertex copy did not grow by a quarter of its read");
-            Require(GrownVertexCopyBytes(1000, 1100) == 1100, "a vertex copy grew past its limit");
-            Require(GrownVertexCopyBytes(800 * mib, 2048 * mib) == 1000 * mib && GrownVertexCopyBytes(900 * mib, 1024 * mib) == 1024 * mib, "a vertex copy within the draw input budget did not grow");
-            Require(GrownVertexCopyBytes(900 * mib, 1025 * mib) == 900 * mib && GrownVertexCopyBytes(900 * mib, 2048 * mib) == 900 * mib, "a vertex copy grew past the draw input budget");
-        }
-        {
-            using AgcDriver::Graphics::DepthTarget;
-            using AgcDriver::Graphics::VertexCopyGrowEnd;
-            const AgcDriver::Graphics::State none{};
-            Require(VertexCopyGrowEnd(none, 0x2000, 0x3000) == 0x3000, "a vertex copy's limit was cut without a target");
-            Require(VertexCopyGrowEnd(none, 0x2000, 0x1800) == 0x2000, "a vertex copy's limit fell before its read's end");
-            auto color = none;
-            color.hasColorTarget = true;
-            color.color.address = 0x2800;
-            Require(VertexCopyGrowEnd(color, 0x2000, 0x3000) == 0x2800, "a vertex copy's limit passed the color target");
-            Require(VertexCopyGrowEnd(color, 0x2800, 0x3000) == 0x2800, "a color target at a vertex copy's read end left it headroom");
-            Require(VertexCopyGrowEnd(color, 0x2000, 0x2700) == 0x2700 && VertexCopyGrowEnd(color, 0x2000, 0x2800) == 0x2800 && VertexCopyGrowEnd(color, 0x2900, 0x3000) == 0x3000, "a color target outside a vertex copy's headroom moved its limit");
-            color.hasColorTarget = false;
-            Require(VertexCopyGrowEnd(color, 0x2000, 0x3000) == 0x3000, "an unbound color target cut a vertex copy's limit");
-            auto colors = none;
-            colors.colors.resize(3);
-            colors.colors[0].address = 0x2c00;
-            colors.colors[1].address = 0x2400;
-            colors.colors[2].address = 0x2a00;
-            Require(VertexCopyGrowEnd(colors, 0x2000, 0x3000) == 0x2400, "a vertex copy's limit passed a color target of the set");
-            for (const auto member : {&DepthTarget::address, &DepthTarget::stencilAddress, &DepthTarget::htileAddress}) {
-                auto depth = none;
-                depth.depth = DepthTarget{};
-                (*depth.depth).*member = 0x2600;
-                Require(VertexCopyGrowEnd(depth, 0x2000, 0x3000) == 0x2600, "a vertex copy's limit passed a depth, stencil or HTILE address");
-            }
-        }
-        {
-            auto wider = attribute;
-            wider.resource.fields[2] = 9;
-            auto instanced = attribute;
-            instanced.fetchIndex = 1;
-            instanced.resource.fields[2] = 1000;
-            auto constant = attribute;
-            constant.resource.fields[1] = 0;
-            const std::array attributes{attribute, wider, instanced, constant};
-            Require(AgcDriver::Graphics::ZeroFetchVertex(attributes) == 9u, "the first vertex reading zeros is not past the largest per-vertex record count");
-            auto clamped = attribute;
-            clamped.resource.fields[3] |= 2u << 28u;
-            const std::array selective{attribute, clamped};
-            Require(!AgcDriver::Graphics::ZeroFetchVertex(selective).has_value(), "an attribute with out-of-bounds select 2 was taken to read zeros past its records");
-            std::array<std::uint32_t, 4> indices{0xffffffffu, 2u, 0x12345u, 0xffffffffu};
-            const auto clampedTo = [](const auto& bounds, std::uint32_t lowest, std::uint32_t highest) { return bounds.has_value() && bounds->lowest == lowest && bounds->highest == highest; };
-            Require(clampedTo(AgcDriver::Graphics::ClampDrawIndices(std::as_writable_bytes(std::span(indices)), 4, true, 9u), 2u, 9u) && indices == std::array<std::uint32_t, 4>{0xffffffffu, 2u, 9u, 0xffffffffu}, "clamping kept an index past the limit or moved a restart index");
-            Require(clampedTo(AgcDriver::Graphics::ClampDrawIndices(std::as_writable_bytes(std::span(indices)), 4, false, 9u), 2u, 9u) && indices == std::array<std::uint32_t, 4>{9u, 2u, 9u, 9u}, "clamping without restart kept a 0xffffffff index");
-            std::array<std::uint16_t, 2> narrow{0xffffu, 1u};
-            Require(clampedTo(AgcDriver::Graphics::ClampDrawIndices(std::as_writable_bytes(std::span(narrow)), 2, false, 4u), 1u, 4u) && narrow[0] == 4u && narrow[1] == 1u, "clamping 16-bit indices failed");
-            std::array<std::uint32_t, 3> past{0x30000u, 0xffffffffu, 0x20000u};
-            Require(clampedTo(AgcDriver::Graphics::ClampDrawIndices(std::as_writable_bytes(std::span(past)), 4, true, 9u), 9u, 9u) && past == std::array<std::uint32_t, 3>{9u, 0xffffffffu, 9u}, "clamping every index kept a lowest index past the limit");
-            std::array<std::uint16_t, 2> restarts{0xffffu, 0xffffu};
-            Require(!AgcDriver::Graphics::ClampDrawIndices(std::as_writable_bytes(std::span(restarts)), 2, true, 4u).has_value(), "a draw of only restart indices reached a vertex after clamping");
-        }
-        attribute.fetchIndex = 1;
-        Require(AgcDriver::Graphics::VertexBufferReadOffset(attribute, 2, 7) == 224, "instance range includes records before the first instance");
-        Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 100, 2) == 48, "instance attributes used the vertex index");
-        Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 100, 2, 1) == 80, "first instance was ignored");
-        Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 0, 2, 2) == 112, "a first instance past the records still spans its fetch");
-        expectFailure([&] { AgcDriver::Graphics::VertexBufferReadSize(attribute, 0, 2, 0xffffffffu); }, "instance range overflow");
-        Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 0, 4) == 112, "an instance range past the records still spans its fetch");
-        attribute.fetchIndex = 0;
-        attribute.resource.fields[3] = 0x1004dfacu;
-        Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 3, 1) == 112, "oob_select 1 past the records still spans its fetch");
-        attribute.resource.fields[3] = 0x2004dfacu;
-        expectFailure([&] { AgcDriver::Graphics::VertexBufferReadSize(attribute, 3, 1); }, "record count");
-        expectFailure([&] { AgcDriver::Graphics::VertexBufferReadSize(attribute, 3, 1); }, "vertex fetch exceeds descriptor record count: OOB_SELECT 2, stride 32, NUM_RECORDS 3, vertex index 3");
-        attribute.resource.fields[3] = 0x3004dfacu;
-        Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 3, 1) == 16 && AgcDriver::Graphics::VertexBufferExtent(attribute) == 16, "a short select-3 descriptor did not use the zero binding");
-        attribute.resource.fields[3] = 77u << 12u;
-        attribute.fetchIndex = 1;
-        attribute.resource.fields[1] = 0;
-        const auto zeroStride = [&](std::uint32_t select, std::uint32_t records) {
-            attribute.resource.fields[3] = (77u << 12u) | (select << 28u);
-            attribute.resource.fields[2] = records;
-        };
-        for (const auto records : {0u, 1u, 16u, 0xffffffffu}) {
-            zeroStride(0, records);
-            Require(AgcDriver::Graphics::VertexFetchOutOfRange(attribute), "OOB_SELECT 0 must read every zero-stride fetch as zero");
-            Require(AgcDriver::Graphics::ZeroStrideAvailableBytes(attribute) == 0, "OOB_SELECT 0 zero-stride fetch has bytes to read");
-            Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 0, 1) == 16, "a zero fetch did not size its constant host binding");
-            Require(AgcDriver::Graphics::VertexBufferExtent(attribute) == 16, "a zero indirect fetch did not size its constant host binding");
-        }
-        zeroStride(1, 16);
-        Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 100, 2) == 16, "zero stride must repeat one value");
-        Require(AgcDriver::Graphics::VertexBufferReadOffset(attribute, 100, 7) == 0, "zero-stride input skipped its repeated value");
-        Require(AgcDriver::Graphics::VertexBufferExtent(attribute) == 16, "OOB_SELECT 1 extent must cover the whole fetch");
-        zeroStride(1, 0);
-        Require(AgcDriver::Graphics::VertexFetchOutOfRange(attribute), "OOB_SELECT 1 without records must read zero");
-        zeroStride(1, 8);
-        Require(!AgcDriver::Graphics::VertexFetchOutOfRange(attribute), "OOB_SELECT 1 counted NUM_RECORDS in bytes");
-        Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 0, 8) == 16, "OOB_SELECT 1 must read the whole element for every index below NUM_RECORDS");
-        Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 0, 1, 7) == 16, "OOB_SELECT 1 must read the whole element for the last index below NUM_RECORDS");
-        expectFailure([&] { AgcDriver::Graphics::VertexBufferReadSize(attribute, 0, 9); }, "record count");
-        expectFailure([&] { AgcDriver::Graphics::VertexBufferReadSize(attribute, 0, 1, 8); }, "record count");
-        expectFailure([&] { AgcDriver::Graphics::VertexBufferReadSize(attribute, 0, 1, 8); }, "vertex fetch exceeds descriptor record count: OOB_SELECT 1, stride 0, NUM_RECORDS 8, instance index 8");
-        zeroStride(1, 1);
-        Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 0, 1) == 16, "OOB_SELECT 1 with one record must read the element at index 0");
-        expectFailure([&] { AgcDriver::Graphics::VertexBufferReadSize(attribute, 0, 2); }, "record count");
-        attribute.fetchIndex = 0;
-        zeroStride(1, 3);
-        Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 2, 1) == 16, "OOB_SELECT 1 must read the element for index 2 of 3 records");
-        expectFailure([&] { AgcDriver::Graphics::VertexBufferReadSize(attribute, 3, 1); }, "record count");
-        attribute.fetchIndex = 1;
-        zeroStride(2, 1);
-        Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 100, 2) == 16, "OOB_SELECT 2 must read a zero-stride fetch whole while NUM_RECORDS is nonzero");
-        Require(AgcDriver::Graphics::VertexBufferExtent(attribute) == 16, "OOB_SELECT 2 extent must cover the whole fetch");
-        Require(!AgcDriver::Graphics::VertexFetchOutOfRange(attribute), "OOB_SELECT 2 with records was treated as out of range");
-        zeroStride(2, 0);
-        Require(AgcDriver::Graphics::VertexFetchOutOfRange(attribute), "OOB_SELECT 2 without records must read zero");
-        zeroStride(3, 0);
-        Require(AgcDriver::Graphics::VertexFetchOutOfRange(attribute), "OOB_SELECT 3 without records must read zero");
-        for (const auto records : {1u, 8u, 15u}) {
-            zeroStride(3, records);
-            Require(AgcDriver::Graphics::VertexFetchOutOfRange(attribute), "OOB_SELECT 3 must read a fetch that only partly fits as zero");
-            Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 0, 1) == 16, "a zero fetch did not size its constant host binding");
-        }
-        for (const auto records : {16u, 17u, 0xffffffffu}) {
-            zeroStride(3, records);
-            Require(!AgcDriver::Graphics::VertexFetchOutOfRange(attribute), "OOB_SELECT 3 with the whole fetch in range was treated as out of range");
-            Require(AgcDriver::Graphics::VertexBufferReadSize(attribute, 100, 2) == 16, "OOB_SELECT 3 must read a fetch inside the range, whatever the index");
-            Require(AgcDriver::Graphics::VertexBufferExtent(attribute) == 16, "OOB_SELECT 3 extent must cover only the fetch");
-        }
-        attribute.resource.fields[3] = (22u << 12u) | (3u << 28u);
-        attribute.resource.fields[2] = 4;
-        Require(!AgcDriver::Graphics::VertexFetchOutOfRange(attribute), "OOB_SELECT 3 compared NUM_RECORDS with the wrong fetch size");
-        attribute.resource.fields[2] = 3;
-        Require(AgcDriver::Graphics::VertexFetchOutOfRange(attribute), "OOB_SELECT 3 read a 4-byte fetch past 3 bytes");
-        attribute.resource.fields[3] = (113u << 12u) | (3u << 28u);
-        expectFailure([&] { AgcDriver::Graphics::VertexFetchOutOfRange(attribute); }, "unsupported vertex format");
-        {
-            ShaderRecompiler::VertexAttribute perVertex{0, 4, {{0x1000, 40u << 16u, 50000, 77u << 12u}}, 0};
-            ShaderRecompiler::VertexAttribute perInstance{1, 4, {{0x2000, 64u << 16u, 90000, 77u << 12u}}, 1};
-            ShaderRecompiler::VertexAttribute narrow{2, 4, {{0x3000, 16u << 16u, 70000, 77u << 12u}}, 0};
-            const std::array fetches{perVertex, perInstance, narrow};
-            const auto records = AgcDriver::Graphics::IndexedFetchRecords(fetches);
-            Require(records.records == 70000 && records.stride == 40, "the zero vertex must follow the largest per-vertex record count");
-            std::array<std::uint32_t, 6> quad{0xffffffffu, 0xffffffffu, 0xffffffffu, 3, 69999, 70000};
-            const auto highest = AgcDriver::Graphics::RedirectIndicesPastRecords(std::as_writable_bytes(std::span(quad)), 4, false, 0, records.records);
-            Require(highest == 70000u && quad == std::array<std::uint32_t, 6>{70000, 70000, 70000, 3, 69999, 70000}, "indices past the records were not redirected to the zero vertex");
-            quad = {0xffffffffu, 0xffffffffu, 0xffffffffu, 2, 9, 10};
-            Require(AgcDriver::Graphics::RedirectIndicesPastRecords(std::as_writable_bytes(std::span(quad)), 4, true, 5, 15) == 10u && quad == std::array<std::uint32_t, 6>{0xffffffffu, 0xffffffffu, 0xffffffffu, 2, 9, 10}, "a skipped restart index or the first vertex was mishandled");
-            std::array<std::uint16_t, 3> narrowIndices{0xfffe, 1, 0xffff};
-            Require(AgcDriver::Graphics::RedirectIndicesPastRecords(std::as_writable_bytes(std::span(narrowIndices)), 2, true, 0, 4) == 4u && narrowIndices == std::array<std::uint16_t, 3>{4, 1, 0xffff}, "16-bit indices past the records were not redirected");
-            Require(!AgcDriver::Graphics::RedirectIndicesPastRecords(std::as_writable_bytes(std::span(narrowIndices)), 2, true, 0, 0xffff), "a zero vertex at the restart index was accepted");
-        }
-        attribute.resource.fields[3] = 113u << 12u;
-        expectFailure([&] { AgcDriver::Graphics::DecodeVertexFormat(attribute); }, "unsupported vertex format");
-        attribute.resource.fields[3] = 50u << 12u;
-        Require(AgcDriver::Graphics::DecodeVertexFormat(attribute).format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 && AgcDriver::Graphics::DecodeVertexFormat(attribute).bytes == 4, "2_10_10_10 vertex format was not decoded");
-        attribute.resource.fields[3] = 55u << 12u;
-        Require(AgcDriver::Graphics::DecodeVertexFormat(attribute).format == VK_FORMAT_A2B10G10R10_SINT_PACK32 && std::string_view(AgcDriver::Graphics::DecodeVertexFormat(attribute).scalar) == "i32", "2_10_10_10 sint vertex format was not decoded");
-        attribute.resource.fields[3] = 36u << 12u;
-        Require(AgcDriver::Graphics::DecodeVertexFormat(attribute).format == VK_FORMAT_B10G11R11_UFLOAT_PACK32, "10_11_11 float vertex format was not decoded");
-        for (std::uint32_t format = 1; format < 128u; ++format) {
-            attribute.resource.fields[3] = format << 12u;
-            std::string_view scalar;
-            try {
-                scalar = AgcDriver::Graphics::DecodeVertexFormat(attribute).scalar;
-            } catch (const std::exception&) {
-                continue;
-            }
-            const auto numeric = ShaderRecompiler::VertexInputNumericClass(static_cast<ShaderRecompiler::IrBufferFormat>(format));
-            Require((scalar == "u32") == (numeric == ShaderRecompiler::IrTextureNumericClass::Uint) && (scalar == "i32") == (numeric == ShaderRecompiler::IrTextureNumericClass::Sint), "vertex format " + std::to_string(format) + " declares a shader input of another numeric type than its attribute");
-        }
-        attribute.resource.fields[3] = 43u << 12u;
-        expectFailure([&] { AgcDriver::Graphics::DecodeVertexFormat(attribute); }, "unsupported vertex format");
-        attribute.resource.fields = {0x1000, 32u << 16u, 3, 77u << 12u};
-        attribute.components = 2;
-        AgcDriver::Graphics::Context context{};
-        context.limits.maxVertexInputBindings = 16;
-        context.limits.maxVertexInputAttributes = 16;
-        context.limits.maxVertexInputBindingStride = 2048;
-        context.formatProperties = [](VkPhysicalDevice, VkFormat format, VkFormatProperties* properties) {
-            *properties = {};
-            if (format == VK_FORMAT_R32G32_SFLOAT) properties->bufferFeatures = VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT;
-        };
-        const auto layout = AgcDriver::Graphics::BuildVertexInputLayout(context, std::span(&attribute, 1));
-        Require(layout.bindings.size() == 1 && layout.bindings[0].stride == 32 && layout.bindings[0].inputRate == VK_VERTEX_INPUT_RATE_INSTANCE, "incorrect instance input binding");
-        Require(layout.attributes[0].format == VK_FORMAT_R32G32_SFLOAT && layout.attributes[0].offset == 0 && layout.attributes[0].location == 0, "incorrect vertex attribute format or offset");
-        attribute.components = 4;
-        expectFailure([&] { AgcDriver::Graphics::BuildVertexInputLayout(context, std::span(&attribute, 1)); }, "device does not support vertex format");
-        attribute.components = 2;
-        attribute.resource.fields[1] |= 0x80000000u;
-        expectFailure([&] { AgcDriver::Graphics::BuildVertexInputLayout(context, std::span(&attribute, 1)); }, "descriptor flags");
-        attribute.resource.fields = {0x1000, 8u << 16u, 3, 71u << 12u};
-        attribute.components = 3;
-        context.formatProperties = [](VkPhysicalDevice, VkFormat format, VkFormatProperties* properties) {
-            *properties = {};
-            if (format == VK_FORMAT_R16G16B16A16_SFLOAT || format == VK_FORMAT_R8G8B8A8_UNORM) properties->bufferFeatures = VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT;
-        };
-        Require(AgcDriver::Graphics::DecodeVertexFormat(attribute).format == VK_FORMAT_R16G16B16_SFLOAT && AgcDriver::Graphics::DecodeVertexFormat(attribute).bytes == 6, "a 3-component 16_16_16_16 float attribute was not decoded as 3 components");
-        const auto widened = AgcDriver::Graphics::BuildVertexInputLayout(context, std::span(&attribute, 1));
-        Require(widened.attributes[0].format == VK_FORMAT_R16G16B16A16_SFLOAT && widened.bindings[0].stride == 8 && AgcDriver::Graphics::VertexReadBytes(attribute, widened.attributes[0].format) == 8, "a 3-component 16_16_16_16 float attribute was not widened to the format the device supports");
-        Require(AgcDriver::Graphics::VertexAttributeSignature(attribute) == "f32x3", "widening the vertex format changed the shader input");
-        attribute.resource.fields = {0x1000, 4u << 16u, 3, 56u << 12u};
-        Require(AgcDriver::Graphics::BuildVertexInputLayout(context, std::span(&attribute, 1)).attributes[0].format == VK_FORMAT_R8G8B8A8_UNORM, "a 3-component 8_8_8_8 unorm attribute was not widened to the format the device supports");
-        attribute.resource.fields = {0x1000, 12u << 16u, 3, 74u << 12u};
-        expectFailure([&] { AgcDriver::Graphics::BuildVertexInputLayout(context, std::span(&attribute, 1)); }, "device does not support vertex format 106");
-        expectFailure([&] { AgcDriver::Graphics::VertexReadBytes(attribute, VK_FORMAT_R32G32B32A32_SFLOAT); }, "is not a form of");
     }
     for (const auto capability : {spv::CapabilityInt64Atomics, spv::CapabilityInt64ImageEXT}) {
         ShaderRecompiler::RecompileResult vertex;
@@ -15297,6 +15078,41 @@ void pipelineJournalShaderTypeTests(bool mslFirst) {
     run(!mslFirst, 4, false);
 }
 
+void sampleMaskEarlyTestsTextTests() {
+    using namespace AgcDriver::Graphics;
+    mock = MockVulkan{};
+    auto context = mockContext();
+    context.device = makeHandle<VkDevice>();
+    context.limits.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+    context.graphicsPipelineLibrary = true;
+    const auto vertex = standInVertex(421);
+    auto fragment = standInPixel(422);
+    fragment.bindings.push_back(makeBinding(ShaderRecompiler::DescriptorRole::GuestBuffers, 0, 1, std::vector<std::uint32_t>(4)));
+    const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
+    auto cache = std::make_unique<DescriptorCache>(context);
+    context.descriptorCache = cache.get();
+    const auto layouts = DescribeSetLayouts(context, shaders);
+    const auto pixelText = [&](bool early, bool writes) {
+        fragment.bindings[0].bufferWritten = {writes};
+        State state{};
+        state.quadSampleMask = {1, 0, 0, 0};
+        state.pixelEarlyZ = early;
+        state.depth = DepthTarget{};
+        state.depth->format = VK_FORMAT_D32_SFLOAT;
+        state.depthTest = true;
+        mock.lastModule.clear();
+        bool built = false;
+        Require(CachedPipeline(context, state, VertexInputLayout{}, layouts.View(), shaders, VK_IMAGE_LAYOUT_GENERAL, &built) != nullptr && built, "a draw with a quad sample mask built no pipeline");
+        ClearCachedPipelines(context.device);
+        return ShaderRecompiler::UnpackMslModuleWords(mock.lastModule).source;
+    };
+    Require(pixelText(true, true) == std::string("#define APS5_MSL_EARLY_TESTS 1\n") + StandInPixelSource, "a quad sample mask over a pixel program that writes memory under early tests did not ask its Metal text for early tests");
+    Require(pixelText(false, true) == StandInPixelSource && pixelText(true, false) == StandInPixelSource, "a pixel program without early tests or without memory writes was asked for early tests");
+    context.descriptorCache = nullptr;
+    cache.reset();
+    Require(mock.live == 0, "the early test pipelines leaked Vulkan objects");
+}
+
 void metalTextOnlyPipelineTests() {
     using namespace AgcDriver::Graphics;
     namespace Ids = ShaderRecompiler::PipelineSpecialization;
@@ -15465,7 +15281,7 @@ void pipelineJournalTests(bool longPath = false, bool extended = false) {
     if (longPath) Require(journalFile.native().size() > 260, "the journal fixture did not cross MAX_PATH");
     const auto module = [](std::uint32_t salt) {
         ShaderRecompiler::RecompileResult result;
-        result.spirv = std::vector<std::uint32_t>{0x07230203u, 0x00010000u, 0u, 8u, 0u, 0x00020011u, 1u, 0x00020011u, 2u + salt};
+        result.msl = std::vector<std::uint32_t>{0x314c534du, 0u, 0u, 8u, 0u, 0u, 1u, 0u, 2u + salt};
         result.runtimeAbiVersion = ShaderRecompiler::RuntimeAbi::Version;
         return result;
     };
@@ -15474,9 +15290,9 @@ void pipelineJournalTests(bool longPath = false, bool extended = false) {
         const auto& constFirst = first;
         auto copy = first;
         const auto& constCopy = copy;
-        Require(!constFirst.Identity().Empty() && constFirst.Identity() == constCopy.Identity() && constFirst.spirv.data() == constCopy.spirv.data(), "a copied result did not share its module and identity");
-        copy.spirv[8] = 99;
-        Require(!(constCopy.Identity() == constFirst.Identity()) && constCopy.spirv.data() != constFirst.spirv.data() && constFirst.Identity() == module(1).Identity(), "writing a copied module did not give it an identity of its own");
+        Require(!constFirst.Identity().Empty() && constFirst.Identity() == constCopy.Identity() && constFirst.msl.data() == constCopy.msl.data(), "a copied result did not share its module and identity");
+        copy.msl[8] = 99;
+        Require(!(constCopy.Identity() == constFirst.Identity()) && constCopy.msl.data() != constFirst.msl.data() && constFirst.Identity() == module(1).Identity(), "writing a copied module did not give it an identity of its own");
         auto specialized = module(1);
         specialized.specialization.push_back({3, 4});
         Require(!(specialized.Identity() == constFirst.Identity()), "specialization constants did not enter the identity");
@@ -15501,12 +15317,8 @@ void pipelineJournalTests(bool longPath = false, bool extended = false) {
                 char text[160];
                 std::snprintf(text, sizeof(text), " stage %u module %016llx%016llx", static_cast<unsigned>(stage), static_cast<unsigned long long>(identity.high), static_cast<unsigned long long>(identity.low));
                 std::string line(text);
-                const std::array<std::pair<const char*, std::span<const std::uint32_t>>, 2> forms{{{"metal", result.msl.Words()}, {"spirv", result.spirv.Words()}}};
-                for (const auto& [form, words] : forms) {
-                    if (words.empty()) continue;
-                    std::snprintf(text, sizeof(text), " %s %zu words fnv %016llx", form, words.size(), static_cast<unsigned long long>(fingerprint(words)));
-                    line += text;
-                }
+                std::snprintf(text, sizeof(text), " metal %zu words fnv %016llx", result.msl.Words().size(), static_cast<unsigned long long>(fingerprint(result.msl.Words())));
+                line += text;
                 return line;
             };
             const auto vertex = module(1);
@@ -15515,15 +15327,7 @@ void pipelineJournalTests(bool longPath = false, bool extended = false) {
             const auto graphics = PipelineBuildStartLine(7, "graphics", shaders);
             Require(graphics == "[pipecache] build start graphics on thread 7:" + stageText(static_cast<std::uint32_t>(ShaderRecompiler::ShaderStage::Vertex), vertex) + stageText(static_cast<std::uint32_t>(ShaderRecompiler::ShaderStage::Fragment), pixel) + "\n", "the graphics build start line does not name the thread and each stage's module, size and fingerprint");
             Require(ComputePipelineBuildStartLine(9, vertex) == "[pipecache] build start compute on thread 9:" + stageText(static_cast<std::uint32_t>(ShaderRecompiler::ShaderStage::Compute), vertex) + "\n", "the compute build start line does not name the thread and the stage");
-            Require(fingerprint(vertex.spirv.Words()) != fingerprint(pixel.spirv.Words()) && graphics.find(stageText(static_cast<std::uint32_t>(ShaderRecompiler::ShaderStage::Vertex), pixel)) == std::string::npos, "two modules with different words share a build start fingerprint");
-            auto both = module(1);
-            both.msl = module(2).spirv;
-            auto metal = both;
-            metal.spirv = ShaderRecompiler::SharedSpirv{};
-            const auto line = [&](const ShaderRecompiler::RecompileResult& result) { return ComputePipelineBuildStartLine(9, result); };
-            const auto expected = [&](const ShaderRecompiler::RecompileResult& result) { return "[pipecache] build start compute on thread 9:" + stageText(static_cast<std::uint32_t>(ShaderRecompiler::ShaderStage::Compute), result) + "\n"; };
-            Require(line(both) == expected(both) && line(both).find(" metal ") != std::string::npos && line(both).find(" spirv ") != std::string::npos, "the build start line does not name both forms of a module");
-            Require(line(metal) == expected(metal) && line(metal).find(" metal ") != std::string::npos && line(metal).find(" spirv ") == std::string::npos, "the build start line of a module with only Metal text is wrong");
+            Require(fingerprint(vertex.msl.Words()) != fingerprint(pixel.msl.Words()) && graphics.find(stageText(static_cast<std::uint32_t>(ShaderRecompiler::ShaderStage::Vertex), pixel)) == std::string::npos, "two modules with different words share a build start fingerprint");
         }
         const auto withTable = [&](Role role, std::uint32_t elements, std::uint32_t buffers) {
             auto result = module(1);
@@ -15571,7 +15375,7 @@ void pipelineJournalTests(bool longPath = false, bool extended = false) {
         fragment.pushConstants.resize(8);
         fragment.bindings.push_back(makeBinding(Role::ShaderData, 0, 1, std::vector<std::uint32_t>(4)));
         fragment.bindings.back().descriptorSet = ShaderRecompiler::RuntimeAbi::FragmentDescriptorSet;
-        const std::array<CompiledShader, 2> shaders{{{Stage::Vertex, &vertex, 0}, {Stage::Fragment, &fragment, PipelinePushSlotBytes}}};
+        const std::array<CompiledShader, 2> shaders{{{Stage::Local, &vertex, 0}, {Stage::Fragment, &fragment, PipelinePushSlotBytes}}};
         State state{};
         state.stages = {ShaderPath::Vertex, 7u, 64u, 32u, std::nullopt, std::nullopt};
         state.stages.tessellation = ShaderRecompiler::TessellationConfiguration{3, 3, 2, 1, 4, 128, 16, true};
@@ -15836,7 +15640,7 @@ void pipelineJournalTests(bool longPath = false, bool extended = false) {
         const auto totals = PipelineJournalTotals();
         Require(totals.loadedRecipes == 2 && totals.loadedModules == 3 && totals.droppedRecords == 0, "the replay did not load the two recorded pipelines and three modules");
         Require(totals.replayedGraphics == 1 && totals.replayedCompute == 1 && totals.replayRejected == 0 && totals.replayFailed == 0, "the replay did not build one graphics and one compute pipeline");
-        Require(computeCalls == 1 && receivedPush && received.Identity() == compute.Identity() && received.spirv == compute.spirv && received.bindings.size() == 1 && received.bindings[0].count == 2 && received.pushConstants.size() == 16 && received.hostSubgroupSize == 32, "the compute hook did not receive the recorded result");
+        Require(computeCalls == 1 && receivedPush && received.Identity() == compute.Identity() && received.msl == compute.msl && received.bindings.size() == 1 && received.bindings[0].count == 2 && received.pushConstants.size() == 16 && received.hostSubgroupSize == 32, "the compute hook did not receive the recorded result");
         replayedComputeIdentityLow = received.Identity().low;
         const auto storeReplayed = PipelineStoreTotals();
         Require(storeReplayed.misses == storeBefore.misses + 1 && storeReplayed.cached == storeBefore.cached + 1, "the replayed graphics pipeline did not enter the store");
@@ -16645,6 +16449,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--metal-text-only") {
+            sampleMaskEarlyTestsTextTests();
             metalTextOnlyPipelineTests();
             std::cout << "stages with only Metal text build their pipelines\n";
             return 0;
@@ -17036,7 +16841,6 @@ int main(int argc, char** argv) {
         stencilReferenceUnusedTests();
         commandStateTests();
         stencilLogicOperationTests();
-        aliasedBufferViewTests();
         LineStripTests();
         ShaderModuleKeyTests();
         ProvokingVertexTests();
@@ -17134,7 +16938,9 @@ int main(int argc, char** argv) {
         meshLimitTests();
         meshIndexBufferTests();
         stagingPoolBudgetTests();
-        validationTests();
+        graphicsInterfaceTests();
+        vertexFetchTests();
+        spirvInspectionTests();
         vertexCopyTests();
         vertexCopyStartTests();
         highestDrawIndexTests();
@@ -17151,7 +16957,7 @@ int main(int argc, char** argv) {
         pixelParameterSlotTests();
         rectListTests();
         quadListTests();
-        floatControlsModeTests();
+        spirvFloatControlsTests();
         barycentricEmulationTests();
         copiedWriterIndirectOverlapTests();
         hostImportMemoryTypeTests();

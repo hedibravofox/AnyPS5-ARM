@@ -103,13 +103,13 @@ void ApplyReferenceChange(std::span<const std::byte> change, std::span<std::byte
 
 class ReferenceRecorder {
 public:
-    static constexpr std::uint64_t KeptLimit = std::uint64_t{1} << 30u;
+    static constexpr std::uint64_t KeptLimit = std::uint64_t{4} << 30u;
     static constexpr std::uint32_t ListedRepeats = 31u;
     static constexpr std::uint64_t RepeatedBytesLimit = std::uint64_t{4} << 30u;
 
     ReferenceRecorder(const std::string& path, const std::string& gpu, std::uint64_t keptLimit = KeptLimit, const std::string& listed = {});
     [[nodiscard]] std::uint64_t Next(ReferenceKind kind);
-    [[nodiscard]] std::uint32_t Repeats(ReferenceKind kind, std::uint64_t number, std::uint64_t bytes) const;
+    [[nodiscard]] std::uint32_t Repeats(ReferenceKind kind, std::uint64_t number, std::span<const std::uint64_t> modules, std::uint64_t bytes) const;
     void Record(const ReferenceRun& run);
     void Skip(ReferenceKind kind, std::string_view reason);
     [[nodiscard]] std::string Summary();
@@ -123,6 +123,7 @@ private:
     std::uint64_t keptBytes = 0;
     std::uint64_t keptLimit;
     std::set<std::pair<ReferenceKind, std::uint64_t>> listed;
+    std::set<std::vector<std::uint64_t>> listedModules;
     std::atomic<std::uint64_t> dispatches{0};
     std::atomic<std::uint64_t> draws{0};
     std::uint64_t fixed = 0;
@@ -132,6 +133,7 @@ private:
     std::uint64_t different = 0;
     std::uint64_t skipped = 0;
     std::uint64_t spirvAlone = 0;
+    std::uint64_t named = 0;
 };
 
 class ReferenceChecker {

@@ -7681,7 +7681,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
     }
 
     void EmitInstruction(const IrValue& instruction) {
-        if (barriersLeft != 0u && instruction.MayHaveSideEffects() && instruction.Opcode() != IrOpcode::SetTessellationAttribute && instruction.Opcode() != IrOpcode::Barrier) throw MslNotYet("a tessellation control program that writes memory or uses atomics before its last barrier");
+        if (WritesNoMslText(instruction.Opcode())) return;
+        if (barriersLeft != 0u && instruction.MayHaveSideEffects() && instruction.Opcode() != IrOpcode::SetTessellationAttribute && instruction.Opcode() != IrOpcode::Barrier) throw MslNotYet("a tessellation control program with " + std::string(IrOpcodeName(instruction.Opcode())) + " before its last barrier");
         if (IsMslAtomic64(instruction.Opcode())) return Atomic64(instruction);
         const auto a = [&](std::size_t index) { return Arg(instruction, index); };
         switch (instruction.Opcode()) {
@@ -7697,16 +7698,6 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::BpermuteU32:
         case IrOpcode::PermuteU32:
         case IrOpcode::HalfSwapU32: return EmitCrossLane(instruction);
-        case IrOpcode::Reference:
-        case IrOpcode::ReferenceU32:
-        case IrOpcode::Identity:
-        case IrOpcode::Void:
-        case IrOpcode::ControlNop:
-        case IrOpcode::Waitcnt:
-        case IrOpcode::InstPrefetch:
-        case IrOpcode::Sendmsg:
-        case IrOpcode::TtraceData:
-            return;
         case IrOpcode::GuestAcquire:
         case IrOpcode::GuestRelease:
             if (target.coherentBufferAtomics) Line("atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);");
@@ -8907,6 +8898,21 @@ std::uint32_t WordsFor(std::size_t bytes) {
 
 MslProgram EmitMsl(const IrProgram& program, const ShaderStageInputInfo& inputInfo, const CompiledBindingLayout& bindings, const ShaderTargetOptions& target) {
     return Emitter(program, inputInfo, bindings, target).Emit();
+}
+
+bool WritesNoMslText(IrOpcode opcode) {
+    switch (opcode) {
+        case IrOpcode::Reference:
+        case IrOpcode::ReferenceU32:
+        case IrOpcode::Identity:
+        case IrOpcode::Void:
+        case IrOpcode::ControlNop:
+        case IrOpcode::Waitcnt:
+        case IrOpcode::InstPrefetch:
+        case IrOpcode::Sendmsg:
+        case IrOpcode::TtraceData: return true;
+        default: return false;
+    }
 }
 
 bool IsMslModuleWords(std::span<const std::uint32_t> words) {

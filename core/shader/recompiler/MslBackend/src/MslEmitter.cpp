@@ -3003,7 +3003,7 @@ private:
     }
 
     std::string BufferAccessMode(const MemoryInfo& memory) const {
-        if (!memory.coherent) return "0u";
+        if (!memory.coherent) return requirements.coherentBuffers && program.Metadata().invalidatesCaches ? "1u" : "0u";
         return target.coherentBufferAtomics ? "2u" : "1u";
     }
 

@@ -3835,7 +3835,6 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
             RecorderVerification verification(*recorder);
             if (drawVerifier->before(*verified, verification)) {
                 recordPassOpen(recording, false);
-                record.pipeline->BindTwin(recording);
                 recordBody(recording);
                 recorder->LeaveRenderPassOpen(passKey, Recorder::NoTiming, fenced, passAccess);
                 recorder->ClosePass(PassBreak::Verify);
@@ -3847,6 +3846,7 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
             }
         }
         recordPassOpen(recording, false);
+        if (verified != nullptr) record.pipeline->BindTwin(recording);
         recordBody(recording);
     }
 
@@ -5396,11 +5396,10 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
     if (verified != nullptr) verification = recorded ? static_cast<VerifiedRecording*>(&recorderVerification.emplace(*recorder)) : &batchVerification.emplace(*batch);
     if (verified != nullptr && drawVerifier->before(*verified, *verification)) {
         pipeline->Begin(recording, *framebuffer, state.renderExtent, state, masked.has_value() ? &*masked : nullptr);
-        pipeline->BindTwin(recording);
         resources->BindDrawUse(commands, pipeline->Layout(), drawUse.get());
         pushDrawConstants(*pipeline, commands, state, draw, shaders, *resources, nullptr, 0, meshArguments != nullptr ? meshArguments->DeviceAddress() : 0, !inputs.restartTable.empty(), inputs.meshLayerStride);
-        std::uint32_t twinSubdraw = 0;
-        recordDrawCommands(context, commands, state, draw, inputs, nullptr, argumentBuffer, argumentOffset, prepared.trace, twinSubdraw);
+        std::uint32_t firstSubdraw = 0;
+        recordDrawCommands(context, commands, state, draw, inputs, nullptr, argumentBuffer, argumentOffset, prepared.trace, firstSubdraw);
         if (recorded) recorder->EndPassSamples();
         EndRenderPass(context, commands);
         drawVerifier->between(*verified, *verification);
@@ -5408,6 +5407,7 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
         verified.reset();
     }
     pipeline->Begin(recording, *framebuffer, state.renderExtent, state, masked.has_value() ? &*masked : nullptr);
+    if (verified != nullptr) pipeline->BindTwin(recording);
     APS5_LOG_CHARS_OUT_DEBUG("Pipeline Begin OK");
     resources->BindDrawUse(commands, pipeline->Layout(), drawUse.get());
     if (pixelLdsSubgroup != 0u) BindPixelFunctionLds(context, commands, pipeline->Layout());

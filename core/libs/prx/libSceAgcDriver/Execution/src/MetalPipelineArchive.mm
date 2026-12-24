@@ -75,7 +75,7 @@ struct ArchiverGate {
 };
 
 ArchiverGate& Gate() {
-    static ArchiverGate gate;
+    static auto& gate = *new ArchiverGate;
     return gate;
 }
 
@@ -94,7 +94,7 @@ std::string JournalName(pid_t pid, const std::string& start) {
 }
 
 std::filesystem::path OwnJournal(const std::filesystem::path& directory) {
-    static const auto start = ProcessStart(getpid());
+    static const auto& start = *new std::string(ProcessStart(getpid()));
     return directory / JournalName(getpid(), start);
 }
 

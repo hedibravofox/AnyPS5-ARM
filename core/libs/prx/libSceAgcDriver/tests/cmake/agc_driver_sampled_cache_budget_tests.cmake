@@ -1,3 +1,6 @@
+target_sources(agc_driver_sampled_cache_budget_tests PRIVATE ${agcTestMslHeaders})
+target_include_directories(agc_driver_sampled_cache_budget_tests PRIVATE ${agcTestShaderGeneratedRoot})
+
 if(BUILD_TESTING)
     add_test(NAME agc_driver_sampled_cache_budget_no_snapshot_digest COMMAND agc_driver_sampled_cache_budget_tests)
     set_tests_properties(agc_driver_sampled_cache_budget_no_snapshot_digest PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_NO_SNAPSHOT_DIGEST=1" SKIP_RETURN_CODE 77 TIMEOUT 30 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")

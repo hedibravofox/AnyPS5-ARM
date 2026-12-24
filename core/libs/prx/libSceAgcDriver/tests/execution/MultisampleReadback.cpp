@@ -4,10 +4,11 @@
 #include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MultisampleTextureLayout.hpp"
 #include "VulkanTestDevice.hpp"
+#include "MultisampleReadbackFragDepth_msl.h"
+#include "MultisampleReadbackFragUint_msl.h"
+#include "MultisampleReadbackVert_msl.h"
+#include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
 #include "../MetalBufferDouble.hpp"
-#include "MsaaReadbackVertex_spv.h"
-#include "MsaaReadbackUint_spv.h"
-#include "MsaaReadbackDepth_spv.h"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -170,14 +171,8 @@ struct Surface {
                 framebuffer.layers = 1u;
                 Check(context.Function<PFN_vkCreateFramebuffer>("vkCreateFramebuffer")(context.device, &framebuffer, nullptr, &framebuffers[layer]), "readback fixture framebuffer");
             }
-            const auto makeModule = [&](std::span<const std::uint32_t> words, VkShaderModule& module) {
-                VkShaderModuleCreateInfo shader{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-                shader.codeSize = words.size_bytes();
-                shader.pCode = words.data();
-                Check(context.Function<PFN_vkCreateShaderModule>("vkCreateShaderModule")(context.device, &shader, nullptr, &module), "readback fixture shader");
-            };
-            makeModule(MSAA_READBACK_VERTEX_SPV, modules[0]);
-            makeModule(depth ? std::span<const std::uint32_t>(MSAA_READBACK_DEPTH_SPV) : std::span<const std::uint32_t>(MSAA_READBACK_UINT_SPV), modules[1]);
+            modules[0] = CreateInternalShader(context, MULTISAMPLE_READBACK_VERT_MSL, {1u, 1u, 1u}, "readback fixture vertex shader", false);
+            modules[1] = CreateInternalShader(context, depth ? MULTISAMPLE_READBACK_DEPTH_FRAG_MSL : MULTISAMPLE_READBACK_UINT_FRAG_MSL, {1u, 1u, 1u}, "readback fixture pixel shader", false);
             const VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 5u * sizeof(std::uint32_t)};
             VkPipelineLayoutCreateInfo layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
             layout.pushConstantRangeCount = 1u;

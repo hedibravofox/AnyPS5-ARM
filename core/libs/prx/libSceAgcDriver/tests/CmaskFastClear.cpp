@@ -3,8 +3,9 @@
 #include "prx/libSceAgcDriver/Graphics/include/ColorTargetLayout.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
-#include "Cover_vert_spv.h"
-#include "Cover_frag_spv.h"
+#include "CoverFrag_msl.h"
+#include "CoverVert_msl.h"
+#include "prx/libSceAgcDriver/tests/TestShader.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -74,9 +75,11 @@ void prepare(const ColorTarget& color, const std::function<bool(std::uint32_t, s
 
 void draw(AgcDriver::VulkanDevice& device, const ColorTarget& color, VkRect2D scissor) {
     ShaderRecompiler::RecompileResult vertex;
-    vertex.spirv = std::vector<std::uint32_t>(std::begin(COVER_VERT_SPV), std::end(COVER_VERT_SPV));
+    vertex.msl = TestShaderText(COVER_VERT_MSL);
+    vertex.facts = TestVertexFacts({}, {});
     ShaderRecompiler::RecompileResult fragment;
-    fragment.spirv = std::vector<std::uint32_t>(std::begin(COVER_FRAG_SPV), std::end(COVER_FRAG_SPV));
+    fragment.msl = TestShaderText(COVER_FRAG_MSL);
+    fragment.facts = TestFragmentFacts({});
     const std::array<CompiledShader, 2> shaders{{
         {ShaderRecompiler::ShaderStage::Vertex, &vertex, 0},
         {ShaderRecompiler::ShaderStage::Fragment, &fragment, 0}

@@ -60,10 +60,17 @@ set(agcTextureDetileGeneratedRoot ${CMAKE_CURRENT_BINARY_DIR}/generated)
 set(agcTextureDetileGeneratedDir ${agcTextureDetileGeneratedRoot}/prx/libSceAgcDriver/Graphics/shaders)
 
 function(agc_embed_msl name symbol)
-    cmake_parse_arguments(PARSE_ARGV 2 agcMsl "" "LIBRARY;VARIANT" "DEFINES")
+    cmake_parse_arguments(PARSE_ARGV 2 agcMsl "TEST" "LIBRARY;VARIANT" "DEFINES")
     set(source ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/${name}.metal)
+    set(directory ${agcTextureDetileGeneratedDir})
+    set(headers agcMslHeaders)
+    if(agcMsl_TEST)
+        set(source ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/${name}.metal)
+        set(directory ${agcTestShaderGeneratedRoot})
+        set(headers agcTestMslHeaders)
+    endif()
     set(common ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/InternalShader.metal)
-    set(header ${agcTextureDetileGeneratedDir}/${name}${agcMsl_VARIANT}_msl.h)
+    set(header ${directory}/${name}${agcMsl_VARIANT}_msl.h)
     set(options "")
     if(DEFINED agcMsl_LIBRARY)
         list(APPEND options -DLIBRARY=${agcMsl_LIBRARY})
@@ -74,13 +81,13 @@ function(agc_embed_msl name symbol)
     endif()
     add_custom_command(
             OUTPUT "${header}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${directory}"
             COMMAND ${CMAKE_COMMAND} -DINPUT=${source} -DCOMMON=${common} -DOUTPUT=${header} -DSYMBOL=${symbol} ${options}
             -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_msl.cmake"
             DEPENDS "${source}" "${common}" ${agcMsl_LIBRARY} "${CMAKE_CURRENT_SOURCE_DIR}/embed_msl.cmake"
             VERBATIM
     )
-    set(agcMslHeaders ${agcMslHeaders} ${header} PARENT_SCOPE)
+    set(${headers} ${${headers}} ${header} PARENT_SCOPE)
 endfunction()
 
 agc_embed_msl(Bc1Decode BC1_DECODE_MSL)
@@ -427,94 +434,26 @@ foreach(runtimeLinkFlag IN ITEMS -static-libgcc -static-libstdc++ -static)
     string(REPLACE "${runtimeLinkFlag}" "" CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS}")
 endforeach()
 
-set(agcSampleLodShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/SampleLod.comp)
 set(agcTestShaderGeneratedRoot ${CMAKE_CURRENT_BINARY_DIR}/generated-tests)
-set(agcSampleLodShaderSpv ${agcTestShaderGeneratedRoot}/SampleLod.spv)
-set(agcSampleLodShaderHeader ${agcTestShaderGeneratedRoot}/SampleLod_spv.h)
-add_custom_command(
-        OUTPUT "${agcSampleLodShaderHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTestShaderGeneratedRoot}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcSampleLodShaderSpv}" "${agcSampleLodShaderSource}"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcSampleLodShaderSpv} -DOUTPUT=${agcSampleLodShaderHeader}
-        -DSYMBOL=SAMPLE_LOD_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${agcSampleLodShaderSource}" glslang-standalone
-        VERBATIM
-)
-
-set(agcSampleArrayShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/SampleArray.comp)
-set(agcSampleArrayShaderSpv ${agcTestShaderGeneratedRoot}/SampleArray.spv)
-set(agcSampleArrayShaderHeader ${agcTestShaderGeneratedRoot}/SampleArray_spv.h)
-add_custom_command(
-        OUTPUT "${agcSampleArrayShaderHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTestShaderGeneratedRoot}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcSampleArrayShaderSpv}" "${agcSampleArrayShaderSource}"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcSampleArrayShaderSpv} -DOUTPUT=${agcSampleArrayShaderHeader}
-        -DSYMBOL=SAMPLE_ARRAY_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${agcSampleArrayShaderSource}" glslang-standalone
-        VERBATIM
-)
-
-foreach(agcTriangleStage IN ITEMS vert frag)
-    set(agcTriangleSource ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/Triangle.${agcTriangleStage})
-    set(agcTriangleSpv ${agcTestShaderGeneratedRoot}/Triangle_${agcTriangleStage}.spv)
-    set(agcTriangleHeader ${agcTestShaderGeneratedRoot}/Triangle_${agcTriangleStage}_spv.h)
-    add_custom_command(
-            OUTPUT "${agcTriangleHeader}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTestShaderGeneratedRoot}"
-            COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcTriangleSpv}" "${agcTriangleSource}"
-            COMMAND ${CMAKE_COMMAND} -DINPUT=${agcTriangleSpv} -DOUTPUT=${agcTriangleHeader}
-            -DSYMBOL=TRIANGLE_${agcTriangleStage}_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-            DEPENDS "${agcTriangleSource}" glslang-standalone
-            VERBATIM
-    )
-    list(APPEND agcTriangleHeaders "${agcTriangleHeader}")
-endforeach()
-
-foreach(agcCoverStage IN ITEMS vert frag)
-    string(TOUPPER "${agcCoverStage}" agcCoverSymbol)
-    set(agcCoverShaderSpv ${agcTestShaderGeneratedRoot}/Cover_${agcCoverStage}.spv)
-    set(agcCoverShaderHeader ${agcTestShaderGeneratedRoot}/Cover_${agcCoverStage}_spv.h)
-    add_custom_command(
-            OUTPUT "${agcCoverShaderHeader}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTestShaderGeneratedRoot}"
-            COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcCoverShaderSpv}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/Cover.${agcCoverStage}"
-            COMMAND ${CMAKE_COMMAND} -DINPUT=${agcCoverShaderSpv} -DOUTPUT=${agcCoverShaderHeader}
-            -DSYMBOL=COVER_${agcCoverSymbol}_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/Cover.${agcCoverStage}" glslang-standalone
-            VERBATIM
-    )
-    list(APPEND agcCoverShaderHeaders ${agcCoverShaderHeader})
-endforeach()
-
-set(agcBufferUpdateSource ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/BufferUpdate.comp)
-set(agcBufferUpdateSpv ${agcTestShaderGeneratedRoot}/BufferUpdate.spv)
-set(agcBufferUpdateHeader ${agcTestShaderGeneratedRoot}/BufferUpdate_spv.h)
-add_custom_command(
-        OUTPUT "${agcBufferUpdateHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTestShaderGeneratedRoot}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcBufferUpdateSpv}" "${agcBufferUpdateSource}"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcBufferUpdateSpv} -DOUTPUT=${agcBufferUpdateHeader}
-        -DSYMBOL=BUFFER_UPDATE_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${agcBufferUpdateSource}" glslang-standalone
-        VERBATIM
-)
-
-foreach(agcVertexRangeShader IN ITEMS VertexRange.vert VertexRangeProducer.frag)
-    string(REPLACE "." "_" agcVertexRangeName "${agcVertexRangeShader}")
-    string(TOUPPER "${agcVertexRangeName}_SPV" agcVertexRangeSymbol)
-    set(agcVertexRangeSpv ${agcTestShaderGeneratedRoot}/${agcVertexRangeName}.spv)
-    set(agcVertexRangeHeader ${agcTestShaderGeneratedRoot}/${agcVertexRangeName}_spv.h)
-    add_custom_command(
-            OUTPUT "${agcVertexRangeHeader}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTestShaderGeneratedRoot}"
-            COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcVertexRangeSpv}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/${agcVertexRangeShader}"
-            COMMAND ${CMAKE_COMMAND} -DINPUT=${agcVertexRangeSpv} -DOUTPUT=${agcVertexRangeHeader}
-            -DSYMBOL=${agcVertexRangeSymbol} -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/${agcVertexRangeShader}" glslang-standalone
-            VERBATIM
-    )
-    list(APPEND agcVertexRangeHeaders ${agcVertexRangeHeader})
-endforeach()
+agc_embed_msl(BufferUpdate BUFFER_UPDATE_MSL TEST)
+agc_embed_msl(CoverFrag COVER_FRAG_MSL TEST)
+agc_embed_msl(CoverVert COVER_VERT_MSL TEST)
+agc_embed_msl(DrawRecipeBuffers DRAW_RECIPE_BUFFERS_MSL TEST)
+agc_embed_msl(MultisampleReadbackFrag MULTISAMPLE_READBACK_DEPTH_FRAG_MSL TEST VARIANT Depth DEFINES READ_DEPTH)
+agc_embed_msl(MultisampleReadbackFrag MULTISAMPLE_READBACK_UINT_FRAG_MSL TEST VARIANT Uint)
+agc_embed_msl(MultisampleReadbackVert MULTISAMPLE_READBACK_VERT_MSL TEST)
+agc_embed_msl(PackedVertexProducer PACKED_VERTEX_PRODUCER_MSL TEST)
+agc_embed_msl(ProvokingVertexFrag PROVOKING_VERTEX_FRAG_MSL TEST)
+agc_embed_msl(ProvokingVertexVert PROVOKING_VERTEX_VERT_MSL TEST)
+agc_embed_msl(SampleArray SAMPLE_ARRAY_MSL TEST)
+agc_embed_msl(SampleImportOrigin SAMPLE_IMPORT_ORIGIN_MSL TEST)
+agc_embed_msl(SampleLod SAMPLE_LOD_MSL TEST)
+agc_embed_msl(SampleOrderRead SAMPLE_ORDER_READ_COLOR_MSL TEST VARIANT Color DEFINES COLOR)
+agc_embed_msl(SampleOrderRead SAMPLE_ORDER_READ_DEPTH_MSL TEST VARIANT Depth)
+agc_embed_msl(TriangleFrag TRIANGLE_FRAG_MSL TEST)
+agc_embed_msl(TriangleVert TRIANGLE_VERT_MSL TEST)
+agc_embed_msl(VertexRange VERTEX_RANGE_MSL TEST)
+agc_embed_msl(VertexRangeProducer VERTEX_RANGE_PRODUCER_MSL TEST)
 
 foreach(agcBufferSizesStage IN ITEMS tesc tese)
     string(TOUPPER "BUFFER_SIZES_${agcBufferSizesStage}_SPV" agcBufferSizesSymbol)
@@ -770,59 +709,26 @@ if(BUILD_TESTING)
     set_property(TEST agc_driver_prepared_shaders APPEND PROPERTY ENVIRONMENT "APS5_NO_MASKED_RESULT_MEMO=1")
 endif()
 
-option(AGC_BUILD_VISUAL_TEST "Enable the standalone AGC SPIR-V visual test" OFF)
+option(AGC_BUILD_VISUAL_TEST "Enable the standalone AGC visual test" OFF)
 
 if(AGC_BUILD_VISUAL_TEST)
-    ensure_agc_glslang()
-
-    set(visualShaders)
-
-    foreach(stage IN ITEMS vert frag)
-        set(shaderOutput "${ANYPS5_TEST_OUTPUT_DIRECTORY}/Triangle.${stage}.spv")
-
-        add_custom_command(
-                OUTPUT "${shaderOutput}"
-                COMMAND ${CMAKE_COMMAND} -E make_directory "${ANYPS5_TEST_OUTPUT_DIRECTORY}"
-                COMMAND "$<TARGET_FILE:glslang-standalone>"
-                -V
-                --target-env vulkan1.1
-                -o "${shaderOutput}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/Triangle.${stage}"
-                DEPENDS
-                glslang-standalone
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/Triangle.${stage}"
-                VERBATIM
-        )
-
-        list(APPEND visualShaders "${shaderOutput}")
-    endforeach()
-
     add_test_executable(agc_driver_visual_test EXCLUDE_FROM_ALL
             tests/Visual.cpp
-            ${agcDriverSources}
-            ${visualShaders}
+            ${agcTestMslHeaders}
     )
 
     target_include_directories(agc_driver_visual_test PRIVATE
             ${LIBS_INCLUDE_DIR}
-            ${agcTextureDetileGeneratedRoot}
+            ${agcTestShaderGeneratedRoot}
             ${CMAKE_SOURCE_DIR}/core/shader/recompiler
-            ${CMAKE_SOURCE_DIR}/core/shader/recompiler/IntermediateRepresentation/include
-            ${CMAKE_SOURCE_DIR}/core/shader/recompiler/ControlFlow/include
-            ${CMAKE_SOURCE_DIR}/core/shader/recompiler/RdnaDecoder/include
             ${ANYPS5_VULKAN_HEADERS_INCLUDE_DIR}
-            ${ANYPS5_SPIRV_HEADERS_INCLUDE_DIR}
     )
 
     target_link_libraries(agc_driver_visual_test PRIVATE
-            shader_recompiler_agc_driver
-            decoder_png
+            libSceAgcDriver
             SDL2-static
             libc
-            libkernel
-            jpeg_turbo
     )
-    add_dependencies(agc_driver_visual_test agc_trace_revision)
 
     set_target_properties(agc_driver_visual_test PROPERTIES CXX_EXTENSIONS OFF)
 

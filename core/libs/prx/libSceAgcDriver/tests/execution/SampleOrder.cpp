@@ -14,8 +14,9 @@
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#include "SampleOrderTestReadColor_spv.h"
-#include "SampleOrderTestReadDepth_spv.h"
+#include "SampleOrderReadColor_msl.h"
+#include "SampleOrderReadDepth_msl.h"
+#include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -165,7 +166,7 @@ struct Binding {
 
 class Program {
 public:
-    Program(const Context& context, std::span<const std::uint32_t> compute, std::span<const Binding> bindings, std::uint32_t pushBytes, VkShaderStageFlags stages = VK_SHADER_STAGE_COMPUTE_BIT) : context(context), stages(stages), pushBytes(pushBytes) {
+    Program(const Context& context, std::string_view compute, std::span<const Binding> bindings, std::uint32_t pushBytes, VkShaderStageFlags stages = VK_SHADER_STAGE_COMPUTE_BIT) : context(context), stages(stages), pushBytes(pushBytes) {
         try {
             std::vector<VkDescriptorSetLayoutBinding> layoutBindings;
             std::vector<VkDescriptorPoolSize> sizes;
@@ -193,7 +194,7 @@ public:
             layoutCreate.pPushConstantRanges = &range;
             Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &layoutCreate, nullptr, &layout), "sample order test pipeline layout");
             if (compute.empty()) return;
-            const auto shader = Module(compute);
+            const auto shader = AgcDriver::Graphics::CreateInternalShader(context, compute, {8u, 8u, 1u}, "sample order test shader module");
             VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
             info.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0u, VK_SHADER_STAGE_COMPUTE_BIT, shader, "main", nullptr};
             info.layout = layout;
@@ -209,14 +210,6 @@ public:
     Program(const Program&) = delete;
     Program& operator=(const Program&) = delete;
 
-    VkShaderModule Module(std::span<const std::uint32_t> code) const {
-        VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        info.codeSize = code.size_bytes();
-        info.pCode = code.data();
-        VkShaderModule module = VK_NULL_HANDLE;
-        Check(context.Function<PFN_vkCreateShaderModule>("vkCreateShaderModule")(context.device, &info, nullptr, &module), "sample order test shader module");
-        return module;
-    }
     void Image(std::uint32_t binding, VkImageView view) const {
         const VkDescriptorImageInfo image{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
         VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -763,7 +756,7 @@ Samples ReadTarget(const Context& context, VkImageView view, bool color, std::ui
     const auto count = static_cast<std::size_t>(ReferenceExtent.width) * ReferenceExtent.height * samples;
     AgcDriver::Graphics::Buffer values(context, count * 16u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     const std::array<Binding, 2> bindings{{{0u, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE}, {2u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}}};
-    Program read(context, color ? std::span<const std::uint32_t>(SAMPLE_ORDER_TEST_READCOLOR_SPV) : std::span<const std::uint32_t>(SAMPLE_ORDER_TEST_READDEPTH_SPV), bindings, 12u);
+    Program read(context, color ? SAMPLE_ORDER_READ_COLOR_MSL : SAMPLE_ORDER_READ_DEPTH_MSL, bindings, 12u);
     read.Image(0u, view);
     read.Storage(2u, values.Handle());
     const std::array<std::uint32_t, 3> push{ReferenceExtent.width, ReferenceExtent.height, samples};

@@ -115,6 +115,8 @@ void StageTest() {
     Require(!ShaderRecompiler::MslModuleTessellationModes(local.msl.Words()).has_value(), "a local program declares tessellation modes");
     const auto domain = Compile(ShaderStage::TessellationEvaluation, DomainPatchRead, 2u);
     RequireModes(domain, "the evaluation program");
+    Require(domain.facts.exportsPosition && domain.facts.outputs == std::vector<std::uint32_t>{0u}, "the evaluation program does not state its position and its one parameter");
+    Require(local.facts.inputs.empty() && local.vertexAttributes.empty(), "a local program without vertex fetches states a vertex input");
     Require(CountText(MslSource(domain, "domain"), "[[patch(triangle, 3)]]") == 1u, "the evaluation function does not take patches of 3 control points");
 }
 

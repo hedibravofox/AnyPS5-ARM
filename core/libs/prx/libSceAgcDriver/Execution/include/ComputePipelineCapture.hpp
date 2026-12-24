@@ -58,22 +58,6 @@ struct ComputePipelineCapture {
     std::string Identity() const;
 };
 
-struct ComputePipelineReplayResult {
-    double moduleMilliseconds = 0;
-    double layoutMilliseconds = 0;
-    double pipelineMilliseconds = 0;
-    double cacheMilliseconds = 0;
-    double totalMilliseconds = 0;
-    std::string deviceName;
-    std::uint32_t vendorId = 0;
-    std::uint32_t deviceId = 0;
-    std::uint32_t driverVersion = 0;
-    std::uint32_t apiVersion = 0;
-    std::array<std::uint8_t, VK_UUID_SIZE> pipelineCacheUuid{};
-    std::size_t initialCacheBytes = 0;
-    std::vector<std::byte> cache;
-};
-
 }
 
 #endif

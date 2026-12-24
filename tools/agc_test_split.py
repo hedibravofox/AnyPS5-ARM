@@ -40,7 +40,6 @@ LIST_READERS = {"APPEND", "PREPEND", "INSERT", "REMOVE_ITEM", "REMOVE_AT", "REMO
 HELPERS = {
     "agc_add_default_test": lambda target: (target, [target[:-6]]),
     "agc_add_draw_pipeline_test": lambda stem: (stem + "_tests", [stem + "_draw_pipeline"]),
-    "agc_add_spirv_mode_tests": lambda target: (target, [target[:-6], target[:-6] + "_full", target[:-6] + "_none"]),
 }
 TEST_KEYWORDS = {"CONFIGURATIONS", "WORKING_DIRECTORY", "COMMAND_EXPAND_LISTS"}
 
@@ -287,27 +286,13 @@ def draw_pipeline_tests(lines):
     return ["function(agc_add_draw_pipeline_test agcTestName)"] + dedent(body, indent) + ["endfunction()"]
 
 
-def spirv_mode_tests(lines):
-    found = find_loop(lines, lambda index, line: line.startswith("foreach(agcTest IN ITEMS ") and index + 1 < len(lines)
-                      and lines[index + 1].strip() == "if(NOT TARGET ${agcTest})", "SPIR-V mode loop")
-    if found is None:
-        return None
-    start, end, indent = found
-    body = lines[start + 1:end]
-    if body[1].strip() != "continue()":
-        raise SplitError("the SPIR-V mode loop no longer starts with its target check")
-    body[1] = body[1].replace("continue()", "return()")
-    lines[start:end + 1] = [f"{' ' * indent}agc_add_spirv_mode_tests({name})" for name in loop_list(lines[start])]
-    return ["function(agc_add_spirv_mode_tests agcTest)"] + dedent(body, indent) + ["endfunction()"]
-
-
 def refactor(text):
     if "function(agc_add_default_test " in text:
         return text
     lines = text.split("\n")
     function, execution = default_tests(lines)
     functions = [function]
-    for convert in (draw_pipeline_tests, spirv_mode_tests):
+    for convert in (draw_pipeline_tests,):
         function = convert(lines)
         if function:
             functions.append(function)

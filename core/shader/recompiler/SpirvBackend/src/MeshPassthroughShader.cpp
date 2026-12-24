@@ -1,9 +1,6 @@
 #include "Recompiler.hpp"
 #include "MslBackend/MslMesh.hpp"
 #include "SpirvBackend/SpirvModule.hpp"
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-#include "SpirvBackend/SpirvOptimizer.hpp"
-#endif
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -203,9 +200,6 @@ RecompileResult BuildMeshPassthroughVertexShader(const RecompileResult& mesh, co
         result.facts = std::move(written.facts);
     }
     result.hostSubgroupSize = mesh.hostSubgroupSize;
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-    result.spirv = ValidateAndOptimizeSpirv(result.spirv, target.vulkanVersion, target.spirvVersion);
-#endif
     cache.emplace(std::move(key), result);
     return result;
 }

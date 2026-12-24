@@ -29,9 +29,6 @@
 #include "SpirvBackend/SpirvSpannedUniformity.hpp"
 #include "SavedExecMaskLoop.hpp"
 #include "ShaderDiskCache.hpp"
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-#include "SpirvBackend/SpirvOptimizer.hpp"
-#endif
 #include "CacheKey.hpp"
 #include "CompiledVariant.hpp"
 #include "BdaAbi.hpp"
@@ -3862,9 +3859,6 @@ void verifyImageTableKeys() {
         const auto& mapB = TableMap(b);
         require(mapB[Abi::HeaderTableCount] == 1u && mapB[Abi::TableHeader(0) + Abi::TableKeyCount] == Entries, "image table keys: the large table was not snapshotted whole");
         if (code.size() == TableWholeCode.size()) require(mapB[Abi::HeaderElementCount] > 2000u, "image table keys: the large table's entries were not bound");
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-        static_cast<void>(ValidateAndOptimizeSpirv(a.spirv, request.target.vulkanVersion, request.target.spirvVersion));
-#endif
     }
 }
 
@@ -5427,9 +5421,6 @@ void verifyImageTables() {
     const auto uniform = ScanTableSpirv(result.spirv);
     require(uniform.runtimeArray && uniform.dynamicIndexing && uniform.switched, "image tables: the SPIR-V does not index the table");
     require(!uniform.shaderNonUniform && !uniform.nonUniform, "image tables: a single-subgroup workgroup was decorated NonUniform");
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-    static_cast<void>(ValidateAndOptimizeSpirv(result.spirv, request.target.vulkanVersion, request.target.spirvVersion));
-#endif
 
     const auto split = CompileTable(TableRequest(TableMaterialCode, userData, 64u));
     const auto splitScan = ScanTableSpirv(split.result->spirv);
@@ -5486,9 +5477,6 @@ void verifyImageTables() {
     const auto queryCodes = TableCodes(TableMap(*query.result), 0);
     require(queryCodes.size() == 4u && queryCodes[0] == queryCodes[3] && queryCodes[2] == Abi::NullCode && queryCodes[1] != queryCodes[0], "image tables: the queried and sampled table's map is wrong");
     require(!query.result->spirv.empty(), "image tables: a T# both queried and sampled did not compile");
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-    static_cast<void>(ValidateAndOptimizeSpirv(query.result->spirv, request.target.vulkanVersion, request.target.spirvVersion));
-#endif
 
     heap[0][3] = (heap[0][3] & 0x0fffffffu) | (1u << 28u);
     const auto invalid = CompileTable(request);
@@ -6485,9 +6473,6 @@ void verifyPointerImageTable() {
     const auto invalidFlags = map.at(codes[4] + Abi::ImageRecordFlags);
     require((invalidFlags & Abi::PoisonFlag) != 0u && compiled.result->imageTablePoison.at(invalidFlags & ~Abi::PoisonFlag).reason == static_cast<std::uint32_t>(Abi::PoisonReason::NotImage), "pointer image table: an invalid entry is not NotImage poison");
     require(compiled.result->imageTableRanges == tables.ranges && map[Abi::TableHeader(0) + Abi::TableBaseLow] == static_cast<std::uint32_t>(base) && map[Abi::TableHeader(0) + Abi::TableBaseHigh] == static_cast<std::uint32_t>(base >> 32u), "pointer image table: the compiled table is wrong");
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-    static_cast<void>(ValidateAndOptimizeSpirv(compiled.result->spirv, masked.target.vulkanVersion, masked.target.spirvVersion));
-#endif
     for (const std::uint32_t addend : {32u, 64u}) {
         auto offsetCode = maskedCode;
         offsetCode.erase(offsetCode.begin() + 10, offsetCode.begin() + 13);
@@ -6505,9 +6490,6 @@ void verifyPointerImageTable() {
         require(offsetSnapshot.codes.size() >= snapshot.codes.size() && std::equal(snapshot.codes.begin(), snapshot.codes.end(), offsetSnapshot.codes.begin()), "pointer image table masked addend: the snapshot selected other records");
         for (std::size_t i = 0; i < snapshot.words.size(); ++i) require(offsetSnapshot.words.at(i).dwords == snapshot.words[i].dwords, "pointer image table masked addend: the descriptor words changed");
         require(TableCovered(offsetCompiled.regions, root + Palette / 4u, Entries * 32u), "pointer image table masked addend: the descriptor bytes were not captured");
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-        static_cast<void>(ValidateAndOptimizeSpirv(offsetCompiled.result->spirv, offsetRequest.target.vulkanVersion, offsetRequest.target.spirvVersion));
-#endif
     }
 
     const std::vector<std::uint32_t> pointerCode{0xf4080200u, 0xfa000000u, 0xf4080700u, 0xfa000010u, 0xf4080800u, 0xfa000020u, 0xf4040500u, 0xfa000030u,
@@ -6979,9 +6961,6 @@ void verifyPointerChainImageTable() {
     const auto relinked = CompileTable(request);
     const auto& changed = relinked.capture->snapshot.tables.tables.at(0);
     require(changed.codes[1] == changed.codes[2] && changed.codes[1] != changed.codes[0], "pointer chain image table: changing the second pointer of a record did not change its T#");
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-    static_cast<void>(ValidateAndOptimizeSpirv(compiled.result->spirv, request.target.vulkanVersion, request.target.spirvVersion));
-#endif
     store(links[1].data() + 4u, address(descriptors[1].data()));
 
     auto phiCode = code;
@@ -7266,9 +7245,6 @@ void verifyDescriptorPhis() {
         const auto compiled = Recompile(request, *capture);
         requireSamples(*compiled);
         require(countOps(compiled->spirv, OpImageSampleExplicitLod) == 2u, "descriptor Phi: the specialized SPIR-V does not sample once per edge");
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-        static_cast<void>(ValidateAndOptimizeSpirv(compiled->spirv, request.target.vulkanVersion, request.target.spirvVersion));
-#endif
         return capture;
     };
     const auto samplerCapture = compile(samplerCode, 1u, 2u);
@@ -7308,9 +7284,6 @@ void verifyDescriptorPhis() {
     const auto dynamicRegions = dynamicMemory.Regions();
     dynamic.context.memory = dynamicRegions;
     const auto dynamicCompiled = Recompile(dynamic, *dynamicCapture);
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-    static_cast<void>(ValidateAndOptimizeSpirv(dynamicCompiled->spirv, dynamic.target.vulkanVersion, dynamic.target.spirvVersion));
-#endif
 
     const std::vector<std::uint32_t> loopCode{0xf4080500u, 0xfa000020u, 0xf4080600u, 0xfa000040u, 0xf40c0200u, 0xfa000000u, 0xbe910380u, 0xbf8cc07fu, 0xf09c0f08u, 0x00a20000u, 0xbf8c3f70u, 0xe0700000u, 0x80060000u, 0xbf068011u, 0xbf850003u, 0xf40c0200u, 0xfa000000u, 0xbf820002u, 0xf40c0200u, 0xfa000060u, 0xbf8cc07fu, 0x80118111u, 0xbf0a8211u, 0xbf85fff0u, 0xbf810000u};
     const auto loopCapture = compile(loopCode, 2u, 1u);
@@ -12211,9 +12184,6 @@ void verifyGuardedDirectRoot() {
     branch.request.context.memory = validRegions;
     const auto validResult = Recompile(branch.request, *valid);
     require(validResult->poisonedSrtReads == 0u, "guarded direct root: the mapped program reports poison");
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-    static_cast<void>(ValidateAndOptimizeSpirv(validResult->spirv, branch.request.target.vulkanVersion, branch.request.target.spirvVersion));
-#endif
     std::cout << "guarded direct root: mapped taken load passed\n";
     root[4] = 0u;
     branch.request.context.memory = {};
@@ -12223,9 +12193,6 @@ void verifyGuardedDirectRoot() {
     branch.request.context.memory = mappedSkippedRegions;
     const auto mappedSkippedResult = Recompile(branch.request, *mappedSkipped);
     require(mappedSkippedResult->poisonedSrtReads == 0u, "guarded direct root: the mapped skipped program reports poison");
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-    static_cast<void>(ValidateAndOptimizeSpirv(mappedSkippedResult->spirv, branch.request.target.vulkanVersion, branch.request.target.spirvVersion));
-#endif
     std::cout << "guarded direct root: mapped skipped load passed\n";
     root[4] = 1u;
     userData[2] = static_cast<std::uint32_t>(unmapped);
@@ -12309,9 +12276,6 @@ void verifyGuardedDirectRoot() {
     branch.request.context.memory = skippedRegions;
     const auto skippedResult = Recompile(branch.request, *skipped);
     require(skippedResult->poisonedSrtReads == 0u, "guarded direct root: the skipped program reports poison");
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-    static_cast<void>(ValidateAndOptimizeSpirv(skippedResult->spirv, branch.request.target.vulkanVersion, branch.request.target.spirvVersion));
-#endif
     std::cout << "guarded direct root: inaccessible skipped load passed\n";
     munmap(reserved, Reserved);
 }
@@ -12429,9 +12393,6 @@ void verifyGuardedNullPointers() {
             const auto replay = Recompile(branch.request);
             require(replay.poisonedSrtReads == condition && samePipeline(replay, *result), "guarded pointer: a replay of the captured regions did not reproduce the poison");
             verifyResult(*result, replay);
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-            static_cast<void>(ValidateAndOptimizeSpirv(result->spirv, branch.request.target.vulkanVersion, branch.request.target.spirvVersion));
-#endif
         }
     }
     root[4] = 1u;
@@ -12565,9 +12526,6 @@ void verifyGuardedNullPointers() {
         vertex.request.context.memory = regions;
         const auto result = Recompile(vertex.request, *capture);
         require(result->poisonedSrtReads == guard * 4u && faultBinding(*result) && !result->spirv.empty(), "guarded pointer: a vertex capture has the wrong poison count or no fault buffer");
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-        static_cast<void>(ValidateAndOptimizeSpirv(result->spirv, vertex.request.target.vulkanVersion, vertex.request.target.spirvVersion));
-#endif
     }
     NestedRequest rootless(branchCode, nullptr);
     AgcDriver::ShaderMemory rootlessMemory({});
@@ -14480,25 +14438,6 @@ int main(int argc, char** argv) {
         verifyNarrowWave32ReadFirstLaneExchange();
         verifyPixelQuadPermReads();
         verifyCoherentGds();
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-        const std::vector<std::uint32_t> minimalSpirv{
-            0x07230203u, 0x00010000u, 0u, 5u, 0u,
-            0x00020011u, 1u,
-            0x0003000eu, 0u, 1u,
-            0x0005000fu, 5u, 3u, 0x6e69616du, 0u,
-            0x00060010u, 3u, 17u, 1u, 1u, 1u,
-            0x00020013u, 1u,
-            0x00030021u, 2u, 1u,
-            0x00050036u, 1u, 3u, 0u, 2u,
-            0x000200f8u, 4u,
-            0x00010000u,
-            0x000100fdu,
-            0x00010038u
-        };
-        const auto optimizedSpirv = ValidateAndOptimizeSpirv(minimalSpirv, 0x00401001u, 0x00010000u);
-        require(optimizedSpirv.size() < minimalSpirv.size(), "SPIR-V optimization did not remove the no-op");
-        require(optimizedSpirv == ValidateAndOptimizeSpirv(minimalSpirv, 0x00401001u, 0x00010000u), "SPIR-V optimization is not deterministic");
-#endif
         const std::array<std::uint32_t, 8> code{0xf4040004u, 0xfa000000u, 0xf4000080u, 0xfa000000u, 0x7e000202u, 0xf80008cfu, 0u, 0xbf810000u};
         struct alignas(4096) GuestTables {
             std::uint32_t payload = 0;
@@ -14626,13 +14565,6 @@ int main(int argc, char** argv) {
         auto missingMemory = request;
         missingMemory.context.memory = {};
         expectFailure([&] { static_cast<void>(Recompile(missingMemory)); }, "SrtWalker::EvaluateRuntimeSources", "cache hit bypassed resource validation");
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-        auto invalidSpirv = first.spirv;
-        invalidSpirv[0] = 0;
-        expectFailure([&] { static_cast<void>(ValidateAndOptimizeSpirv(invalidSpirv, request.target.vulkanVersion, request.target.spirvVersion)); }, "SPIR-V validation before optimization failed", "invalid SPIR-V passed validation");
-        expectFailure([&] { static_cast<void>(ValidateAndOptimizeSpirv(first.spirv, 0x00400000u, 0x00010600u)); }, "unsupported Vulkan/SPIR-V target", "incompatible target accepted");
-        expectFailure([&] { static_cast<void>(ValidateAndOptimizeSpirv(first.spirv, 0x00405000u, 0x00010600u)); }, "unsupported Vulkan target", "unknown Vulkan target accepted");
-#endif
         const auto readOnly = [&](const char* name) {
             std::optional<std::uint32_t> id;
             bool decorated = false;

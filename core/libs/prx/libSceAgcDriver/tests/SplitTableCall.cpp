@@ -92,11 +92,13 @@ SpirvTarget SplitTarget() {
     return target;
 }
 
-RecompileResult RecompileSplit(const SplitTableCallProgram& part, std::span<const std::uint32_t> userData, std::uint64_t address, std::uint32_t waveSize = 32u) {
+RecompileResult RecompileSplit(const SplitTableCallProgram& part, std::span<const std::uint32_t> userData, std::uint64_t address, std::uint32_t waveSize = 32u, bool spanned = false) {
     const std::span<const std::uint32_t> words(part.code);
     RecompileRequest request{};
     request.shader = {ShaderStage::Compute, address, words, 0, {}};
     request.target = SplitTarget();
+    request.target.spannedWaves = spanned;
+    request.target.spannedAnySubgroup = spanned;
     request.layout = {0, 0, 0, 128};
     request.context.waveSize = waveSize;
     request.context.userData = userData;
@@ -137,6 +139,15 @@ void CheckSplitPrograms() {
     CheckSplitModule(RecompileSplit(programs.resume, userData, 0x730000u), "resume", false);
     CheckSplitModule(RecompileSplit(programs.entry, userData, 0x750000u, 64u), "wave64 entry", true, 64u);
     CheckSplitModule(RecompileSplit(programs.resume, userData, 0x760000u, 64u), "wave64 resume", false, 64u);
+    std::vector<std::pair<std::string, const SplitTableCallProgram*>> parts{{"entry", &programs.entry}, {"resume", &programs.resume}};
+    for (std::size_t callee = 0; callee < programs.callees.size(); ++callee) parts.emplace_back("callee " + std::to_string(callee), &programs.callees[callee]);
+    for (const auto& [part, code] : parts) {
+        const auto name = "wave64 " + part + " on a device that spans waves";
+        const auto spanned = RecompileSplit(*code, userData, 0x770000u, 64u, true);
+        CheckSplitModule(spanned, name, part != "resume", 64u);
+        Check(!spanned.fullSubgroups && spanned.hostSubgroupSize == 32u, name + ": spans two host subgroups, so its state lanes differ from those of a part that cannot");
+        Check(MslSource(spanned, name) == MslSource(RecompileSplit(*code, userData, 0x770000u, 64u), name), name + ": the Metal text depends on whether waves span");
+    }
 }
 
 std::vector<std::uint32_t> ContinuedCaller() {

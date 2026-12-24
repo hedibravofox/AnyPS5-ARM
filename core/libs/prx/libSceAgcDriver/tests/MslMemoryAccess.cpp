@@ -35,6 +35,10 @@ constexpr std::array<std::uint32_t, 17> LdsLoads{
 constexpr std::array<std::uint32_t, 7> BufferLoad{0x34040082u, 0xe0301000u, 0x80000302u, 0xbf8c3f70u, 0xd8340000u, 0x00000302u, 0xbf810000u};
 constexpr std::array<std::uint32_t, 5> BufferAtomic{0x34040082u, 0x7e020281u, 0xe0c81000u, 0x80000102u, 0xbf810000u};
 constexpr std::array<std::uint32_t, 7> GlobalLoad{0x34040082u, 0xdc308000u, 0x03000002u, 0xbf8c3f70u, 0xd8340000u, 0x00000302u, 0xbf810000u};
+constexpr std::array<std::uint32_t, 7> LoadThenStore{0x34040082u, 0xdc308000u, 0x03000002u, 0xbf8c3f70u, 0xdc708000u, 0x00000302u, 0xbf810000u};
+constexpr std::array<std::uint32_t, 8> LoadBarrierStore{0x34040082u, 0xdc308000u, 0x03000002u, 0xbf8c3f70u, 0xbf8a0000u, 0xdc708000u, 0x00000302u, 0xbf810000u};
+constexpr std::array<std::uint32_t, 14> BranchOnRacingRead{0x34040082u, 0x7e020281u, 0x7e120501u, 0x7e060209u, 0xe0c81000u, 0x80000102u, 0xf4200200u, 0xfa000000u, 0xbf8cc07fu, 0xbf068008u, 0xbf850002u, 0xd8340000u, 0x00000302u, 0xbf810000u};
+constexpr std::array<std::uint32_t, 12> BranchOnConstant{0x34040082u, 0x7e020281u, 0x7e120501u, 0x7e060209u, 0xf4200200u, 0xfa000000u, 0xbf8cc07fu, 0xbf068008u, 0xbf850002u, 0xd8340000u, 0x00000302u, 0xbf810000u};
 constexpr std::array<std::uint32_t, 4> GlobalStore{0x34040082u, 0xdc708000u, 0x00000202u, 0xbf810000u};
 
 void Check(bool condition, const std::string& message) {
@@ -44,8 +48,9 @@ void Check(bool condition, const std::string& message) {
 constexpr std::array<std::uint32_t, 4> Descriptor{0x1000u, 0u, 2048u, 0x31016facu};
 
 RecompileResult Compile(std::span<const std::uint32_t> code, bool coherentBufferAtomics, std::span<const std::uint32_t> userData = Descriptor, std::uint32_t waveSize = 32u) {
-    static constexpr std::array<std::uint32_t, 5> capabilities{
+    static constexpr std::array<std::uint32_t, 7> capabilities{
         spv::CapabilityShader, spv::CapabilityInt64, spv::CapabilityGroupNonUniform, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess,
+        spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformShuffle,
     };
     static constexpr std::array<std::string_view, 3> extensions{"SPV_KHR_storage_buffer_storage_class", "SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     RecompileRequest request{};
@@ -205,6 +210,26 @@ void CheckReportedStores() {
     }
 }
 
+void CheckVotes() {
+    for (const std::uint32_t waveSize : {32u, 64u}) {
+        const auto name = "wave" + std::to_string(waveSize);
+        const auto text = [&](std::span<const std::uint32_t> code) { return MslMain(MslSource(Compile(code, true, Descriptor, waveSize), name), name); };
+        Check(text(BranchOnRacingRead).find("simd_any(") != std::string::npos, name + ": lanes decide a scalar branch on their own read of memory the program writes");
+        Check(text(BranchOnConstant).find("simd_any(") == std::string::npos, name + ": a branch on memory the program does not write takes a vote");
+    }
+}
+
+void CheckStops() {
+    constexpr std::string_view Leave = "if (aps5_stop) return;";
+    constexpr std::string_view Barrier = "threadgroup_barrier(";
+    const auto plain = MainText(LoadThenStore, true, "a load and a store");
+    Check(plain.find(Leave) != std::string::npos, "a faulting invocation of a program without a barrier no longer leaves");
+    const auto barrier = MainText(LoadBarrierStore, true, "a load, a barrier and a store");
+    Check(barrier.find(Barrier) != std::string::npos, "the barrier is missing");
+    Check(barrier.find(Leave) == std::string::npos, "a faulting invocation leaves before a barrier the others wait at");
+    Check(barrier.find("aps5_faulted_h0 = aps5_faulted_h0 || aps5_stop;") != std::string::npos, "a faulting invocation does not mask its later writes");
+}
+
 }
 
 int main() {
@@ -214,6 +239,8 @@ int main() {
         CheckLdsBounds();
         CheckVectorSpans();
         CheckReportedStores();
+        CheckVotes();
+        CheckStops();
         std::puts("Metal memory access tests passed");
         return 0;
     } catch (const std::exception& error) {

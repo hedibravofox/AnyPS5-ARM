@@ -18,6 +18,7 @@
 #include "ImageTableAbi.hpp"
 #include "SplitStateAbi.hpp"
 #include "PipelineSpecialization.hpp"
+#include "EmitterSupport/BarrierFlow.hpp"
 #include "EmitterSupport/AlphaCoverage.hpp"
 #include "EmitterSupport/LaneReductions.hpp"
 #include "EmitterSupport/ProgramRequirements.hpp"
@@ -53,6 +54,10 @@
 #include <spirv/unified1/spirv.hpp>
 
 namespace ShaderRecompiler {
+
+enum class BarrierUse : std::uint8_t { None, Rounds, WaveLds, Guest, Votes };
+
+static void NoteBarrierFlow(BarrierUse use, std::uint64_t program, bool severalSubgroups, const std::string& reason);
 
 namespace {
 
@@ -1729,6 +1734,8 @@ private:
     bool usesOrigin = false;
     bool singleLaneHost = false;
     const char* waveLdsBarrier = nullptr;
+    bool votesBranches = false;
+    std::unordered_set<std::uint32_t> votedBlocks;
     bool flatLds = false;
     bool ldsParts = false;
     bool scratch = false;
@@ -1963,13 +1970,63 @@ private:
             hostWorkgroup = {(total + 63u) / 64u * 32u, 1u, 1u};
         }
         waveLdsBarrier = WaveLdsBarrier();
-        masksWrites = faults && (WaveOperations() || waveLdsBarrier != nullptr);
+        masksWrites = faults && (WaveOperations() || waveLdsBarrier != nullptr || GuestBarrier());
         for (std::size_t index = 0; index < order.size(); ++index) {
             const auto kind = blocks[index].terminator.kind;
             if (kind != TerminatorKind::Branch && kind != TerminatorKind::ConditionalBranch && kind != TerminatorKind::Return) throw MslNotYet("indirect or unsupported branch");
             blockIndexOfId[blocks[index].id] = index;
             blockIndexOf[order[index]] = index;
         }
+        VoteBranches();
+        CheckBarriers();
+    }
+
+    void VoteBranches() {
+        const auto stage = program.Resources().stage;
+        if ((stage != IrShaderStage::Compute && stage != IrShaderStage::Mesh) || singleLaneHost || (halves == 1u && program.WaveSize() > target.subgroupSize)) return;
+        if (waveLdsBarrier == nullptr && !WaveOperations()) return;
+        votesBranches = true;
+        const BarrierFlow flow(program, BarrierScope::Subgroup, ScalarBranches::Voted);
+        for (std::size_t index = 0; index < program.BlockOrder().size(); ++index) {
+            if (flow.ConditionDiffers(*program.BlockOrder()[index])) votedBlocks.insert(program.Metadata().blockInfo[index].id);
+        }
+        if (!votedBlocks.empty()) NoteBarrierFlow(BarrierUse::Votes, program.Resources().shaderHash, false, {});
+    }
+
+    void CheckBarriers() const {
+        if (program.Resources().stage != IrShaderStage::Compute && program.Resources().stage != IrShaderStage::Mesh) return;
+        std::vector<const IrBlock*> rounds;
+        std::vector<const IrBlock*> ordinary;
+        std::vector<const IrBlock*> guest;
+        for (const IrBlock* block : program.BlockOrder()) {
+            const auto& instructions = block->Instructions();
+            if (std::ranges::any_of(instructions, [&](const IrValue* value) { return SharedAccessOf(value->Opcode()) == SharedAccess::Atomic && Memory(*value).kind == ResourceKind::Lds && LaneOrderedShared(*value); })) rounds.push_back(block);
+            if (waveLdsBarrier != nullptr && std::ranges::any_of(instructions, [](const IrValue* value) { return SharedAccessOf(value->Opcode()) != SharedAccess::None; })) ordinary.push_back(block);
+            if (std::ranges::any_of(instructions, [](const IrValue* value) { return value->Opcode() == IrOpcode::Barrier; })) guest.push_back(block);
+        }
+        const bool oneSubgroup = hostWorkgroup[0] * hostWorkgroup[1] * hostWorkgroup[2] <= target.subgroupSize;
+        const auto groupScope = oneSubgroup ? BarrierScope::Subgroup : BarrierScope::Workgroup;
+        const bool wholeGroup = waveLdsBarrier != nullptr && std::string_view(waveLdsBarrier).starts_with("threadgroup_barrier");
+        const auto waveScope = wholeGroup ? groupScope : BarrierScope::Subgroup;
+        const auto reasonOf = [&](const std::vector<const IrBlock*>& blocks, BarrierScope scope) {
+            std::string reason;
+            if (blocks.empty()) return reason;
+            const BarrierFlow flow(program, scope, votesBranches ? ScalarBranches::Voted : ScalarBranches::PerLane);
+            for (const IrBlock* block : blocks) {
+                if (const auto found = flow.Divergent(*block)) return *found;
+            }
+            return reason;
+        };
+        const auto hash = program.Resources().shaderHash;
+        if (!ordinary.empty()) NoteBarrierFlow(BarrierUse::WaveLds, hash, waveScope == BarrierScope::Workgroup, reasonOf(ordinary, waveScope));
+        if (!guest.empty()) NoteBarrierFlow(BarrierUse::Guest, hash, groupScope == BarrierScope::Workgroup, reasonOf(guest, groupScope));
+        if (ordinary.empty() && guest.empty()) NoteBarrierFlow(BarrierUse::None, hash, false, {});
+        if (rounds.empty() || (halves == 1u && program.WaveSize() > target.subgroupSize)) return;
+        if (waveLdsBarrier == nullptr) throw MslNotYet("lane-ordered LDS atomic without a barrier for its wave");
+        if (waveScope == BarrierScope::Workgroup) throw MslNotYet("lane-ordered LDS atomic rounds over more than one subgroup");
+        const auto reason = reasonOf(rounds, waveScope);
+        NoteBarrierFlow(BarrierUse::Rounds, hash, false, reason);
+        if (!reason.empty()) throw MslNotYet("lane-ordered LDS atomic rounds: " + reason);
     }
 
     bool Shared(const IrValue& value) const {
@@ -1999,8 +2056,7 @@ private:
         if (const char* given = std::getenv("APS5_LOOP_GUARD"); given != nullptr) {
             if (const auto limit = static_cast<std::uint32_t>(std::strtoul(given, nullptr, 0)); limit != 0u) loopLimit = limit;
         }
-        const bool spanned = target.spannedWaves && !requirements.computeDerivatives && workgroup[0] * workgroup[1] * workgroup[2] == 64u;
-        splitPairs = !singleLaneHost && program.WaveSize() == 64u && target.subgroupSize == 32u && !spanned;
+        splitPairs = !singleLaneHost && program.WaveSize() == 64u && target.subgroupSize == 32u;
     }
 
     std::string SplitStateStart() const {
@@ -2056,6 +2112,11 @@ private:
         if (loopLimit == 0u) return;
         const auto hash = program.Resources().shaderHash;
         FaultWords("aps5_loop_pc != 0u", Hex(static_cast<std::uint32_t>(hash)), Hex(static_cast<std::uint32_t>(hash >> 32u)), Decimal(loopLimit) + "u", "aps5_loop_pc - 1u", BdaAbi::FaultReason::LoopLimit);
+    }
+
+    bool GuestBarrier() const {
+        if (program.Resources().stage != IrShaderStage::Compute && program.Resources().stage != IrShaderStage::Mesh) return false;
+        return std::ranges::any_of(program.BlockOrder(), [](const IrBlock* block) { return std::ranges::any_of(block->Instructions(), [](const IrValue* value) { return value->Opcode() == IrOpcode::Barrier; }); });
     }
 
     bool WaveOperations() const {
@@ -2191,6 +2252,11 @@ private:
         if (info.condition == nullptr) throw std::runtime_error("MSL emitter: a conditional branch without a condition");
         const IrValue* resolved = info.condition->Resolve();
         const auto value = [&](std::uint32_t which) { return resolved->HasImmediate() ? Literal(*resolved) : HalfName(*resolved, which); };
+        if (votedBlocks.contains(info.id)) {
+            const bool zero = info.terminator.condition == ShaderRecompiler::BranchCondition::SccZero;
+            const auto lane = [&](std::uint32_t which) { return (zero ? "!" : "") + value(which); };
+            return std::string(zero ? "!" : "") + "simd_any(" + lane(0u) + (halves == 2u && value(1u) != value(0u) ? " || " + lane(1u) : "") + ")";
+        }
         if (!IsWaveMaskBranch(info.terminator.condition)) return value(0u);
         const auto kind = info.terminator.condition;
         const bool nonZero = kind == ShaderRecompiler::BranchCondition::ExecNonZero || kind == ShaderRecompiler::BranchCondition::VccNonZero;
@@ -9087,6 +9153,38 @@ static const char* RouteStage(IrShaderStage stage) {
     case IrShaderStage::TessellationEvaluation: return "tessellation evaluation";
     default: return "other";
     }
+}
+
+struct BarrierFlows {
+    std::mutex mutex;
+    std::set<std::pair<std::uint64_t, BarrierUse>> seen;
+    std::array<std::array<std::uint64_t, 3>, 5> counts{};
+};
+
+static std::string BarrierSummary(const BarrierFlows& flows) {
+    const auto part = [&](BarrierUse use) {
+        const auto& [programs, groups, divergent] = flows.counts[static_cast<std::size_t>(use)];
+        return std::to_string(programs) + " (over several subgroups " + std::to_string(groups) + ", reached by only some lanes " + std::to_string(divergent) + ")";
+    };
+    return "compute programs without a barrier " + std::to_string(flows.counts[static_cast<std::size_t>(BarrierUse::None)][0]) + ", with lane-ordered LDS atomics " + part(BarrierUse::Rounds) + ", with wave LDS barriers " + part(BarrierUse::WaveLds) + ", with s_barrier " + part(BarrierUse::Guest) + ", with scalar branches the wave votes on " + std::to_string(flows.counts[static_cast<std::size_t>(BarrierUse::Votes)][0]);
+}
+
+static void NoteBarrierFlow(BarrierUse use, std::uint64_t program, bool severalSubgroups, const std::string& reason) {
+    static auto* flows = new BarrierFlows;
+    static const int registered = std::atexit([] {
+        std::lock_guard lock(flows->mutex);
+        std::fprintf(stderr, "[barrier-flow] at exit: %s\n", BarrierSummary(*flows).c_str());
+    });
+    static_cast<void>(registered);
+    std::lock_guard lock(flows->mutex);
+    if (!flows->seen.emplace(program, use).second) return;
+    auto& counts = flows->counts[static_cast<std::size_t>(use)];
+    ++counts[0];
+    counts[1] += severalSubgroups ? 1u : 0u;
+    if (reason.empty()) return;
+    ++counts[2];
+    const char* name = use == BarrierUse::Rounds ? "lane-ordered LDS atomics" : use == BarrierUse::WaveLds ? "wave LDS barrier" : "s_barrier";
+    std::fprintf(stderr, "[barrier-flow] program %016llx %s%s: %s\n", static_cast<unsigned long long>(program), name, severalSubgroups ? " over several subgroups" : "", reason.c_str());
 }
 
 struct ShaderRoutes {

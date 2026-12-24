@@ -7414,17 +7414,78 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return "(ulong(" + Arg(handle, 0) + ") | (ulong(extract_bits(" + baseHigh + ", 0u, 16u)) << 32u)) + ulong(" + offset + ")";
     }
 
+    void RequireBufferAtomic64(const IrValue& instruction) const {
+        RefuseNativeAtomics64(spv::CapabilityInt64Atomics);
+        if (!requirements.bufferInt64AtomicsExact && !IsSplittableBufferAtomic64(&instruction)) throw std::runtime_error("MSL emitter: a 64-bit buffer atomic that cannot be split in a program without exact 64-bit atomics");
+    }
+
+    void BufferAtomic64Update(const IrValue& instruction, const MemoryInfo& memory, const std::string& prefix) {
+        const auto value = Qword(instruction, instruction.ArgumentCount() - 2u);
+        if (!requirements.bufferInt64AtomicsExact) {
+            const char* function = instruction.Opcode() == IrOpcode::BufferAtomicOr64 ? "atomic_fetch_or_explicit" : instruction.Opcode() == IrOpcode::BufferAtomicAnd64 ? "atomic_fetch_and_explicit" : "atomic_fetch_xor_explicit";
+            Line(std::string(function) + "(" + prefix + "lo, " + value + ".x, memory_order_relaxed);");
+            Line(std::string(function) + "(" + prefix + "hi, " + value + ".y, memory_order_relaxed);");
+            if (!AtomicBarrierDisabled()) Line(DeviceAtomicFence());
+        } else {
+            atomics64 = true;
+            const auto opcode = instruction.Opcode();
+            const bool compare = IsMslCompareSwap64(opcode);
+            const MslAtomic64Operands operands{compare ? Qword(instruction, instruction.ArgumentCount() - 3u) : value, compare ? value : std::string(), memory.flushDenormals};
+            LockedQword(prefix, prefix + "g", std::string(instruction.Type() != IrType::Void ? Name(instruction) + " = " : "") + MslAtomic64Words(opcode, prefix + "lo", prefix + "hi", operands) + ";");
+        }
+    }
+
+    void GpuBufferAtomic64(const IrValue& instruction, const MemoryInfo& memory) {
+        if (memory.kind != ResourceKind::Buffer) throw MslNotYet("buffer access of resource kind " + Decimal(static_cast<std::uint32_t>(memory.kind)));
+        if (GcnGuestShaders()) throw MslNotYet("GCN buffer through a GPU descriptor");
+        if (!dma || !program.Info().bdaWrites) throw std::runtime_error("MSL emitter: a buffer atomic through a GPU descriptor in a program without BDA writes");
+        RequireBufferAtomic64(instruction);
+        const IrValue& handle = *instruction.Argument(0)->Resolve();
+        if (handle.Opcode() != IrOpcode::GetBufferResource || handle.ArgumentCount() != 4u) throw MslNotYet("buffer handle that is not a four-dword V#");
+        const auto prefix = "t" + Name(instruction) + "_";
+        const auto pc = Pc(instruction);
+        if (instruction.Type() != IrType::Void) Line(Declare(instruction) + " = uint2(0u);");
+        Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
+        ++indent;
+        GpuDescriptorSetup(instruction, handle, prefix, GpuBufferLane(), pc);
+        Line("const uint2 " + prefix + "a = aps5_byte_address(" + prefix + "d, " + Arg(instruction, 2) + " + " + Hex(memory.offset) + ", " + Arg(instruction, 3) + ", 8u);");
+        Line("ulong " + prefix + "g = 0ul;");
+        Line("if (!aps5_stop) " + prefix + "g = aps5_bda_move(aps5_b, " + prefix + "base, ulong(" + prefix + "a.x), false, " + pc + ", aps5_stop);");
+        Line("if (!aps5_stop && " + prefix + "a.y != 0u) {");
+        ++indent;
+        Line("if ((" + prefix + "g & 7ul) != 0ul) {");
+        Line("    aps5_bda_fault(aps5_b, " + Decimal(static_cast<std::uint32_t>(BdaAbi::FaultReason::Unaligned)) + "u, " + prefix + "g, 8u, " + pc + ");");
+        Line("    aps5_stop = true;");
+        Line("} else {");
+        ++indent;
+        Line("const ulong " + prefix + "p = aps5_bda_lookup(aps5_b, " + prefix + "g, 8u, " + pc + ", " + Decimal(BdaAbi::Write) + "u, true);");
+        Line("if (" + prefix + "p != 0ul) {");
+        ++indent;
+        Line("device atomic_uint* const " + prefix + "lo = aps5_device_word(" + prefix + "p);");
+        Line("device atomic_uint* const " + prefix + "hi = aps5_device_word(" + prefix + "p + 4ul);");
+        BufferAtomic64Update(instruction, memory, prefix);
+        Line("aps5_bda_note(aps5_b, " + prefix + "g);");
+        --indent;
+        Line("}");
+        --indent;
+        Line("}");
+        --indent;
+        Line("}");
+        StopCheckpoint();
+        --indent;
+        Line("}");
+        FoldStop(instruction);
+    }
+
     void BufferAtomic64(const IrValue& instruction) {
         const auto& memory = Memory(instruction);
+        if (memory.gpuDescriptor) return GpuBufferAtomic64(instruction, memory);
         CheckBuffer(instruction, memory);
-        RefuseNativeAtomics64(spv::CapabilityInt64Atomics);
+        RequireBufferAtomic64(instruction);
         const auto faultState = FaultState();
-        const bool split = !requirements.bufferInt64AtomicsExact;
-        if (split && !IsSplittableBufferAtomic64(&instruction)) throw std::runtime_error("MSL emitter: a 64-bit buffer atomic that cannot be split in a program without exact 64-bit atomics");
         const IrValue& handle = *instruction.Argument(0)->Resolve();
         const auto name = Name(instruction);
         const auto prefix = name + "_";
-        const auto value = Qword(instruction, instruction.ArgumentCount() - 2u);
         if (instruction.Type() != IrType::Void) Line(Declare(instruction) + " = uint2(0u);");
         Line("if (" + BufferActive(instruction, memory) + ") {");
         ++indent;
@@ -7442,18 +7503,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         ++indent;
         Line("device atomic_uint* const " + prefix + "lo = reinterpret_cast<device atomic_uint*>(" + prefix + "b.data + " + prefix + "i);");
         Line("device atomic_uint* const " + prefix + "hi = reinterpret_cast<device atomic_uint*>(" + prefix + "b.data + " + prefix + "i + 1u);");
-        if (split) {
-            const char* function = instruction.Opcode() == IrOpcode::BufferAtomicOr64 ? "atomic_fetch_or_explicit" : instruction.Opcode() == IrOpcode::BufferAtomicAnd64 ? "atomic_fetch_and_explicit" : "atomic_fetch_xor_explicit";
-            Line(std::string(function) + "(" + prefix + "lo, " + value + ".x, memory_order_relaxed);");
-            Line(std::string(function) + "(" + prefix + "hi, " + value + ".y, memory_order_relaxed);");
-            if (!AtomicBarrierDisabled()) Line(DeviceAtomicFence());
-        } else {
-            atomics64 = true;
-            const auto opcode = instruction.Opcode();
-            const bool compare = IsMslCompareSwap64(opcode);
-            const MslAtomic64Operands operands{compare ? Qword(instruction, instruction.ArgumentCount() - 3u) : value, compare ? value : std::string(), memory.flushDenormals};
-            LockedQword(prefix, prefix + "g", std::string(instruction.Type() != IrType::Void ? name + " = " : "") + MslAtomic64Words(opcode, prefix + "lo", prefix + "hi", operands) + ";");
-        }
+        BufferAtomic64Update(instruction, memory, prefix);
         --indent;
         Line("}");
         --indent;

@@ -20,6 +20,8 @@ using AgcDriver::Graphics::Require;
 using Words = std::vector<std::uint32_t>;
 
 constexpr std::string_view LockTake = "aps5_atomic_lock_take(v";
+constexpr std::string_view DescriptorLockTake = "aps5_atomic_lock_take(tv";
+constexpr std::string_view DescriptorLookup = "aps5_bda_lookup(aps5_b, tv";
 constexpr std::uint32_t WaitCnt0 = 0xbf8c0070u;
 constexpr std::uint32_t EndProgram = 0xbf810000u;
 constexpr std::uint32_t Format32_32UInt = 62;
@@ -36,6 +38,8 @@ constexpr Access BufferOr32{0xe0e81000u, 0x80000708u};
 constexpr Access BufferOr64{0xe1681000u, 0x80000a08u};
 constexpr Access BufferSwap64{0xe1401000u, 0x80000a08u};
 constexpr Access BufferStore32{0xe0701000u, 0x80000708u};
+constexpr Access LoadRecords{0xe0301000u, 0x80000c08u};
+constexpr std::uint32_t ReadRecords = 0x7e04050cu;
 constexpr Access GlobalOr32{0xdce88000u, 0x00040708u};
 constexpr Access ImageAdd64{0xf0442308u, 0x00020a08u};
 
@@ -50,8 +54,9 @@ std::array<std::uint32_t, 8> TextureDescriptor(const void* data, std::uint32_t w
     };
 }
 
-void Check(const AgcDriver::VulkanDevice& device, const std::string& name, std::span<const Access> accesses, std::size_t locks) {
+void Check(const AgcDriver::VulkanDevice& device, const std::string& name, std::span<const Access> accesses, std::size_t locks, bool gpuDescriptor = false) {
     Words code{0x7e0e0281u, 0x7e100280u, 0x7e120280u, 0x7e140280u, 0x7e160281u};
+    if (gpuDescriptor) code.insert(code.end(), {LoadRecords.first, LoadRecords.second, WaitCnt0, ReadRecords});
     for (const auto& access : accesses) code.insert(code.end(), {access.first, access.second});
     code.insert(code.end(), {WaitCnt0, EndProgram});
     const auto address = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(Memory.data()));
@@ -76,9 +81,12 @@ void Check(const AgcDriver::VulkanDevice& device, const std::string& name, std::
         } else {
             Require(!result.msl.empty(), label + ": the program was not written as MSL: " + std::string(result.mslRefusal));
             const auto source = ShaderRecompiler::UnpackMslModuleWords(result.msl.Words()).source;
+            const auto take = gpuDescriptor ? DescriptorLockTake : LockTake;
             std::size_t taken = 0;
-            for (auto at = source.find(LockTake); at != std::string::npos; at = source.find(LockTake, at + 1u)) ++taken;
-            Require(taken == locks, label + ": " + std::to_string(taken) + " atomics take a lock, expected " + std::to_string(locks));
+            for (auto at = source.find(take); at != std::string::npos; at = source.find(take, at + 1u)) ++taken;
+            const auto expected = gpuDescriptor && waveSize == 2u * device.Target().subgroupSize ? 2u * locks : locks;
+            Require(taken == expected, label + ": " + std::to_string(taken) + " atomics take a lock, expected " + std::to_string(expected));
+            if (gpuDescriptor) Require(source.find(DescriptorLookup) != std::string::npos, label + ": no atomic goes through the GPU descriptor");
         }
     }
 }
@@ -97,6 +105,9 @@ int main() {
         Check(*device, "buffer_store_dword beside buffer_atomic_swap_x2", std::array{BufferStore32, BufferSwap64}, 1);
         Check(*device, "global_atomic_or alone", std::array{GlobalOr32}, 0);
         Check(*device, "image_atomic_add_x2", std::array{ImageAdd64}, 1);
+        Check(*device, "buffer_atomic_swap_x2 through a GPU descriptor", std::array{BufferSwap64}, 1, true);
+        Check(*device, "buffer_atomic_or beside buffer_atomic_swap_x2 through a GPU descriptor", std::array{BufferOr32, BufferSwap64}, 2, true);
+        Check(*device, "buffer_atomic_or_x2 through a GPU descriptor", std::array{BufferOr64}, 0, true);
         std::puts("MSL atomic lock tests passed");
         return 0;
     } catch (const std::exception& error) {

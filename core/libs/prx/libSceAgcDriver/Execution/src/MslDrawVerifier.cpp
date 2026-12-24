@@ -73,7 +73,8 @@ void Report(Counts& counts) {
 }
 
 void Skip(const char* reason) {
-    if (auto* reference = InstalledReferenceRecorder()) reference->Skip(ReferenceKind::Draw, reason);
+    SkipReference(ReferenceKind::Draw, reason);
+    if (InstalledReferenceChecker() != nullptr) return;
     auto& counts = DrawCounts();
     std::lock_guard lock(counts.mutex);
     ++counts.skipped[reason];
@@ -128,13 +129,15 @@ struct Copies {
     std::vector<Plane> planes;
     std::shared_ptr<Buffer> pre;
     std::shared_ptr<Buffer> spirv;
-    std::shared_ptr<Buffer> again;
+    std::vector<std::shared_ptr<Buffer>> again;
+    std::shared_ptr<const ReferenceLine> line;
+    ReferenceRestore restore;
     std::shared_ptr<Buffer> msl;
     std::uint64_t program = 0;
     std::vector<std::uint64_t> variants;
     std::vector<std::uint64_t> modules;
     std::uint64_t number = 0;
-    bool ran = false;
+    std::size_t turn = 0;
 };
 
 void Barrier(const Context& context, VkCommandBuffer commands) {
@@ -245,6 +248,12 @@ VkPipeline Twin(const Context& context, VkPipelineCache cache, const VkGraphicsP
     return pipeline;
 }
 
+std::vector<ReferenceTarget> Targets(const Copies& copies) {
+    std::vector<ReferenceTarget> targets;
+    for (const auto& plane : copies.planes) targets.push_back({static_cast<std::size_t>(plane.offset), static_cast<std::size_t>(plane.bytes), {}});
+    return targets;
+}
+
 bool Before(VerifiedDraw& draw, VerifiedRecording& recording) {
     if (draw.samples != 1u) {
         Skip("multisampled");
@@ -302,19 +311,26 @@ bool Before(VerifiedDraw& draw, VerifiedRecording& recording) {
         Skip("no attachments");
         return false;
     }
+    if (auto* reference = InstalledReferenceChecker()) {
+        copies->line = reference->Next(ReferenceKind::Draw);
+        if (copies->line == nullptr) return false;
+        copies->restore = reference->Restore(*copies->line, Targets(*copies));
+    }
     const auto usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     copies->pre = std::make_shared<Buffer>(draw.context, static_cast<std::size_t>(total), usage);
-    copies->spirv = std::make_shared<Buffer>(draw.context, static_cast<std::size_t>(total), usage);
+    if (copies->line == nullptr) copies->spirv = std::make_shared<Buffer>(draw.context, static_cast<std::size_t>(total), usage);
     copies->msl = std::make_shared<Buffer>(draw.context, static_cast<std::size_t>(total), usage);
     recording.Keep(copies->pre);
-    recording.Keep(copies->spirv);
+    if (copies->spirv != nullptr) recording.Keep(copies->spirv);
     recording.Keep(copies->msl);
     if (auto* reference = InstalledReferenceRecorder()) {
         copies->number = reference->Next(ReferenceKind::Draw);
-        copies->again = std::make_shared<Buffer>(draw.context, static_cast<std::size_t>(total), usage);
-        recording.Keep(copies->again);
+        for (auto repeat = reference->Repeats(ReferenceKind::Draw, copies->number, total); repeat != 0u; --repeat) {
+            copies->again.push_back(std::make_shared<Buffer>(draw.context, static_cast<std::size_t>(total), usage));
+            recording.Keep(copies->again.back());
+        }
     }
-    copies->held = total * (copies->again != nullptr ? 4u : 3u);
+    copies->held = total * (copies->line != nullptr ? (copies->restore.copies.empty() ? 2u : 3u) : 3u + copies->again.size());
     const auto held = heldCopyBytes.fetch_add(copies->held, std::memory_order_relaxed) + copies->held;
     if (held > heldCopyPeak.load(std::memory_order_relaxed)) heldCopyPeak.store(held, std::memory_order_relaxed);
     copies->variants = draw.variants;
@@ -322,13 +338,14 @@ bool Before(VerifiedDraw& draw, VerifiedRecording& recording) {
     copies->program = draw.variants.empty() ? 0u : draw.variants.front();
     ToBuffer(draw, recording, *copies, *copies->pre);
     draw.state = copies;
-    draw.runs = copies->again != nullptr ? 2u : 1u;
+    draw.runs = copies->line != nullptr ? 0u : static_cast<std::uint32_t>(1u + copies->again.size());
     return true;
 }
 
 void Between(VerifiedDraw& draw, VerifiedRecording& recording) {
     auto& copies = *static_cast<Copies*>(draw.state.get());
-    ToBuffer(draw, recording, copies, std::exchange(copies.ran, true) ? *copies.again : *copies.spirv);
+    const auto turn = copies.turn++;
+    ToBuffer(draw, recording, copies, turn == 0u ? *copies.spirv : *copies.again.at(turn - 1u));
     FromBuffer(draw, recording, copies, *copies.pre);
 }
 
@@ -336,20 +353,37 @@ void RecordReference(const Copies& copies) {
     auto* reference = InstalledReferenceRecorder();
     if (reference == nullptr) return;
     copies.pre->Invalidate();
-    copies.again->Invalidate();
+    for (const auto& again : copies.again) again->Invalidate();
     ReferenceRun run;
     run.kind = ReferenceKind::Draw;
     run.number = copies.number;
     run.modules = copies.modules;
     run.before = copies.pre->Bytes();
     run.spirv = copies.spirv->Bytes();
-    run.again = copies.again->Bytes();
+    for (const auto& again : copies.again) run.again.push_back(again->Bytes());
     run.metal = copies.msl->Bytes();
-    for (const auto& plane : copies.planes) run.targets.push_back({static_cast<std::size_t>(plane.offset), static_cast<std::size_t>(plane.bytes), {}});
+    run.targets = Targets(copies);
     reference->Record(run);
 }
 
+void CheckAgainstReference(const Copies& copies) {
+    copies.pre->Invalidate();
+    copies.msl->Invalidate();
+    ReferenceRun run;
+    run.kind = ReferenceKind::Draw;
+    run.number = copies.line->number;
+    run.modules = copies.modules;
+    run.before = copies.pre->Bytes();
+    run.metal = copies.msl->Bytes();
+    run.targets = Targets(copies);
+    InstalledReferenceChecker()->Check(*copies.line, run);
+}
+
 void Compare(const std::shared_ptr<Copies>& copies) {
+    if (copies->line != nullptr) {
+        CheckAgainstReference(*copies);
+        return;
+    }
     copies->spirv->Invalidate();
     copies->msl->Invalidate();
     RecordReference(*copies);
@@ -410,6 +444,12 @@ void Compare(const std::shared_ptr<Copies>& copies) {
 void After(VerifiedDraw& draw, VerifiedRecording& recording) {
     auto copies = std::static_pointer_cast<Copies>(draw.state);
     ToBuffer(draw, recording, *copies, *copies->msl);
+    if (!copies->restore.copies.empty()) {
+        const auto patched = RecordReferenceRestore(draw.context, recording.Commands(), copies->restore, *copies->pre, [&](std::shared_ptr<Buffer> buffer) { recording.Keep(std::move(buffer)); });
+        Barrier(draw.context, recording.Commands());
+        FromBuffer(draw, recording, *copies, *patched);
+        copies->restore = {};
+    }
     recording.OnComplete([copies] { Compare(copies); });
 }
 
@@ -418,7 +458,29 @@ bool Full() {
 }
 
 constexpr DrawVerifier Verifier{&Twin, &Before, &Between, &After, &Skip, &Full};
+constexpr DrawVerifier Checker{nullptr, &Before, &Between, &After, &Skip, &Full};
 
+}
+
+std::shared_ptr<Graphics::Buffer> RecordReferenceRestore(const Graphics::Context& context, VkCommandBuffer commands, const ReferenceRestore& restore, const Graphics::Buffer& before, const std::function<void(std::shared_ptr<Graphics::Buffer>)>& keep) {
+    const auto usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    auto kept = std::make_shared<Graphics::Buffer>(context, restore.bytes.size(), usage);
+    std::memcpy(kept->Bytes().data(), restore.bytes.data(), restore.bytes.size());
+    auto patched = std::make_shared<Graphics::Buffer>(context, before.Size(), usage);
+    const auto copy = context.Function<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer");
+    const VkBufferCopy whole{0, 0, before.Size()};
+    copy(commands, before.Handle(), patched->Handle(), 1, &whole);
+    Barrier(context, commands);
+    std::vector<VkBufferCopy> regions;
+    for (const auto& part : restore.copies) regions.push_back({part.source, part.destination, part.bytes});
+    copy(commands, kept->Handle(), patched->Handle(), static_cast<std::uint32_t>(regions.size()), regions.data());
+    keep(kept);
+    keep(patched);
+    return patched;
+}
+
+void InstallMslDrawChecker() noexcept {
+    Graphics::InstallDrawVerifier(&Checker);
 }
 
 void InstallMslDrawVerifier() noexcept {

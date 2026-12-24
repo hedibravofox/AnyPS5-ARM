@@ -3537,7 +3537,7 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
     const char* verifySkip = nullptr;
     const bool verifiable = DrawVerifiable(*record.pipeline, shaders);
     if (verifiable) {
-        verifySkip = parallelThis ? "parallel" : DrawVerifySkip(state, shaders, record.indirect != nullptr, inputs.emulatedMesh != nullptr || !inputs.restartTable.empty() || captured, record.depthLocations || !record.multisampleImages.empty(), capture);
+        verifySkip = parallelThis ? "parallel" : DrawVerifySkip(state, shaders, record.indirect != nullptr, inputs.emulatedMesh != nullptr || !inputs.restartTable.empty() || captured, record.depthLocations.has_value(), capture);
         if (verifySkip != nullptr && drawVerifier->skipped != nullptr) drawVerifier->skipped(verifySkip);
     } else if (drawVerifier != nullptr && drawVerifier->skipped != nullptr) {
         drawVerifier->skipped("no Metal twin");

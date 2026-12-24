@@ -35,6 +35,9 @@ alignas(256) std::array<std::uint32_t, Threads> Stored{};
 alignas(256) std::array<std::uint32_t, Threads * Groups + 1u> Claimed{};
 std::array<std::uint32_t, Threads * Groups + 1u> LeftByClaim{};
 std::array<std::byte, SurfaceBytes * 2u> Pixels{};
+constexpr std::uint32_t Samples = 4u;
+alignas(SurfaceBytes) std::array<std::byte, SurfaceBytes> SampledPixels{};
+alignas(SurfaceBytes) std::array<float, DepthFastClearHarness::Width * DepthFastClearHarness::Height * Samples> SampledDepth{};
 
 alignas(256) constexpr std::array<std::uint32_t, 6> StoreCode{
     0x34020082u, 0x7e0402ffu, 0x12345678u, 0xe0701000u, 0x80000201u, 0xbf810000u
@@ -304,6 +307,48 @@ void Draw(VulkanDevice& device, const DepthFastClearHarness::Shaders& compiled) 
     device.WaitIdle();
 }
 
+void DrawSamples(VulkanDevice& device, const DepthFastClearHarness::Shaders& compiled, std::uint16_t samples) {
+    using namespace DepthFastClearHarness;
+    const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{
+        {ShaderStage::Vertex, &compiled.vertex, 0},
+        {ShaderStage::Fragment, &compiled.pixel, PixelPushOffset(compiled.vertexPush, device.Target())}
+    }};
+    AgcDriver::Graphics::State state{};
+    state.stages = {AgcDriver::Graphics::ShaderPath::Vertex, 0u, 32u, 32u, std::nullopt, std::nullopt};
+    state.color = {reinterpret_cast<std::uintptr_t>(SampledPixels.data()), {Width, Height}, VK_FORMAT_R16G16B16A16_SFLOAT, SampledPixels.size(), 0xe4u};
+    state.color.tileMode = AgcDriver::Graphics::ColorTileMode::RenderTarget;
+    state.color.elementBytes = 8u;
+    state.color.surfaceAddress = state.color.address;
+    state.color.surfaceExtent = state.color.extent;
+    state.color.samples = Samples;
+    state.colors = {state.color};
+    state.hasColorTarget = true;
+    state.depth = AgcDriver::Graphics::DepthTarget{reinterpret_cast<std::uintptr_t>(SampledDepth.data()), 0, {Width, Height}, VK_FORMAT_D32_SFLOAT, 1.0f, 0, 0, false, Samples};
+    state.depthTest = true;
+    state.depthWrite = true;
+    state.depthCompare = VK_COMPARE_OP_LESS_OR_EQUAL;
+    state.samples = Samples;
+    state.quadSampleMask.fill(samples);
+    state.renderExtent = {Width, Height};
+    state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    state.viewport = {0, static_cast<float>(Height), static_cast<float>(Width), -static_cast<float>(Height), 0, 1};
+    state.negativeOneToOne = false;
+    state.scissor = {{0, 0}, {Width, Height}};
+    state.cullMode = VK_CULL_MODE_NONE;
+    state.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    state.blend.blendEnable = VK_TRUE;
+    state.blend.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    state.blend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    state.blend.colorBlendOp = VK_BLEND_OP_ADD;
+    state.blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    state.blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    state.blend.alphaBlendOp = VK_BLEND_OP_ADD;
+    state.blend.colorWriteMask = 15;
+    state.blends = {state.blend};
+    device.Draw(state, {0, static_cast<std::uint32_t>(Triangles().size()), 0, 1, 0, false}, shaders);
+    device.WaitIdle();
+}
+
 struct Entry {
     std::string order;
     std::string before;
@@ -373,7 +418,38 @@ void CheckRecord(const std::string& path) {
     Require(draw.order == "fixed" && draw.results.size() == 1u && draw.results[0][1] == draw.results[0][2], "the draw's record is wrong");
 }
 
+void CheckSampleRecord(const std::string& path) {
+    using namespace DepthFastClearHarness;
+    const auto lines = Lines(path);
+    const auto first = Find(lines, "draw 0");
+    const auto second = Find(lines, "draw 1");
+    for (const auto* entry : {&first, &second}) {
+        Require(entry->order == "fixed" && entry->kept == "-", "a draw with four samples does not start each run from the same samples");
+        Require(entry->results.size() == 2u, "a draw with four samples has " + std::to_string(entry->results.size()) + " targets in the record");
+        Require(entry->results[0][0] == std::to_string(Width * Height * Samples * 8u) && entry->results[1][0] == std::to_string(Width * Height * Samples * 4u), "a target's samples are not all in the record: " + entry->results[0][0] + " and " + entry->results[1][0] + " bytes");
+        for (const auto& result : entry->results) Require(result[1] == result[2], "the Metal samples differ from the SPIR-V ones");
+    }
+    Require(first.before != second.before && first.results[0][1] != second.results[0][1], "the second draw did not add to the first one's samples");
+    Require(first.results[1][1] == second.results[1][1], "the second draw changed the depth samples");
+}
+
+int SampleChild(const std::string& mode, const std::string& path) {
+    const bool record = mode == "samples-record";
+    if (record) setenv("APS5_VERIFY_MSL", "1", 1);
+    else unsetenv("APS5_VERIFY_MSL");
+    setenv("APS5_SYNC_DISPATCH", "1", 1);
+    setenv(record ? "APS5_RECORD_REFERENCE" : "APS5_CHECK_REFERENCE", path.c_str(), 1);
+    const auto device = OpenVulkanTestDevice();
+    if (!device) return VulkanTestSkipped;
+    const auto shaders = DepthFastClearHarness::Compile(*device);
+    DrawSamples(*device, shaders, 0xffffu);
+    DrawSamples(*device, shaders, mode == "samples-last" ? 0x7777u : 0xffffu);
+    if (record) CheckSampleRecord(path);
+    return 0;
+}
+
 int Child(const std::string& mode, const std::string& path) {
+    if (mode.starts_with("samples-")) return SampleChild(mode, path);
     const bool record = mode == "record" || mode == "repeat";
     if (record) setenv("APS5_VERIFY_MSL", "1", 1);
     else unsetenv("APS5_VERIFY_MSL");
@@ -424,6 +500,12 @@ int main(int argc, char** argv) {
         std::ofstream(repeated + ".list") << "dispatch 0\ndispatch 2\ndraw 0\n";
         static_cast<void>(Run(argv[0], "repeat", repeated));
         Expect(Run(argv[0], "check", repeated), " 0 different, 0 after a difference, 0 from other memory, ");
+        const auto samples = directory.path + "/samples";
+        static_cast<void>(Run(argv[0], "samples-record", samples));
+        const auto same = Run(argv[0], "samples-check", samples);
+        Expect(same, "check: 2 equal");
+        Expect(same, "result: clean");
+        Expect(Run(argv[0], "samples-last", samples), "result: fault, first at draw 1");
         std::puts("a reference record holds every checked dispatch and draw, and a run with Metal text alone is checked against it");
         return 0;
     } catch (const std::exception& error) {

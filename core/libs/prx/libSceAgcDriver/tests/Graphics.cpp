@@ -10355,11 +10355,13 @@ void drawPassTests() {
         expectColors(begin(partial), VK_NULL_HANDLE, views[1], "a color target written through its program is bound to the pass");
         auto merged = state;
         merged.mergedCoverage = true;
-        Require(begin(merged).targets.samples == (state.depth ? 4u : 1u), "an overrasterized draw's pass took the wrong sample count");
+        expectFailure([&] { static_cast<void>(begin(merged)); }, "an overrasterized draw");
+        Require(begunPasses.empty(), "an overrasterized draw began a pass");
     }
     auto truncated = deep;
     truncated.truncatedCoverage = true;
-    Require(begin(truncated).targets.samples == 4, "a draw with one-sample colors beside a multisampled depth target took the wrong sample count");
+    expectFailure([&] { static_cast<void>(begin(truncated)); }, "one-sample color targets beside a multisampled depth target");
+    Require(begunPasses.empty(), "a draw with one-sample colors beside a multisampled depth target began a pass");
     begunPasses.clear();
     {
         Pipeline pipeline(context, base, VertexInputLayout{}, resources, shaders);

@@ -33,41 +33,23 @@
 #include <sys/file.h>
 #include <sys/uio.h>
 #include <unistd.h>
-#ifdef __APPLE__
 #include <filesystem>
 #include <sys/param.h>
-#endif
 
 namespace {
 
 
 
-#if defined(__linux__) || defined(__APPLE__)
 const char* NamedObjectDirectory() {
-#ifdef __APPLE__
     static const std::string directory = [] {
         std::error_code error;
         auto canonical = std::filesystem::canonical(std::filesystem::temp_directory_path(error), error);
         return error ? std::string{} : canonical.string();
     }();
     return directory.c_str();
-#else
-    return "/dev/shm";
-#endif
 }
-#endif
 
 bool IsHostSharedMemoryDescriptor(int descriptor) {
-#ifdef __linux__
-    char descriptorPath[64];
-    std::snprintf(descriptorPath, sizeof(descriptorPath), "/proc/self/fd/%d", descriptor);
-    char objectPath[4096];
-    const auto length = ::readlink(descriptorPath, objectPath, sizeof(objectPath) - 1);
-    if (length < 0) return false;
-    objectPath[length] = '\0';
-    return std::string_view(objectPath).starts_with("/dev/shm/anyps5-shm-") ||
-        std::string_view(objectPath).starts_with("/memfd:anyps5 shm_open");
-#elif defined(__APPLE__)
     struct stat status{};
     if (::fstat(descriptor, &status) != 0 || !S_ISREG(status.st_mode) || status.st_nlink > 1) return false;
     char objectPath[MAXPATHLEN];
@@ -85,30 +67,22 @@ bool IsHostSharedMemoryDescriptor(int descriptor) {
     }
     const std::string_view directory = NamedObjectDirectory();
     return !directory.empty() && path.substr(0, slash) == directory;
-#else
-    (void)descriptor;
-    return false;
-#endif
 }
 
 class HostShmLock {
 public:
     HostShmLock() {
-#if defined(__linux__) || defined(__APPLE__)
         descriptor = ::open(NamedObjectDirectory(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (descriptor < 0 || ::flock(descriptor, LOCK_EX) != 0) error = errno;
-#endif
     }
 
     ~HostShmLock() {
-#if defined(__linux__) || defined(__APPLE__)
         const int savedError = errno;
         if (descriptor >= 0) {
             if (!error) ::flock(descriptor, LOCK_UN);
             ::close(descriptor);
         }
         errno = savedError;
-#endif
     }
 
     int Error() const { return error; }
@@ -195,19 +169,11 @@ std::string NamedHostName(const char* path, int& error) {
 }
 
 int OpenHostNamedObject(const std::string& hostName, int flags, int mode) {
-#ifdef __APPLE__
     return ::open((NamedObjectDirectory() + hostName).c_str(), flags | O_NOFOLLOW, mode);
-#else
-    return ::shm_open(hostName.c_str(), flags, mode);
-#endif
 }
 
 int UnlinkHostNamedObject(const std::string& hostName) {
-#ifdef __APPLE__
     return ::unlink((NamedObjectDirectory() + hostName).c_str());
-#else
-    return ::shm_unlink(hostName.c_str());
-#endif
 }
 
 int OpenNamedFile(const char* path, int flags, int mode) {
@@ -250,15 +216,10 @@ int OpenNamedFile(const char* path, int flags, int mode) {
 }
 
 int CreateAnonymousFile() {
-#if defined(__APPLE__)
     auto path = (std::filesystem::temp_directory_path() / "anyps5-shm-XXXXXX").string();
     const int descriptor = mkostemp(path.data(), O_CLOEXEC);
     if (descriptor >= 0) ::unlink(path.c_str());
     return descriptor;
-#else
-    const int descriptor = memfd_create("anyps5 shm_open", MFD_CLOEXEC);
-    return descriptor;
-#endif
 }
 
 
@@ -276,19 +237,7 @@ namespace {
 class SharedMemoryLock {
 public:
     explicit SharedMemoryLock(int value) {
-#ifdef __linux__
-        struct stat originalStatus{};
-        if (::fstat(value, &originalStatus) != 0) { shared = true; error = errno; return; }
-#endif
         if (!IsHostSharedMemoryDescriptor(value)) {
-#ifdef __linux__
-            struct stat currentStatus{};
-            if (::fstat(value, &currentStatus) != 0) { shared = true; error = errno; return; }
-            if (currentStatus.st_dev != originalStatus.st_dev || currentStatus.st_ino != originalStatus.st_ino) {
-                shared = true;
-                error = EBADF;
-            }
-#endif
             return;
         }
         shared = true;
@@ -298,9 +247,6 @@ public:
         if (descriptor < 0) { error = errno; return; }
         if (!IsHostSharedMemoryDescriptor(descriptor)) { error = EBADF; return; }
         if (!Refresh()) { error = errno; return; }
-#ifdef __linux__
-        if (status.st_dev != originalStatus.st_dev || status.st_ino != originalStatus.st_ino) error = EBADF;
-#endif
     }
 
     ~SharedMemoryLock() {

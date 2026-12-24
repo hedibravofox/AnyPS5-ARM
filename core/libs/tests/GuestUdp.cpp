@@ -331,49 +331,6 @@ static void CheckShutReadUnconnected() {
     Require(close_nid_postfix(receiver) == 0 && close_nid_postfix(sender) == 0);
 }
 
-#ifndef __APPLE__
-static void CheckShutReadEndsBlockedReceive() {
-    for (const bool stamped : {false, true}) {
-        const int receiver = socket_nid_postfix(2, 2, 0);
-        const int sender = socket_nid_postfix(2, 2, 0);
-        Require(receiver >= 0 && sender >= 0);
-        std::array<unsigned char, 16> address{16, 2, 0, 0, 127, 0, 0, 1};
-        Require(bind_nid_postfix(receiver, address.data(), address.size()) == 0);
-        std::uint32_t size = address.size();
-        Require(getsockname_nid_postfix(receiver, address.data(), &size) == 0);
-        const int enabled = 1;
-        if (stamped) Require(setsockopt_nid_postfix(receiver, 0xffff, 0x400, &enabled, sizeof(enabled)) == 0);
-        std::atomic<bool> entered{false};
-        std::atomic<bool> returned{false};
-        std::int64_t received = -2;
-        std::array<unsigned char, 64> control{};
-        std::uint32_t controlLength = 0;
-        std::chrono::steady_clock::duration waited{};
-        std::thread waiter([&] {
-            char buffer[4];
-            KernelIovec vector{buffer, sizeof(buffer)};
-            GuestMsghdr message{nullptr, 0, &vector, 1, control.data(), static_cast<std::uint32_t>(control.size()), -1};
-            const auto start = std::chrono::steady_clock::now();
-            entered = true;
-            received = stamped ? recvmsg_nid_postfix(receiver, &message, 0) : recv_nid_postfix(receiver, buffer, sizeof(buffer), 0);
-            waited = std::chrono::steady_clock::now() - start;
-            controlLength = message.controlLength;
-            returned = true;
-        });
-        while (!entered) std::this_thread::yield();
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        Require(!returned);
-        Require(shutdown_nid_postfix(receiver, 0) == -1 && *__error_nid_postfix() == 57);
-        for (int poll = 0; poll < 100 && !returned; ++poll) std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        if (!returned) Require(sendto_nid_postfix(sender, "x", 1, 0, address.data(), address.size()) == 1);
-        waiter.join();
-        Require(received == 0 && waited >= std::chrono::milliseconds(40) && waited < std::chrono::seconds(2));
-        if (stamped) Require(controlLength == 0);
-        Require(close_nid_postfix(receiver) == 0 && close_nid_postfix(sender) == 0);
-    }
-}
-#endif
-
 static void CheckDontWait() {
     const int receiver = socket_nid_postfix(2, 2, 0);
     const int sender = socket_nid_postfix(2, 2, 0);
@@ -754,11 +711,7 @@ static void CheckSendReceiveFaults() {
         Require(recv_nid_postfix(connected, received, 2, 0) == -1 && *__error_nid_postfix() == WouldBlock);
         // Not on macOS: a datagram whose copy into a recv buffer faults stays queued there, where
         // FreeBSD drops it (upstream's docs/dev/debt/changes/fix-libkernel-send-recv-buffer-checks.md).
-#ifdef __APPLE__
         constexpr bool faultedDatagramDropped = false;
-#else
-        constexpr bool faultedDatagramDropped = true;
-#endif
         if (type == 2 && faultedDatagramDropped) {
             Require(send_nid_postfix(sender, "ok", 2, 0) == 2);
             settle();
@@ -789,9 +742,6 @@ int main() {
     CheckSendToPortZero();
     CheckSendToPortZeroIpv6();
     CheckShutReadUnconnected();
-#ifndef __APPLE__
-    CheckShutReadEndsBlockedReceive();
-#endif
     const int receiver = socket_nid_postfix(2, 2, 0);
     const int sender = socket_nid_postfix(2, 2, 17);
     Require(receiver >= 0 && sender >= 0 && receiver != sender);

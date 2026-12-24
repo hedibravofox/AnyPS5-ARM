@@ -10,9 +10,6 @@
 #include <string>
 #include <sys/wait.h>
 #include <unistd.h>
-#ifdef __linux__
-#include <sys/prctl.h>
-#endif
 
 extern "C" FileStream* __stderrp_nid_postfix;
 
@@ -32,9 +29,6 @@ static Outcome Run(const char* expression, const char* function) {
         ::close(channel[0]);
         if (::dup2(channel[1], 2) != 2) ::_exit(70);
         ::close(channel[1]);
-#ifdef __linux__
-        if (::prctl(PR_SET_DUMPABLE, 0) != 0) ::_exit(71);
-#endif
         _ZSt14_Atomic_assertPKcS0__nid_postfix(expression, function);
     }
     ::close(channel[1]);
@@ -61,9 +55,6 @@ int main() {
     if (redirected == 0) {
         if (freopen_nid_postfix(probe.c_str(), "w", __stderrp_nid_postfix) != __stderrp_nid_postfix) ::_exit(72);
         if (setvbuf_nid_postfix(__stderrp_nid_postfix, nullptr, 0, 0) != 0) ::_exit(73);
-#ifdef __linux__
-        if (::prctl(PR_SET_DUMPABLE, 0) != 0) ::_exit(71);
-#endif
         _ZSt14_Atomic_assertPKcS0__nid_postfix("redirected assertion", "sample_func");
     }
     int redirectedStatus = 0;

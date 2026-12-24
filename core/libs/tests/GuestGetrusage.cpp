@@ -37,11 +37,7 @@ static void RequireFailure(int who, GuestResourceUsage* usage, int error) {
     Require(*__error_nid_postfix() == error);
 }
 static std::int64_t Kilobytes(long maxrss) {
-#ifdef __APPLE__
     return static_cast<std::int64_t>(maxrss) / 1024;
-#else
-    return static_cast<std::int64_t>(maxrss);
-#endif
 }
 static std::int64_t HostPeakKilobytes() {
     struct rusage native{};
@@ -96,9 +92,6 @@ int main() {
     Require(::waitpid(child, &status, 0) == child && status == 0);
     RequireChildren();
     RequirePeak(0);
-#ifndef __APPLE__
-    RequirePeak(1);
-#endif
     const std::int64_t beforeTouch = MaxResident(0);
     std::vector<unsigned char> touched(64u << 20, 1);
     volatile unsigned char* pages = touched.data();

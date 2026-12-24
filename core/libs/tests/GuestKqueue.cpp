@@ -16,9 +16,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-#if defined(__linux__)
-#include <sched.h>
-#endif
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -624,62 +621,6 @@ static void PipeRead() {
     Require(close_nid_postfix(kq) == 0);
 }
 
-#ifndef __APPLE__
-static void PipeWrite() {
-    const int kq = kqueue_nid_postfix();
-    int pipe[2];
-    Require(pipe_nid_postfix(pipe) == 0);
-    const auto writeEnd = static_cast<std::uintptr_t>(pipe[1]);
-    int marker = 0;
-    KernelEvent events[4]{};
-    Require(Apply(kq, Change(writeEnd, EvfiltWrite, EvAdd, 0, 0, &marker)) == 0);
-    Require(Poll(kq, events, 4) == 1);
-    Require(events[0].ident == writeEnd && events[0].filter == EvfiltWrite && events[0].udata == &marker && (events[0].flags & EvEof) == 0);
-    const std::int64_t empty = events[0].data;
-    Require(empty >= PipeAtomic);
-    Require(write_nid_postfix(pipe[1], "abc", 3) == 3);
-    Require(Poll(kq, events, 4) == 1 && events[0].data == empty - 3);
-    std::int64_t queued = 3;
-    Require(fcntl_nid_postfix(pipe[1], SetStatusFlags, NonBlocking) == 0);
-    const std::string chunk(4096, 'x');
-    for (;;) {
-        const std::int64_t written = write_nid_postfix(pipe[1], chunk.data(), static_cast<std::int64_t>(chunk.size()));
-        if (written < 0) {
-            Require(*__error_nid_postfix() == GuestEagain);
-            break;
-        }
-        queued += written;
-    }
-    Require(queued > PipeAtomic);
-    Require(Poll(kq, events, 4) == 0);
-    const KernelTimespec limit{5, 0};
-    const auto start = std::chrono::steady_clock::now();
-    std::thread reader([&pipe, queued] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        std::string drained(static_cast<std::size_t>(queued), '\0');
-        std::int64_t done = 0;
-        while (done < queued) {
-            const std::int64_t got = read_nid_postfix(pipe[0], drained.data() + done, static_cast<std::uint64_t>(queued - done));
-            Require(got > 0);
-            done += got;
-        }
-    });
-    Require(kevent_nid_postfix(kq, nullptr, 0, events, 4, &limit) == 1);
-    const auto waited = std::chrono::steady_clock::now() - start;
-    reader.join();
-    Require(waited >= std::chrono::milliseconds(40) && waited < std::chrono::seconds(4));
-    Require(events[0].ident == writeEnd && events[0].data >= PipeAtomic && (events[0].flags & EvEof) == 0);
-    Require(Poll(kq, events, 4) == 1 && events[0].data == empty);
-    Require(close_nid_postfix(pipe[0]) == 0);
-    Require(Poll(kq, events, 4) == 1 && events[0].data == 0 && (events[0].flags & EvEof) != 0);
-    const int late = kqueue_nid_postfix();
-    RequireFailure(Apply(late, Change(writeEnd, EvfiltWrite, EvAdd)), GuestEpipe);
-    Require(close_nid_postfix(late) == 0);
-    Require(close_nid_postfix(pipe[1]) == 0);
-    Require(close_nid_postfix(kq) == 0);
-}
-#endif
-
 static void SocketPair() {
     const int kq = kqueue_nid_postfix();
     int pair[2];
@@ -706,11 +647,7 @@ static void SocketPair() {
     const std::string payload(1000, 'p');
     Require(send_nid_postfix(pair[1], payload.data(), payload.size(), 0) == static_cast<std::int64_t>(payload.size()));
     Require(Poll(space, events, 4) == 1 && events[0].filter == EvfiltWrite);
-#if defined(__linux__)
-    Require(events[0].data <= idle - static_cast<std::intptr_t>(payload.size()));
-#else
     Require(events[0].data > 0 && events[0].data <= idle);
-#endif
     std::string drained(payload.size(), '\0');
     Require(recv_nid_postfix(pair[0], drained.data(), drained.size(), 0) == static_cast<std::int64_t>(drained.size()));
     Require(Poll(space, events, 4) == 1 && events[0].filter == EvfiltWrite && events[0].data == idle);
@@ -922,18 +859,6 @@ static void ClearedKqueueRechecksTheWatchedCount() {
 }
 
 static void RunOnOneCpuOnLinux() {
-#ifdef __linux__
-    cpu_set_t allowed;
-    CPU_ZERO(&allowed);
-    Require(sched_getaffinity(0, sizeof(allowed), &allowed) == 0);
-    int first = 0;
-    while (first < CPU_SETSIZE && !CPU_ISSET(first, &allowed)) ++first;
-    Require(first < CPU_SETSIZE);
-    cpu_set_t one;
-    CPU_ZERO(&one);
-    CPU_SET(first, &one);
-    Require(sched_setaffinity(0, sizeof(one), &one) == 0);
-#endif
 }
 
 static void ClearedKqueueKeepsConcurrentActivations() {
@@ -1054,25 +979,7 @@ static void SocketWriteLowWaterBelowOne() {
     Require(Apply(kq, Change(writer, EvfiltWrite, EvAdd, NoteLowat, 1)) == 0);
     Require(Poll(kq, events, 4) == 0);
     Require(Apply(kq, Change(writer, EvfiltWrite, EvDelete)) == 0);
-#if defined(__linux__)
-    Require(Apply(kq, Change(writer, EvfiltWrite, EvAdd | EvClear, NoteLowat, 0)) == 0);
-    Require(Poll(kq, events, 4) == 1 && events[0].ident == writer && events[0].data == 0 && (events[0].flags & EvClear) != 0);
-    Require(Poll(kq, events, 4) == 0);
-    Require(Apply(kq, Change(writer, EvfiltWrite, EvDelete)) == 0);
-#endif
     Require(close_nid_postfix(pair[0]) == 0 && close_nid_postfix(pair[1]) == 0);
-#ifdef __linux__
-    int datagrams[2];
-    Require(socketpair_nid_postfix(Unix, 2, 0, datagrams) == 0);
-    const auto sender = static_cast<std::uintptr_t>(datagrams[1]);
-    const std::string record(1024, 'x');
-    Require(FillUntilRefused(datagrams[1], record, GuestEnobufs) > 0);
-    Require(Apply(kq, Change(sender, EvfiltWrite, EvAdd, NoteLowat, 1)) == 0);
-    Require(Poll(kq, events, 4) == 0);
-    Require(Apply(kq, Change(sender, EvfiltWrite, EvAdd, NoteLowat, 0)) == 0);
-    Require(Poll(kq, events, 4) == 1 && events[0].ident == sender && events[0].data == 0 && (events[0].flags & EvEof) == 0);
-    Require(close_nid_postfix(datagrams[0]) == 0 && close_nid_postfix(datagrams[1]) == 0);
-#endif
     const int listener = socket_nid_postfix(Inet, Stream, 0);
     Require(listener >= 0);
     unsigned char address[16]{16, Inet, 0, 0, 127, 0, 0, 1};
@@ -1083,11 +990,7 @@ static void SocketWriteLowWaterBelowOne() {
     Require(tcp >= 0);
     const auto client = static_cast<std::uintptr_t>(tcp);
     Require(Apply(kq, Change(client, EvfiltWrite, EvAdd, NoteLowat, 0)) == 0);
-#ifdef __linux__
-    Require(Poll(kq, events, 4) == 1 && events[0].ident == client && (events[0].flags & EvEof) != 0);
-#else
     Require(Poll(kq, events, 4) == 0);
-#endif
     Require(connect_nid_postfix(tcp, address, sizeof(address)) == 0);
     Require(Wait(kq, events, 4) == 1 && events[0].ident == client && events[0].filter == EvfiltWrite && events[0].data >= 0 && (events[0].flags & EvEof) == 0);
     const auto listening = static_cast<std::uintptr_t>(listener);
@@ -1144,235 +1047,15 @@ static void SocketShutReadReportsEof() {
     }
 }
 
-#if defined(__linux__)
-static void EdgeTriggeredSocketRead() {
-    const int kq = kqueue_nid_postfix();
-    int pair[2];
-    Require(socketpair_nid_postfix(Unix, Stream, 0, pair) == 0);
-    const auto ident = static_cast<std::uintptr_t>(pair[0]);
-    int marker = 0;
-    KernelEvent events[4]{};
-    char buffer[8]{};
-
-    Require(Apply(kq, Change(ident, EvfiltRead, EvAdd | EvClear, 0, 0, &marker)) == 0);
-    Require(Poll(kq, events, 4) == 0);
-    Require(send_nid_postfix(pair[1], "abc", 3, 0) == 3);
-    Require(Poll(kq, events, 4) == 1);
-    Require(events[0].ident == ident && events[0].filter == EvfiltRead && events[0].data == 3 && events[0].udata == &marker);
-    Require((events[0].flags & EvClear) != 0 && (events[0].flags & EvEof) == 0);
-    Require(Poll(kq, events, 4) == 0);
-
-    const KernelTimespec quiet{0, 150000000};
-    const auto idleStart = std::chrono::steady_clock::now();
-    const double idleCpu = ProcessCpuSeconds();
-    Require(kevent_nid_postfix(kq, nullptr, 0, events, 4, &quiet) == 0);
-    Require(ProcessCpuSeconds() - idleCpu < 0.05);
-    Require(std::chrono::steady_clock::now() - idleStart >= std::chrono::milliseconds(140));
-
-    Require(send_nid_postfix(pair[1], "d", 1, 0) == 1);
-    Require(Poll(kq, events, 4) == 1 && events[0].data == 4);
-    Require(Poll(kq, events, 4) == 0);
-
-    Require(Apply(kq, Change(ident, EvfiltRead, EvAdd | EvClear, 0, 0, &marker)) == 0);
-    Require(Poll(kq, events, 4) == 1 && events[0].data == 4);
-    Require(Poll(kq, events, 4) == 0);
-
-    Require(recv_nid_postfix(pair[0], buffer, 2, 0) == 2);
-    Require(Poll(kq, events, 4) == 0);
-    Require(recv_nid_postfix(pair[0], buffer, sizeof(buffer), 0) == 2);
-    Require(send_nid_postfix(pair[1], "e", 1, 0) == 1);
-    Require(recv_nid_postfix(pair[0], buffer, sizeof(buffer), 0) == 1);
-    Require(Poll(kq, events, 4) == 0);
-
-    const KernelTimespec limit{5, 0};
-    const auto start = std::chrono::steady_clock::now();
-    std::thread sender([&pair] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        Require(send_nid_postfix(pair[1], "fg", 2, 0) == 2);
-    });
-    Require(kevent_nid_postfix(kq, nullptr, 0, events, 4, &limit) == 1);
-    const auto waited = std::chrono::steady_clock::now() - start;
-    sender.join();
-    Require(waited >= std::chrono::milliseconds(40) && waited < std::chrono::seconds(4));
-    Require(events[0].ident == ident && events[0].data == 2);
-
-    Require(close_nid_postfix(pair[1]) == 0);
-    Require(Poll(kq, events, 4) == 1 && events[0].data == 2 && (events[0].flags & EvEof) != 0);
-    Require(Poll(kq, events, 4) == 0);
-    Require(close_nid_postfix(pair[0]) == 0);
-
-    int marked[2];
-    Require(socketpair_nid_postfix(Unix, Stream, 0, marked) == 0);
-    const auto markedReader = static_cast<std::uintptr_t>(marked[0]);
-    Require(Apply(kq, Change(markedReader, EvfiltRead, EvAdd | EvClear, NoteLowat, 4)) == 0);
-    Require(send_nid_postfix(marked[1], "ab", 2, 0) == 2);
-    Require(Poll(kq, events, 4) == 0);
-    Require(send_nid_postfix(marked[1], "cd", 2, 0) == 2);
-    Require(Poll(kq, events, 4) == 1 && events[0].ident == markedReader && events[0].data == 4);
-    Require(Poll(kq, events, 4) == 0);
-    Require(close_nid_postfix(marked[0]) == 0 && close_nid_postfix(marked[1]) == 0);
-    int always[2];
-    Require(socketpair_nid_postfix(Unix, Stream, 0, always) == 0);
-    const auto alwaysReader = static_cast<std::uintptr_t>(always[0]);
-    Require(Apply(kq, Change(alwaysReader, EvfiltRead, EvAdd | EvClear, NoteLowat, 0)) == 0);
-    Require(Poll(kq, events, 4) == 1 && events[0].ident == alwaysReader && events[0].data == 0);
-    Require(Poll(kq, events, 4) == 0);
-    Require(send_nid_postfix(always[1], "ab", 2, 0) == 2);
-    Require(Poll(kq, events, 4) == 1 && events[0].ident == alwaysReader && events[0].data == 2);
-    Require(Poll(kq, events, 4) == 0);
-    Require(close_nid_postfix(always[0]) == 0 && close_nid_postfix(always[1]) == 0);
-    Require(close_nid_postfix(kq) == 0);
-}
-
-#ifdef __linux__
-static void EdgeTriggeredSocketWrite() {
-    const int kq = kqueue_nid_postfix();
-    int pair[2];
-    Require(socketpair_nid_postfix(Unix, Stream, 0, pair) == 0);
-    const auto ident = static_cast<std::uintptr_t>(pair[1]);
-    KernelEvent events[4]{};
-    Require(Apply(kq, Change(ident, EvfiltWrite, EvAdd | EvClear)) == 0);
-    Require(Poll(kq, events, 4) == 1 && events[0].ident == ident && events[0].filter == EvfiltWrite && events[0].data > 0);
-    Require(Poll(kq, events, 4) == 0);
-    const std::string payload(1000, 'w');
-    Require(send_nid_postfix(pair[1], payload.data(), payload.size(), 0) == static_cast<std::int64_t>(payload.size()));
-    Require(Poll(kq, events, 4) == 0);
-    std::string drained(payload.size(), '\0');
-    Require(recv_nid_postfix(pair[0], drained.data(), drained.size(), 0) == static_cast<std::int64_t>(drained.size()));
-    Require(Poll(kq, events, 4) == 1 && events[0].ident == ident && events[0].filter == EvfiltWrite && events[0].data > 0);
-    Require(Poll(kq, events, 4) == 0);
-    Require(Apply(kq, Change(ident, EvfiltWrite, EvAdd | EvClear)) == 0);
-    Require(Poll(kq, events, 4) == 1 && events[0].filter == EvfiltWrite);
-    Require(close_nid_postfix(pair[0]) == 0);
-    Require(Poll(kq, events, 4) == 1 && (events[0].flags & EvEof) != 0);
-    Require(close_nid_postfix(pair[1]) == 0);
-    Require(close_nid_postfix(kq) == 0);
-}
-
-static void SocketWriteLowWaterWhileFilling() {
-    const int kq = kqueue_nid_postfix();
-    int pair[2];
-    Require(socketpair_nid_postfix(Unix, Stream, 0, pair) == 0);
-    const auto writer = static_cast<std::uintptr_t>(pair[1]);
-    KernelEvent events[4]{};
-    Require(fcntl_nid_postfix(pair[1], SetStatusFlags, NonBlocking) == 0);
-    Require(Apply(kq, Change(writer, EvfiltWrite, EvAdd, NoteLowat, 2)) == 0);
-    Require(Poll(kq, events, 4) == 1);
-    const auto empty = events[0].data;
-    const std::string chunk(4096, 'x');
-    std::int64_t queued = 0;
-    Require(send_nid_postfix(pair[1], chunk.data(), chunk.size(), 0) == static_cast<std::int64_t>(chunk.size()));
-    queued += static_cast<std::int64_t>(chunk.size());
-    Require(Poll(kq, events, 4) == 1 && events[0].data > 0 && events[0].data < empty);
-    const auto partial = events[0].data;
-    Require(Apply(kq, Change(writer, EvfiltWrite, EvAdd, NoteLowat, partial)) == 0);
-    Require(Poll(kq, events, 4) == 1 && events[0].data == partial);
-    Require(Apply(kq, Change(writer, EvfiltWrite, EvAdd, NoteLowat, partial + 1)) == 0);
-    Require(Poll(kq, events, 4) == 0);
-    Require(Apply(kq, Change(writer, EvfiltWrite, EvAdd, NoteLowat, empty)) == 0);
-    Require(Poll(kq, events, 4) == 0);
-    for (;;) {
-        const std::int64_t written = send_nid_postfix(pair[1], chunk.data(), chunk.size(), 0);
-        if (written < 0) {
-            Require(*__error_nid_postfix() == GuestEagain);
-            break;
-        }
-        queued += written;
-    }
-    Require(Apply(kq, Change(writer, EvfiltWrite, EvAdd, NoteLowat, 2)) == 0);
-    Require(Poll(kq, events, 4) == 0);
-    std::string drained(chunk.size(), '\0');
-    while (queued > 0) {
-        const std::int64_t received = recv_nid_postfix(pair[0], drained.data(), drained.size(), 0);
-        Require(received > 0);
-        queued -= received;
-    }
-    Require(Poll(kq, events, 4) == 1 && events[0].data == empty);
-    Require(close_nid_postfix(pair[0]) == 0 && close_nid_postfix(pair[1]) == 0);
-    Require(close_nid_postfix(kq) == 0);
-}
-#endif
-
-#endif
-
 static void EdgeTriggeredTcpWriteLowWater() {
     const int kq = kqueue_nid_postfix();
     const int tcp = socket_nid_postfix(Inet, Stream, 0);
     Require(tcp >= 0);
     const auto writer = static_cast<std::uintptr_t>(tcp);
     RequireFailure(Apply(kq, Change(writer, EvfiltWrite, EvDelete)), GuestEnoent);
-#ifdef __linux__
-    Require(Apply(kq, Change(writer, EvfiltWrite, EvAdd | EvClear, NoteLowat, 1)) == 0);
-    Require(Apply(kq, Change(writer, EvfiltWrite, EvDelete)) == 0);
-    Require(Apply(kq, Change(writer, EvfiltWrite, EvAdd, NoteLowat, 2)) == 0);
-    Require(Apply(kq, Change(writer, EvfiltWrite, EvAdd, NoteLowat, 3)) == 0);
-    Require(Apply(kq, Change(writer, EvfiltWrite, EvDelete)) == 0);
-    int pair[2];
-    Require(socketpair_nid_postfix(Unix, Stream, 0, pair) == 0);
-    const auto local = static_cast<std::uintptr_t>(pair[1]);
-    Require(Apply(kq, Change(local, EvfiltWrite, EvAdd | EvClear, NoteLowat, 2)) == 0);
-    Require(Apply(kq, Change(local, EvfiltWrite, EvDelete)) == 0);
-    Require(close_nid_postfix(pair[0]) == 0 && close_nid_postfix(pair[1]) == 0);
-#endif
     Require(close_nid_postfix(tcp) == 0);
     Require(close_nid_postfix(kq) == 0);
 }
-
-#if defined(__linux__)
-static void EdgeTriggeredPipeRead() {
-    const int kq = kqueue_nid_postfix();
-    int pipe[2];
-    Require(pipe_nid_postfix(pipe) == 0);
-    const auto ident = static_cast<std::uintptr_t>(pipe[0]);
-    KernelEvent events[4]{};
-    char buffer[8]{};
-    Require(Apply(kq, Change(ident, EvfiltRead, EvAdd | EvClear)) == 0);
-    Require(Poll(kq, events, 4) == 0);
-    Require(write_nid_postfix(pipe[1], "ab", 2) == 2);
-    Require(Poll(kq, events, 4) == 1 && events[0].ident == ident && events[0].data == 2 && (events[0].flags & EvEof) == 0);
-    Require(Poll(kq, events, 4) == 0);
-    Require(write_nid_postfix(pipe[1], "c", 1) == 1);
-    Require(Poll(kq, events, 4) == 1 && events[0].data == 3);
-    Require(Poll(kq, events, 4) == 0);
-    Require(read_nid_postfix(pipe[0], buffer, sizeof(buffer)) == 3);
-    Require(close_nid_postfix(pipe[1]) == 0);
-    Require(Poll(kq, events, 4) == 1 && events[0].data == 0 && (events[0].flags & EvEof) != 0);
-    Require(Poll(kq, events, 4) == 0);
-    Require(close_nid_postfix(pipe[0]) == 0);
-    Require(close_nid_postfix(kq) == 0);
-}
-
-#endif
-
-#ifdef __linux__
-static void EdgeTriggeredDispatch() {
-    const int kq = kqueue_nid_postfix();
-    int pair[2];
-    Require(socketpair_nid_postfix(Unix, Stream, 0, pair) == 0);
-    const auto ident = static_cast<std::uintptr_t>(pair[0]);
-    KernelEvent events[4]{};
-    char buffer[8]{};
-    Require(Apply(kq, Change(ident, EvfiltRead, EvAdd | EvClear | EvDispatch)) == 0);
-    Require(send_nid_postfix(pair[1], "ab", 2, 0) == 2);
-    Require(Poll(kq, events, 4) == 1 && events[0].data == 2);
-    Require(send_nid_postfix(pair[1], "c", 1, 0) == 1);
-    Require(Poll(kq, events, 4) == 0);
-    Require(Apply(kq, Change(ident, EvfiltRead, EvEnable)) == 0);
-    Require(Poll(kq, events, 4) == 1 && events[0].data == 3);
-    Require(Poll(kq, events, 4) == 0);
-    Require(recv_nid_postfix(pair[0], buffer, sizeof(buffer), 0) == 3);
-    Require(Apply(kq, Change(ident, EvfiltRead, EvEnable)) == 0);
-    Require(Poll(kq, events, 4) == 0);
-    Require(Apply(kq, Change(ident, EvfiltRead, EvDisable)) == 0);
-    Require(send_nid_postfix(pair[1], "d", 1, 0) == 1);
-    Require(Poll(kq, events, 4) == 0);
-    Require(Apply(kq, Change(ident, EvfiltRead, EvEnable)) == 0);
-    Require(Poll(kq, events, 4) == 1 && events[0].data == 1);
-    Require(Apply(kq, Change(ident, EvfiltRead, EvDelete)) == 0);
-    Require(close_nid_postfix(pair[0]) == 0 && close_nid_postfix(pair[1]) == 0);
-    Require(close_nid_postfix(kq) == 0);
-}
-#endif
 
 static void DisableAndDispatch() {
     const int kq = kqueue_nid_postfix();
@@ -1687,47 +1370,6 @@ static void RenameAndDeleteWatchedFile() {
     Require(close_nid_postfix(kq) == 0);
 }
 
-#if !defined(__APPLE__)
-static std::uint32_t NotesThrough(int kq, std::uintptr_t ident, std::uint32_t last) {
-    std::uint32_t notes = 0;
-    KernelEvent events[4]{};
-    while ((notes & last) == 0) {
-        Require(Wait(kq, events, 4) == 1 && events[0].ident == ident);
-        notes |= events[0].fflags;
-    }
-    return notes;
-}
-
-static void MoveDirectoryEntries() {
-    const auto path = TemporaryName("moves");
-    const auto outside = path + "-outside";
-    Require(mkdir_nid_postfix(path.c_str(), 0755) == 0 && mkdir_nid_postfix(outside.c_str(), 0755) == 0);
-    const int child = open_nid_postfix((path + "/first.bin").c_str(), ReadWrite | Create, 0644);
-    Require(child >= 0 && close_nid_postfix(child) == 0);
-    const int directory = open_nid_postfix(path.c_str(), Directory, 0);
-    Require(directory >= 0);
-    const int kq = kqueue_nid_postfix();
-    KernelEvent events[4]{};
-    const auto ident = static_cast<std::uintptr_t>(directory);
-    Require(Apply(kq, Change(ident, EvfiltVnode, EvAdd | EvClear, NoteWrite | NoteExtend | NoteLink)) == 0);
-    for (int i = 0; i < 64; ++i) {
-        Require(sceKernelRename((path + "/first.bin").c_str(), (path + "/second.bin").c_str()) == SceOk);
-        Require(sceKernelRename((path + "/second.bin").c_str(), (path + "/first.bin").c_str()) == SceOk);
-    }
-    Require(mkdir_nid_postfix((path + "/sub").c_str(), 0755) == 0);
-    Require(NotesThrough(kq, ident, NoteLink) == (NoteWrite | NoteLink));
-    Require(sceKernelRename((path + "/first.bin").c_str(), (outside + "/first.bin").c_str()) == SceOk);
-    Require(Wait(kq, events, 4) == 1 && events[0].ident == ident && events[0].fflags == (NoteWrite | NoteExtend));
-    Require(sceKernelRename((outside + "/first.bin").c_str(), (path + "/first.bin").c_str()) == SceOk);
-    Require(Wait(kq, events, 4) == 1 && events[0].ident == ident && events[0].fflags == (NoteWrite | NoteExtend));
-    Require(sceKernelRename((path + "/sub").c_str(), (outside + "/sub").c_str()) == SceOk);
-    Require(Wait(kq, events, 4) == 1 && events[0].ident == ident && events[0].fflags == (NoteWrite | NoteExtend | NoteLink));
-    Require(close_nid_postfix(directory) == 0);
-    Require(close_nid_postfix(kq) == 0);
-    Require(std::filesystem::remove_all(path) == 2 && std::filesystem::remove_all(outside) == 2);
-}
-#endif
-
 static void DirectoryWatch() {
     const auto path = TemporaryName("directory");
     Require(mkdir_nid_postfix(path.c_str(), 0755) == 0);
@@ -1777,19 +1419,6 @@ static void DeleteWatchedFile() {
 }
 
 
-#ifdef __linux__
-static std::size_t InotifyWatchCount() {
-    std::size_t count = 0;
-    std::error_code error;
-    for (const auto& entry : std::filesystem::directory_iterator("/proc/self/fd", error)) {
-        std::error_code linkError;
-        const auto target = std::filesystem::read_symlink(entry.path(), linkError);
-        if (!linkError && target.string().find("inotify") != std::string::npos) ++count;
-    }
-    return count;
-}
-#endif
-
 static void VnodeOneshotWatchStops() {
     const auto path = TemporaryName("oneshot");
     const int file = open_nid_postfix(path.c_str(), ReadWrite | Create, 0644);
@@ -1798,15 +1427,6 @@ static void VnodeOneshotWatchStops() {
     int marker = 0;
     KernelEvent events[4]{};
     const auto ident = static_cast<std::uintptr_t>(file);
-#ifdef __linux__
-    auto watchesBefore = InotifyWatchCount();
-    for (int attempt = 0; attempt < 100; ++attempt) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        const auto settled = InotifyWatchCount();
-        if (settled == watchesBefore) break;
-        watchesBefore = settled;
-    }
-#endif
     Require(Apply(kq, Change(ident, EvfiltVnode, EvAdd | EvOneshot, NoteDelete | NoteWrite, 0, &marker)) == 0);
     Require(write_nid_postfix(file, "abc", 3) == 3);
     Require(Wait(kq, events, 4) == 1);
@@ -1815,10 +1435,6 @@ static void VnodeOneshotWatchStops() {
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     Require(Poll(kq, events, 4) == 0);
     RequireFailure(Apply(kq, Change(ident, EvfiltVnode, EvDelete)), GuestEnoent);
-#ifdef __linux__
-    for (int attempt = 0; attempt < 100 && InotifyWatchCount() > watchesBefore; ++attempt) std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    Require(InotifyWatchCount() <= watchesBefore);
-#endif
     Require(close_nid_postfix(file) == 0);
     Require(close_nid_postfix(kq) == 0);
     Require(std::filesystem::remove(path));
@@ -1993,9 +1609,6 @@ int main(int argc, char** argv) {
     RandomDeviceReadWrite();
     SignalEvents();
     PipeRead();
-#ifndef __APPLE__
-    PipeWrite();
-#endif
     FilesystemEvents();
     UserEvents();
     UserEventWakesEveryWaiter();
@@ -2003,16 +1616,7 @@ int main(int argc, char** argv) {
     WatchKqueue();
     SocketPair();
     SocketShutReadReportsEof();
-#if defined(__linux__)
-    EdgeTriggeredSocketRead();
-    EdgeTriggeredPipeRead();
-#endif
     EdgeTriggeredTcpWriteLowWater();
-#ifdef __linux__
-    EdgeTriggeredSocketWrite();
-    SocketWriteLowWaterWhileFilling();
-    EdgeTriggeredDispatch();
-#endif
     DisableAndDispatch();
     ReportedKnotesMoveToTail();
     Errors();
@@ -2026,9 +1630,6 @@ int main(int argc, char** argv) {
     PeriodicTimerFiresTwice();
     TimerDisableEnableRearm();
     TimerToggleTakesNewPeriod();
-#if !defined(__APPLE__)
-    MoveDirectoryEntries();
-#endif
     DirectoryWatch();
     DeleteWatchedFile();
     Timeout();

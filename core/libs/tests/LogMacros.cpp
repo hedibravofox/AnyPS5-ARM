@@ -18,36 +18,15 @@ void Require(bool value, const char* what) {
 template<typename TAction>
 std::vector<std::string> CaptureWrites(TAction action) {
     std::vector<std::string> messages;
-#if defined(__APPLE__)
     // macOS has no SOCK_SEQPACKET for AF_UNIX: a stream whose write function records each write it gets.
     std::FILE* stream = funopen(&messages, nullptr, [](void* cookie, const char* data, int bytes) {
         static_cast<std::vector<std::string>*>(cookie)->emplace_back(data, static_cast<std::size_t>(bytes));
         return bytes;
     }, nullptr, nullptr);
-#else
-    int sockets[2];
-#ifdef __APPLE__
-    Require(socketpair(AF_UNIX, SOCK_DGRAM, 0, sockets) == 0, "message socket pair");
-    constexpr int bufferBytes = 1 << 20;
-    Require(setsockopt(sockets[0], SOL_SOCKET, SO_SNDBUF, &bufferBytes, sizeof(bufferBytes)) == 0 && setsockopt(sockets[1], SOL_SOCKET, SO_RCVBUF, &bufferBytes, sizeof(bufferBytes)) == 0, "message socket buffers");
-#else
-    Require(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sockets) == 0, "message socket pair");
-#endif
-    std::FILE* stream = fdopen(sockets[0], "w");
-    std::thread reader([&] {
-        std::string buffer(1 << 20, '\0');
-        ssize_t read = 0;
-        while ((read = recv(sockets[1], buffer.data(), buffer.size(), 0)) > 0) messages.emplace_back(buffer.data(), static_cast<std::size_t>(read));
-    });
-#endif
     Require(stream != nullptr, "message stream");
     Require(std::setvbuf(stream, nullptr, _IONBF, 0) == 0, "unbuffered message stream");
     action(stream);
     std::fclose(stream);
-#if !defined(__APPLE__)
-    reader.join();
-    close(sockets[1]);
-#endif
     return messages;
 }
 

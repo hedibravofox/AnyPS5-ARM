@@ -40,8 +40,6 @@ extern "C" bool Aps5GuestTlsComputeLayout_nid_no_patch(
     return true;
 }
 
-#ifdef __APPLE__
-
 #include <pthread.h>
 #include <cstdio>
 #include <cstdlib>
@@ -253,4 +251,3 @@ _Aps5GuestTlsAllocate_nid_no_patch:
 )");
 #endif
 
-#endif

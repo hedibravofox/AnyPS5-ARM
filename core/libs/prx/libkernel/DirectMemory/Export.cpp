@@ -21,10 +21,8 @@
 #include <sstream>
 #include <sys/mman.h>
 #include <sys/resource.h>
-#ifdef __APPLE__
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
-#endif
 #include <algorithm>
 #include <cassert>
 #include <limits>
@@ -557,7 +555,6 @@ static int QueryVirtualRange(const void* addr, int flags, VirtualQueryInfo* info
  }
  // Memory the registry does not know (the title's own heap blocks, stacks): the host's committed
  // region around the address is the honest extent; unmapped memory is an error, as on the PS5.
- #if defined(__APPLE__)
  HostRegion::Region host;
  if (HostRegion::Query(address, host) != KERN_SUCCESS || host.begin > address || (host.protection & VM_PROT_READ) == 0) return SCE_KERNEL_ERROR_EACCES;
  info->start = host.begin;
@@ -576,26 +573,6 @@ static int QueryVirtualRange(const void* addr, int flags, VirtualQueryInfo* info
  }
  const bool writable = watched >= 0 ? (watched & PROT_WRITE) != 0 : (host.protection & VM_PROT_WRITE) != 0;
  const bool executable = (host.protection & VM_PROT_EXECUTE) != 0;
- #else
- std::ifstream maps("/proc/self/maps");
- std::string line;
- bool found = false, writable = false, executable = false;
- while (std::getline(maps, line)) {
-  std::istringstream fields(line);
-  uintptr_t begin = 0, end = 0;
-  char dash = 0;
-  std::string perms;
-  if (!(fields >> std::hex >> begin >> dash >> end >> perms) || address < begin || address >= end) continue;
-  if (perms.size() < 3 || perms[0] != 'r') return SCE_KERNEL_ERROR_EACCES;
-  info->start = begin;
-  info->end = end;
-  writable = perms[1] == 'w';
-  executable = perms[2] == 'x';
-  found = true;
-  break;
- }
- if (!found) return SCE_KERNEL_ERROR_EACCES;
- #endif
  info->protection = 1 | (writable ? 2 : 0) | (executable ? 4 : 0);
  info->is_flexible = 1;
  ApplyRangeName(std::max<uintptr_t>(address, info->start), info);
@@ -877,7 +854,6 @@ bool PageRange(void* address, std::uint64_t length, std::uintptr_t& start, std::
     return true;
 }
 
-#ifdef __APPLE__
 void AddUnwiredHostPages(std::uintptr_t start, std::uintptr_t end, std::vector<std::pair<std::uintptr_t, std::uintptr_t>>& unwired) {
     for (auto cursor = start; cursor < end;) {
         mach_vm_address_t region = cursor;
@@ -920,16 +896,8 @@ int WireHostPages(std::uintptr_t start, std::uintptr_t end) {
     RecordLockedRangeLocked(start, end);
     return 0;
 }
-#else
-int WireHostPages(std::uintptr_t start, std::uintptr_t end) {
-    if (::mlock(reinterpret_cast<void*>(start), end - start) != 0) return errno;
-    RecordLockedRange(start, end);
-    return 0;
-}
-#endif
 
 int LockHostPages(std::uintptr_t start, std::uintptr_t end) {
-#ifdef __APPLE__
     for (mach_vm_address_t cursor = start; cursor < end;) {
         mach_vm_address_t region = cursor;
         mach_vm_size_t size = 0;
@@ -942,7 +910,6 @@ int LockHostPages(std::uintptr_t start, std::uintptr_t end) {
         if (region > cursor || (info.protection & (VM_PROT_READ | VM_PROT_EXECUTE)) == 0) return SCE_KERNEL_ERROR_ENOMEM;
         cursor = region + size;
     }
-#endif
     int error = WireHostPages(start, end);
     if (error == 0) return 0;
     rlimit limit{};
@@ -963,18 +930,11 @@ int LockHostPages(std::uintptr_t start, std::uintptr_t end) {
 
 int UnlockHostPages(std::uintptr_t start, std::uintptr_t end) {
     if (!GuestRangeMapped(start, end)) return SCE_KERNEL_ERROR_ENOMEM;
-#ifdef __APPLE__
     std::lock_guard lock(g_lockedRangesLock);
     if (::munlock(reinterpret_cast<void*>(start), end - start) == 0) {
         ForgetLockedRangeLocked(start, end);
         return 0;
     }
-#else
-    if (::munlock(reinterpret_cast<void*>(start), end - start) == 0) {
-        ForgetLockedRange(start, end);
-        return 0;
-    }
-#endif
     const int error = errno;
     if (error == ENOMEM) return SCE_KERNEL_ERROR_ENOMEM;
     throw std::system_error(error, std::generic_category(), "munlock failed");
@@ -1007,18 +967,13 @@ int APS5_VABI sceKernelMunlock_nid_postfix(void* address, std::uint64_t length) 
 }
 
 int APS5_VABI sceKernelMunlockall_nid_postfix() {
-#if !defined(__APPLE__)
-    ::munlockall();
-#endif
     std::map<uintptr_t, size_t> ranges;
     {
         std::lock_guard lock(g_lockedRangesLock);
         ranges.swap(g_lockedRanges);
-#ifdef __APPLE__
         const int saved = errno;
         for (const auto& [start, len] : ranges) ::munlock(reinterpret_cast<void*>(start), len);
         errno = saved;
-#endif
     }
     return 0;
 }

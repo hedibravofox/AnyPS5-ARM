@@ -18,13 +18,6 @@
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#ifdef __linux__
-#include <errno.h>
-#include <linux/filter.h>
-#include <linux/seccomp.h>
-#include <sys/prctl.h>
-#include <sys/syscall.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -71,34 +64,6 @@ static void RequireUnwritablePage(int descriptor, const char* path) {
     munmap(none, 4096);
 }
 
-#ifdef __linux__
-static void RequireNonEfaultFailureThrows() {
-    const pid_t child = fork();
-    Require(child >= 0);
-    if (child == 0) {
-        sock_filter filter[] = {
-            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
-            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_process_vm_writev, 0, 1),
-            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
-            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
-        };
-        sock_fprog program{static_cast<unsigned short>(sizeof(filter) / sizeof(filter[0])), filter};
-        if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) != 0) _exit(2);
-        char source[8] = {1, 2, 3, 4, 5, 6, 7, 8};
-        char destination[8] = {};
-        try {
-            GuestCopyOut_nid_no_patch(destination, source, sizeof(source));
-        } catch (const std::runtime_error&) {
-            _exit(destination[0] == 0 ? 0 : 3);
-        }
-        _exit(1);
-    }
-    int status = 0;
-    Require(waitpid(child, &status, 0) == child);
-    Require(WIFEXITED(status) && WEXITSTATUS(status) == 0);
-}
-#endif
-
 int main() {
     const auto root = std::filesystem::temp_directory_path() /
         ("anyps5-fstat-fault-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -118,9 +83,6 @@ int main() {
     for (const std::uintptr_t address : {std::uintptr_t{1}, ~std::uintptr_t{0xfff}})
         RequireBadPointerAt(file, "/anyps5-fstat-fault-test/file.txt", reinterpret_cast<void*>(address));
     RequireUnwritablePage(file, "/anyps5-fstat-fault-test/file.txt");
-#ifdef __linux__
-    if (std::getenv("APS5_GUEST_COPY_SYSCALL") != nullptr) RequireNonEfaultFailureThrows();
-#endif
 
     int sockets[2];
     Require(socketpair_nid_postfix(1, 1, 0, sockets) == 0);

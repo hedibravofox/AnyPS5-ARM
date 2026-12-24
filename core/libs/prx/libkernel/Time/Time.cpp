@@ -36,20 +36,11 @@
 #include <sys/time.h>
 #include <sys/resource.h>
 #include <unistd.h>
-#ifdef __linux__
-#include <sys/resource.h>
-#include <dlfcn.h>
-#include <link.h>
-#include <pthread.h>
-#include <sched.h>
-#include <sys/uio.h>
-#elif defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <pthread.h>
 #include <sys/sysctl.h>
 #include <system_error>
-#endif
 
 static constexpr int GUEST_EPERM = 1;
 static constexpr int GUEST_EIO = 5;
@@ -64,21 +55,9 @@ static bool ReadGuestTime(void* destination, const void* source, std::size_t byt
     const auto start = reinterpret_cast<std::uintptr_t>(source);
     if (start == 0 || bytes > UINTPTR_MAX - start) return false;
     GuestArena::GuestArenaPrepareHostRead_nid_no_patch(source, bytes);
-#if defined(__linux__)
-    iovec local{destination, bytes};
-    iovec remote{const_cast<void*>(source), bytes};
-    const int saved = errno;
-    const auto copied = ::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0);
-    if (copied < 0 && errno != EFAULT) throw std::runtime_error("time: process_vm_readv failed with errno " + std::to_string(errno));
-    errno = saved;
-    return copied >= 0 && static_cast<std::size_t>(copied) == bytes;
-#elif defined(__APPLE__)
     mach_vm_size_t copied = 0;
     return ::mach_vm_read_overwrite(::mach_task_self(), reinterpret_cast<mach_vm_address_t>(source), bytes,
         reinterpret_cast<mach_vm_address_t>(destination), &copied) == KERN_SUCCESS && copied == bytes;
-#else
-    throw std::runtime_error("time: checked guest reads are not implemented on this host");
-#endif
 }
 
 static bool IsCpuClock(int clockId) {
@@ -181,30 +160,15 @@ namespace {
 class CurrentCpuPin {
 public:
     CurrentCpuPin() {
-#if defined(__linux__)
-        const int cpu = sched_getcpu();
-        if (cpu < 0 || cpu >= CPU_SETSIZE || pthread_getaffinity_np(pthread_self(), sizeof(previous), &previous) != 0) return;
-        cpu_set_t one;
-        CPU_ZERO(&one);
-        CPU_SET(cpu, &one);
-        pinned = pthread_setaffinity_np(pthread_self(), sizeof(one), &one) == 0;
-#endif
     }
 
     ~CurrentCpuPin() {
-#if defined(__linux__)
-        if (pinned) pthread_setaffinity_np(pthread_self(), sizeof(previous), &previous);
-#endif
     }
 
     CurrentCpuPin(const CurrentCpuPin&) = delete;
     CurrentCpuPin& operator=(const CurrentCpuPin&) = delete;
 
 private:
-#if defined(__linux__)
-    cpu_set_t previous{};
-    bool pinned = false;
-#endif
 };
 
 }
@@ -229,29 +193,12 @@ std::uint64_t APS5_VABI sceKernelGetProcessTimeCounterFrequency() {
 static std::string DescribeCallSite(const void* caller) {
     const auto address = reinterpret_cast<std::uintptr_t>(caller);
     char text[192];
-#if defined(__linux__)
-    Dl_info info{};
-    link_map* map = nullptr;
-    if (dladdr1(caller, &info, reinterpret_cast<void**>(&map), RTLD_DL_LINKMAP) == 0 || map == nullptr) {
-        std::snprintf(text, sizeof(text), "0x%llx", static_cast<unsigned long long>(address));
-        return text;
-    }
-    const char* path = map->l_name;
-    const char* slash = path == nullptr ? nullptr : std::strrchr(path, '/');
-    const char* module = path == nullptr || *path == '\0' ? "exe" : slash == nullptr ? path : slash + 1;
-    std::snprintf(text, sizeof(text), "%s+0x%llx", module, static_cast<unsigned long long>(address - map->l_addr));
-#else
     std::snprintf(text, sizeof(text), "0x%llx", static_cast<unsigned long long>(address));
-#endif
     return text;
 }
 
 static unsigned long CurrentThreadIdForTrace() {
-#if defined(__linux__)
-    return static_cast<unsigned long>(gettid());
-#else
     return 0;
-#endif
 }
 
 // Debug aid: APS5_TRACE_USLEEP reports every 2000 calls which guest call sites sleep, so a CPU
@@ -382,7 +329,6 @@ int APS5_VABI usleep_nid_postfix(KernelUseconds microseconds) {
     return 0;
 }
 
-#ifdef __APPLE__
 enum class HostThreadClockUnit : int { Unknown, Nanoseconds, TimebaseTicks };
 
 static constexpr std::uint64_t HOST_THREAD_CLOCK_UNIT_MIN_NANOS = 10000000ULL;
@@ -462,7 +408,6 @@ static std::uint64_t CurrentThreadCpuNanos() {
         throw std::runtime_error("clock_gettime: thread_info failed");
     return nanos;
 }
-#endif
 
 static bool ProcessCpuTimeNanos(bool countSystem, std::uint64_t* nanos) {
     struct rusage usage{};
@@ -563,14 +508,12 @@ static int ReadClock(int clockId, KernelTimespec* tp) {
         default:
             throw std::runtime_error(std::string("clock_gettime") + ": unsupported clock_id " + std::to_string(clockId));
     }
-#ifdef __APPLE__
     if (clockId == 14) {
         const std::uint64_t nanos = CurrentThreadCpuNanos();
         tp->tv_sec = static_cast<std::int64_t>(nanos / 1000000000ULL);
         tp->tv_nsec = static_cast<std::int64_t>(nanos % 1000000000ULL);
         return 0;
     }
-#endif
     if (nativeId == CLOCK_MONOTONIC) {
         const std::uint64_t nanos = GetMonotonicNanos();
         tp->tv_sec = static_cast<std::int64_t>(nanos / 1000000000ULL);

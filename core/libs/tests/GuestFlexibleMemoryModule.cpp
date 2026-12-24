@@ -1,14 +1,11 @@
-#ifdef __APPLE__
 #include "prx/libc/include/specifics/linux/ElfTypes.hpp"
 #include <dlfcn.h>
 #include <cstring>
-#endif
 
 extern "C" {
 unsigned char guestFlexibleMemoryModuleData[512u * 1024u * 1024u] = {};
 }
 
-#ifdef __APPLE__
 namespace {
 
 [[gnu::section("__APS5DATA,__meta"), gnu::used]] alignas(8) std::byte metadata[0x60 + sizeof(Elf64_Phdr)]{};
@@ -34,4 +31,3 @@ namespace {
 }();
 
 }
-#endif

@@ -35,72 +35,22 @@ inline void PreciseSpinPause() {
 #endif
 }
 
-#if !defined(__EMSCRIPTEN__)
 #include <cerrno>
 #include <time.h>
-#ifdef __linux__
-#include <sys/prctl.h>
-#endif
 inline std::uint64_t PreciseMonotonicNanos() {
-#ifdef __APPLE__
     // macOS's CLOCK_MONOTONIC counts whole microseconds; std::chrono::steady_clock reads CLOCK_MONOTONIC_RAW in
     // nanoseconds. CLOCK_UPTIME_RAW stops while the Mac sleeps, so after a sleep it lags steady_clock and a
     // steady_clock deadline turned into a wait with it would sleep for the time the Mac slept.
     return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
-#else
-    struct timespec ts;
-#if defined(__APPLE__) && defined(_LIBCPP_VERSION) && defined(CLOCK_MONOTONIC_RAW)
-    clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
-#else
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-#endif
-    return static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<std::uint64_t>(ts.tv_nsec);
-#endif
 }
 
-#ifdef __APPLE__
 extern "C" bool PreciseKernelTimerSleep_nid_no_patch(std::uint64_t wakeNanos);
-#endif
-
-#ifdef __linux__
-inline unsigned long long PreciseLinuxSpinTailNanos_nid_no_patch() {
-    static thread_local unsigned long long cachedSpinTailNanos = 0;
-    unsigned long long spinTailNanos = cachedSpinTailNanos;
-    if (spinTailNanos == 0) [[unlikely]] {
-        const long current = prctl(PR_GET_TIMERSLACK, 0UL, 0UL, 0UL, 0UL);
-        const bool lowSlack = current == 1L || prctl(PR_SET_TIMERSLACK, 1UL, 0UL, 0UL, 0UL) == 0;
-        spinTailNanos = lowSlack ? 15000ULL : 100000ULL;
-        cachedSpinTailNanos = spinTailNanos;
-    }
-    return spinTailNanos;
-}
-
-inline bool PreciseLinuxLowTimerSlack() {
-    return PreciseLinuxSpinTailNanos_nid_no_patch() == 15000ULL;
-}
-
-[[gnu::noinline]] inline void PreciseSleepLinuxTimer_nid_no_patch(std::uint64_t wakeNanos) {
-    struct timespec req;
-    req.tv_sec = static_cast<time_t>(wakeNanos / 1000000000ULL);
-    req.tv_nsec = static_cast<long>(wakeNanos % 1000000000ULL);
-    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &req, nullptr) == EINTR) {
-    }
-}
-#endif
 
 inline void PreciseSleepFromNanosWithSlack(std::uint64_t startNanos, unsigned long long nanos, bool allowLowSlack) {
     if (nanos == 0) {
         return;
     }
     const std::uint64_t deadlineNanos = startNanos + nanos;
-#ifdef __linux__
-    if (nanos > 15000ULL) [[unlikely]] {
-        const unsigned long long spinTailNanos = allowLowSlack ? PreciseLinuxSpinTailNanos_nid_no_patch() : 100000ULL;
-        if (nanos > spinTailNanos) {
-            PreciseSleepLinuxTimer_nid_no_patch(deadlineNanos - spinTailNanos);
-        }
-    }
-#elif defined(__APPLE__)
     (void)allowLowSlack;
     constexpr unsigned long long kKernelTimerTailNanos = 30000ULL;
     constexpr unsigned long long kSpinTailNanos = 100000ULL;
@@ -116,23 +66,6 @@ inline void PreciseSleepFromNanosWithSlack(std::uint64_t startNanos, unsigned lo
         while (nanosleep(&req, &req) == -1 && errno == EINTR) {
         }
     }
-#else
-    (void)allowLowSlack;
-#ifdef __APPLE__
-    // A sleep on macOS wakes ~350 us after its deadline, so more of the wait is spun.
-    constexpr unsigned long long kSpinTailNanos = 400000ULL;
-#else
-    constexpr unsigned long long kSpinTailNanos = 100000ULL;
-#endif
-    if (nanos > kSpinTailNanos) [[unlikely]] {
-        const unsigned long long sleepNanos = nanos - kSpinTailNanos;
-        struct timespec req;
-        req.tv_sec = static_cast<time_t>(sleepNanos / 1000000000ULL);
-        req.tv_nsec = static_cast<long>(sleepNanos % 1000000000ULL);
-        while (nanosleep(&req, &req) == -1 && errno == EINTR) {
-        }
-    }
-#endif
     for (;;) {
         const std::uint64_t nowNanos = PreciseMonotonicNanos();
         if (nowNanos >= deadlineNanos) {
@@ -154,7 +87,6 @@ inline void PreciseSleepNanos(unsigned long long nanos) {
     }
     PreciseSleepFromNanos(PreciseMonotonicNanos(), nanos);
 }
-#endif
 
 inline constexpr unsigned long long kSubTickWaitUs = 2000;
 
@@ -162,12 +94,8 @@ inline void PreciseSleepUs(unsigned long long micros) {
     if (micros == 0) {
         return;
     }
-#if !defined(__EMSCRIPTEN__)
     PreciseSleepNanos(micros * 1000ULL);
     return;
-#else
-    std::this_thread::sleep_for(std::chrono::microseconds(micros));
-#endif
 }
 
 using PreciseHundredNanos = std::chrono::duration<std::int64_t, std::ratio<1, 10000000>>;
@@ -199,9 +127,7 @@ inline constexpr std::uint64_t PreciseDeadlineTicks(TDuration deadline) {
 
 template <class TClock, class TDuration>
 inline void PreciseSleepUntil(const std::chrono::time_point<TClock, TDuration>& deadline) {
-#if !defined(__EMSCRIPTEN__)
-#if (defined(__linux__) && (defined(__GLIBCXX__) || (defined(_LIBCPP_VERSION) && !defined(_LIBCPP_HAS_TIMESPEC_GET)))) || \
-    (defined(__APPLE__) && defined(_LIBCPP_VERSION) && defined(CLOCK_MONOTONIC_RAW))
+#if defined(_LIBCPP_VERSION) && defined(CLOCK_MONOTONIC_RAW)
     if constexpr (std::is_same_v<TClock, std::chrono::steady_clock>) {
         const auto targetNanos = PreciseDeadlineTicks<std::chrono::nanoseconds>(deadline.time_since_epoch());
         if (targetNanos == 0) [[unlikely]] {
@@ -227,11 +153,6 @@ inline void PreciseSleepUntil(const std::chrono::time_point<TClock, TDuration>& 
             PreciseSpinPause();
         }
     }
-#else
-    for (auto now = TClock::now(); now < deadline; now = TClock::now()) {
-        PreciseSleepUs(static_cast<unsigned long long>(std::chrono::ceil<std::chrono::microseconds>(deadline - now).count()));
-    }
-#endif
 }
 
 #endif

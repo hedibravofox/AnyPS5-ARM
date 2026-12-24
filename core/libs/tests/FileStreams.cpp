@@ -18,9 +18,6 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
-#ifdef __linux__
-#include <sys/socket.h>
-#endif
 #include <iostream>
 #include <fstream>
 #include <limits>
@@ -34,9 +31,6 @@
 #include <atomic>
 #include <exception>
 #include <fcntl.h>
-#if defined(__GLIBC__)
-#include <gnu/libc-version.h>
-#endif
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -222,30 +216,6 @@ static void CheckWriteFlushErrno(const std::string& base) {
         drainPipe();
         Require(stream.Close() == 0);
     }
-#ifdef __linux__
-    {
-        fillPipe();
-        const auto pageSize = ::sysconf(_SC_PAGESIZE);
-        Require(pageSize > 0);
-        const auto pageBytes = static_cast<std::size_t>(pageSize);
-        std::vector<char> drain(pageBytes);
-        const auto drained = ::read(fds[0], drain.data(), drain.size());
-        Require(drained > 0 && static_cast<std::size_t>(drained) == drain.size());
-        const int writeFd = ::dup(fds[1]);
-        Require(writeFd >= 0);
-        auto* native = ::fdopen(writeFd, "wb");
-        Require(native != nullptr);
-        Require(std::setvbuf(native, nullptr, _IONBF, 0) == 0);
-        FileStream stream(native);
-        std::vector<char> buffer(pageBytes * 3);
-        errno = 0;
-        Require(fwrite_nid_postfix(buffer.data(), 3, pageBytes, &stream) == pageBytes / 3);
-        Require(errno == 35);
-        Require(ferror_nid_postfix(&stream) != 0);
-        drainPipe();
-        Require(stream.Close() == 0);
-    }
-#endif
     {
         fillPipe();
         const int writeFd = ::dup(fds[1]);
@@ -547,33 +517,6 @@ static void CheckReadErrnoAndStatus(const char* path) {
         }
         Require(::close(descriptors[1]) == 0);
     }
-#if defined(__GLIBC__)
-    {
-        struct FailOnce {
-            int reads = 0;
-        } source;
-        cookie_io_functions_t functions{};
-        functions.read = [](void* cookie, char* buffer, std::size_t size) -> ssize_t {
-            if (static_cast<FailOnce*>(cookie)->reads++ == 0) {
-                errno = EAGAIN;
-                return -1;
-            }
-            constexpr char invalid[] = "\xC3(";
-            const std::size_t count = std::min(size, sizeof(invalid) - 1);
-            std::memcpy(buffer, invalid, count);
-            return static_cast<ssize_t>(count);
-        };
-        auto* native = ::fopencookie(&source, "r", functions);
-        Require(native != nullptr);
-        FileStream stream(native);
-        std::array<char16_t, 4> wide{};
-        errno = 0;
-        Require(ScanList(&stream, " %ls", wide.data()) == 0 && source.reads == 2);
-        Require(errno == 86, "Stream scan translated a guest errno set after a failed read");
-        Require(ferror_nid_postfix(&stream) != 0 && wide[0] == u'\0');
-        Require(std::fclose(native) == 0);
-    }
-#endif
     {
         int descriptors[2];
         Require(::pipe(descriptors) == 0);
@@ -751,46 +694,6 @@ static void CheckReadErrnoAndStatus(const char* path) {
         }
         if (descriptors[1] >= 0) ::close(descriptors[1]);
     }
-#ifdef __linux__
-    for (int reader = 0; reader < 6; ++reader) {
-        int descriptors[2];
-        Require(::socketpair(AF_UNIX, SOCK_STREAM, 0, descriptors) == 0);
-        const int flags = ::fcntl(descriptors[0], F_GETFL);
-        Require(flags >= 0 && ::fcntl(descriptors[0], F_SETFL, flags | O_NONBLOCK) == 0);
-        auto* native = ::fdopen(descriptors[0], "r+");
-        Require(native != nullptr);
-        std::array<char, 512> nativeBuffer{};
-        Require(std::setvbuf(native, nativeBuffer.data(), _IOFBF, nativeBuffer.size()) == 0);
-        FileStream stream(native);
-        Require(std::fwrite("pending", 1, 7, native) == 7);
-        std::array<char, 4096> chunk{};
-        bool blocked = false;
-        for (int attempt = 0; attempt < 10000; ++attempt) {
-            if (::write(descriptors[0], chunk.data(), chunk.size()) < 0) {
-                Require(errno == EAGAIN || errno == EWOULDBLOCK);
-                blocked = true;
-                break;
-            }
-        }
-        Require(blocked);
-        std::array<char, 8> buffer{};
-        buffer.fill('!');
-        errno = 35;
-        switch (reader) {
-        case 0: Require(fread_nid_postfix(buffer.data(), 1, buffer.size(), &stream) == 0); break;
-        case 1: Require(fgetc_nid_postfix(&stream) == EOF); break;
-        case 2: Require(getc_unlocked_nid_postfix(&stream) == EOF); break;
-        case 3: Require(fgets_nid_postfix(buffer.data(), static_cast<int>(buffer.size()), &stream) == nullptr); break;
-        case 4: Require(ungetc_nid_postfix('x', &stream) == EOF); break;
-        case 5: Require(ungetwc_nid_postfix(u'x', &stream) == -1); break;
-        }
-        Require(errno == 35, "Read transition leaked native errno");
-        Require(ferror_nid_postfix(&stream) != 0 && feof_nid_postfix(&stream) == 0);
-        Require(std::all_of(buffer.begin(), buffer.end(), [](char byte) { return byte == '!'; }));
-        static_cast<void>(stream.Close());
-        Require(::close(descriptors[1]) == 0);
-    }
-#endif
 }
 
 static void ReplaceWithReadOnlyDescriptor(FileStream* stream, const char* path) {
@@ -1087,20 +990,6 @@ static void CheckScanInputFailureErrno(const std::string& path) {
                 }
             }
         }
-#if defined(__GLIBC__)
-        auto* errorNative = TemporaryFile::Open();
-        Require(errorNative != nullptr);
-        const int writeOnly = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        Require(writeOnly >= 0);
-        Require(::dup2(writeOnly, ::fileno(errorNative)) >= 0 && ::close(writeOnly) == 0);
-        FileStream readError(errorNative);
-        int unchanged = 123;
-        errno = 97;
-        const int failed = variadicList ? ScanList(&readError, "%d", &unchanged) : fscanf_nid_postfix(&readError, "%d", &unchanged);
-        Require(failed == EOF && errno != 97, "Stream scan lost its read error");
-        Require(unchanged == 123 && ferror_nid_postfix(&readError) != 0, "Stream scan did not keep its read error indicator");
-        Require(std::fclose(errorNative) == 0 && std::remove(path.c_str()) == 0);
-#endif
         auto* native = TemporaryFile::Open();
         Require(native != nullptr && std::fputs("1e99999", native) >= 0);
         std::rewind(native);
@@ -1414,13 +1303,8 @@ static void CheckStreamWritesAfterReads(const std::string& base) {
     CheckStreamScansetReadsNul();
     const std::string path = base + ".written";
     constexpr char appended[] = "0123456789XY";
-#if defined(__GLIBC__)
-    constexpr char afterReadAhead[] = "0XY3456789";
-    constexpr char afterPushBack[] = "XY23456789";
-#else
     constexpr char afterReadAhead[] = "0123456789XY";
     constexpr char afterPushBack[] = "0123456789XY";
-#endif
     using Write = void (*)(FileStream*);
     for (const Write write : {
              +[](FileStream* stream) { Require(fwrite_nid_postfix("XY", 1, 2, stream) == 2, "fwrite after fgetc on an update stream"); },
@@ -2098,29 +1982,6 @@ static int FreopenFailedLockChild(const std::string& base) {
     const bool single = !ForgetExplicitNativeLock_nid_no_patch(recorded);
     std::fclose(recorded);
     if (suspended != 1 || !kept || !single) return 244;
-#if defined(__GLIBC__)
-    unsigned major = 0;
-    unsigned minor = 0;
-    const bool keepsFailedStream = std::sscanf(::gnu_get_libc_version(), "%u.%u", &major, &minor) == 2
-        && (major < 2 || (major == 2 && minor < 41));
-    if (!keepsFailedStream) return 0;
-    const std::string path = base + ".failed-lock";
-    const std::string missing = base + ".failed-lock-missing/output";
-    FileStream* const stream = fopen_nid_postfix(path.c_str(), "wb");
-    if (!stream) return 240;
-    std::FILE* const previous = stream->RawHandle_nid_no_patch();
-    flockfile_nid_postfix(stream);
-    errno = 0;
-    if (freopen_nid_postfix(missing.c_str(), "rb", stream) != nullptr) return 241;
-    const int lockedElsewhere = std::async(std::launch::async, [previous] {
-        const int result = ::ftrylockfile(previous);
-        if (result == 0) ::funlockfile(previous);
-        return result;
-    }).get();
-    funlockfile_nid_postfix(stream);
-    std::remove(path.c_str());
-    return lockedElsewhere != 0 ? 0 : 242;
-#endif
     static_cast<void>(base);
     return 0;
 }
@@ -2322,7 +2183,6 @@ static void CheckOrdinaryCharacterScans() {
             float hostValue = 42.0f;
             char hostOutput = 'Z';
             int hostCount = -77;
-#ifdef __APPLE__
             // macOS's fscanf converts the 0 of "0x." and the nan of "nan(" and ungets the rest; the
             // stream scanner reads float fields itself there (Formatting.cpp), as glibc 2.44 and C17
             // do, and both are a matching failure.
@@ -2330,9 +2190,6 @@ static void CheckOrdinaryCharacterScans() {
             static_cast<void>(hostOutput);
             static_cast<void>(hostCount);
             const int hostResult = 0;
-#else
-            const int hostResult = std::fscanf(reference, "%64f %1c%n", &hostValue, &hostOutput, &hostCount);
-#endif
             Require(std::fclose(reference) == 0);
             auto* native = std::tmpfile();
             Require(native != nullptr && std::fwrite(input, 1, std::strlen(input), native) == std::strlen(input));

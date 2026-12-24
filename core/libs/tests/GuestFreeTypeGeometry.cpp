@@ -28,12 +28,7 @@ static int CheckWatched() {
     using namespace GuestArena;
     constexpr std::size_t bytes = 65536;
     if (!GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
-#ifdef __APPLE__
         std::abort();
-#else
-        std::cout << "Page write watch is unavailable\n";
-        return 77;
-#endif
     }
     auto* memory = static_cast<std::byte*>(GuestArenaAllocate_nid_postfix(bytes, bytes));
     if (!memory) std::abort();

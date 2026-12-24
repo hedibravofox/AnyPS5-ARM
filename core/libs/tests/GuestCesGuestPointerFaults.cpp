@@ -5,10 +5,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#if defined(__linux__)
-#include <sys/mman.h>
-#include <unistd.h>
-#endif
 
 namespace {
 
@@ -270,22 +266,6 @@ int main() {
     Require(unreadableSource(sceCesUtf16leToUtf8(reinterpret_cast<const uint16_t*>(0x10), 1, nullptr, utf8, 4, nullptr)));
     Require(unreadableSource(sceCesUtf32beToUtf8(reinterpret_cast<const uint32_t*>(0x10), utf8, 4, nullptr)));
     Require(unreadableSource(sceCesUtf32leToUtf8(reinterpret_cast<const uint32_t*>(0x10), utf8, 4, nullptr)));
-#if defined(__linux__)
-    const long page = sysconf(_SC_PAGESIZE);
-    auto* pages = static_cast<uint8_t*>(mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
-    Require(pages != MAP_FAILED && mprotect(pages + page, page, PROT_NONE) == 0);
-    uint8_t* const last = pages + page - 1;
-    *last = 'A';
-    Require(sceCesSJisToUcs2(sjis, last, 4, &size, &unit) == 0 && unit == 'A' && size == 1);
-    Require(sceCesUtf8ToUtf32(last, 1, &size, &utf32) == 0 && utf32 == 'A' && size == 1);
-    *last = 0x82;
-    errno = savedErrno;
-    Require(unreadableSource(sceCesSJisToUcs2(sjis, last, 2, &size, &unit)));
-    *last = 0xC2;
-    errno = savedErrno;
-    Require(unreadableSource(sceCesUtf8ToUtf32(last, 2, &size, &utf32)));
-    Require(munmap(pages, page * 2) == 0);
-#endif
 
     std::puts("guest_ces_guest_pointer_faults ok");
     return 0;

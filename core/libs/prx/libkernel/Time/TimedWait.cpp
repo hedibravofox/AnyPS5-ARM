@@ -107,7 +107,6 @@ bool DeferDelivery(int signum) {
     return true;
 }
 
-#ifdef __APPLE__
 SingleWaiterCondition::SingleWaiterCondition() : semaphore(dispatch_semaphore_create(0)) {
     if (semaphore == nullptr) throw std::runtime_error("TimedWait: cannot create a wait semaphore");
 }
@@ -129,31 +128,6 @@ bool SingleWaiterCondition::waitSignal(const std::uint64_t* deadlineNanos) {
     const dispatch_time_t deadline = remaining >= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) ? DISPATCH_TIME_FOREVER : dispatch_time(DISPATCH_TIME_NOW, static_cast<std::int64_t>(remaining));
     return dispatch_semaphore_wait(semaphore, deadline) == 0;
 }
-#else
-SingleWaiterCondition::SingleWaiterCondition() {
-    if (sem_init(&semaphore, 0, 0) != 0) throw std::system_error(errno, std::generic_category(), "TimedWait: cannot create a wait semaphore");
-}
-
-SingleWaiterCondition::~SingleWaiterCondition() {
-    sem_destroy(&semaphore);
-}
-
-void SingleWaiterCondition::NotifyOne() {
-    sem_post(&semaphore);
-}
-
-bool SingleWaiterCondition::waitSignal(const std::uint64_t* deadlineNanos) {
-    DeliveryAllowance allowance;
-    timespec deadline{};
-    if (deadlineNanos != nullptr) deadline = {static_cast<time_t>(*deadlineNanos / 1000000000ULL), static_cast<long>(*deadlineNanos % 1000000000ULL)};
-    for (;;) {
-        const int result = deadlineNanos == nullptr ? sem_wait(&semaphore) : sem_clockwait(&semaphore, CLOCK_MONOTONIC, &deadline);
-        if (result == 0) return true;
-        if (errno == ETIMEDOUT) return false;
-        if (errno != EINTR) throw std::system_error(errno, std::generic_category(), "TimedWait: cannot wait for a wait semaphore");
-    }
-}
-#endif
 
 
 void BindThreadWaitState(std::atomic<int>* state) {

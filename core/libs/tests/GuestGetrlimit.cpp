@@ -14,9 +14,7 @@
 #include <vector>
 #include <sys/resource.h>
 #include <unistd.h>
-#ifdef __APPLE__
 #include <sys/sysctl.h>
-#endif
 
 static constexpr int GUEST_EFAULT = 14;
 static constexpr int GUEST_EINVAL = 22;
@@ -48,7 +46,6 @@ static GuestResourceLimit GuestLimit(int resource) {
     return limit;
 }
 
-#if defined(__APPLE__)
 static void RequireDescriptorsEndAt(const GuestResourceLimit& limit) {
     constexpr int GUEST_EMFILE = 24;
     std::vector<int> descriptors;
@@ -64,7 +61,6 @@ static void RequireDescriptorsEndAt(const GuestResourceLimit& limit) {
     Require(descriptors.size() + 64 >= static_cast<std::size_t>(limit.rlim_cur));
     for (const int descriptor : descriptors) Require(close_nid_postfix(descriptor) == 0);
 }
-#endif
 
 
 static void CheckOpenFileLimit() {
@@ -74,19 +70,6 @@ static void CheckOpenFileLimit() {
     Require(getrlimit(RLIMIT_NOFILE, &host) == 0);
     Require(host.rlim_cur == host.rlim_max);
     Require(host.rlim_cur == RLIM_INFINITY ? limit.rlim_cur == GUEST_RLIM_INFINITY : limit.rlim_cur == static_cast<std::int64_t>(host.rlim_cur));
-#ifdef __linux__
-    if (std::FILE* nrOpenFile = std::fopen("/proc/sys/fs/nr_open", "r")) {
-        unsigned long long nrOpen = 0;
-        if (std::fscanf(nrOpenFile, "%llu", &nrOpen) == 1 && nrOpen > 0) {
-            Require(host.rlim_cur != RLIM_INFINITY);
-            Require(host.rlim_max != RLIM_INFINITY);
-            Require(host.rlim_cur <= static_cast<rlim_t>(nrOpen));
-            Require(host.rlim_max <= static_cast<rlim_t>(nrOpen));
-        }
-        std::fclose(nrOpenFile);
-    }
-#endif
-#ifdef __APPLE__
     int perProcess = 0;
     std::size_t size = sizeof(perProcess);
     Require(sysctlbyname("kern.maxfilesperproc", &perProcess, &size, nullptr, 0) == 0);
@@ -94,7 +77,6 @@ static void CheckOpenFileLimit() {
     Require(host.rlim_cur <= static_cast<rlim_t>(perProcess) && host.rlim_max <= static_cast<rlim_t>(perProcess));
     Require(limit.rlim_cur <= perProcess);
     RequireDescriptorsEndAt(limit);
-#endif
     const GuestResourceLimit initialNoFile = GuestLimit(GUEST_RLIMIT_NOFILE);
     std::int64_t expectedInitialTableSize = std::min(initialNoFile.rlim_cur, GUEST_OPEN_FILES_PER_PROCESS);
     expectedInitialTableSize = std::min(expectedInitialTableSize, static_cast<std::int64_t>(::getdtablesize()));
@@ -149,11 +131,7 @@ static void LoweredHostLimitIsReported() {
 #else
     rlimit host{};
     Require(getrlimit(RLIMIT_DATA, &host) == 0);
-#ifdef __APPLE__
     const rlim_t lowered = rlim_t{1} << 42;
-#else
-    const rlim_t lowered = rlim_t{1} << 40;
-#endif
     if (host.rlim_max != RLIM_INFINITY && host.rlim_max < lowered) return;
     host.rlim_cur = lowered;
     Require(setrlimit(RLIMIT_DATA, &host) == 0);

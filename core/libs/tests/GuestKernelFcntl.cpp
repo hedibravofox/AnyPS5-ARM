@@ -16,10 +16,6 @@
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#ifdef __linux__
-#include <sys/epoll.h>
-#include <sys/eventfd.h>
-#endif
 
 static void Require(bool value) { if (!value) std::abort(); }
 static constexpr int DuplicateCommand = 0;
@@ -616,31 +612,6 @@ static void HostSocketFlags() {
     for (const int socket : sockets) Require(close_nid_postfix(socket) == 0);
 }
 
-#ifdef __linux__
-static void HostOnlyDescriptorsAreNotOpenAndSharedMemoryIs() {
-    const int descriptors[] = {::epoll_create1(EPOLL_CLOEXEC), ::eventfd(0, EFD_CLOEXEC)};
-    for (const int descriptor : descriptors) {
-        Require(descriptor >= 0);
-        RequireFailure(fcntl_nid_postfix(descriptor, GetDescriptorFlags), GuestEbadf);
-        RequireFailure(fcntl_nid_postfix(descriptor, GetFlags), GuestEbadf);
-        RequireFailure(fcntl_nid_postfix(descriptor, SetDescriptorFlags, 0), GuestEbadf);
-        int available = 0;
-        RequireFailure(ioctl_nid_postfix(descriptor, ReadableRequest, &available), GuestEbadf);
-        Require(::fcntl(descriptor, F_GETFD) == FD_CLOEXEC);
-        Require(::close(descriptor) == 0);
-    }
-    const std::string name = "/anyps5-fcntl-shm-" + std::to_string(::getpid());
-    static_cast<void>(shm_unlink_nid_postfix(name.c_str()));
-    const int shared = shm_open_nid_postfix(name.c_str(), ReadWrite | CreateFlag | ExclusiveFlag, 0600);
-    Require(shared >= 0);
-    Require(fcntl_nid_postfix(shared, GetFlags) == ReadWrite);
-    Require(fcntl_nid_postfix(shared, SetDescriptorFlags, 1) == 0);
-    Require(fcntl_nid_postfix(shared, GetDescriptorFlags) == 1);
-    Require(close_nid_postfix(shared) == 0);
-    Require(shm_unlink_nid_postfix(name.c_str()) == 0);
-}
-#endif
-
 static void StandardInputFlags() {
     const int flags = fcntl_nid_postfix(0, GetFlags);
     Require(flags >= 0);
@@ -717,9 +688,6 @@ int main() {
     PipeOwnerIsSharedByDuplicatesMadeBeforeTheFirstCall();
     AsyncRequestSetsTheStatusFlag();
     HostSocketFlags();
-#ifdef __linux__
-    HostOnlyDescriptorsAreNotOpenAndSharedMemoryIs();
-#endif
     StandardInputFlags();
     CharacterDevicesHaveNoDeviceType();
     return 0;

@@ -7,10 +7,8 @@
 
 #include "prx/libc/include/general/VabiMacros.hpp"
 
-#if defined(__linux__) || defined(__APPLE__)
 #include <dlfcn.h>
 #include <execinfo.h>
-#endif
 
 namespace {
 
@@ -36,11 +34,7 @@ void TrimModule(std::string& module) {
 
 std::vector<Frame> CaptureFrames(void* caller) {
     void* addresses[MaxFrames] = {};
-#if defined(__linux__) || defined(__APPLE__)
     const int captured = backtrace(addresses, MaxFrames);
-#else
-    const int captured = 0;
-#endif
     int first = FramesToSkip;
     for (int index = 0; index < captured; ++index) {
         if (addresses[index] != caller) continue;
@@ -50,13 +44,11 @@ std::vector<Frame> CaptureFrames(void* caller) {
     std::vector<Frame> frames;
     for (int index = first; index < captured; ++index) {
         Frame frame{reinterpret_cast<std::uintptr_t>(addresses[index]), 0, {}, "NoName"};
-#if defined(__linux__) || defined(__APPLE__)
         Dl_info info{};
         if (dladdr(addresses[index], &info) == 0 || info.dli_fbase == nullptr || info.dli_fname == nullptr) continue;
         frame.moduleBase = reinterpret_cast<std::uintptr_t>(info.dli_fbase);
         frame.module = info.dli_fname;
         if (info.dli_sname != nullptr) frame.symbol = info.dli_sname;
-#endif
         TrimModule(frame.module);
         frames.push_back(std::move(frame));
     }

@@ -1141,58 +1141,6 @@ void DirectoryRenameTests(const std::filesystem::path& parent) {
     Require(std::filesystem::remove(original) && std::filesystem::remove(moved) && std::filesystem::remove(fixture));
     // On macOS the host's own rename(2) below does not replace an empty directory that has no
     // permissions (it fails on the macOS runner), so the guest's rename, which calls it, cannot either.
-#if !defined(__APPLE__)
-    if (::geteuid() != 0) {
-#ifndef __APPLE__
-        const auto nativeSource = parent / "native-rename-source";
-        const auto nativeTarget = parent / "native-rename-target";
-        Require(std::filesystem::create_directory(nativeSource));
-        Require(std::filesystem::create_directory(nativeTarget));
-        std::filesystem::permissions(nativeTarget, std::filesystem::perms::none);
-        Require(::rename(nativeSource.c_str(), nativeTarget.c_str()) == 0);
-        Require(!std::filesystem::exists(nativeSource) && std::filesystem::is_directory(nativeTarget));
-#endif
-        const auto guestSource = parent / "guest-rename-source";
-        const auto guestTarget = parent / "guest-rename-target";
-        Require(std::filesystem::create_directory(guestSource));
-        Require(std::filesystem::create_directory(guestTarget));
-        std::filesystem::permissions(guestTarget, std::filesystem::perms::none);
-        const int base = sceKernelOpen(parent.string().c_str(), SCE_KERNEL_O_RDONLY | SCE_KERNEL_O_DIRECTORY, 0);
-        Require(base >= 0);
-        Require(renameat_nid_postfix(base, "guest-rename-source", base, "guest-rename-target") == 0);
-        Require(!std::filesystem::exists(guestSource) && std::filesystem::is_directory(guestTarget));
-        Require(sceKernelClose(base) == 0);
-        const auto directSource = parent / "direct-rename-source";
-        const auto directTarget = parent / "direct-rename-target";
-        Require(std::filesystem::create_directory(directSource));
-        const auto directMode = std::filesystem::status(directSource).permissions();
-        Require(std::filesystem::create_directory(directTarget));
-        std::filesystem::permissions(directTarget, std::filesystem::perms::none);
-        Require(rename_nid_postfix(directSource.string().c_str(), directTarget.string().c_str()) == 0);
-        Require(!std::filesystem::exists(directSource) && std::filesystem::is_directory(directTarget));
-        Require(std::filesystem::status(directTarget).permissions() == directMode);
-        const auto lockedSource = parent / "locked-rename-source";
-        const auto otherParent = parent / "locked-rename-parent";
-        const auto keptTarget = otherParent / "target";
-        constexpr auto keptMode = std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec;
-        Require(std::filesystem::create_directory(lockedSource));
-        Require(std::filesystem::create_directories(keptTarget));
-        std::filesystem::permissions(keptTarget, keptMode);
-        std::filesystem::permissions(otherParent, keptMode);
-        struct stat keptBefore{};
-        struct stat keptAfter{};
-        Require(::stat(keptTarget.c_str(), &keptBefore) == 0);
-        Require(rename_nid_postfix(lockedSource.string().c_str(), keptTarget.string().c_str()) == -1 && Error() == 13);
-        Require(::stat(keptTarget.c_str(), &keptAfter) == 0 && keptAfter.st_ino == keptBefore.st_ino && keptAfter.st_mode == keptBefore.st_mode);
-        const int lockedBase = sceKernelOpen(parent.string().c_str(), SCE_KERNEL_O_RDONLY | SCE_KERNEL_O_DIRECTORY, 0);
-        Require(lockedBase >= 0);
-        Require(renameat_nid_postfix(lockedBase, "locked-rename-source", lockedBase, "locked-rename-parent/target") == -1 && Error() == 13);
-        Require(sceKernelClose(lockedBase) == 0);
-        Require(::stat(keptTarget.c_str(), &keptAfter) == 0 && keptAfter.st_ino == keptBefore.st_ino && keptAfter.st_mode == keptBefore.st_mode);
-        std::filesystem::permissions(otherParent, std::filesystem::perms::owner_all);
-        Require(std::filesystem::remove(lockedSource) && std::filesystem::remove(keptTarget) && std::filesystem::remove(otherParent));
-    }
-#endif
 }
 
 static void SceKernelFlock() {
@@ -1418,53 +1366,6 @@ void CheckRawGetcwdErrors() {
 // Not on macOS: the host limits a whole path to 1024 bytes with its NUL (PATH_MAX), and the guest
 // root's host directory comes in front of the guest path, so the 1023- and 1024-byte guest working
 // directories this needs cannot be made through host paths there (mkdirat fails with ENAMETOOLONG).
-#if !defined(__APPLE__)
-void CheckRawGetcwdPathLimit() {
-    std::array<char, 4096> previous{};
-    Require(getcwd_nid_postfix(previous.data(), previous.size()) == previous.data());
-    const std::string root = "anyps5-getcwd-limit-" +
-        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-    Require(mkdirat_nid_postfix(-100, root.c_str(), 0755) == 0);
-    Require(chdir_nid_postfix(root.c_str()) == 0);
-    std::array<char, 4096> current{};
-    Require(getcwd_nid_postfix(current.data(), current.size()) == current.data());
-    std::size_t length = std::strlen(current.data());
-    const std::string component(200, 'd');
-    std::size_t depth = 0;
-    while (1024 - length > 256) {
-        Require(mkdirat_nid_postfix(-100, component.c_str(), 0755) == 0);
-        Require(chdir_nid_postfix(component.c_str()) == 0);
-        length += component.size() + 1;
-        ++depth;
-    }
-
-    std::array<char, 4096> buffer;
-    for (const std::size_t target : {std::size_t{1023}, std::size_t{1024}}) {
-        const std::string leaf(target - length - 1, target == 1023 ? 'a' : 'b');
-        Require(mkdirat_nid_postfix(-100, leaf.c_str(), 0755) == 0);
-        Require(chdir_nid_postfix(leaf.c_str()) == 0);
-        Require(getcwd_nid_postfix(current.data(), current.size()) == current.data());
-        Require(std::strlen(current.data()) == target);
-        buffer.fill('#');
-        if (target == 1023) {
-            Require(__getcwd_nid_postfix(buffer.data(), buffer.size()) == 0);
-            Require(std::strcmp(buffer.data(), current.data()) == 0 && buffer[1024] == '#');
-        } else {
-            Require(__getcwd_nid_postfix(buffer.data(), buffer.size()) == -1 && Error() == 12);
-            Require(std::all_of(buffer.begin(), buffer.end(), [](char c) { return c == '#'; }));
-            Require(__getcwd_nid_postfix(nullptr, buffer.size()) == -1 && Error() == 12);
-        }
-        Require(chdir_nid_postfix("..") == 0);
-        Require(unlinkat_nid_postfix(-100, leaf.c_str(), 0x800) == 0);
-    }
-    for (; depth > 0; --depth) {
-        Require(chdir_nid_postfix("..") == 0);
-        Require(unlinkat_nid_postfix(-100, component.c_str(), 0x800) == 0);
-    }
-    Require(chdir_nid_postfix(previous.data()) == 0);
-    Require(unlinkat_nid_postfix(-100, root.c_str(), 0x800) == 0);
-}
-#endif
 
 void CheckRawGetcwd() {
     std::array<char, 4096> expected{};
@@ -1548,9 +1449,6 @@ int main() {
     Require(sceKernelGetPhysPageSize() == 16384);
     CheckProcessQueries();
     CheckRawGetcwdErrors();
-#if !defined(__APPLE__)
-    CheckRawGetcwdPathLimit();
-#endif
     CheckRawGetcwd();
     CheckKqueueFromEqueue();
     Require(setsid_nid_postfix() == -1 && Error() == 1);
@@ -2128,14 +2026,8 @@ int main() {
     Require(lchmod_nid_postfix((root / longName).string().c_str(), 0600) == -1 && Error() == 63);
     const auto modeLink = (root / "mode-link.txt").string();
     Require(symlink_nid_postfix("file.txt", modeLink.c_str()) == 0);
-#ifdef __APPLE__
     Require(lchmod_nid_postfix(modeLink.c_str(), 0600) == 0);
     Require((std::filesystem::symlink_status(modeLink).permissions() & std::filesystem::perms::all) == ownerOnly);
-#else
-    bool lchmodThrew = false;
-    try { lchmod_nid_postfix(modeLink.c_str(), 0600); } catch (const std::exception&) { lchmodThrew = true; }
-    Require(lchmodThrew);
-#endif
     Require((std::filesystem::status(modeFile).permissions() & std::filesystem::perms::all) == readable);
     Require(RemoveSymlink(modeLink));
     const auto chmodTarget = (root / "chmod-target.txt").string();

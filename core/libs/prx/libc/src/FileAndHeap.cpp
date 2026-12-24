@@ -29,10 +29,6 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/HostEntropy.hpp"
 
-#ifdef __linux__
-#include <stdio_ext.h>
-#endif
-
 struct GuestFileMode {
     std::string native;
     bool writes = false;
@@ -1066,11 +1062,7 @@ size_t APS5_VABI fwrite_nid_postfix(const void* buffer, size_t size, size_t coun
 }
 
 static bool WritingStream(std::FILE* native) {
-#if defined(__GLIBC__)
-    return ::__fwriting(native) != 0;
-#else
     return true;
-#endif
 }
 
 static std::optional<std::int64_t> RegularFileSize(std::FILE* native) {
@@ -1207,11 +1199,7 @@ int APS5_VABI fflush_nid_postfix(FileStream* stream) {
     if (stream && !operation.Open()) { errno = 9; return -1; }
     std::FILE* native = stream ? GetStreamHandle(stream) : nullptr;
     if (stream && (stream->IsRandomDevice() || stream->IsDirectory())) return 0;
-#ifdef __linux__
-    if (native && !__fwriting(native)) return 0;
-#elif defined(__APPLE__)
     if (native && !(native->_flags & __SWR)) return 0;
-#endif
     const int previousError = errno;
     errno = 0;
     const int result = std::fflush(native);

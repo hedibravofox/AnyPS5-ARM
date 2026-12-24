@@ -8,6 +8,7 @@
 #include "SpirvBackend/SpirvMemory/SpirvSubgroup.hpp"
 #include <spirv/unified1/GLSL.std.450.h>
 #include <spirv/unified1/spirv.hpp>
+#include "EmitterSupport/BarrierFlow.hpp"
 #include <algorithm>
 #include <bit>
 #include <cstdio>
@@ -209,6 +210,13 @@ bool LaneOrdersLdsAtomics(const SpirvEmitterState& state) {
 // barrier. Host invocations need one; it can be issued wherever the guest wave's control flow is
 // uniform across the barrier's scope: the host subgroup when it holds exactly one guest wave, or the
 // workgroup when the workgroup is a single wave.
+bool LdsAtomicInDivergentFlow(const IrProgram& program) {
+    const BarrierFlow flow(program, BarrierScope::Subgroup);
+    return std::ranges::any_of(program.BlockOrder(), [&](const IrBlock* block) {
+        return std::ranges::any_of(block->Instructions(), [](const IrValue* value) { return SharedAccessOf(value->Opcode()) == SharedAccess::Atomic; }) && flow.Divergent(*block).has_value();
+    });
+}
+
 std::uint32_t WaveLdsScope(const IrProgram& program, const ShaderWorkgroupInputInfo* workgroup, std::uint32_t laneCount) {
     if (program.Resources().stage != IrShaderStage::Compute || workgroup == nullptr) return 0;
     bool writes = false;
@@ -534,7 +542,7 @@ std::vector<std::uint32_t> SpirvEmitter::Emit(const IrProgram& program, const Sh
         }
     } else {
         if (state.laneOrderRounds) {
-            if (auto reason = SubgroupBarrierInDivergentFlow(words)) throw std::runtime_error("lane-ordered LDS atomic rounds: " + *reason);
+            if (auto reason = SubgroupBarrierInDivergentFlow(words)) throw std::runtime_error("lane-ordered LDS atomic rounds: " + *reason + (LdsAtomicInDivergentFlow(program) ? "" : "; the check on the program itself finds no divergent flow"));
         }
         if (state.usedNarrowReadFirstLaneExchange) {
             if (auto reason = SpannedBarrierInDivergentFlow(words)) throw NarrowReadFirstLaneUnsupported(*reason);

@@ -22,16 +22,16 @@ STATES = {
     "removed": ("Removed", "\u2715"),
 }
 GRAPHICS_START = {"commit": "35044d7b3cd", "date": "2026-12-22", "calls": 1477}
+OPERATIONS = Path(__file__).resolve().parent / "fork_progress_operations.txt"
 PLATFORM_START = {"commit": "5c5e3697d76", "date": "2026-12-19", "linux": 6485, "x86_64": 2114}
 VULKAN_CALL = re.compile(
     r'(?:<\s*PFN_vk\w+\s*>\s*\(|\b(?:\w*(?:Proc|Function|Resolved)|lookup|tracked|function|resolver)\s*\()[^()";]*"vk[A-Z]\w*"'
     r'|(?<![\w"&:.>])vk[A-Z]\w*\s*\(')
 NATIVE_VULKAN_CALL = re.compile(r"\bNative(?:Function|Resolved)\s*(?:<[^<>;\"]*>)?\s*\([^()\";]*\"vk[A-Z]\w*\"")
 METAL_CALL = re.compile(r"\bMetal::(?!VulkanOnMetal|NativeDeviceFunction\b|ActiveTestHooks\b)[A-Z]\w*\s*\(")
-SPIRV_CASES = re.compile(r"((?:case\s+IrOpcode::\w+\s*:\s*)+)return\s+Invoke\w*\(\s*(Emit\w+)")
 MSL_CASES = re.compile(r"((?:case\s+IrOpcode::\w+\s*:\s*)+)(?!\s*(?:return\s+(?:true|false|std::nullopt)\s*;|throw\b|case\b))")
 OPCODE = re.compile(r"IrOpcode::(\w+)")
-REFUSING_EMITTER = re.compile(r"\b(Emit\w+)\s*\([^;{}]*\)\s*\{\s*(?:static_cast<void>\(\w+\);\s*)*(?:return\s+)?(?:EmitUnreachable\s*\([^;]*\)|ctx\.Fail\s*\([^;]*\)|throw\b[^;]*);\s*\}")
+REFUSAL = re.compile(r"\bthrow\s+MslNotYet\s*\(")
 MSL_SWITCH = re.compile(r"mslModules\s*=\s*\[\]\s*\{[^}]*getenv\(\"APS5_SHADER_BACKEND\"\);[^}]*backend\s*==\s*nullptr\s*\|\|[^;?}]*\?\s*\"(msl|spirv)\"\s*:\s*backend;[^}]*return\s+chosen\s*==\s*\"msl\";")
 MSL_STAGES = re.compile(r"if\s*\(\s*request\.target\.mslModules\s*\)\s*\{\s*const char\*\s*kind\s*=([^;]*);")
 LINE_COMMENT = re.compile(r"//[^\n]*")
@@ -412,33 +412,57 @@ def graphics(root, changes=None):
     }
 
 
-def spirv_operations(texts):
-    refusing = {name for text in texts for name in REFUSING_EMITTER.findall(text)}
-    return {name for text in texts for labels, emitter in SPIRV_CASES.findall(text) if emitter not in refusing for name in OPCODE.findall(labels)}
+def operation_list(path=OPERATIONS):
+    lines = read(path).splitlines() if path.is_file() else []
+    facts = dict(line[2:].split(" ", 1) for line in lines if line.startswith("# "))
+    return facts.get("commit"), {line for line in lines if line and not line.startswith("#")}
 
 
 def msl_operations(texts):
     return {name for text in texts for labels in MSL_CASES.findall(text) for name in OPCODE.findall(labels)}
 
 
-def shaders(root, changes=None):
-    spirv = spirv_operations([read(p) for p in sources(root, RECOMPILER / "SpirvBackend")])
-    msl = msl_operations([read(p) for p in sources(root, RECOMPILER / "MslBackend")])
+def refusal_reasons(text):
+    reasons = set()
+    for match in REFUSAL.finditer(text):
+        end, depth, quoted = match.end(), 1, False
+        while depth and end < len(text):
+            letter = text[end]
+            if quoted:
+                end += letter == "\\"
+                quoted = letter != '"'
+            elif letter == '"':
+                quoted = True
+            else:
+                depth += (letter == "(") - (letter == ")")
+            end += 1
+        reasons.add(" ".join(text[match.end():end - 1].split()))
+    return reasons
+
+
+def shaders(root, changes=None, listed=None):
+    commit, names = listed or operation_list()
+    sources_found = sources(root, RECOMPILER / "MslBackend")
+    texts = [read(p) for p in sources_found]
+    msl = msl_operations(texts)
+    refusals = sorted(set().union(*map(refusal_reasons, texts)))
     pending = {}
     for change in changes or []:
         for path, (before, after) in change["files"].items():
             if within(path, RECOMPILER / "MslBackend"):
-                for name in (msl_operations([after]) - msl_operations([before]) - msl) & spirv:
+                for name in (msl_operations([after]) - msl_operations([before]) - msl) & names:
                     pending.setdefault(name, []).append(change["label"])
     rows = [{"name": name, "state": "direct" if name in msl else "waiting" if name in pending else "original",
-             "detail": "written in MSL" if name in msl else "written in MSL by an open pull request" if name in pending else "SPIR-V only", "prs": sorted(set(pending.get(name, [])))} for name in sorted(spirv)]
+             "detail": "written in MSL" if name in msl else "written in MSL by an open pull request" if name in pending else "SPIR-V only", "prs": sorted(set(pending.get(name, [])))} for name in sorted(names)]
+    later = sorted(msl - names)
     return {
         "title": "Shaders: operations with an MSL version",
-        "means": "Of the shader operations the SPIR-V route can write, the share the direct route to Metal's shading language (MSL) has a version of. It is not the share of game shaders: rare operations count as much as common ones, a version can still refuse some inputs, and one refusal sends the whole program through SPIR-V.",
-        "command": "operations (IrOpcode) handled in core/shader/recompiler/MslBackend, out of those SpirvBackend writes; operations SPIR-V only refuses are not counted",
-        "note": str(len(spirv & msl)) + " of " + str(len(spirv)) + " operations.",
-        "converted": len(spirv & msl), "total": len(spirv) or None, "unit": "operations", "rows": rows,
-        "problem": None if spirv else "the SPIR-V route's list of operations was not found", "uses_open_work": True,
+        "means": "Of the shader operations the SPIR-V route could write at commit " + str(commit) + ", the share the direct route to Metal's shading language (MSL) has a version of. The list stays as it was at that commit, also when the SPIR-V route is gone. It is not the share of game shaders: rare operations count as much as common ones, and a version can still refuse some inputs.",
+        "command": "operations (IrOpcode) handled in core/shader/recompiler/MslBackend, out of those listed in tools/fork_progress_operations.txt; operations SPIR-V only refused are not listed",
+        "note": str(len(names & msl)) + " of " + str(len(names)) + " operations." + (" Added after that commit and not in this figure: " + str(len(later)) + "." if later else "")
+                + (" " + str(len(refusals)) + " kinds of refusal are left in the Metal writer, most of them rare; those that no passing test or game reaches become clear errors when SPIR-V goes." if refusals else ""),
+        "converted": len(names & msl), "total": len(names) or None, "unit": "operations", "rows": rows, "later": later, "refusals": refusals,
+        "problem": "the list of operations was not found" if not names else None if sources_found else "the MSL route's source was not found", "uses_open_work": True,
         "waiting": len(pending), "waiting_from": labels_text([label for labels in pending.values() for label in labels]),
     }
 

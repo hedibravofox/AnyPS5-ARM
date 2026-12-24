@@ -2871,7 +2871,7 @@ void ValidateRuntimeResources(const CompiledShader& shader, std::span<const std:
 void ValidatePushedImageData(const CompiledShader& shader) {
     const auto& program = *shader.program;
     if (program.runtimeImageCount == 0u || program.pushConstants.empty()) return;
-    const auto size = program.stencilReferences.empty() ? program.pushConstants.size() : program.stencilReferenceDword * sizeof(std::uint32_t);
+    const auto size = program.pushConstants.size();
     if (size == 0u) return;
     Require(size <= ShaderRecompiler::RuntimeAbi::PushConstantDwords * sizeof(std::uint32_t) && size <= program.pushConstants.size(), "invalid pushed image metadata size");
     ValidateRuntimeResources(shader, std::as_bytes(std::span(program.pushConstants)).first(size));
@@ -2996,7 +2996,7 @@ void ShaderResources::buildPrepare(std::span<const CompiledShader> shaders, cons
                         const bool classified = element < binding.bufferWritten.size() && element < binding.bufferRead.size() && element < binding.bufferAtomic.size();
                         allocations[index].writeOnly = classified && allocations[index].guest && allocations[index].written && binding.bufferWritten[element] && !read && !atomic;
                         const auto& push = shader.program->pushConstants;
-                        const auto pushDataBytes = shader.program->stencilReferences.empty() ? push.size() : shader.program->stencilReferenceDword * sizeof(std::uint32_t);
+                        const auto pushDataBytes = push.size();
                         if (pushDataBytes != 0u) {
                             const auto position = shader.program->memoryOffsetDword * 4u + element;
                             Require(position < pushDataBytes, "guest buffer offset lies outside the shader's push constants");

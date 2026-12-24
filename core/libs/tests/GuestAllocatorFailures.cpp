@@ -211,9 +211,6 @@ int main() {
 
     }
 
-#ifdef ANYPS5_ENABLE_ASAN
-    std::fputs("skipped: AddressSanitizer cannot map the shadow of a 300 GiB commit under a 128 MiB RLIMIT_DATA, so the failed commit and arena release checks did not run\n", stderr);
-#else
     if (GuestArena::GuestArenaAvailable_nid_postfix()) {
         constexpr std::size_t beyondCommitLimit = std::size_t{300} << 30;
         constexpr std::size_t probeBytes = std::size_t{100} << 30;
@@ -265,7 +262,6 @@ int main() {
         free_nid_postfix(large);
 
     }
-#endif
 
     struct PosixCase {
         const char* what;

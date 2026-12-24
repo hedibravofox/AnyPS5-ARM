@@ -1,6 +1,6 @@
 add_test_executable(agc_driver_resident_target_register_clear_tests EXCLUDE_FROM_ALL
         tests/ResidentTargetRegisterClear.cpp
-        ${agcCoverShaderHeaders}
+        ${agcTestMslHeaders}
 )
 
 target_include_directories(agc_driver_resident_target_register_clear_tests PRIVATE

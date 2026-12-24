@@ -14,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 inline std::string MslSource(const ShaderRecompiler::RecompileResult& result, const std::string& name) {
@@ -37,6 +38,20 @@ inline std::string ReplaceText(std::string text, std::string_view part, std::str
     if (part.empty() || text.find(part) == std::string::npos) throw std::runtime_error("the Metal text does not contain " + std::string(part));
     for (auto at = text.find(part); at != std::string::npos; at = text.find(part, at + replacement.size())) text.replace(at, part.size(), replacement);
     return text;
+}
+
+inline std::vector<std::pair<std::string, std::string>> MslAssignments(std::string_view text) {
+    std::vector<std::pair<std::string, std::string>> assignments;
+    for (std::size_t begin = 0; begin < text.size();) {
+        const auto end = std::min(text.find('\n', begin), text.size());
+        auto line = text.substr(begin, end - begin);
+        begin = end + 1u;
+        line.remove_prefix(std::min(line.find_first_not_of(' '), line.size()));
+        const auto equals = line.find(" = ");
+        if (!line.starts_with('v') || !line.ends_with(';') || equals == std::string_view::npos || line.find_first_not_of("0123456789", 1u) != equals) continue;
+        assignments.emplace_back(line.substr(0, equals), line.substr(equals + 3u, line.size() - equals - 4u));
+    }
+    return assignments;
 }
 
 inline std::uint64_t MslThreadgroupBytes(std::string_view text) {

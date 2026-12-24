@@ -1,5 +1,6 @@
 #include "IntermediateRepresentation/IrProgram.hpp"
 #include "Optimization/NanPayloadEliminator.hpp"
+#include "MslText.hpp"
 #include "Recompiler.hpp"
 #include <array>
 #include <cstddef>
@@ -110,7 +111,7 @@ bool run(const char* name, const std::function<bool()>& test) {
     }
 }
 
-std::vector<std::uint32_t> Recompiled(std::span<const std::uint32_t> code) {
+RecompileResult Recompiled(std::span<const std::uint32_t> code) {
     const std::array<std::uint32_t, 4> userData{0x10000000u, 0x00100000u, 0x40u, 0x00027facu};
     const std::array<std::uint32_t, 4> capabilities{1u, 61u, spv::CapabilityDenormPreserve, spv::CapabilitySignedZeroInfNanPreserve};
     const std::array<std::string_view, 1> extensions{"SPV_KHR_storage_buffer_storage_class"};
@@ -133,9 +134,13 @@ std::vector<std::uint32_t> Recompiled(std::span<const std::uint32_t> code) {
     request.target.maxWorkgroupSharedMemoryBytes = 49152;
     request.layout = {0, 0, 0, 128};
     request.useCache = false;
-    const auto result = Recompile(request);
-    const auto& words = result.spirv.Words();
-    return {words.begin(), words.end()};
+    request.target.mslModules = true;
+    return Recompile(request);
+}
+
+std::size_t MslNanTests(const RecompileResult& result) {
+    const std::string name = "NaN payload elimination";
+    return CountText(MslMain(MslSource(result, name), name), " > 0x7f800000u)");
 }
 
 std::size_t NanTests(std::span<const std::uint32_t> words) {
@@ -312,10 +317,18 @@ int main() {
         for (const auto opcode : {0xd5030002u, 0xd5080002u}) {
             clamped[1] = opcode | 0x8000u;
             unclamped[1] = opcode;
-            const auto kept = NanTests(Recompiled(unclamped));
-            const auto left = NanTests(Recompiled(clamped));
+            const auto keptResult = Recompiled(unclamped);
+            const auto leftResult = Recompiled(clamped);
+            const auto kept = NanTests(keptResult.spirv.Words());
+            const auto left = NanTests(leftResult.spirv.Words());
             if (left != 0u || kept == 0u) {
                 std::fprintf(stderr, "  opcode %08x: %zu NaN tests with clamp, %zu without; expected none with clamp and some without\n", opcode, left, kept);
+                return false;
+            }
+            const auto mslKept = MslNanTests(keptResult);
+            const auto mslLeft = MslNanTests(leftResult);
+            if (mslLeft != 0u || mslKept == 0u) {
+                std::fprintf(stderr, "  opcode %08x: the Metal text has %zu NaN tests with clamp, %zu without; expected none with clamp and some without\n", opcode, mslLeft, mslKept);
                 return false;
             }
         }

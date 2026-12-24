@@ -65,7 +65,7 @@ std::set<std::string> GpuArchiverFolders(const std::filesystem::path& directory)
 }
 
 struct ArchiverGate {
-    std::mutex turnstile;
+    TurnMutex turnstile;
     std::shared_mutex steps;
     std::mutex state;
     bool started = false;
@@ -232,8 +232,22 @@ std::vector<std::filesystem::path> RecordedArchiverFolders(PipelineArchive& owne
     return folders;
 }
 
+void TurnMutex::lock() {
+    std::unique_lock held(mutex);
+    const auto ticket = next++;
+    changed.wait(held, [&] { return serving == ticket; });
+}
+
+void TurnMutex::unlock() {
+    {
+        std::lock_guard held(mutex);
+        ++serving;
+    }
+    changed.notify_all();
+}
+
 GpuArchiverShare::GpuArchiverShare() {
-    { std::lock_guard pass(Gate().turnstile); }
+    std::lock_guard pass(Gate().turnstile);
     shared = std::shared_lock(Gate().steps);
 }
 

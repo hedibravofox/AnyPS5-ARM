@@ -204,6 +204,35 @@ void FailedAddsReleaseTheirSide(id<MTLDevice> device, const std::filesystem::pat
     Expect(ClaimWithin(std::chrono::seconds(10)), "an add that fails keeps its side of the archiver lock");
 }
 
+void WaitersGetTheirTurn() {
+    constexpr std::uint32_t Turns = 20;
+    constexpr std::uint32_t Most = 2000;
+    std::atomic<std::uint32_t> claims{0};
+    std::atomic<bool> stop{false};
+    std::thread claimer([&] {
+        while (!stop.load() && claims.load() < Most) {
+            GpuArchiverClaim claim;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            claims.fetch_add(1);
+        }
+    });
+    while (claims.load() == 0) std::this_thread::yield();
+    std::uint32_t passed = 0;
+    for (std::uint32_t turn = 0; turn < Turns; ++turn) {
+        const auto before = claims.load();
+        if (turn % 2 == 0) {
+            GpuArchiverClaim claim;
+            passed += claims.load() - before;
+        } else {
+            GpuArchiverShare share;
+            passed += claims.load() - before;
+        }
+    }
+    stop.store(true);
+    claimer.join();
+    Expect(passed <= Turns * 4, std::to_string(passed) + " claims of another thread went before " + std::to_string(Turns) + " waiting archive steps");
+}
+
 std::vector<std::filesystem::path> ArchiverFoldersOf(PipelineArchive& archive, const char* start) {
     const auto recorded = RecordedArchiverFolders(archive);
     Expect(!recorded.empty(), std::string(start) + " records no Apple archiver folder");
@@ -423,6 +452,7 @@ int main(int argc, char** argv) {
     try {
         @autoreleasepool {
             AbandonedFoldersAreReclaimed();
+            WaitersGetTheirTurn();
             PipelinesAreKeptAcrossStarts(device, directory);
             ManySegmentsKeepTheNewest(device, directory);
             EachSaveWritesANewSegment(device, directory / "each-save");

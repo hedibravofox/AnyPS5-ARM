@@ -33,6 +33,7 @@ struct VerifiedDraw {
     std::vector<VkImage> storageImages;
     std::shared_ptr<void> state;
     std::uint32_t runs = 1;
+    bool twin = true;
 };
 
 struct DrawVerifier {
@@ -42,6 +43,7 @@ struct DrawVerifier {
     void (*after)(VerifiedDraw& draw, VerifiedRecording& recording) = nullptr;
     void (*skipped)(const char* reason) = nullptr;
     bool (*full)() = nullptr;
+    bool (*withoutTwin)() = nullptr;
 };
 
 void InstallDrawVerifier(const DrawVerifier* verifier) noexcept;

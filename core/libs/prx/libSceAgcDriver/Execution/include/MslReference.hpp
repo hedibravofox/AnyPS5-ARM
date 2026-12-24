@@ -43,6 +43,7 @@ struct ReferenceRun {
     std::span<const std::byte> spirv;
     std::vector<std::span<const std::byte>> again;
     std::span<const std::byte> metal;
+    bool spirvAlone = false;
 };
 
 using ReferenceWords = std::map<std::uint64_t, std::set<std::uint32_t>>;
@@ -130,6 +131,7 @@ private:
     std::uint64_t settled = 0;
     std::uint64_t different = 0;
     std::uint64_t skipped = 0;
+    std::uint64_t spirvAlone = 0;
 };
 
 class ReferenceChecker {

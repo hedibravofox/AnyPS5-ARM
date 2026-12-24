@@ -3,6 +3,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/ShaderInputState.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "Recompiler.hpp"
+#include "ReferenceRuns.hpp"
 #include "SceShaders.hpp"
 #include "MslBackend/MslEmitter.hpp"
 #include "VulkanTestDevice.hpp"
@@ -1313,6 +1314,58 @@ void RequireTextRoute() {
     std::puts(EveryDrawNeedsText ? "Tessellated direct draws passed with every stage on its Metal text" : "Tessellated direct draws passed on the default route");
 }
 
+void ReplaceText(ShaderRecompiler::RecompileResult& stage, std::string_view from, std::string_view to) {
+    auto module = ShaderRecompiler::UnpackMslModuleWords(stage.msl.Unpacked().Words());
+    const auto at = module.source.find(from);
+    Require(at != std::string::npos, "the Metal text has no \"" + std::string(from) + '"');
+    module.source.replace(at, from.size(), to);
+    stage.msl = ShaderRecompiler::PackMslModuleWords(module);
+}
+
+int ReferenceChild(const std::string& mode, const std::string& path) {
+    const bool record = mode == "record";
+    if (record) setenv("APS5_VERIFY_MSL", "1", 1);
+    else unsetenv("APS5_VERIFY_MSL");
+    setenv("APS5_SYNC_DISPATCH", "1", 1);
+    setenv(record ? "APS5_RECORD_REFERENCE" : "APS5_CHECK_REFERENCE", path.c_str(), 1);
+    const auto device = OpenVulkanTestDevice();
+    if (!device || !device->Target().tessellation.has_value()) return VulkanTestSkipped;
+    const PatchDraw patch{Patches, std::span<const std::uint16_t>(Indices).first(3)};
+    auto stages = CompileTriangles(device->Target(), patch);
+    RequireText(stages);
+    if (mode == "wrong-pixel") ReplaceText(stages.fragment, "#define APS5_COLOR_0(value) (value)", "#define APS5_COLOR_0(value) ((value) * 0.5f)");
+    if (mode == "wrong-domain") ReplaceText(stages.domain, "out.position.y = -(out.position.y);", "out.position.y = -(out.position.y); out.position.x += 0.1f;");
+    Draw(*device, stages, VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE, patch);
+    if (mode.starts_with("wrong-")) {
+        std::uint32_t drawn = 0;
+        for (std::size_t at = 0; at < Pixels.size(); at += 4u) drawn += Pixels[at] != std::byte{Background[0]} ? 1u : 0u;
+        Require(drawn > 100, "the wrong tessellated draw drew nothing");
+        return 0;
+    }
+    Require(CoveredPixels(0, false) > 100, "the tessellated draw drew nothing");
+    if (mode == "check" && TessellationTextRequested()) {
+        const auto routes = ShaderRecompiler::ShaderRouteSummary();
+        Require(routes.ends_with(", on SPIR-V 0"), "a stage of the checked draw ran as SPIR-V: " + routes);
+    }
+    return 0;
+}
+
+int RequireReference(const char* self) {
+    const ReferenceRuns::Directory directory;
+    const auto path = directory.path + "/record";
+    const auto record = ReferenceRuns::Run(self, "record", path);
+    if (record.code == VulkanTestSkipped) return VulkanTestSkipped;
+    ReferenceRuns::Expect(record, " 1 with a fixed result, ");
+    ReferenceRuns::Expect(record, " 0 skipped, 1 recorded from SPIR-V alone; Metal differs from SPIR-V in 0; ");
+    const auto unchanged = ReferenceRuns::Run(self, "check", path);
+    ReferenceRuns::Expect(unchanged, "check: 1 equal, ");
+    ReferenceRuns::Expect(unchanged, "result: clean");
+    ReferenceRuns::Expect(ReferenceRuns::Run(self, "wrong-pixel", path), "result: fault, first at draw 0");
+    if (TessellationTextRequested()) ReferenceRuns::Expect(ReferenceRuns::Run(self, "wrong-domain", path), "result: fault, first at draw 0");
+    std::puts("A wrong Metal text of a tessellated draw is found");
+    return 0;
+}
+
 ShaderRecompiler::RecompileResult CompileHull(const ShaderRecompiler::SpirvTarget& target, std::span<const std::uint32_t> code, const ShaderRecompiler::TessellationConfiguration& configuration) {
     static const std::array<std::uint32_t, 16> userData{0x1000u};
     const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(code)}}};
@@ -1408,6 +1461,8 @@ void RequireRegisteredMergedStages() {
 
 int main(int argc, char** argv) {
     try {
+        if (argc == 3) return ReferenceChild(argv[1], argv[2]);
+        if (argc == 2 && std::string_view(argv[1]) == "--reference") return RequireReference(argv[0]);
         auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         const auto target = device->Target();

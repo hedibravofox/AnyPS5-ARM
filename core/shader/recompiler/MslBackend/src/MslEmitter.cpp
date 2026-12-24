@@ -13,6 +13,7 @@
 #include "BdaAbi.hpp"
 #include "ImageTableAbi.hpp"
 #include "PipelineSpecialization.hpp"
+#include "EmitterSupport/AlphaCoverage.hpp"
 #include "EmitterSupport/ProgramRequirements.hpp"
 #include "EmitterSupport/ImageDimensions.hpp"
 #include "EmitterSupport/BufferFormatInfo.hpp"
@@ -1600,6 +1601,7 @@ public:
             if (!writesDepth) result.source += "#if APS5_MSL_DEPTH16\n    aps5_out.depth = aps5_position.z;\n#endif\n";
             if (readsHelper || writesFromPixels) result.source += "    const bool aps5_helper = simd_is_helper_thread();\n";
             if (pixelValidMask) result.source += "    uint aps5_valid = 1u;\n";
+            if (inputInfo.pixel->psAlphaToCoverage) result.source += "    uint aps5_alpha_coverage = 0xffffffffu;\n    uint aps5_exported_coverage = 0xffffffffu;\n    aps5_out.coverage = 0xffffffffu;\n";
             if (inputInfo.pixel->QuadMasked()) result.source += QuadCoverage();
         } else {
             result.source += "kernel void main0(";
@@ -7267,6 +7269,24 @@ static inline float aps5_quantize(float texel, uint4 words) {
         Line(name + " = float4(" + components[0] + ", " + components[1] + ", " + components[2] + ", " + components[3] + ");");
     }
 
+    void CombineCoverage(const std::string& own, const std::string& value) {
+        Line(own + " = " + value + ";");
+        Line(std::string("aps5_out.coverage = aps5_alpha_coverage & aps5_exported_coverage") + (inputInfo.pixel->QuadSampleMaskPartial() ? " & aps5_covered;" : ";"));
+    }
+
+    void AlphaCoverage(const std::string& color) {
+        const auto& pixel = *inputInfo.pixel;
+        if (!pixel.psDitheredAlphaToCoverage) {
+            CombineCoverage("aps5_alpha_coverage", "(" + color + ".w >= 0.5f ? 0xffffffffu : 0u)");
+            return;
+        }
+        const auto levels = static_cast<float>(DitheredAlphaMasks(pixel).size());
+        const auto last = FloatConstant((levels - 1.0f) / levels);
+        const auto positive = "(" + color + ".w > 0.0f ? " + color + ".w : 0.0f)";
+        const auto level = "uint((" + positive + " > " + last + " ? " + last + " : " + positive + ") * " + FloatConstant(levels) + ")";
+        CombineCoverage("aps5_alpha_coverage", "(aps5_dither[" + level + "] >> ((((uint(aps5_position.x) & 1u) << 1u) | (uint(aps5_position.y) & 1u)) << 3u)) & 0xffu");
+    }
+
     void PixelExport(const IrValue& instruction) {
         const auto& exports = program.Metadata().exportInfo;
         const auto index = instruction.Flags<ExportFlags>().index;
@@ -7296,7 +7316,11 @@ static inline float aps5_quantize(float texel, uint4 words) {
                 const auto raw = data + ".y";
                 Line("APS5_STORE_STENCIL(" + (pixel.psStencilOperationValueExport ? "((" + raw + " >> 8u) & 0xffu)" : raw) + ");");
             }
-            if ((exp.en & 4u) != 0u && writesCoverage) Line("aps5_out.coverage = " + data + ".z" + (pixel.QuadSampleMaskPartial() ? " & aps5_covered;" : ";"));
+            if ((exp.en & 4u) != 0u && pixel.psAlphaToCoverage) {
+                if (pixel.psSampleMaskExportEnable) CombineCoverage("aps5_exported_coverage", data + ".z");
+            } else if ((exp.en & 4u) != 0u && writesCoverage) {
+                Line("aps5_out.coverage = " + data + ".z" + (pixel.QuadSampleMaskPartial() ? " & aps5_covered;" : ";"));
+            }
             --indent;
             Line("}");
             return;
@@ -7319,6 +7343,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             mapped[component] = name + "_x[" + Spec(id) + "]";
         }
         Line(vector + " " + name + " = " + vector + "(" + mapped[0] + ", " + mapped[1] + ", " + mapped[2] + ", " + mapped[3] + ");");
+        if (exp.index == 0u && !uintOutput && inputInfo.pixel->psAlphaToCoverage) AlphaCoverage(name);
         if (!uintOutput && mode != 5u && mode != 6u) ExportPacking(name, exp.index, mode);
         const auto location = Decimal(output->second);
         if (output->second == 0u && !uintOutput) {
@@ -7351,17 +7376,17 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return text;
     }
 
-    bool DeclaresEarlyTests() const { return inputInfo.pixel->psEarlyZ && !inputInfo.pixel->QuadMasked(); }
+    bool DeclaresEarlyTests() const { return inputInfo.pixel->psEarlyZ && !inputInfo.pixel->psAlphaToCoverage && !inputInfo.pixel->QuadMasked(); }
 
     void PreparePixel() {
         if (inputInfo.pixel == nullptr) throw std::runtime_error("MSL emitter: pixel input info is missing");
         const auto& pixel = *inputInfo.pixel;
         const auto& metadata = program.Metadata();
         if (!pixel.merges.empty()) throw MslNotYet("color target merge");
-        if (pixel.psAlphaToCoverage) throw MslNotYet("alpha to coverage");
         if (pixel.psOrderedPixelShader) throw MslNotYet("ordered pixel shader");
         if (pixel.psIteratesSamples) throw MslNotYet("per-sample pixel shading");
-        if (pixel.QuadMasked()) usesPosition = true;
+        if (pixel.QuadMasked() || (pixel.psAlphaToCoverage && pixel.psDitheredAlphaToCoverage)) usesPosition = true;
+        if (pixel.psAlphaToCoverage) writesCoverage = true;
         if (pixel.QuadSampleMaskPartial()) {
             readsCoverage = true;
             writesCoverage = true;
@@ -7428,6 +7453,12 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     std::string PixelInterface() const {
         std::string text;
+        if (inputInfo.pixel->psAlphaToCoverage && inputInfo.pixel->psDitheredAlphaToCoverage) {
+            const auto masks = DitheredAlphaMasks(*inputInfo.pixel);
+            text += "constant uint aps5_dither[" + Decimal(static_cast<std::uint32_t>(masks.size())) + "] = {";
+            for (std::size_t i = 0; i < masks.size(); ++i) text += (i == 0u ? "" : ", ") + Hex(masks[i]);
+            text += "};\n";
+        }
         if (!pixelInputs.empty()) {
             text += "struct aps5_pixel_in {\n";
             for (const auto& [slot, qualifier] : pixelInputs) text += "    float4 p" + Decimal(slot) + " [[user(locn" + Decimal(slot) + "), " + qualifier + "]];\n";

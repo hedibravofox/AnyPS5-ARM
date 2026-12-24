@@ -2,6 +2,7 @@
 #include "MslBackend/MslDataCounters.hpp"
 #include "MslBackend/MslFloat64.hpp"
 #include "MslBackend/MslImageAtomics.hpp"
+#include "MslBackend/MslReciprocal.hpp"
 #include "MslBackend/MslWordAtomics.hpp"
 #include "MslBackend/MslAtomics64.hpp"
 #include "IntermediateRepresentation/IrBlock.hpp"
@@ -1572,6 +1573,7 @@ public:
         if (atomicImages) result.source += MslImageAtomicPrelude();
         if (wordAtomics) result.source += MslWordAtomicPrelude();
         if (float64) result.source += MslFloat64Prelude();
+        if (exactReciprocal) result.source += MslReciprocalPrelude();
         if (atomicLocks) result.source += MslAtomicLockPrelude();
         if (atomics64) result.source += MslAtomic64Prelude();
         if (tables) result.source += TablePrelude();
@@ -1684,6 +1686,7 @@ private:
     bool usesWindow = false;
     bool formatsBuffers = false;
     bool halfComponents = false;
+    bool exactReciprocal = false;
     bool tables = false;
     bool interpolates = false;
     struct TableState {
@@ -5136,7 +5139,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     void SharedFloatAtomic(const IrValue& instruction) {
         const auto& memory = Memory(instruction);
-        if (memory.kind != ResourceKind::Lds) throw MslNotYet("GDS access");
+        if (memory.kind == ResourceKind::Gds && instruction.Opcode() == IrOpcode::SharedAtomicSwap32) return GdsAtomic(instruction, "atomic_exchange_explicit", false);
+        if (memory.kind != ResourceKind::Lds) throw MslNotYet("GDS atomic that retries");
         static_cast<void>(LdsAddress(instruction));
         const auto apply = [&](std::uint32_t which, const std::string& result) {
             const auto address = halves == 2u ? HalfArg(instruction, 0, which) : Arg(instruction, 0);
@@ -5273,11 +5277,32 @@ static inline float aps5_quantize(float texel, uint4 words) {
         Line("}");
     }
 
+    void GdsAtomic(const IrValue& instruction, const std::string& operation, bool isSigned) {
+        const auto name = instruction.HasUses() ? Name(instruction) : "s" + Decimal(Number(instruction)) + (halves == 2u ? "_h" + Decimal(half) : std::string());
+        const auto binding = UseBinding(RuntimeAbi::Binding::Gds, 0u);
+        const auto offset = Memory(instruction).offset;
+        const auto index = name + "_i";
+        const auto value = Arg(instruction, instruction.ArgumentCount() - 2u);
+        auto condition = Arg(instruction, instruction.ArgumentCount() - 1u) + " && " + index + " < uint(APS5_BUFFER_BYTES_0_" + binding + "(0) >> 2u)";
+        if (pixelStage) condition += " && " + PixelWrites();
+        else if (masksWrites) condition += " && !" + Faulted(half);
+        if (instruction.HasUses()) Line(Declare(instruction) + " = 0u;");
+        Line("const uint " + index + " = (" + Arg(instruction, 0) + " + " + Hex(offset) + ") >> 2u;");
+        Line("if (" + condition + ") {");
+        ++indent;
+        const std::string type = isSigned ? "atomic_int" : "atomic_uint";
+        const auto call = operation + "(reinterpret_cast<device " + type + "*>(APS5_BUFFER_0_" + binding + "(0) + " + index + "), " + (isSigned ? "as_type<int>(" + value + ")" : value) + ", memory_order_relaxed)";
+        Line((instruction.HasUses() ? name + " = " : std::string()) + (isSigned ? "as_type<uint>(" + call + ")" : call) + ";");
+        if (!AtomicBarrierDisabled()) Line(DeviceAtomicFence());
+        --indent;
+        Line("}");
+    }
+
     void SharedAtomic(const IrValue& instruction) {
         const auto reduction = SharedReduction(instruction.Opcode());
         if (!reduction) throw MslNotYet("opcode " + std::string(IrOpcodeName(instruction.Opcode())));
         const auto& memory = Memory(instruction);
-        if (memory.kind != ResourceKind::Lds) throw MslNotYet("GDS access");
+        if (memory.kind == ResourceKind::Gds) return GdsAtomic(instruction, reduction->atomic, reduction->isSigned);
         static_cast<void>(LdsAddress(instruction));
         const bool laneOrdered = LaneOrderedShared(instruction);
         if (!laneOrdered) {
@@ -7013,7 +7038,10 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::NanPropagateF32: return NanPropagate(instruction);
         case IrOpcode::FPRecip32:
         case IrOpcode::FPRecipIFlag32:
-            if (std::getenv("APS5_EXACT_RCP") != nullptr) throw MslNotYet("exact reciprocal");
+            if (std::getenv("APS5_EXACT_RCP") != nullptr) {
+                exactReciprocal = true;
+                return Define(instruction, "aps5_rcp(" + a(0) + ")");
+            }
             return Define(instruction, "(1.0f / " + a(0) + ")");
         case IrOpcode::FPFma32: return Define(instruction, "aps5_fma(" + a(0) + ", " + a(1) + ", " + a(2) + ")");
         case IrOpcode::FPInterpolateF32:

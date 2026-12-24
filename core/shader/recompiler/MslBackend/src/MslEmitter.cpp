@@ -5478,7 +5478,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     std::string SampleResult(const MemoryInfo& memory, const ImageResource& image, const std::string& value, bool gather) {
         std::string constants;
-        if (!gather) {
+        if (!gather && program.Info().images.at(memory.resource).table == NoTable) {
             const auto id = PipelineSpecialization::ImageComponentBase + memory.resource;
             dispatchSpecs.emplace(id, 0u);
             constants = Spec(id);
@@ -8769,13 +8769,38 @@ static std::set<std::uint32_t> NamedSpecs(std::string_view source) {
     return ids;
 }
 
+static void CheckFixedValue(const PipelineSpecializationConstant& constant) {
+    namespace Code = ReversedBlendCode;
+    if (constant.id == PipelineSpecialization::DualSourceBlend && constant.value > 1u) throw std::runtime_error("invalid prepared dual-source blend flag");
+    if (constant.id == PipelineSpecialization::ReversedBlend) {
+        const auto known = Code::Enable | (Code::Routes << Code::ColorShift) | (Code::Routes << Code::SecondShift);
+        if ((constant.value & ~known) != 0u || (constant.value != 0u && (constant.value & Code::Enable) == 0u)) throw std::runtime_error("invalid prepared reversed-order blend");
+    }
+    if (constant.id >= PipelineSpecialization::ExportPackingBase && constant.id < PipelineSpecialization::ExportPackingBase + ColorTargets && constant.value > static_cast<std::uint32_t>(ColorExportPacking::UintMask10_10_10_2)) throw std::runtime_error("invalid prepared fragment export packing");
+}
+
+std::vector<std::uint32_t> MslPipelineConstants(std::string_view source) {
+    std::vector<std::uint32_t> ids;
+    for (const auto id : NamedSpecs(source)) {
+        if (PipelineSpecialization::IsPipelineSupplied(id)) ids.push_back(id);
+    }
+    return ids;
+}
+
 std::vector<std::uint32_t> SpecializeMslModule(std::span<const std::uint32_t> words, std::span<const PipelineSpecializationConstant> constants) {
     auto program = UnpackMslModuleWords(words);
     const auto used = NamedSpecs(program.source);
+    std::set<std::uint32_t> supplied;
     std::string defines;
     for (const auto& constant : constants) {
-        if (PipelineSpecialization::IsDispatchSupplied(constant.id) || PipelineSpecialization::IsAtomicLockTable(constant.id) || !used.contains(constant.id)) continue;
-        defines += MslSpecializationDefine(constant.id, constant.value);
+        if (!supplied.insert(constant.id).second) throw std::runtime_error("duplicate prepared specialization ID " + Decimal(constant.id));
+        if (PipelineSpecialization::IsDispatchSupplied(constant.id) || PipelineSpecialization::IsAtomicLockTable(constant.id)) throw std::runtime_error("specialization value " + Decimal(constant.id) + " is supplied with the pipeline, not prepared");
+        CheckFixedValue(constant);
+        if (!PipelineSpecialization::IsPipelineSupplied(constant.id) && used.contains(constant.id)) defines += MslSpecializationDefine(constant.id, constant.value);
+    }
+    for (const auto id : used) {
+        if (PipelineSpecialization::IsDispatchSupplied(id) || PipelineSpecialization::IsAtomicLockTable(id) || PipelineSpecialization::IsPipelineSupplied(id) || supplied.contains(id)) continue;
+        throw std::runtime_error("missing prepared specialization value " + Decimal(id));
     }
     program.source.insert(0, defines);
     return PackMslModuleWords(program);

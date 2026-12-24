@@ -2981,7 +2981,7 @@ std::vector<std::array<std::uint64_t, 2>> Driver::PreparedEntryHashes(const Shad
     std::vector<std::array<std::uint64_t, 2>> hashes;
     for (const auto& entry : snapshot->prepared->entries) {
         if (entry.handle == nullptr || entry.handle->artifact == nullptr) continue;
-        const auto hash = entry.handle->artifact->artifact.spirv.ContentHash();
+        const auto hash = entry.handle->artifact->artifact.ModuleHash();
         std::uint64_t key = 0xcbf29ce484222325ull;
         for (const auto word : entry.handle->staticKey) key = (key ^ word) * 0x100000001b3ull;
         hashes.push_back({hash.low, hash.high ^ key});

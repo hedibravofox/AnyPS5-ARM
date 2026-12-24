@@ -610,6 +610,7 @@ void encodeArtifact(Writer& writer, const CompiledShaderArtifact& result, WordSt
         out.Value(patch.word);
         for (const auto value : patch.values) out.Value(value);
     });
+    writer.Value(result.preparedVertexInputs);
     writer.List(result.vertexInputs, [](Writer& out, const VertexInput& attribute) {
         out.Value(attribute.location);
         out.Value(attribute.components);
@@ -687,6 +688,7 @@ void decodeArtifact(Reader& reader, CompiledShaderArtifact& result, WordStorage 
         in.Value(patch.word);
         for (auto& value : patch.values) in.Value(value);
     });
+    reader.Value(result.preparedVertexInputs);
     reader.List(result.vertexInputs, 16, [](Reader& in, VertexInput& attribute) {
         in.Value(attribute.location);
         in.Value(attribute.components);

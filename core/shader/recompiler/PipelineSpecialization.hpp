@@ -79,6 +79,10 @@ inline constexpr bool IsDispatchSupplied(std::uint32_t id) {
     return IsWorkgroupOffset(id) || id == StorePages;
 }
 
+inline constexpr bool IsPipelineSupplied(std::uint32_t id) {
+    return id == MeshLayerBase || id == MeshLayerCount;
+}
+
 inline constexpr bool IsAtomicLockTable(std::uint32_t id) {
     return id >= AtomicLockTableBase && id < AtomicLockTableBase + AtomicLockTableWords;
 }

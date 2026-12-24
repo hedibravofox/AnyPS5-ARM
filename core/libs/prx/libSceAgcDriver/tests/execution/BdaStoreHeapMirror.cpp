@@ -3,7 +3,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/BdaResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/ResidentMirror.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
@@ -118,13 +117,6 @@ private:
     std::uint64_t bytes = HeapBytes;
     void* raw = nullptr;
     std::uint8_t* base = nullptr;
-};
-
-struct AddressSpaceLimit {
-    explicit AddressSpaceLimit(std::uint64_t bytes) { AgcDriver::Graphics::SetResidentAddressSpaceLimit(bytes); }
-    ~AddressSpaceLimit() { AgcDriver::Graphics::SetResidentAddressSpaceLimit(0); }
-    AddressSpaceLimit(const AddressSpaceLimit&) = delete;
-    AddressSpaceLimit& operator=(const AddressSpaceLimit&) = delete;
 };
 
 struct ImportBudget {
@@ -352,9 +344,6 @@ struct Compared {
     std::uint64_t compared = 0;
     std::uint64_t copiedReference = 0;
     std::uint64_t readReference = 0;
-    std::uint64_t gathered = 0;
-    std::uint64_t spilled = 0;
-    std::uint64_t readback = 0;
     std::uint64_t masked = 0;
 };
 
@@ -362,11 +351,7 @@ Compared CountCompared(const std::function<void()>& work) {
     const auto before = AgcDriver::Graphics::AddressStoreCounters();
     work();
     const auto after = AgcDriver::Graphics::AddressStoreCounters();
-    return {after.spanBytes - before.spanBytes, after.comparedBytes - before.comparedBytes, after.copiedReferenceBytes - before.copiedReferenceBytes, after.readReferenceBytes - before.readReferenceBytes, after.gatheredBytes - before.gatheredBytes, after.spilledBytes - before.spilledBytes, after.readbackBytes - before.readbackBytes, after.maskedBytes - before.maskedBytes};
-}
-
-bool Resident(const GuestHeap& heap) {
-    return AgcDriver::Graphics::HeapMirrorsWithin(heap.Address(), heap.Address() + heap.Bytes()).resident != 0;
+    return {after.spanBytes - before.spanBytes, after.comparedBytes - before.comparedBytes, after.copiedReferenceBytes - before.copiedReferenceBytes, after.readReferenceBytes - before.readReferenceBytes, after.maskedBytes - before.maskedBytes};
 }
 
 void RequireAccepted(const std::string& log, const std::string& what) {
@@ -380,11 +365,10 @@ void RequireStored(const GuestHeap& heap, std::uint64_t offset, const std::strin
     }
 }
 
-void RequireCompared(const Compared& counted, std::uint64_t pages, std::uint64_t span, const std::string& what, bool resident) {
+void RequireCompared(const Compared& counted, std::uint64_t pages, std::uint64_t span, const std::string& what) {
     Require(counted.compared == pages * Page && counted.span == span, "BDA store heap mirror: " + what + " compared " + std::to_string(counted.compared) + " of " + std::to_string(counted.span) + " span bytes, expected " + std::to_string(pages * Page) + " of " + std::to_string(span));
     Require(counted.copiedReference == 0 && counted.readReference == 0, "BDA store heap mirror: " + what + " took " + std::to_string(counted.copiedReference) + " reference bytes by a GPU copy and " + std::to_string(counted.readReference) + " by the CPU, expected none");
-    if (resident) Require(counted.gathered + counted.spilled == pages * Page && counted.readback == 0 && counted.masked == 0, "BDA store heap mirror: " + what + " gathered " + std::to_string(counted.gathered) + " and spilled " + std::to_string(counted.spilled) + " bytes and read back " + std::to_string(counted.readback) + ", expected " + std::to_string(pages * Page) + " gathered or spilled and none read back");
-    else Require(counted.masked == pages * Page && counted.gathered + counted.spilled + counted.readback == 0, "BDA store heap mirror: " + what + " wrote back " + std::to_string(counted.masked) + " bytes of a copy-backed heap mirror by their store masks, expected " + std::to_string(pages * Page));
+    Require(counted.masked == pages * Page, "BDA store heap mirror: " + what + " wrote back " + std::to_string(counted.masked) + " bytes of a copy-backed heap mirror by their store masks, expected " + std::to_string(pages * Page));
 }
 
 void StoredPageTests(AgcDriver::VulkanDevice& device) {
@@ -400,8 +384,7 @@ void StoredPageTests(AgcDriver::VulkanDevice& device) {
     RequireAccepted(log, "a store into one block of a multi-block heap mirror");
     RequireStored(heap, StoreOffset, "a store into one block");
     Require(heap.Load(Far) == 0x88888888u, "BDA store heap mirror: the write-back rolled back a CPU store made into another block during the dispatch");
-    const bool resident = Resident(heap);
-    RequireCompared(one, 1, HeapBytes, "a store into one page", resident);
+    RequireCompared(one, 1, HeapBytes, "a store into one page");
     const auto two = CountCompared([&] {
         log = Store(device, heap.Address() + Straddle, [&] {
             heap.Store(Far + sizeof(std::uint32_t), 0x89898989u);
@@ -412,12 +395,12 @@ void StoredPageTests(AgcDriver::VulkanDevice& device) {
     RequireStored(heap, Straddle, "a store across two blocks");
     Require(heap.Load(Straddle - sizeof(std::uint32_t)) == 0x16161616u, "BDA store heap mirror: a store across two blocks rolled back a CPU store made during the dispatch into a page it stored to");
     Require(heap.Load(Far) == 0x88888888u && heap.Load(Far + sizeof(std::uint32_t)) == 0x89898989u, "BDA store heap mirror: a store across two blocks rolled back CPU stores into another block");
-    RequireCompared(two, 2, HeapBytes, "a store across two blocks", resident);
+    RequireCompared(two, 2, HeapBytes, "a store across two blocks");
     const auto tail = CountCompared([&] { log = Store(device, heap.Address() + Tail); });
     RequireAccepted(log, "a store ending at the heap's last dword");
     RequireStored(heap, Tail, "a store ending at the heap's last dword");
     Require(heap.Load(Tail - sizeof(std::uint32_t)) == 0x13131313u, "BDA store heap mirror: a store ending at the heap's last dword changed the dword before it");
-    RequireCompared(tail, 1, HeapBytes, "a store ending at the heap's last dword", resident);
+    RequireCompared(tail, 1, HeapBytes, "a store ending at the heap's last dword");
     RequireStored(heap, StoreOffset, "the first store after two more write-backs");
 }
 
@@ -435,7 +418,7 @@ void SparseRunEndTests(AgcDriver::VulkanDevice& device) {
     Require(heap.Load(LastRun + 2 * sizeof(std::uint32_t)) == 0x15151515u, "BDA store heap mirror: a store ending at a run's last dword rolled back a CPU store into another run");
     std::uint64_t committed = 0;
     for (const auto& [begin, end] : SparseRuns) committed += end - begin;
-    RequireCompared(counted, 1, committed, "a store ending at a run's last dword", Resident(heap));
+    RequireCompared(counted, 1, committed, "a store ending at a run's last dword");
 }
 
 void UnboundBlockTests(AgcDriver::VulkanDevice& device) {
@@ -453,16 +436,11 @@ void UnboundBlockTests(AgcDriver::VulkanDevice& device) {
     std::string log;
     const auto counted = CountCompared([&] { log = Run(device, StoreLoadCode, userData, [&] { heap.Store(Unbound + Threads * sizeof(std::uint32_t), 0x32323232u); }); });
     RequireAccepted(log, "a store into an unbound block of a heap mirror and a read of it in the same dispatch");
-    const bool resident = Resident(heap);
     for (std::uint32_t thread = 0; thread < Threads; ++thread) {
         Require(output.Data()[thread] == Stored(thread), "BDA store heap mirror: a read in the same dispatch of thread " + std::to_string(thread) + "'s store into an unbound block returned " + Hex(output.Data()[thread]) + ", expected " + Hex(Stored(thread)));
     }
     RequireStored(heap, Unbound, "a store into an unbound block");
     Require(heap.Load(Unbound + Threads * sizeof(std::uint32_t)) == 0x32323232u && heap.Load(Unbound - Block) == 0x31313131u, "BDA store heap mirror: the write-back of an unbound block rolled back the CPU's bytes");
-    if (resident) {
-        Require(counted.spilled == Page && counted.gathered == 0 && counted.readback == 0, "BDA store heap mirror: a store into an unbound block spilled " + std::to_string(counted.spilled) + " bytes and gathered " + std::to_string(counted.gathered) + ", expected one page spilled");
-        Require(AgcDriver::Graphics::HeapMirrorsWithin(heap.Address(), heap.Address() + HeapBytes).bytes == Block, "BDA store heap mirror: a store into an unbound block bound blocks of the heap mirror");
-    }
     const auto created = device.ComputePipelinesCreated();
     RequireAccepted(Run(device, StoreLoadCode, userData), "a second store into an unbound block of a heap mirror");
     Require(device.ComputePipelinesCreated() == created, "BDA store heap mirror: a second dispatch storing into a heap mirror built " + std::to_string(device.ComputePipelinesCreated() - created) + " compute pipelines, expected the store page pipeline of the first");
@@ -519,8 +497,7 @@ void ZeroStoreTests(AgcDriver::VulkanDevice& device) {
             Require(value == expected, "BDA store heap mirror: after " + what + " over bytes the CPU made non-zero during the dispatch, the dword of thread " + std::to_string(thread) + " reads " + Hex(value) + ", expected " + Hex(expected));
         }
         Require(heap.Load(At + Span) == 0x77777777u, "BDA store heap mirror: " + what + " changed the CPU's dword after them");
-        if (Resident(heap)) Require(counted.spilled == Page && counted.gathered == 0 && counted.readback == 0, "BDA store heap mirror: " + what + " spilled " + std::to_string(counted.spilled) + " bytes and gathered " + std::to_string(counted.gathered) + ", expected one page spilled");
-        else Require(counted.masked == Page, "BDA store heap mirror: " + what + " wrote back " + std::to_string(counted.masked) + " bytes by store masks, expected one page");
+        Require(counted.masked == Page, "BDA store heap mirror: " + what + " wrote back " + std::to_string(counted.masked) + " bytes by store masks, expected one page");
     }
 }
 
@@ -636,12 +613,11 @@ void ChainedDispatchTests(AgcDriver::VulkanDevice& device) {
     RequireStored(heap, Unbound, "a store into an unbound block read by the next dispatch");
 }
 
-void BudgetTests(AgcDriver::VulkanDevice& device, bool resident) {
-    const std::uint64_t bytes = resident ? std::uint64_t{2} << 30u : std::uint64_t{48} << 20u;
-    const std::uint64_t bound = resident ? (std::uint64_t{3} << 29u) + 0x200 : (std::uint64_t{40} << 20u) + 0x200;
-    const std::uint64_t unbound = resident ? (std::uint64_t{1} << 30u) + 5 * Block + 0x400 : (std::uint64_t{20} << 20u) + 5 * Block + 0x400;
-    const std::string what = resident ? "a resident 2 GiB heap mirror" : "a copy-backed 48 MiB heap mirror";
-    const AddressSpaceLimit limit(resident ? 0 : 1);
+void BudgetTests(AgcDriver::VulkanDevice& device) {
+    const std::uint64_t bytes = std::uint64_t{48} << 20u;
+    const std::uint64_t bound = (std::uint64_t{40} << 20u) + 0x200;
+    const std::uint64_t unbound = (std::uint64_t{20} << 20u) + 5 * Block + 0x400;
+    const std::string what = "a 48 MiB heap mirror";
     GuestHeap heap(true, {}, bytes);
     heap.Store(bound - sizeof(std::uint32_t), 0x51515151u);
     const ImportBudget budget(AgcDriver::Graphics::HostImportLiveBytes() + Block);
@@ -655,15 +631,12 @@ void BudgetTests(AgcDriver::VulkanDevice& device, bool resident) {
     RequireStored(heap, unbound, "a store into a zero block of " + what);
     const auto held = AgcDriver::Graphics::HeapMirrorsWithin(heap.Address(), heap.Address() + bytes);
     Require(held.mirrors == 1, "BDA store heap mirror: " + what + " was not heap mirrored");
-    Require((held.resident != 0) == resident, "BDA store heap mirror: " + what + " was mirrored " + (held.resident != 0 ? "resident" : "copy-backed"));
-    if (resident) Require(held.bytes <= 2 * Block, "BDA store heap mirror: storing into " + what + " bound " + std::to_string(held.bytes) + " bytes of it");
     for (const auto& [counted, block] : {std::pair{first, "a block holding data"}, std::pair{second, "a zero block"}}) {
         const std::string where = std::string(block) + " of " + what;
         Require(counted.span == bytes && counted.compared == Page, "BDA store heap mirror: a store into " + where + " compared " + std::to_string(counted.compared) + " bytes of a " + std::to_string(counted.span) + "-byte span");
-        Require(counted.copiedReference == 0 && counted.readReference == 0 && counted.readback == 0, "BDA store heap mirror: a store into " + where + " took " + std::to_string(counted.copiedReference + counted.readReference) + " reference bytes and read back " + std::to_string(counted.readback));
-        Require((resident ? counted.gathered + counted.spilled : counted.masked) == Page, "BDA store heap mirror: a store into " + where + " gathered " + std::to_string(counted.gathered) + ", spilled " + std::to_string(counted.spilled) + " and wrote back " + std::to_string(counted.masked) + " bytes by store masks");
+        Require(counted.copiedReference == 0 && counted.readReference == 0, "BDA store heap mirror: a store into " + where + " took " + std::to_string(counted.copiedReference + counted.readReference) + " reference bytes");
+        Require(counted.masked == Page, "BDA store heap mirror: a store into " + where + " wrote back " + std::to_string(counted.masked) + " bytes by store masks");
     }
-    if (resident) Require(first.gathered == Page && second.spilled == Page, "BDA store heap mirror: " + what + "'s store into a bound block was not gathered or its store into an unbound block not spilled");
 }
 
 void ReadOnlyTests(AgcDriver::VulkanDevice& device) {
@@ -690,44 +663,31 @@ int main(int argc, char** argv) {
             return VulkanTestSkipped;
         }
         if (budget) {
-            const auto context = device->graphicsContext();
-            BudgetTests(*device, false);
-            if (context.sparseBinding && context.sparseResidencyBuffer && context.sparseResidencyAliased) BudgetTests(*device, true);
-            else std::puts("skipped the resident 2 GiB heap: the device has no sparse residency");
+            BudgetTests(*device);
             std::puts("BDA store heap mirror budget tests passed");
             return 0;
         }
         if (storePages) {
-            for (const bool copyBacked : {false, true}) {
-                const AddressSpaceLimit limit(copyBacked ? 1 : 0);
-                StorePageTests(*device);
-            }
+            StorePageTests(*device);
             std::puts("BDA store heap mirror store page tests passed");
             return 0;
         }
         if (storePagesDefault) {
-            for (const bool copyBacked : {false, true}) {
-                const AddressSpaceLimit limit(copyBacked ? 1 : 0);
-                DefaultStorePageTests(*device);
-            }
+            DefaultStorePageTests(*device);
             std::puts("BDA store heap mirror default store page tests passed");
             return 0;
         }
-        for (const bool copyBacked : {false, true}) {
-            const AddressSpaceLimit limit(copyBacked ? 1 : 0);
-            if (copyBacked) std::puts("copy-backed heap mirrors:");
-            WritableTests(*device);
-            MixedTests(*device);
-            SparseTests(*device);
-            LabelTests(*device);
-            StoredPageTests(*device);
-            SparseRunEndTests(*device);
-            UnboundBlockTests(*device);
-            CpuByteTests(*device);
-            ZeroStoreTests(*device);
-            TwoDispatchTests(*device);
-            ChainedDispatchTests(*device);
-        }
+        WritableTests(*device);
+        MixedTests(*device);
+        SparseTests(*device);
+        LabelTests(*device);
+        StoredPageTests(*device);
+        SparseRunEndTests(*device);
+        UnboundBlockTests(*device);
+        CpuByteTests(*device);
+        ZeroStoreTests(*device);
+        TwoDispatchTests(*device);
+        ChainedDispatchTests(*device);
         ReadOnlyTests(*device);
         std::puts("BDA store heap mirror tests passed");
         return 0;

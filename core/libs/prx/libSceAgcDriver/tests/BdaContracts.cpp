@@ -1,6 +1,7 @@
 #include "BdaShader.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include "ControlFlow/RequestSerializer.hpp"
+#include <spirv/unified1/spirv.hpp>
 #include <spirv/unified1/GLSL.std.450.h>
 #include <algorithm>
 #include <cstring>

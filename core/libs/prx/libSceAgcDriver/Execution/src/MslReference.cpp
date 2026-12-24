@@ -410,7 +410,7 @@ void ReferenceRecorder::Record(const ReferenceRun& run) {
         for (std::size_t index = 0; index < target.records.size(); ++index) results += (index == 0u ? ":" : ",") + std::to_string(target.records[index].begin) + '-' + std::to_string(target.records[index].end) + '-' + std::to_string(target.records[index].record);
         const auto repeated = Repeated(run, target);
         const bool varies = order == ReferenceOrder::Varying && std::ranges::any_of(repeated, [&](std::span<const std::byte> again) { return !Same(Part(run.spirv, target), again) && ReferenceHash(again, target.records) != spirv; });
-        const auto settled = varies && target.records.empty() && repeated.size() == ListedRepeats ? SettleReference(Part(run.spirv, target), repeated) : std::nullopt;
+        const auto settled = varies && target.records.empty() && repeated.size() >= ListedRepeats ? SettleReference(Part(run.spirv, target), repeated) : std::nullopt;
         if (!varies) {
             differs = differs || spirv != metal;
         } else if (!settled) {
@@ -452,6 +452,7 @@ void ReferenceRecorder::Record(const ReferenceRun& run) {
     ++(order == ReferenceOrder::Fixed ? fixed : order == ReferenceOrder::Reordered ? reordered : varying);
     if (order == ReferenceOrder::Varying && everyTargetSettled) ++settled;
     if (differs) ++different;
+    if (run.spirvAlone) ++spirvAlone;
 }
 
 void ReferenceRecorder::Skip(ReferenceKind kind, std::string_view reason) {
@@ -463,7 +464,7 @@ void ReferenceRecorder::Skip(ReferenceKind kind, std::string_view reason) {
 
 std::string ReferenceRecorder::Summary() {
     std::lock_guard lock(mutex);
-    return "[msl-reference] " + std::to_string(dispatches.load()) + " dispatches and " + std::to_string(draws.load()) + " draws: " + std::to_string(fixed) + " with a fixed result, " + std::to_string(reordered) + " with records in any order, " + std::to_string(varying) + " that differ between two SPIR-V runs (" + std::to_string(settled) + " of them with every value listed), " + std::to_string(skipped) + " skipped; Metal differs from SPIR-V in " + std::to_string(different) + "; " + std::to_string(keptBytes) + " bytes kept";
+    return "[msl-reference] " + std::to_string(dispatches.load()) + " dispatches and " + std::to_string(draws.load()) + " draws: " + std::to_string(fixed) + " with a fixed result, " + std::to_string(reordered) + " with records in any order, " + std::to_string(varying) + " that differ between two SPIR-V runs (" + std::to_string(settled) + " of them with every value listed), " + std::to_string(skipped) + " skipped, " + std::to_string(spirvAlone) + " recorded from SPIR-V alone; Metal differs from SPIR-V in " + std::to_string(different) + "; " + std::to_string(keptBytes) + " bytes kept";
 }
 
 ReferenceChecker::ReferenceChecker(const std::string& path, const std::string& gpu) : path(path) {

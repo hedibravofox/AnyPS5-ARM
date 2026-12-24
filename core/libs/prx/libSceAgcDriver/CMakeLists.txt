@@ -436,23 +436,6 @@ agc_embed_msl(TriangleVert TRIANGLE_VERT_MSL TEST)
 agc_embed_msl(VertexRange VERTEX_RANGE_MSL TEST)
 agc_embed_msl(VertexRangeProducer VERTEX_RANGE_PRODUCER_MSL TEST)
 
-foreach(agcBufferSizesStage IN ITEMS tesc tese)
-    string(TOUPPER "BUFFER_SIZES_${agcBufferSizesStage}_SPV" agcBufferSizesSymbol)
-    set(agcBufferSizesSource ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/BufferSizes.${agcBufferSizesStage})
-    set(agcBufferSizesSpv ${agcTestShaderGeneratedRoot}/BufferSizes_${agcBufferSizesStage}.spv)
-    set(agcBufferSizesHeader ${agcTestShaderGeneratedRoot}/BufferSizes_${agcBufferSizesStage}_spv.h)
-    add_custom_command(
-            OUTPUT "${agcBufferSizesHeader}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTestShaderGeneratedRoot}"
-            COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcBufferSizesSpv}" "${agcBufferSizesSource}"
-            COMMAND ${CMAKE_COMMAND} -DINPUT=${agcBufferSizesSpv} -DOUTPUT=${agcBufferSizesHeader}
-            -DSYMBOL=${agcBufferSizesSymbol} -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-            DEPENDS "${agcBufferSizesSource}" glslang-standalone
-            VERBATIM
-    )
-    list(APPEND agcBufferSizesHeaders "${agcBufferSizesHeader}")
-endforeach()
-
 set(ANYPS5_AGC_EXECUTION_TESTS "" CACHE STRING "tests/execution sources to build, by file name without extension; the others build a stub that reports a skip. Empty builds all")
 
 if(ANYPS5_AGC_EXECUTION_TESTS)
@@ -821,9 +804,10 @@ if(BUILD_TESTING)
             agc_driver_tessellation_text_direct
             agc_driver_tessellation_text_depth_remap
             agc_driver_tessellation_text_unwritten_inputs
-            agc_driver_tessellation_text_depth16)
+            agc_driver_tessellation_text_depth16
+            agc_driver_tessellation_text_reference)
     if(agcTessellationTextTests)
-        message(FATAL_ERROR "CI may run only the five agreed agc_driver_tessellation_text_ tests, not: ${agcTessellationTextTests}")
+        message(FATAL_ERROR "CI may run only the six agreed agc_driver_tessellation_text_ tests, not: ${agcTessellationTextTests}")
     endif()
 
     set(agcOneTryTests
@@ -831,7 +815,8 @@ if(BUILD_TESTING)
             agc_driver_tessellation_text_direct
             agc_driver_tessellation_text_depth_remap
             agc_driver_tessellation_text_unwritten_inputs
-            agc_driver_tessellation_text_depth16)
+            agc_driver_tessellation_text_depth16
+            agc_driver_tessellation_text_reference)
     foreach(agcGuardedTest IN ITEMS
             agc_driver_lds_src2
             agc_driver_ds_wrxchg2_b64

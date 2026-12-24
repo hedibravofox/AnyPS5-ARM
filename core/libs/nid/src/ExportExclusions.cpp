@@ -1,6 +1,5 @@
 #include <nid/ExportExclusions.hpp>
 #include <nid/ElfPatcher.hpp>
-#include <nid/PeNidPatcher.hpp>
 #include <nid/MachONidPatcher.hpp>
 #include <nid/NidPatcherUtils.hpp>
 #include <nid/NativePath.hpp>
@@ -35,59 +34,6 @@ std::string ReadName(const std::vector<std::uint8_t>& binary, std::uint64_t offs
     const auto end = static_cast<const char*>(std::memchr(start, 0, size));
     if (!end || end == start) throw std::runtime_error("invalid export reference name");
     return {start, end};
-}
-
-std::unordered_set<std::string> ReadPeExports(const std::vector<std::uint8_t>& binary) {
-    const std::uint64_t header = ReadValue<std::uint32_t>(binary, 0x3c);
-    if (ReadValue<std::uint32_t>(binary, header) != 0x4550) throw std::runtime_error("invalid reference PE signature");
-    const auto sectionCount = ReadValue<std::uint16_t>(binary, header + 6);
-    const auto optionalSize = ReadValue<std::uint16_t>(binary, header + 20);
-    const auto optional = header + 24;
-    RequireRange(binary, optional, optionalSize);
-    const auto magic = ReadValue<std::uint16_t>(binary, optional);
-    if (magic != 0x20b && magic != 0x10b) throw std::runtime_error("unsupported reference PE optional header");
-    const std::uint64_t directoryOffset = magic == 0x20b ? 112 : 96;
-    if (optionalSize < directoryOffset + sizeof(PeDataDirectory)) throw std::runtime_error("missing reference PE export directory");
-    if (ReadValue<std::uint32_t>(binary, optional + directoryOffset - 4) == 0) throw std::runtime_error("missing reference PE data directories");
-    const auto directory = ReadValue<PeDataDirectory>(binary, optional + directoryOffset);
-    if (!directory.VirtualAddress || directory.Size < sizeof(PeExportDirectory)) throw std::runtime_error("missing reference PE exports");
-    const auto sections = optional + optionalSize;
-    RequireRange(binary, sections, std::uint64_t{sectionCount} * sizeof(PeSectionHeader));
-    const auto headersSize = ReadValue<std::uint32_t>(binary, optional + 60);
-    const auto mapRva = [&](std::uint32_t rva, std::uint64_t size) -> std::uint64_t {
-        if (rva < headersSize && size <= headersSize - rva) {
-            RequireRange(binary, rva, size);
-            return rva;
-        }
-        for (std::uint16_t index = 0; index < sectionCount; ++index) {
-            const auto section = ReadValue<PeSectionHeader>(binary, sections + std::uint64_t{index} * sizeof(PeSectionHeader));
-            if (rva < section.VirtualAddress) continue;
-            const std::uint64_t relative = rva - section.VirtualAddress;
-            if (relative >= section.SizeOfRawData || size > section.SizeOfRawData - relative) continue;
-            const auto offset = std::uint64_t{section.PointerToRawData} + relative;
-            RequireRange(binary, offset, size);
-            return offset;
-        }
-        throw std::runtime_error("unmapped reference PE export RVA");
-    };
-    const auto table = ReadValue<PeExportDirectory>(binary, mapRva(directory.VirtualAddress, sizeof(PeExportDirectory)));
-    if (!table.NumberOfNames) throw std::runtime_error("reference PE has no named exports");
-    const auto names = mapRva(table.AddressOfNames, std::uint64_t{table.NumberOfNames} * 4);
-    const auto ordinals = mapRva(table.AddressOfNameOrdinals, std::uint64_t{table.NumberOfNames} * 2);
-    const auto functions = mapRva(table.AddressOfFunctions, std::uint64_t{table.NumberOfFunctions} * 4);
-    std::unordered_set<std::string> result;
-    for (std::uint32_t index = 0; index < table.NumberOfNames; ++index) {
-        const auto ordinal = ReadValue<std::uint16_t>(binary, ordinals + std::uint64_t{index} * 2);
-        if (ordinal >= table.NumberOfFunctions) throw std::runtime_error("invalid reference PE export ordinal");
-        if (!ReadValue<std::uint32_t>(binary, functions + std::uint64_t{ordinal} * 4)) continue;
-        const auto rva = ReadValue<std::uint32_t>(binary, names + std::uint64_t{index} * 4);
-        const auto offset = mapRva(rva, 1);
-        auto name = ReadName(binary, offset, binary.size() - offset);
-        mapRva(rva, name.size() + 1);
-        if (!result.insert(name).second) throw std::runtime_error("duplicate reference export: " + name);
-    }
-    if (result.empty()) throw std::runtime_error("reference PE has no named exports");
-    return result;
 }
 
 std::unordered_set<std::string> ReadElfExports(const std::vector<std::uint8_t>& binary) {
@@ -151,9 +97,7 @@ std::unordered_set<std::string> ReadExportExclusions(const std::string& path) {
     input.seekg(0);
     if (!input.read(reinterpret_cast<char*>(binary.data()), static_cast<std::streamsize>(binary.size()))) throw std::runtime_error("cannot read export reference: " + path);
     std::unordered_set<std::string> exports;
-    if (binary.size() >= 2 && binary[0] == 'M' && binary[1] == 'Z') {
-        exports = ReadPeExports(binary);
-    } else if (binary.size() >= 4 && binary[0] == 0x7f && binary[1] == 'E' && binary[2] == 'L' && binary[3] == 'F') {
+    if (binary.size() >= 4 && binary[0] == 0x7f && binary[1] == 'E' && binary[2] == 'L' && binary[3] == 'F') {
         exports = ReadElfExports(binary);
     } else if (binary.size() >= 4 && binary[0] == 0xcf && binary[1] == 0xfa && binary[2] == 0xed && binary[3] == 0xfe) {
         // Compared with the C names the patcher sees, so without Mach-O's leading underscore.

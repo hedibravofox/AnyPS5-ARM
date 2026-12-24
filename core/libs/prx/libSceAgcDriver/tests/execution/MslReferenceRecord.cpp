@@ -1,0 +1,310 @@
+#include "prx/libSceAgcDriver/Execution/include/MslReference.hpp"
+#include "DepthFastClearHarness.hpp"
+#include "Recompiler.hpp"
+#include "VulkanTestDevice.hpp"
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <span>
+#include <sstream>
+#include <string>
+#include <vector>
+#include <unistd.h>
+
+namespace {
+
+using AgcDriver::Graphics::Require;
+using AgcDriver::VulkanDevice;
+using namespace AgcDriver::Metal;
+
+constexpr std::uint32_t Threads = 32u;
+constexpr std::uint32_t Groups = 64u;
+constexpr std::size_t SurfaceBytes = 65536u;
+alignas(256) std::array<std::uint32_t, Threads> Stored{};
+alignas(256) std::array<std::uint32_t, Threads * Groups + 1u> Claimed{};
+std::array<std::byte, SurfaceBytes * 2u> Pixels{};
+
+alignas(256) constexpr std::array<std::uint32_t, 6> StoreCode{
+    0x34020082u, 0x7e0402ffu, 0x12345678u, 0xe0701000u, 0x80000201u, 0xbf810000u
+};
+
+alignas(256) constexpr std::array<std::uint32_t, 9> ClaimCode{
+    0x7e020281u, 0xe0c84000u, 0x80000100u, 0xbf8c0000u, 0x34040282u, 0x7e000204u, 0xe0701004u, 0x80000002u, 0xbf810000u
+};
+
+std::span<const std::byte> Bytes(std::span<const std::uint32_t> words) {
+    return std::as_bytes(words);
+}
+
+ReferenceOrder Classify(std::span<const std::uint32_t> spirv, std::span<const std::uint32_t> again, std::span<const std::uint32_t> metal, std::vector<ReferenceRecords> records) {
+    ReferenceRun run;
+    run.spirv = Bytes(spirv);
+    run.again = Bytes(again);
+    run.metal = Bytes(metal);
+    run.targets.push_back({0u, spirv.size_bytes(), std::move(records)});
+    return ClassifyReference(run);
+}
+
+void CheckHashes() {
+    const std::array<std::uint32_t, 6> first{7u, 1u, 2u, 3u, 4u, 9u};
+    const std::array<std::uint32_t, 6> swapped{7u, 3u, 4u, 1u, 2u, 9u};
+    const std::array<std::uint32_t, 6> mixed{7u, 1u, 4u, 3u, 2u, 9u};
+    const std::array<std::uint32_t, 6> header{8u, 1u, 2u, 3u, 4u, 9u};
+    const std::vector<ReferenceRecords> pairs{{4u, 20u, 8u}};
+    const auto expected = ReferenceHash(Bytes(first), pairs);
+    Require(ReferenceHash(Bytes(first)) != ReferenceHash(Bytes(swapped)), "a hash in order does not see two swapped records");
+    Require(expected == ReferenceHash(Bytes(swapped), pairs), "a hash of records in any order sees their order");
+    Require(expected != ReferenceHash(Bytes(mixed), pairs), "a hash of records in any order misses words that changed their record");
+    Require(expected != ReferenceHash(Bytes(header), pairs), "a hash of records in any order misses the word before them");
+    Require(ReferenceHash(Bytes(first).first(23)) != ReferenceHash(Bytes(first)), "a hash misses the last byte");
+    std::array<std::uint32_t, 67> longer{};
+    for (std::uint32_t index = 0; index < longer.size(); ++index) longer[index] = index * 3u;
+    const auto whole = ReferenceHash(Bytes(longer));
+    for (std::size_t bit = 0; bit < longer.size() * 32u; ++bit) {
+        longer[bit / 32u] ^= 1u << (bit % 32u);
+        Require(ReferenceHash(Bytes(longer)) != whole, "a hash misses bit " + std::to_string(bit) + " of a long buffer");
+        longer[bit / 32u] ^= 1u << (bit % 32u);
+    }
+    std::swap_ranges(longer.begin(), longer.begin() + 16, longer.begin() + 16);
+    Require(ReferenceHash(Bytes(longer)) != whole, "a hash does not see two swapped parts of a long buffer");
+    bool refused = false;
+    try {
+        static_cast<void>(ReferenceHash(Bytes(first), std::vector<ReferenceRecords>{{4u, 21u, 8u}}));
+    } catch (const std::exception&) {
+        refused = true;
+    }
+    Require(refused, "a range that holds no whole records was accepted");
+
+    Require(Classify(first, first, first, pairs) == ReferenceOrder::Fixed, "equal results are not fixed");
+    Require(Classify(first, first, mixed, pairs) == ReferenceOrder::Fixed, "a wrong Metal result was taken for one that depends on thread order");
+    Require(Classify(first, swapped, first, pairs) == ReferenceOrder::Reordered, "records in another order in the second SPIR-V run are not reported");
+    Require(Classify(first, first, swapped, pairs) == ReferenceOrder::Reordered, "records in another order in the Metal run are not reported");
+    Require(Classify(first, swapped, first, {}) == ReferenceOrder::Varying, "two different SPIR-V results are not reported");
+    Require(Classify(first, mixed, first, pairs) == ReferenceOrder::Varying, "two different sets of records are not reported");
+}
+
+std::vector<std::string> Lines(const std::string& path) {
+    std::ifstream file(path);
+    std::vector<std::string> lines;
+    for (std::string line; std::getline(file, line);) lines.push_back(line);
+    return lines;
+}
+
+void CheckChanges() {
+    std::array<std::uint32_t, 65> before{};
+    auto after = before;
+    Require(ReferenceChange(Bytes(before), Bytes(after)).empty(), "a run that changed nothing keeps bytes");
+    after[3] = 1u;
+    after[33] = 2u;
+    after[64] = 3u;
+    const auto change = ReferenceChange(Bytes(before), Bytes(after));
+    Require(change.size() == 3u * 16u + 64u + 64u + 4u, "a kept result has " + std::to_string(change.size()) + " bytes");
+    auto restored = before;
+    ApplyReferenceChange(change, std::as_writable_bytes(std::span(restored)));
+    Require(restored == after, "a kept result does not restore what the run left");
+    for (const std::size_t part : {std::size_t{8}, change.size() - 1u}) {
+        bool refused = false;
+        try {
+            ApplyReferenceChange(std::span(change).first(part), std::as_writable_bytes(std::span(restored)));
+        } catch (const std::exception&) {
+            refused = true;
+        }
+        Require(refused, "a kept result that is cut off was accepted");
+    }
+}
+
+void CheckLimit(const std::string& directory) {
+    const std::array<std::uint32_t, 2> first{1u, 2u};
+    const std::array<std::uint32_t, 2> second{2u, 1u};
+    const auto path = directory + "/limit";
+    ReferenceRecorder recorder(path, "test", 30u);
+    ReferenceRun run;
+    run.before = run.spirv = Bytes(first);
+    run.again = run.metal = Bytes(second);
+    run.targets.push_back({0u, 8u, {}});
+    recorder.Record(run);
+    bool refused = false;
+    try {
+        recorder.Record(run);
+    } catch (const std::exception&) {
+        refused = true;
+    }
+    Require(refused && std::filesystem::file_size(path + ".kept") == 24u, "kept results went over their limit");
+    refused = false;
+    try {
+        ReferenceRecorder again(path, "test");
+    } catch (const std::exception&) {
+        refused = true;
+    }
+    Require(refused, "an existing record was overwritten");
+}
+
+void Dispatch(VulkanDevice& device, std::span<const std::uint32_t> code, std::span<std::uint32_t> output, std::uint32_t groups) {
+    const auto address = reinterpret_cast<std::uintptr_t>(output.data());
+    const std::array<std::uint32_t, 4> userData{static_cast<std::uint32_t>(address), static_cast<std::uint32_t>((address >> 32u) & 0xffffu), static_cast<std::uint32_t>(output.size_bytes()), 0x31016facu};
+    const auto program = reinterpret_cast<std::uintptr_t>(code.data());
+    const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{program, std::as_bytes(code)}}};
+    const ShaderRecompiler::ShaderComputeStageInfo compute{{Threads, 1u, 1u}, 0u, {true, false, false}, false, 1u};
+    ShaderRecompiler::RecompileRequest request{
+        {ShaderRecompiler::ShaderStage::Compute, program, code, 0u, {}},
+        {32u, 0u, userData, compute, std::nullopt, std::nullopt, memory},
+        device.Target(),
+        {0u, 0u, 0u, 128u}
+    };
+    request.useCache = false;
+    const auto result = ShaderRecompiler::Recompile(request);
+    Require(!result.msl.empty(), "the program has no Metal text: " + result.mslRefusal);
+    device.Dispatch(result, groups, 1u, 1u, {}, program);
+    device.WaitIdle();
+}
+
+void Draw(VulkanDevice& device, const DepthFastClearHarness::Shaders& compiled) {
+    using namespace DepthFastClearHarness;
+    void* pointer = ::Pixels.data();
+    std::size_t space = ::Pixels.size();
+    const auto surface = reinterpret_cast<std::uintptr_t>(std::align(SurfaceBytes, SurfaceBytes, pointer, space));
+    Require(surface != 0u, "the draw's surface cannot be aligned");
+    const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{
+        {ShaderStage::Vertex, &compiled.vertex, 0},
+        {ShaderStage::Fragment, &compiled.pixel, PixelPushOffset(compiled.vertexPush, device.Target())}
+    }};
+    AgcDriver::Graphics::State state{};
+    state.stages = {AgcDriver::Graphics::ShaderPath::Vertex, 0u, 32u, 32u, std::nullopt, std::nullopt};
+    state.color = {surface, {Width, Height}, VK_FORMAT_R8G8B8A8_UNORM, SurfaceBytes, 0xe4u};
+    state.color.surfaceAddress = state.color.address;
+    state.color.surfaceExtent = state.color.extent;
+    state.color.tileMode = AgcDriver::Graphics::ColorTileMode::RenderTarget;
+    state.colors = {state.color};
+    state.hasColorTarget = true;
+    state.renderExtent = {Width, Height};
+    state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    state.viewport = {0, static_cast<float>(Height), static_cast<float>(Width), -static_cast<float>(Height), 0, 1};
+    state.negativeOneToOne = false;
+    state.scissor = {{0, 0}, {Width, Height}};
+    state.cullMode = VK_CULL_MODE_NONE;
+    state.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    state.blend.colorWriteMask = 15;
+    state.blends = {state.blend};
+    device.Draw(state, {0, static_cast<std::uint32_t>(Triangles().size()), 0, 1, 0, false}, shaders);
+    device.WaitIdle();
+}
+
+struct Entry {
+    std::string order;
+    std::string before;
+    std::string kept;
+    std::vector<std::array<std::string, 3>> results;
+};
+
+Entry Find(const std::vector<std::string>& lines, const std::string& name) {
+    for (const auto& line : lines) {
+        if (!line.starts_with(name + ' ')) continue;
+        std::vector<std::string> words;
+        for (std::size_t at = 0; at < line.size();) {
+            const auto end = std::min(line.find(' ', at), line.size());
+            words.push_back(line.substr(at, end - at));
+            at = end + 1u;
+        }
+        Require(words.size() > 12u && words[3] == "program" && words[5] == "modules" && words[7] == "before" && words[9] == "kept" && words[11] == "results", "unexpected line: " + line);
+        Entry entry{words[2], words[8], words[10], {}};
+        for (std::size_t index = 12u; index < words.size(); ++index) {
+            const auto first = words[index].find(':');
+            const auto second = words[index].find(':', first + 1u);
+            entry.results.push_back({words[index].substr(0, first), words[index].substr(first + 1u, second - first - 1u), words[index].substr(second + 1u)});
+        }
+        return entry;
+    }
+    throw std::runtime_error("the record has no line for " + name);
+}
+
+void CheckRecord(const std::string& path) {
+    const auto lines = Lines(path);
+    Require(lines.size() == 9u, "the record has " + std::to_string(lines.size()) + " lines, expected 5 of its header, 3 dispatches and 1 draw");
+    Require(lines[0] == "anyps5-reference 1" && lines[1].size() > 6u && lines[2].size() > 4u && lines[3].size() == 40u && lines[4].starts_with("driver ") && lines[4].size() == 39u, "the record's header is incomplete");
+    const auto first = Find(lines, "dispatch 0");
+    const auto second = Find(lines, "dispatch 1");
+    for (const auto* entry : {&first, &second}) Require(entry->order == "fixed" && entry->kept == "-", "a plain store does not have a fixed result");
+    Require(first.results == second.results && first.before != second.before, "the second store does not start from the first one's result");
+    for (const auto& result : first.results) Require(result[1] == result[2], "the Metal result of a plain store differs");
+
+    const auto claim = Find(lines, "dispatch 2");
+    if (claim.order == "fixed") {
+        Require(claim.kept == "-" && std::filesystem::file_size(path + ".kept") == 0u, "a fixed result was kept");
+    } else {
+        std::ifstream file(path + ".kept", std::ios::binary);
+        const std::string kept((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        const std::string left(reinterpret_cast<const char*>(Claimed.data()), sizeof(Claimed));
+        std::istringstream range(claim.kept);
+        std::string size;
+        std::getline(range, size, '+');
+        Require(size == "0", "the first kept result does not start the file");
+        std::size_t at = 0;
+        bool found = false;
+        for (const auto& result : claim.results) {
+            Require(static_cast<bool>(std::getline(range, size, '+')), "a target has no kept range in " + claim.kept);
+            const auto bytes = std::stoull(size);
+            Require(bytes <= kept.size() - at, "the kept range " + claim.kept + " is larger than the file");
+            std::string restored(std::stoull(result[0]), '\0');
+            ApplyReferenceChange(std::as_bytes(std::span(kept).subspan(at, bytes)), std::as_writable_bytes(std::span(restored)));
+            found = found || restored.find(left) != std::string::npos;
+            at += bytes;
+        }
+        Require(at == kept.size(), "the kept range " + claim.kept + " is not the whole file");
+        Require(found, "the kept bytes are not the ones the dispatch left in memory");
+    }
+    std::printf("claims in thread order: %s\n", claim.order.c_str());
+
+    const auto draw = Find(lines, "draw 0");
+    Require(draw.order == "fixed" && draw.results.size() == 1u && draw.results[0][1] == draw.results[0][2], "the draw's record is wrong");
+}
+
+struct Directory {
+    std::string path;
+    Directory() {
+        auto name = (std::filesystem::temp_directory_path() / "anyps5-reference-XXXXXX").string();
+        Require(mkdtemp(name.data()) != nullptr, "no temporary directory");
+        path = name;
+    }
+    ~Directory() {
+        std::error_code error;
+        std::filesystem::remove_all(path, error);
+    }
+};
+
+}
+
+int main() {
+    try {
+        CheckHashes();
+        const Directory directory;
+        CheckChanges();
+        CheckLimit(directory.path);
+        const auto path = directory.path + "/record";
+        setenv("APS5_VERIFY_MSL", "1", 1);
+        setenv("APS5_SYNC_DISPATCH", "1", 1);
+        setenv("APS5_RECORD_REFERENCE", path.c_str(), 1);
+        const auto device = OpenVulkanTestDevice();
+        if (!device) return VulkanTestSkipped;
+        Dispatch(*device, StoreCode, Stored, 1u);
+        Require(std::ranges::all_of(Stored, [](std::uint32_t word) { return word == StoreCode[2]; }), "the store did not run");
+        Dispatch(*device, StoreCode, Stored, 1u);
+        Dispatch(*device, ClaimCode, Claimed, Groups);
+        Require(Claimed[0] == Threads * Groups, "the claims did not run once: " + std::to_string(Claimed[0]));
+        for (std::uint32_t group = 0; group < Groups; ++group) Require(std::count(Claimed.begin() + 1, Claimed.end(), group) == Threads, "group " + std::to_string(group) + " did not claim one slot per thread");
+        Draw(*device, DepthFastClearHarness::Compile(*device));
+        CheckRecord(path);
+        std::puts("a reference record holds every checked dispatch and draw");
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

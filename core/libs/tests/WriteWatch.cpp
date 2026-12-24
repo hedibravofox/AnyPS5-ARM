@@ -441,7 +441,8 @@ void CheckChain() {
     Require(g_chainCalls == 1 && foreign.base[0] == 1, "a fault outside the watch did not reach the chained handler");
 }
 
-// A fault outside the watch that no handler takes ends the process with one [fatal] line on stderr.
+constexpr std::uint64_t FatalMark = 0xfa7a11ed5eedf00du;
+
 void CheckFatal() {
     int pipe[2];
     Require(::pipe(pipe) == 0, "cannot make a pipe");
@@ -452,6 +453,8 @@ void CheckFatal() {
         Region region(1);
         GuestWriteWatchRegister_nid_postfix(region.base, region.bytes);
         Region foreign(1);
+        const std::uint64_t mark = FatalMark;
+        std::memcpy(foreign.base, &mark, sizeof(mark));
         ::mprotect(foreign.base, foreign.bytes, PROT_READ);
         foreign.base[0] = 1;
         ::_exit(0);
@@ -466,6 +469,9 @@ void CheckFatal() {
     Require(WIFSIGNALED(status) && (WTERMSIG(status) == SIGBUS || WTERMSIG(status) == SIGSEGV), "the fault did not end the child");
     Require(output.find("[fatal] host signal ") == 0 && output.find(" that no handler takes ends the game: address 0x") != std::string::npos &&
         output.find("write_watch_tests+0x") != std::string::npos && output.back() == '\n', "the fatal line is missing or incomplete");
+    Require(output.find("[fatal] thread \"") != std::string::npos && output.find(" x28=0x") != std::string::npos && output.find(" sp=0x") != std::string::npos, "the registers are missing");
+    Require(output.find("[fatal] caller 1: 0x") != std::string::npos, "the callers are missing");
+    Require(output.find(" 0xfa7a11ed5eedf00d") != std::string::npos, "the memory a register points to is missing");
     std::printf("%s", output.c_str());
 }
 

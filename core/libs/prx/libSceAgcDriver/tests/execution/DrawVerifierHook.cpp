@@ -60,6 +60,7 @@ private:
 
 Surface ColorA{};
 Surface ColorB{};
+constexpr int CountedDraws = 130;
 
 struct Copies {
     VkImage image = VK_NULL_HANDLE;
@@ -76,6 +77,8 @@ struct Calls {
     std::atomic<int> after{0};
     std::atomic<int> skipped{0};
     std::atomic<int> completed{0};
+    std::atomic<int> runs{1};
+    std::atomic<bool> full{false};
     std::shared_ptr<Copies> last;
 };
 
@@ -149,12 +152,13 @@ bool Before(VerifiedDraw& draw, VerifiedRecording& recording) {
     ToBuffer(draw, recording, *copies, *copies->pre);
     draw.state = copies;
     calls.last = copies;
+    draw.runs = static_cast<std::uint32_t>(calls.runs.load());
     return true;
 }
 
 void Between(VerifiedDraw& draw, VerifiedRecording& recording) {
     ++calls.between;
-    Expect(calls.before == calls.between, "between ran without a before");
+    Expect(calls.between <= calls.before * calls.runs, "between ran without a before");
     auto& copies = *static_cast<Copies*>(draw.state.get());
     ToBuffer(draw, recording, copies, *copies.first);
     const auto commands = recording.Commands();
@@ -165,7 +169,7 @@ void Between(VerifiedDraw& draw, VerifiedRecording& recording) {
 
 void After(VerifiedDraw& draw, VerifiedRecording& recording) {
     ++calls.after;
-    Expect(calls.between == calls.after, "after ran without a between");
+    Expect(calls.between == calls.after * calls.runs, "after ran without a between");
     auto& copies = *static_cast<Copies*>(draw.state.get());
     ToBuffer(draw, recording, copies, *copies.kept);
     recording.OnComplete([] { ++calls.completed; });
@@ -175,7 +179,11 @@ void Skipped(const char*) {
     ++calls.skipped;
 }
 
-constexpr DrawVerifier Verifier{&Twin, &Before, &Between, &After, &Skipped};
+bool Full() {
+    return calls.full;
+}
+
+constexpr DrawVerifier Verifier{&Twin, &Before, &Between, &After, &Skipped, &Full};
 
 void Draw(const Context& context, AgcDriver::VulkanDevice& device, const DepthFastClearHarness::Shaders& compiled, Surface& surface) {
     const auto pixels = surface.Bytes();
@@ -259,6 +267,33 @@ int main() {
         recorder.Submit();
         recorder.Sync();
         Expect(calls.before == 1 && calls.after == 1, "a draw ran the verifier after it was removed");
+        auto counted = context;
+        counted.recorder = &recorder;
+        recorder.CountSamples();
+        const auto start = recorder.SamplesTotal();
+        Draw(counted, *device, shaders, ColorB);
+        const auto single = recorder.SamplesTotal() - start;
+        Expect(single != 0u, "the draw without the verifier passed no samples");
+        InstallDrawVerifier(&Verifier);
+        for (const int runs : {1, 2}) {
+            calls.before = calls.between = calls.after = 0;
+            calls.runs = runs;
+            const auto before = recorder.SamplesTotal();
+            for (int draw = 0; draw < CountedDraws; ++draw) Draw(counted, *device, shaders, ColorA);
+            const auto samples = recorder.SamplesTotal() - before;
+            Expect(calls.before == CountedDraws && calls.between == CountedDraws * runs && calls.after == CountedDraws, "the counted draws did not run " + std::to_string(runs) + " times before the twin");
+            Expect(samples == single * CountedDraws, std::to_string(CountedDraws) + " verified draws with " + std::to_string(runs) + " runs before the twin counted " + std::to_string(samples) + " samples, not " + std::to_string(single * CountedDraws));
+        }
+        calls.completed = 0;
+        calls.full = true;
+        Draw(counted, *device, shaders, ColorA);
+        Expect(calls.completed == 1, "a verifier whose copies are full did not get its draw finished");
+        calls.full = false;
+        Draw(counted, *device, shaders, ColorA);
+        Expect(calls.completed == 1, "a draw was finished although the verifier's copies are not full");
+        recorder.Sync();
+        calls.last.reset();
+        InstallDrawVerifier(nullptr);
         std::puts("draw verifier hook tests passed");
         return 0;
     } catch (const std::exception& error) {

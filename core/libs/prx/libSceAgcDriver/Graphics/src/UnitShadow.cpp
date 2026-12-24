@@ -245,7 +245,6 @@ void changedUnits(const UnitShadow& shadow, std::uint64_t first, std::uint64_t l
 }
 
 std::shared_ptr<ShadowSlab> makeSlab(const Context& context, std::uint64_t firstUnit, std::uint32_t units) {
-#ifdef __APPLE__
     const VkDeviceSize bytes = static_cast<VkDeviceSize>(units) * UnitBytes;
     const auto requirements = MetalBufferRequirements(context, bytes);
     VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
@@ -259,34 +258,6 @@ std::shared_ptr<ShadowSlab> makeSlab(const Context& context, std::uint64_t first
         return nullptr;
     }
     return std::make_shared<ShadowSlab>(context, buffer, memory, firstUnit, units);
-#else
-    VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    info.size = static_cast<VkDeviceSize>(units) * UnitBytes;
-    info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-    info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    VkBuffer buffer = VK_NULL_HANDLE;
-    if (context.Function<PFN_vkCreateBuffer>("vkCreateBuffer")(context.device, &info, nullptr, &buffer) != VK_SUCCESS) return nullptr;
-    VkMemoryRequirements requirements{};
-    context.Function<PFN_vkGetBufferMemoryRequirements>("vkGetBufferMemoryRequirements")(context.device, buffer, &requirements);
-    VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    allocation.allocationSize = requirements.size;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
-    try {
-        allocation.memoryTypeIndex = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (MemoryAccounting::Allocate(context, allocation, "unit shadow", &memory) != VK_SUCCESS) memory = VK_NULL_HANDLE;
-        if (memory != VK_NULL_HANDLE && context.Function<PFN_vkBindBufferMemory>("vkBindBufferMemory")(context.device, buffer, memory, 0) != VK_SUCCESS) {
-            MemoryAccounting::Free(context, memory);
-            memory = VK_NULL_HANDLE;
-        }
-    } catch (const std::exception&) {
-        memory = VK_NULL_HANDLE;
-    }
-    if (memory == VK_NULL_HANDLE) {
-        DestroyBuffer(context, buffer);
-        return nullptr;
-    }
-    return std::make_shared<ShadowSlab>(context, buffer, memory, firstUnit, units);
-#endif
 }
 
 struct SlabCopies {

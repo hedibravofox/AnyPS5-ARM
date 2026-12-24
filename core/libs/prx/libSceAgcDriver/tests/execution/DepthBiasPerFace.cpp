@@ -17,11 +17,9 @@
 #include <tuple>
 #include <vector>
 
-#ifdef __APPLE__
 extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
     return MockBufferHooks<nullptr>();
 }
-#endif
 
 namespace AgcDriver {
 
@@ -96,9 +94,7 @@ AgcDriver::Graphics::Context TracedContext(const AgcDriver::VulkanDevice& device
     Trace.viewports = 0;
     Trace.scissors = 0;
     context.functions = &Trace.functions;
-#ifdef __APPLE__
     ObservedFunctions().store(&Trace.functions);
-#endif
     return context;
 }
 

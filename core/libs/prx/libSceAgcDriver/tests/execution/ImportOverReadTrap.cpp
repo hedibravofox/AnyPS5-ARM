@@ -91,9 +91,7 @@ int Run() {
     Memory::SetUnwatchHook(&TrapDuringImport);
     Importer = std::this_thread::get_id();
     alarm(10);
-#ifdef __APPLE__
     return RefusedDuringImport(base, trapped, page);
-#endif
     Require(HostImportFor(ImportContext, base + 256, 16) == nullptr, "an import over a page trapped while it was being made did not wait for the trap");
     Require(LateTrapSet.load(std::memory_order_acquire) == 1, "the read trap is unavailable");
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);

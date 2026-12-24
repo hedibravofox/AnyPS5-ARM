@@ -94,11 +94,9 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL Resolve(VkDevice, const char* name) {
 }
 
 
-#ifdef __APPLE__
 extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
     return MockBufferHooks<Resolve>();
 }
-#endif
 int main(int argc, char** argv) {
     Check(argc == 2, "expected shared, independent, cached, failure or exception");
     const std::string_view mode(argv[1]);

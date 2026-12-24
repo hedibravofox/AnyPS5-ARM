@@ -25,10 +25,6 @@
 #include <atomic>
 #include <algorithm>
 #include <bit>
-#if defined(__x86_64__) || defined(_M_X64)
-#include <emmintrin.h>
-#include <cpuid.h>
-#endif
 #include <functional>
 #include <cstdio>
 #include <cstdlib>
@@ -47,7 +43,6 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
-#if defined(__APPLE__)
 #include <dlfcn.h>
 #include <execinfo.h>
 #include <fcntl.h>
@@ -56,25 +51,6 @@
 #include <pthread.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#else
-#include <cstdint>
-#include <dlfcn.h>
-#include <execinfo.h>
-#include <fcntl.h>
-#ifndef __APPLE__
-#include <link.h>
-#endif
-#include <pthread.h>
-#include <sys/ioctl.h>
-#include <sys/uio.h>
-#include <unistd.h>
-#include "prx/libc/include/specifics/linux/HostMapping.hpp"
-#ifdef __APPLE__
-#include <mach/mach.h>
-#include <mach/mach_vm.h>
-#include <sys/mman.h>
-#endif
-#endif
 
 namespace AgcDriver::GuestMemory {
 namespace {
@@ -811,25 +787,6 @@ void ForgetInaccessiblePages(std::uintptr_t address, std::size_t bytes) {
     Pages().forgetInaccessible(address, bytes);
 }
 
-#ifdef __linux__
-int mainImageExtent(dl_phdr_info* info, std::size_t, void* data) {
-    constexpr auto mask = static_cast<std::uintptr_t>(PageBytes - 1);
-    auto& span = *static_cast<PageSpan*>(data);
-    std::uintptr_t first = std::numeric_limits<std::uintptr_t>::max();
-    std::uintptr_t last = 0;
-    for (int index = 0; index < info->dlpi_phnum; ++index) {
-        const auto& header = info->dlpi_phdr[index];
-        if (header.p_type != PT_LOAD || header.p_memsz == 0) continue;
-        first = std::min(first, static_cast<std::uintptr_t>(info->dlpi_addr + header.p_vaddr) & ~mask);
-        last = std::max(last, static_cast<std::uintptr_t>(info->dlpi_addr + header.p_vaddr + header.p_memsz + mask) & ~mask);
-    }
-    if (first < last) {
-        span.base = first;
-        span.size = static_cast<std::size_t>(last - first);
-    }
-    return 1;
-}
-#endif
 
 void PageStates::initialize() {
     if (ready.load(std::memory_order_acquire)) return;
@@ -837,13 +794,6 @@ void PageStates::initialize() {
         GuestArena::GuestArenaRange_nid_postfix(&arena.base, &arena.size);
         const bool arenaCached = arena.allocate();
         bool imageCached = false;
-#if defined(__linux__)
-        static const bool noImageCache = std::getenv("APS5_NO_IMAGE_PAGE_CACHE") != nullptr;
-        if (!noImageCache) {
-            dl_iterate_phdr(mainImageExtent, &image);
-            imageCached = image.allocate();
-        }
-#endif
         if (arenaCached || imageCached || WriteIndexEnabled()) GuestAllocations::GuestAllocationsSetInvalidator_nid_postfix(&ForgetPages);
         if (arenaCached || imageCached) GuestArena::GuestArenaSetAccessObserver_nid_postfix(&ForgetInaccessiblePages);
     });
@@ -865,66 +815,6 @@ struct HostRun {
     bool writable = false;
 };
 
-enum class MapsScan { Failed, Missing, Found };
-
-MapsScan mappingAbove(std::uintptr_t cursor, HostRun& run) {
-    const TimedAccess timed(CounterQuery, 0);
-    const int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return MapsScan::Failed;
-    struct Slot {};
-    auto& text = ThreadScratch<std::array<char, 16384>, Slot>();
-    enum class Field { First, Last, Permissions, Rest };
-    auto field = Field::First;
-    std::uintptr_t first = 0;
-    std::uintptr_t last = 0;
-    unsigned digits = 0;
-    char permissions[2] = {};
-    const auto finish = [&](MapsScan result) {
-        close(fd);
-        return result;
-    };
-    const auto digit = [](char character) {
-        if (character >= '0' && character <= '9') return character - '0';
-        if (character >= 'a' && character <= 'f') return character - 'a' + 10;
-        return -1;
-    };
-    std::size_t wanted = 256;
-    for (;;) {
-        const auto got = read(fd, text.data(), wanted);
-        wanted = text.size();
-        if (got < 0 && errno == EINTR) continue;
-        if (got < 0) return finish(MapsScan::Failed);
-        if (got == 0) return finish(field == Field::First && digits == 0 ? MapsScan::Missing : MapsScan::Failed);
-        for (ssize_t index = 0; index < got; ++index) {
-            const char character = text[static_cast<std::size_t>(index)];
-            if (field == Field::Rest) {
-                if (character != '\n') continue;
-                field = Field::First;
-                first = 0;
-                last = 0;
-                digits = 0;
-            } else if (field == Field::Permissions) {
-                if (character == ' ' || character == '\n') return finish(MapsScan::Failed);
-                permissions[digits++] = character;
-                if (digits < 2) continue;
-                if (last > cursor) {
-                    run = HostRun{first, last, permissions[0] == 'r', permissions[0] == 'r' && permissions[1] == 'w'};
-                    return finish(MapsScan::Found);
-                }
-                field = Field::Rest;
-            } else if (character == (field == Field::First ? '-' : ' ')) {
-                if (digits == 0 || (field == Field::Last && first >= last)) return finish(MapsScan::Failed);
-                field = field == Field::First ? Field::Last : Field::Permissions;
-                digits = 0;
-            } else {
-                const int value = digit(character);
-                if (value < 0 || ++digits > 2 * sizeof(std::uintptr_t)) return finish(MapsScan::Failed);
-                auto& target = field == Field::First ? first : last;
-                target = (target << 4) | static_cast<std::uintptr_t>(value);
-            }
-        }
-    }
-}
 
 // Calls `emit` with consecutive runs of uniform accessibility covering [address, address + bytes) in
 // order, stopping early when it returns false. Returns false when the address space cannot be queried.
@@ -947,7 +837,6 @@ bool describePages(std::uintptr_t address, std::size_t bytes, Emit&& emit, bool 
                 continue;
             }
         }
-#if defined(__APPLE__)
         // macOS keeps no guest arena, so the page states above never cover guest memory. Memory the
         // allocation registry holds as readable is answered from its ranges instead of a
         // mach_vm_region call (a system call per range under Rosetta, millions per 10 s): each thread
@@ -1042,95 +931,6 @@ bool describePages(std::uintptr_t address, std::size_t bytes, Emit&& emit, bool 
         if (!emit(PageRun{cursor, next, readable, writable})) return true;
         cursor = next;
         kernelAsked = 0;
-#else
-        const auto generation = GuestAllocations::GuestAllocationsGeneration_nid_postfix();
-        const auto access = pages.accessSerial.load(std::memory_order_acquire);
-        const auto recordRun = [&](std::uintptr_t next, bool readable, bool writable) {
-            constexpr auto mask = static_cast<std::uintptr_t>(PageBytes - 1);
-            pages.record(cursor & ~mask, (next + mask) & ~mask, readable, writable, generation, access);
-        };
-        if (const int fd = HostMapping::QueryFd(); fd >= 0) {
-            procmap_query query{};
-            query.size = sizeof(query);
-            query.query_flags = PROCMAP_QUERY_COVERING_OR_NEXT_VMA;
-            query.query_addr = cursor;
-            if (ioctl(fd, PROCMAP_QUERY, &query) == 0) {
-                if (query.vma_end <= cursor || query.vma_start >= query.vma_end) return false;
-                if (query.vma_start > cursor) {
-                    const auto gapEnd = std::min<std::uintptr_t>(end, query.vma_start);
-                    recordRun(gapEnd, false, false);
-                    if (!emit(PageRun{cursor, gapEnd, false, false})) return true;
-                    cursor = gapEnd;
-                    continue;
-                }
-                const bool readable = (query.vma_flags & PROCMAP_QUERY_VMA_READABLE) != 0;
-                const bool writable = readable && (query.vma_flags & PROCMAP_QUERY_VMA_WRITABLE) != 0;
-                const auto next = std::min<std::uintptr_t>(end, query.vma_end);
-                recordRun(next, readable, writable);
-                if (!emit(PageRun{cursor, next, readable, writable})) return true;
-                cursor = next;
-                continue;
-            }
-            if (errno == ENOENT) {
-                static_cast<void>(emit(PageRun{cursor, end, false, false}));
-                return true;
-            }
-            return false;
-        }
-#ifdef __APPLE__
-        {
-            mach_vm_address_t region = cursor;
-            mach_vm_size_t regionSize = 0;
-            vm_region_basic_info_data_64_t info{};
-            mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
-            mach_port_t object = MACH_PORT_NULL;
-            const auto status = mach_vm_region(mach_task_self(), &region, &regionSize, VM_REGION_BASIC_INFO_64, reinterpret_cast<vm_region_info_t>(&info), &count, &object);
-            if (status == KERN_INVALID_ADDRESS) {
-                static_cast<void>(emit(PageRun{cursor, end, false, false}));
-                return true;
-            }
-            if (status != KERN_SUCCESS || regionSize == 0) return false;
-            if (region > cursor) {
-                const auto gapEnd = std::min<std::uintptr_t>(end, region);
-                if (!emit(PageRun{cursor, gapEnd, false, false})) return true;
-                cursor = gapEnd;
-                continue;
-            }
-            bool readable = (info.protection & VM_PROT_READ) != 0;
-            bool writable = readable && (info.protection & VM_PROT_WRITE) != 0;
-            auto next = std::min<std::uintptr_t>(end, region + regionSize);
-            std::uintptr_t watchedEnd = next;
-            const int logical = GuestWriteWatch::GuestWriteWatchProtection_nid_postfix(cursor, next, &watchedEnd);
-            if (logical >= 0) {
-                readable = readable && (logical & PROT_READ) != 0;
-                writable = readable && (logical & PROT_WRITE) != 0;
-            }
-            if (watchedEnd > cursor && watchedEnd < next) next = watchedEnd;
-            recordRun(next, readable, writable);
-            if (!emit(PageRun{cursor, next, readable, writable})) return true;
-            cursor = next;
-            continue;
-        }
-#endif
-        HostRun run;
-        const auto scanned = mappingAbove(cursor, run);
-        if (scanned == MapsScan::Failed) return false;
-        if (scanned == MapsScan::Missing) {
-            static_cast<void>(emit(PageRun{cursor, end, false, false}));
-            return true;
-        }
-        if (run.first > cursor) {
-            const auto gapEnd = std::min(end, run.first);
-            recordRun(gapEnd, false, false);
-            if (!emit(PageRun{cursor, gapEnd, false, false})) return true;
-            cursor = gapEnd;
-            continue;
-        }
-        const auto next = std::min(end, run.last);
-        recordRun(next, run.readable, run.writable);
-        if (!emit(PageRun{cursor, next, run.readable, run.writable})) return true;
-        cursor = next;
-#endif
     }
     return true;
 }
@@ -1140,21 +940,9 @@ bool onOwnLiveStack(std::uintptr_t address, std::size_t bytes) {
         std::uintptr_t low = 0;
         std::uintptr_t high = 0;
         Bounds() {
-#if defined(__APPLE__)
             const auto self = pthread_self();
             high = reinterpret_cast<std::uintptr_t>(pthread_get_stackaddr_np(self));
             low = high - pthread_get_stacksize_np(self);
-#else
-            pthread_attr_t attributes;
-            if (pthread_getattr_np(pthread_self(), &attributes) != 0) return;
-            void* base = nullptr;
-            std::size_t size = 0;
-            if (pthread_attr_getstack(&attributes, &base, &size) == 0 && base != nullptr) {
-                low = reinterpret_cast<std::uintptr_t>(base);
-                high = low + size;
-            }
-            pthread_attr_destroy(&attributes);
-#endif
         }
     };
     struct Slot {};
@@ -1163,35 +951,12 @@ bool onOwnLiveStack(std::uintptr_t address, std::size_t bytes) {
     return bounds.high != 0 && frame >= bounds.low && frame < bounds.high && address >= frame && address < bounds.high && bytes <= bounds.high - address;
 }
 
-#ifdef __linux__
-bool pageStateRecorded(std::uintptr_t address, std::size_t bytes) {
-    auto& pages = Pages();
-    pages.initialize();
-    for (auto at = address & ~static_cast<std::uintptr_t>(PageBytes - 1); at < address + bytes; at += PageBytes) {
-        if (const auto* span = pages.spanOf(at); span != nullptr && span->load(at) != 0) return true;
-    }
-    return false;
-}
-
-bool readableWithoutQuery(std::uintptr_t address, std::size_t bytes) {
-    constexpr std::size_t limit = 4096;
-    if (bytes > limit || HostMapping::QueryFd() >= 0 || pageStateRecorded(address, bytes)) return false;
-    thread_local std::array<std::byte, limit> scratch;
-    iovec local{scratch.data(), bytes};
-    iovec remote{reinterpret_cast<void*>(address), bytes};
-    static const pid_t self = getpid();
-    return ::process_vm_readv(self, &local, 1, &remote, 1, 0) == static_cast<ssize_t>(bytes);
-}
-#endif
 
 // Checks that [address, address + bytes) is mapped with read (and, if asked, write) access. Returns
 // an empty string when it is, otherwise why it is not.
 bool checkAccess(std::uintptr_t address, std::size_t bytes, bool writable, std::string* reason) {
     const TimedAccess timed(CounterVerify, bytes);
     if (onOwnLiveStack(address, bytes)) return true;
-#ifdef __linux__
-    if (!writable && readableWithoutQuery(address, bytes)) return true;
-#endif
     bool accessible = true;
     const bool queried = describePages(address, bytes, [&](const PageRun& run) {
         if (!run.readable) {
@@ -1342,7 +1107,6 @@ std::vector<std::uint64_t> PagesOf(std::span<const std::pair<std::uint64_t, std:
 
 std::vector<std::uint8_t> TrappedPages(std::span<const std::uint64_t> pages) {
     std::vector<std::uint8_t> trapped(pages.size(), 0);
-#if defined(__APPLE__) || defined(__linux__)
     std::vector<std::pair<std::uintptr_t, std::uintptr_t>> runs;
     for (std::size_t from = 0; from < pages.size();) {
         auto to = from + 1;
@@ -1357,7 +1121,6 @@ std::vector<std::uint8_t> TrappedPages(std::span<const std::uint64_t> pages) {
         const auto run = std::partition_point(runs.begin(), runs.end(), [&](const auto& candidate) { return candidate.second <= page; });
         trapped[index] = run != runs.end() && run->first < page + WritePageBytes;
     }
-#endif
     return trapped;
 }
 
@@ -2807,26 +2570,20 @@ bool ImportWatched(std::uint64_t address, std::size_t bytes, const std::function
     const auto stop = (address + bytes + page - 1) & ~(page - 1);
     const bool covered = tracker.covers(first, static_cast<std::size_t>(stop - first));
     const auto runImport = [&] {
-#if defined(__APPLE__)
         const OwnHostWrite own;
         std::optional<GuestArena::HostWrite> open;
         if (importMayWriteGuest && !open.emplace(reinterpret_cast<void*>(first), static_cast<std::size_t>(stop - first), GuestArena::HostWrite::Try).Open()) return false;
-#else
-        static_cast<void>(importMayWriteGuest);
-#endif
         return import();
     };
     if (!staysWatched) {
         std::vector<std::uint64_t> hashes;
         std::vector<std::uint8_t> unknown;
-#if defined(__APPLE__)
         if (covered && importMayWriteGuest && Accessible(reinterpret_cast<const void*>(first), static_cast<std::size_t>(stop - first), false)) {
             hashes.assign(static_cast<std::size_t>((stop - first) / page), 0);
             unknown.assign(hashes.size(), 0);
             const std::array<std::pair<std::uint64_t, std::uint64_t>, 1> span{{{first, stop}}};
             HashPages(first, span, hashes, unknown);
         }
-#endif
         const bool before = covered && walkWrites(tracker, first, stop, StampKind::Cpu, true);
         if (!runImport()) return false;
         bumpSubscriptions(first, stop - first, WriteBumpSource::Import);
@@ -3216,15 +2973,11 @@ std::uint64_t StoreOwnBytes(std::uint64_t address, std::size_t bytes, const std:
 
 static void copyOwnBytes(std::uint64_t address, std::span<const std::byte> source) {
     if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix() && GuestArena::GuestArenaWriteSharedBacking_nid_no_patch(address, source.data(), source.size())) return;
-#ifdef __APPLE__
     // Opened for the store instead of faulting: under Rosetta a host store into a watched page can fault
     // without the signal ever reaching the watch (Stray's queue stalled on a label for good).
     GuestWriteWatch::GuestWriteWatchBeginHostWrite_nid_postfix(reinterpret_cast<const void*>(address), source.size());
     std::memcpy(reinterpret_cast<void*>(address), source.data(), source.size());
     GuestWriteWatch::GuestWriteWatchEndHostWrite_nid_postfix(reinterpret_cast<const void*>(address), source.size());
-#else
-    std::memcpy(reinterpret_cast<void*>(address), source.data(), source.size());
-#endif
 }
 
 std::uint64_t StoreOwnBytes(std::uint64_t address, std::span<const std::byte> source) {
@@ -3516,7 +3269,6 @@ bool GpuLockCallersProfiled() {
 }
 
 void NoteOtherWaitStack(GpuLockStats& stats, double waitedMs) {
-#ifdef __APPLE__
     void* raw[8] = {};
     const int captured = ::backtrace(raw, 8);
     std::array<void*, 6> key{};
@@ -3524,15 +3276,10 @@ void NoteOtherWaitStack(GpuLockStats& stats, double waitedMs) {
     auto& entry = stats.otherWaitStacks[key];
     ++entry.first;
     entry.second += waitedMs;
-#else
-    static_cast<void>(stats);
-    static_cast<void>(waitedMs);
-#endif
 }
 
 std::string OtherWaitStacksReport(GpuLockStats& stats) {
     std::string report;
-#ifdef __APPLE__
     std::vector<std::pair<std::array<void*, 6>, std::pair<std::uint64_t, double>>> entries(stats.otherWaitStacks.begin(), stats.otherWaitStacks.end());
     std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.second.second > b.second.second; });
     for (std::size_t i = 0; i < entries.size() && i < 4; ++i) {
@@ -3551,7 +3298,6 @@ std::string OtherWaitStacksReport(GpuLockStats& stats) {
             report += text;
         }
     }
-#endif
     stats.otherWaitStacks.clear();
     return report;
 }
@@ -3862,13 +3608,8 @@ std::uint32_t GpuLockThreadTag() {
 }
 
 GpuMutexType& GpuMutex() {
-#ifdef __APPLE__
     static auto* mutex = new GpuMutexType;
     return *mutex;
-#else
-    static GpuMutexType mutex;
-    return mutex;
-#endif
 }
 
 std::function<bool()> YieldToGpuMutexWaiters(std::function<bool()> stop) {
@@ -4205,7 +3946,6 @@ void SetCompareMappedHook(void (*hook)(std::uint64_t address, std::size_t bytes)
 Compare CompareMapped(std::uint64_t address, std::span<const std::byte> bytes) {
     if (bytes.empty()) return Compare::Equal;
     if (address == 0 || bytes.size() > std::numeric_limits<std::uintptr_t>::max() - address) return Compare::Unmapped;
-#if defined(__linux__) || defined(__APPLE__)
     if (compareMappedHookArmed()) compareMappedHook(address, bytes.size());
     constexpr std::size_t ChunkBytes = 64 * PageBytes;
     struct CompareMappedChunk {};
@@ -4229,7 +3969,6 @@ Compare CompareMapped(std::uint64_t address, std::span<const std::byte> bytes) {
     }
     errno = savedErrno;
     return compared;
-#endif
     auto outcome = Compare::Equal;
     // Each run's page state is consulted right before its bytes are compared.
     const bool queried = describePages(static_cast<std::uintptr_t>(address), bytes.size(), [&](const PageRun& run) {
@@ -4246,20 +3985,10 @@ Compare CompareMapped(std::uint64_t address, std::span<const std::byte> bytes) {
 Compare CopyMapped(std::uint64_t address, std::span<std::byte> out) {
     if (out.empty()) return Compare::Equal;
     if (address == 0 || out.size() > std::numeric_limits<std::uintptr_t>::max() - address) return Compare::Unmapped;
-#if defined(__linux__) || defined(__APPLE__)
     const int savedErrno = errno;
     const bool copied = GuestCopyInUnsynced_nid_no_patch(out.data(), reinterpret_cast<const void*>(address), out.size());
     errno = savedErrno;
     return copied ? Compare::Equal : Compare::Unmapped;
-#else
-    auto outcome = Compare::Equal;
-    const bool queried = describePages(static_cast<std::uintptr_t>(address), out.size(), [&](const PageRun& run) {
-        if (!run.readable) outcome = Compare::Unmapped;
-        else std::memcpy(out.data() + (run.begin - address), reinterpret_cast<const void*>(run.begin), static_cast<std::size_t>(run.end - run.begin));
-        return outcome == Compare::Equal;
-    });
-    return queried ? outcome : Compare::Unmapped;
-#endif
 }
 
 void WriteChangedCommitted(std::uint64_t address, std::span<const std::byte> current, std::span<const std::byte> original) {
@@ -4275,24 +4004,9 @@ void WriteChangedCommitted(std::uint64_t address, std::span<const std::byte> cur
     }
 }
 
-#if defined(__x86_64__) || defined(_M_X64)
-static std::uint32_t changedByteCount(__m128i same) {
-    const auto sums = _mm_sad_epu8(_mm_and_si128(same, _mm_set1_epi8(1)), _mm_setzero_si128());
-    return 16u - static_cast<std::uint32_t>(_mm_cvtsi128_si32(_mm_add_epi32(sums, _mm_unpackhi_epi64(sums, sums))));
-}
-#endif
 
 std::uint32_t ChangedByteStoreLimit() {
-#if defined(__x86_64__) || defined(_M_X64)
-    static const auto limit = [] {
-        unsigned eax = 0, ebx = 0, ecx = 0, edx = 0;
-        if (__get_cpuid(0, &eax, &ebx, &ecx, &edx) == 0) return 4u;
-        return ebx == 0x68747541u && edx == 0x69746e65u && ecx == 0x444d4163u ? 16u : 4u;
-    }();
-    return limit;
-#else
     return 16u;
-#endif
 }
 
 static void appendStored(std::vector<std::pair<std::uint64_t, std::uint64_t>>& stored, std::uint64_t begin, std::uint64_t end) {
@@ -4327,38 +4041,6 @@ static void writeChanged(std::uint64_t address, std::span<const std::byte> curre
         std::size_t firstChanged = size;
         std::size_t lastChanged = 0;
         std::size_t at = 0;
-#if defined(__x86_64__) || defined(_M_X64)
-        bool masked = false;
-        for (; at + 16 <= size; at += 16) {
-            const auto bytes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(current.data() + at));
-            const auto uploaded = _mm_loadu_si128(reinterpret_cast<const __m128i*>(original.data() + at));
-            auto same = _mm_cmpeq_epi8(bytes, uploaded);
-            if (keepGuest) same = _mm_or_si128(same, _mm_xor_si128(_mm_cmpeq_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(destination + at)), uploaded), _mm_set1_epi8(-1)));
-            const auto equal = static_cast<std::uint32_t>(_mm_movemask_epi8(same));
-            if (equal == 0xffffu) continue;
-            const auto changed = ~equal & 0xffffu;
-            if (equal == 0) _mm_storeu_si128(reinterpret_cast<__m128i*>(destination + at), bytes);
-            else if (byteStoreLimit < 16 && changedByteCount(same) > byteStoreLimit) {
-                _mm_maskmoveu_si128(bytes, _mm_xor_si128(same, _mm_set1_epi8(-1)), reinterpret_cast<char*>(destination + at));
-                masked = true;
-            } else {
-                for (auto bits = changed; bits != 0; bits &= bits - 1) {
-                    const auto index = at + static_cast<std::size_t>(std::countr_zero(bits));
-                    destination[index] = current[index];
-                }
-            }
-            firstChanged = std::min(firstChanged, at + static_cast<std::size_t>(std::countr_zero(changed)));
-            lastChanged = std::max(lastChanged, at + 32 - static_cast<std::size_t>(std::countl_zero(changed)));
-            if (stored == nullptr) continue;
-            for (auto bits = changed; bits != 0;) {
-                const auto first = static_cast<std::uint32_t>(std::countr_zero(bits));
-                const auto length = static_cast<std::uint32_t>(std::countr_one(bits >> first));
-                appendStored(*stored, address + at + first, address + at + first + length);
-                bits &= ~(((1u << length) - 1u) << first);
-            }
-        }
-        if (masked) _mm_sfence();
-#endif
         for (; at < size; ++at) {
             if (current[at] == original[at] || (keepGuest && destination[at] != original[at])) continue;
             destination[at] = current[at];

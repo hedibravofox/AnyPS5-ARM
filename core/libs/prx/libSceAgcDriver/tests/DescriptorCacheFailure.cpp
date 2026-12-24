@@ -197,11 +197,9 @@ bool KeptSetFailure() {
 }
 }
 
-#ifdef __APPLE__
 extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
     return MockBufferHooks<Resolve>();
 }
-#endif
 
 int main() {
     int failures = 0;

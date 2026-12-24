@@ -62,9 +62,7 @@
 #include <thread>
 #include <unordered_map>
 #include <utility>
-#if defined(__APPLE__) || defined(__linux__)
 #include <unistd.h>
-#endif
 
 namespace AgcDriver::Graphics {
 
@@ -1014,13 +1012,11 @@ bool Texture::CanDepthCopyFrom(const StorageTexture& source, const GuestTextureR
 
 bool Texture::CanBlockCopyFrom(const StorageTexture& source, const GuestTextureResource& descriptor) {
     if (DecodeRdna2Bc1(descriptor.format)) return false;
-#ifdef __APPLE__
     // Technical debt: on MoltenVK the copy from the block-sized uint image into the BC image returns
     // stale blocks after the storage image is written again (agc_driver_bc_block_copy).
     static_cast<void>(source);
     static_cast<void>(descriptor);
     return false;
-#endif
     const auto& from = source.Descriptor();
     if (descriptor.gcnPitch != 0 && from.gcnPitch == descriptor.gcnPitch && (descriptor.width != from.width || descriptor.height != from.height)) {
         return !IsBlockCompressed(descriptor.format) && !IsBlockCompressed(from.format) && !IsSrgbTextureFormat(descriptor.format) && BytesPerElement(from.format) == BytesPerElement(descriptor.format)
@@ -5204,12 +5200,8 @@ void StorageTexture::MarkDirty() {
 }
 
 bool StorageTexture::storesAtOnce() const {
-#ifdef __APPLE__
     static const bool deferred = std::getenv("APS5_DEFER_UNWATCHED_WRITEBACK") != nullptr;
     return !deferred && GuestMemory::WriteWatched() && !GuestMemory::Watched(descriptor.baseAddress, static_cast<std::size_t>(guestBytes));
-#else
-    return false;
-#endif
 }
 
 bool StorageTexture::allPendingSaved() const {
@@ -5945,7 +5937,6 @@ bool LabelTrapResolveWaits(std::uint64_t address, std::size_t bytes) {
 
 namespace {
 
-#if defined(__APPLE__) || defined(__linux__)
 std::atomic<bool> labelTrapsSet{false};
 
 std::uint64_t TrapPage() {
@@ -5976,7 +5967,6 @@ bool LabelTrapsEnabled() {
     }();
     return enabled;
 }
-#endif
 
 void waitForIdlePublish(const char* reason) {
     if (reason == nullptr || std::strcmp(reason, "idle") != 0 || Recorder::InCompletion()) return;
@@ -6067,7 +6057,6 @@ bool StorageTexture::FlushPending(std::uint64_t address, std::size_t bytes, cons
                 ++it;
             }
         }
-#if defined(__APPLE__) || defined(__linux__)
         if (!flush.empty() && labelTrapsSet.load(std::memory_order_relaxed)) {
             const auto selected = flush.size();
             for (auto it = pending.textures.begin(); it != pending.textures.end();) {
@@ -6083,7 +6072,6 @@ bool StorageTexture::FlushPending(std::uint64_t address, std::size_t bytes, cons
             }
             std::rotate(flush.begin(), flush.begin() + static_cast<std::ptrdiff_t>(selected), flush.end());
         }
-#endif
         // Still pending for the adjacency rule of writeBack until each one is stored.
         for (const auto& texture : flush) pending.flushing.push_back(texture.get());
         ++pending.flushingChanges;
@@ -6671,7 +6659,6 @@ std::size_t StorageTexture::StoreSmallPending(const char* reason) {
     return stored;
 }
 
-#if defined(__APPLE__)
 bool StorageTexture::trapReadsAtLabel(const StorageTexture* texture) {
     auto& pending = Pending();
     const auto page = TrapShareBytes;
@@ -6687,7 +6674,6 @@ bool StorageTexture::trapReadsAtLabel(const StorageTexture* texture) {
     texture->readTrapped.store(true, std::memory_order_release);
     return true;
 }
-#endif
 
 void StorageTexture::StoreReadbackBeforeLabel(const char* reason, VkDevice device) {
     static const bool disabled = std::getenv("APS5_NO_LABEL_READBACK_STORE") != nullptr;
@@ -6700,31 +6686,10 @@ void StorageTexture::StoreReadbackBeforeLabel(const char* reason, VkDevice devic
     } ordered{gpuOrdered};
     std::vector<std::pair<std::uint64_t, std::size_t>> ranges;
     std::vector<std::pair<std::uint64_t, std::size_t>> occasional;
-#if defined(__linux__)
-    std::vector<std::shared_ptr<StorageTexture>> imported;
-    if (LabelTrapsEnabled()) {
-        {
-            auto& pending = Pending();
-            std::lock_guard lock(pending.mutex);
-            for (auto* texture : pending.textures) {
-                if ((texture->descriptor.tileMode != TextureTileMode::kLinear && texture->guestBytes > SmallStoreBytes) || texture->readTrapped.load(std::memory_order_acquire)) continue;
-                if (auto alive = texture->weak_from_this().lock()) imported.push_back(std::move(alive));
-            }
-        }
-        std::erase_if(imported, [](const std::shared_ptr<StorageTexture>& texture) { return !ReadTrappableHostImportCovers(texture->context, texture->descriptor.baseAddress, static_cast<std::size_t>(texture->guestBytes), TrapPage()); });
-        std::sort(imported.begin(), imported.end(), [](const std::shared_ptr<StorageTexture>& left, const std::shared_ptr<StorageTexture>& right) { return std::less<const StorageTexture*>{}(left.get(), right.get()); });
-    }
-    const auto storesOverImport = [&](const StorageTexture* texture) {
-        const auto found = std::lower_bound(imported.begin(), imported.end(), texture, [](const std::shared_ptr<StorageTexture>& stored, const StorageTexture* wanted) { return std::less<const StorageTexture*>{}(stored.get(), wanted); });
-        return found != imported.end() && found->get() == texture;
-    };
-#elif defined(__APPLE__)
     const auto storesOverImport = [](const StorageTexture*) { return true; };
-#endif
     {
         auto& pending = Pending();
         std::lock_guard lock(pending.mutex);
-#if defined(__APPLE__) || defined(__linux__)
         const bool trap = LabelTrapsEnabled();
         if (trap) labelTrapsSet.store(true, std::memory_order_relaxed);
         const auto generation = trap ? GuestWriteWatch::GuestWriteWatchReadTrapGeneration_nid_postfix() : 0;
@@ -6759,16 +6724,10 @@ void StorageTexture::StoreReadbackBeforeLabel(const char* reason, VkDevice devic
             if (after - inside > (texture->guestBytes != 0 ? 1 : 0)) return true;
             return inside != spans.begin() && reach[static_cast<std::size_t>(inside - spans.begin()) - 1] > first;
         };
-#endif
-#if defined(__APPLE__) || defined(__linux__)
         const bool quiet = trap && pending.quietVersion == pending.textures.Version() && pending.quietFlushing == pending.flushingChanges && pending.quietGeneration == generation;
-#else
-        const bool quiet = false;
-#endif
         for (const auto* texture : pending.textures) {
             if (quiet) break;
             if (texture->descriptor.tileMode != TextureTileMode::kLinear && texture->guestBytes > SmallStoreBytes) continue;
-#if defined(__APPLE__) || defined(__linux__)
             if (trap) {
                 const bool trapped = texture->readTrapped.load(std::memory_order_acquire);
                 if (trapped && pending.labelSettled && texture->readTrapGeneration == generation) continue;
@@ -6779,10 +6738,8 @@ void StorageTexture::StoreReadbackBeforeLabel(const char* reason, VkDevice devic
                 }
                 if (trapped) settled = false;
             }
-#endif
             ranges.emplace_back(texture->descriptor.baseAddress, static_cast<std::size_t>(texture->guestBytes));
         }
-#if defined(__APPLE__) || defined(__linux__)
         if (trap && !quiet) {
             pending.labelSettled = settled;
             const bool clean = settled && ranges.empty();
@@ -6790,7 +6747,6 @@ void StorageTexture::StoreReadbackBeforeLabel(const char* reason, VkDevice devic
             pending.quietFlushing = clean ? pending.flushingChanges : ~std::uint64_t{0};
             pending.quietGeneration = clean ? generation : ~std::uint64_t{0};
         }
-#endif
         const bool occasionalDue = occasionalWrites.exchange(false);
         for (auto* texture : pending.textures) {
             if (!occasionalDue) break;
@@ -6800,13 +6756,11 @@ void StorageTexture::StoreReadbackBeforeLabel(const char* reason, VkDevice devic
                 occasionalWrites.store(true);
                 continue;
             }
-#if defined(__APPLE__)
             const auto coversTrapped = [&](const StorageTexture* other) { return other != texture && other->readTrapped.load(std::memory_order_acquire) && other->overlaps(texture->descriptor.baseAddress, static_cast<std::size_t>(texture->guestBytes)); };
             if (trap && std::any_of(pending.textures.begin(), pending.textures.end(), coversTrapped)) {
                 occasionalWrites.store(true);
                 continue;
             }
-#endif
             if (!texture->writtenOccasionally.exchange(false, std::memory_order_relaxed)) continue;
             occasionalLabelStores.fetch_add(1, std::memory_order_relaxed);
             occasional.emplace_back(texture->descriptor.baseAddress, static_cast<std::size_t>(texture->guestBytes));
@@ -6822,34 +6776,25 @@ std::size_t StorageTexture::StoreDrawnLinear(const char* reason) {
     GuestMemory::TagGpuLockSite(GuestMemory::GpuLockSite::Flush);
     std::lock_guard gpu(GuestMemory::GpuMutex());
     std::vector<std::pair<std::uint64_t, std::size_t>> ranges;
-#if defined(__APPLE__)
     const bool trap = (std::strcmp(reason, "label") == 0 || std::strcmp(reason, "interrupt") == 0) && LabelTrapsEnabled();
     if (trap) labelTrapsSet.store(true, std::memory_order_relaxed);
     std::vector<std::shared_ptr<StorageTexture>> linear;
-#endif
     {
         std::lock_guard lock(pending.mutex);
         for (const auto& entry : pending.drawn) {
             auto* texture = entry.texture;
             if (!texture->dirty) continue;
-#if defined(__APPLE__)
             if (trap && texture->descriptor.tileMode == TextureTileMode::kLinear) {
                 if (auto alive = texture->weak_from_this().lock()) {
                     linear.push_back(std::move(alive));
                     continue;
                 }
             }
-#endif
             ranges.emplace_back(texture->descriptor.baseAddress, static_cast<std::size_t>(texture->guestBytes));
         }
     }
-#if defined(__APPLE__)
     std::erase_if(linear, [&](const std::shared_ptr<StorageTexture>& texture) {
-#if defined(__APPLE__)
         if (HostImportCovers(texture->context, texture->descriptor.baseAddress, static_cast<std::size_t>(texture->guestBytes))) return false;
-#else
-        if (ReadTrappableHostImportCovers(texture->context, texture->descriptor.baseAddress, static_cast<std::size_t>(texture->guestBytes), TrapPage())) return false;
-#endif
         ranges.emplace_back(texture->descriptor.baseAddress, static_cast<std::size_t>(texture->guestBytes));
         return true;
     });
@@ -6861,7 +6806,6 @@ std::size_t StorageTexture::StoreDrawnLinear(const char* reason) {
             ranges.emplace_back(texture->descriptor.baseAddress, static_cast<std::size_t>(texture->guestBytes));
         }
     }
-#endif
     std::size_t stored = 0;
     for (const auto& [address, bytes] : ranges) {
         if (FlushPending(address, bytes, nullptr, reason)) ++stored;
@@ -8817,7 +8761,6 @@ std::uint64_t StorageTexture::borrowUnits(StorageTexture& source, const std::vec
 }
 
 void StorageTexture::releaseReadTraps(bool sharingPages) {
-#if defined(__APPLE__) || defined(__linux__)
     if (!labelTrapsSet.load(std::memory_order_relaxed)) return;
     const auto release = [](const StorageTexture* texture) {
         if (texture->readTrapped.exchange(false, std::memory_order_acq_rel)) GuestWriteWatch::GuestWriteWatchReleaseReads_nid_postfix(static_cast<std::uintptr_t>(texture->descriptor.baseAddress), static_cast<std::size_t>(texture->guestBytes));
@@ -8835,13 +8778,9 @@ void StorageTexture::releaseReadTraps(bool sharingPages) {
     for (const auto* texture : pending.flushing) {
         if (texture != this && texture->overlaps(first, bytes)) release(texture);
     }
-#else
-    static_cast<void>(sharingPages);
-#endif
 }
 
 void StorageTexture::storeTrappedOverlaps(const char* reason) {
-#if defined(__APPLE__) || defined(__linux__)
     if (!labelTrapsSet.load(std::memory_order_relaxed)) return;
     std::vector<std::pair<std::uint64_t, std::size_t>> ranges;
     {
@@ -8853,9 +8792,6 @@ void StorageTexture::storeTrappedOverlaps(const char* reason) {
         }
     }
     for (const auto& [address, bytes] : ranges) static_cast<void>(FlushPending(address, bytes, nullptr, reason));
-#else
-    static_cast<void>(reason);
-#endif
 }
 
 void StorageTexture::writeBack(std::uint64_t address, std::size_t bytes) {

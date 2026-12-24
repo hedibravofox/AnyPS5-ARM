@@ -217,10 +217,8 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-#ifdef __APPLE__
         std::puts("skipped, block copies into sampled textures are off on macOS (see docs/dev/TechnicalDebt.md)");
         return VulkanTestSkipped;
-#endif
         GuestBlock buffers;
         Input = std::span<float>(reinterpret_cast<float*>(buffers.Data()), Threads * 3u);
         Output = std::span<std::uint32_t>(reinterpret_cast<std::uint32_t*>(buffers.Data() + 4096u), Threads * 4u);

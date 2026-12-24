@@ -1,4 +1,6 @@
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/ColorTargetLayout.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
 #include "Recompiler.hpp"
 #include "MeshGeometryFixture.hpp"
 #include "execution/VulkanTestDevice.hpp"
@@ -26,6 +28,7 @@ constexpr std::uint32_t Width = 192;
 constexpr std::uint32_t Height = 128;
 constexpr std::array<std::uint8_t, 4> Background{16, 24, 40, 255};
 alignas(256) std::array<std::byte, Width * Height * 4> Pixels{};
+std::span<std::byte> TiledPixels{};
 
 constexpr auto& GeometryCode = AgcDriver::Test::MeshGeometryCode;
 
@@ -206,10 +209,14 @@ void DrawMesh(AgcDriver::VulkanDevice& device, const MeshDraw& setup) {
         std::nullopt
     };
     const auto pixelResult = ShaderRecompiler::Recompile(fragment);
-    const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{
-        {ShaderStage::Mesh, &meshResult, 0},
-        {ShaderStage::Fragment, &pixelResult, PixelPushOffset(meshPush, target)}
-    }};
+    std::vector<AgcDriver::Graphics::CompiledShader> shaders{{ShaderStage::Mesh, &meshResult, 0}};
+    ShaderRecompiler::RecompileResult passthrough;
+    if (target.meshAsCompute) {
+        Require(!target.mslModules || !meshResult.msl.empty(), "the emulated mesh program has no Metal text: " + meshResult.mslRefusal);
+        passthrough = ShaderRecompiler::BuildMeshPassthroughVertexShader(meshResult, pixelResult, target, false);
+        shaders.push_back({ShaderStage::Vertex, &passthrough, 0});
+    }
+    shaders.push_back({ShaderStage::Fragment, &pixelResult, PixelPushOffset(meshPush, target)});
 
     AgcDriver::Graphics::State state{};
     state.stages = {AgcDriver::Graphics::ShaderPath::Geometry, setup.stagesRegister, setup.waveSize, 64, setup.mesh, std::nullopt};
@@ -218,6 +225,13 @@ void DrawMesh(AgcDriver::VulkanDevice& device, const MeshDraw& setup) {
     state.pointSizeMax = setup.vertex.pointSizeMax;
     state.paClVsOutCntl = setup.vertex.paClVsOutCntl;
     state.color = {reinterpret_cast<std::uintptr_t>(Pixels.data()), {Width, Height}, VK_FORMAT_R8G8B8A8_UNORM, Pixels.size(), 0xe4u};
+    const AgcDriver::Graphics::ColorTargetLayout tiled(Width, Height, AgcDriver::Graphics::ColorTileMode::RenderTarget);
+    if (target.meshAsCompute) {
+        tiled.Tile(Pixels, TiledPixels);
+        state.color.address = reinterpret_cast<std::uintptr_t>(TiledPixels.data());
+        state.color.bytes = tiled.Bytes();
+        state.color.tileMode = AgcDriver::Graphics::ColorTileMode::RenderTarget;
+    }
     state.colors = {state.color};
     state.hasColorTarget = true;
     state.renderExtent = {Width, Height};
@@ -233,6 +247,11 @@ void DrawMesh(AgcDriver::VulkanDevice& device, const MeshDraw& setup) {
     state.blendConstants = {};
     device.Draw(state, setup.draw, shaders);
     device.WaitIdle();
+    if (target.meshAsCompute) {
+        AgcDriver::Graphics::StorageTexture::FlushAllPending("emulated mesh test");
+        device.WaitIdle();
+        tiled.Detile(TiledPixels, Pixels);
+    }
 }
 
 constexpr ShaderRecompiler::MeshConfiguration SmallSubgroup{4u, 4u, 12u, 12u, 4u, 64u, 1024u, 0u, 4u};
@@ -351,8 +370,15 @@ int main() {
         if (!testDevice) return VulkanTestSkipped;
         auto& device = *testDevice;
         const auto target = device.Target();
-        if (!target.mesh.has_value()) {
-            std::puts("skipped, the device has no VK_EXT_mesh_shader");
+        const bool emulated = target.meshAsCompute;
+        const AgcDriver::Graphics::ColorTargetLayout tiled(Width, Height, AgcDriver::Graphics::ColorTileMode::RenderTarget);
+        if (emulated) {
+            auto* registered = static_cast<std::byte*>(::operator new(tiled.Bytes(), std::align_val_t{65536}));
+            GuestAllocations::Mutation().Add(registered, tiled.Bytes(), true, true, true);
+            TiledPixels = {registered, tiled.Bytes()};
+        }
+        if (!target.mesh.has_value() && !emulated) {
+            std::puts("skipped, the device has neither VK_EXT_mesh_shader nor the compute route for mesh programs");
             return VulkanTestSkipped;
         }
         if (device.DeviceName().starts_with("llvmpipe")) {
@@ -411,80 +437,82 @@ int main() {
             }
         }
 
-        ClearPixels();
-        auto pointSubgroup = SmallSubgroup;
-        pointSubgroup.outputPrimitiveSize = 1u;
-        for (const auto pointWave : {32u, 64u}) {
+        if (!emulated) {
             ClearPixels();
-            DrawMesh(device, {pointSubgroup, {0, static_cast<std::uint32_t>(Ordered.size()), 0, 1, 0, false}, VertexBufferDescriptor(Ordered.data(), static_cast<std::uint32_t>(Ordered.size())), ShaderRecompiler::MeshDrawPushOffsetBytes, false, pointWave});
-            for (std::uint32_t triangle = 0; triangle < Triangles; ++triangle) {
-                const auto& position = Ordered[3u * triangle].position;
-                const auto x = static_cast<std::uint32_t>((position[0] + 1.0f) * 0.5f * Width);
-                const auto y = static_cast<std::uint32_t>((1.0f - position[1]) * 0.5f * Height);
-                const auto offset = (static_cast<std::size_t>(y) * Width + x) * 4u;
-                Require(PixelIs(offset, TriangleColor(triangle)), "mesh point missing at first exported index for primitive " + std::to_string(triangle));
-                Require(PixelIs(CellPixel(triangle), Background), "mesh point output filled the interior of its packed triangle");
-            }
-        }
-
-        for (const auto pointWave : {32u, 64u}) {
-            for (const auto size : {3.0f, 4.0f}) {
+            auto pointSubgroup = SmallSubgroup;
+            pointSubgroup.outputPrimitiveSize = 1u;
+            for (const auto pointWave : {32u, 64u}) {
                 ClearPixels();
-                MeshDraw points{pointSubgroup, {0, static_cast<std::uint32_t>(Ordered.size()), 0, 1, 0, false}, VertexBufferDescriptor(Ordered.data(), static_cast<std::uint32_t>(Ordered.size()))};
-                points.waveSize = pointWave;
-                points.vertex.pointSize = size;
-                DrawMesh(device, points);
-                for (std::uint32_t primitive = 0; primitive < Triangles; ++primitive) {
-                    std::uint32_t covered = 0;
-                    for (std::size_t pixel = 0; pixel < Pixels.size(); pixel += 4u) covered += PixelIs(pixel, TriangleColor(primitive));
-                    Require(covered == static_cast<std::uint32_t>(size * size), "mesh point did not cover its register-sized square");
+                DrawMesh(device, {pointSubgroup, {0, static_cast<std::uint32_t>(Ordered.size()), 0, 1, 0, false}, VertexBufferDescriptor(Ordered.data(), static_cast<std::uint32_t>(Ordered.size())), ShaderRecompiler::MeshDrawPushOffsetBytes, false, pointWave});
+                for (std::uint32_t triangle = 0; triangle < Triangles; ++triangle) {
+                    const auto& position = Ordered[3u * triangle].position;
+                    const auto x = static_cast<std::uint32_t>((position[0] + 1.0f) * 0.5f * Width);
+                    const auto y = static_cast<std::uint32_t>((1.0f - position[1]) * 0.5f * Height);
+                    const auto offset = (static_cast<std::size_t>(y) * Width + x) * 4u;
+                    Require(PixelIs(offset, TriangleColor(triangle)), "mesh point missing at first exported index for primitive " + std::to_string(triangle));
+                    Require(PixelIs(CellPixel(triangle), Background), "mesh point output filled the interior of its packed triangle");
                 }
             }
-            for (const auto exportedSize : {6.0f, -3.0f}) {
-                ClearPixels();
-                const auto& baseCode = pointWave == 32u ? Wave32GeometryCode : GeometryCode;
-                std::array<std::uint32_t, GeometryCode.size() + 4u> sizedCode{};
-                std::copy_n(baseCode.begin(), 101u, sizedCode.begin());
-                sizedCode[92] = 0xbf88000eu;
-                sizedCode[99] = 0xf80000cfu;
-                sizedCode[101] = 0x7e6802ffu;
-                sizedCode[102] = std::bit_cast<std::uint32_t>(exportedSize);
-                sizedCode[103] = 0xf80008d1u;
-                sizedCode[104] = 0x00000034u;
-                std::copy(baseCode.begin() + 101u, baseCode.end(), sizedCode.begin() + 105u);
-                MeshDraw exported{pointSubgroup, {0, static_cast<std::uint32_t>(Ordered.size()), 0, 1, 0, false}, VertexBufferDescriptor(Ordered.data(), static_cast<std::uint32_t>(Ordered.size()))};
-                exported.waveSize = pointWave;
-                exported.code = sizedCode;
-                exported.vertex.paClVsOutCntl = (1u << 16u) | (1u << 21u);
-                exported.vertex.pointSizeMin = 3.0f;
-                exported.vertex.pointSizeMax = 4.0f;
-                DrawMesh(device, exported);
-                for (std::uint32_t primitive = 0; primitive < Triangles; ++primitive) {
-                    std::uint32_t covered = 0;
-                    for (std::size_t pixel = 0; pixel < Pixels.size(); pixel += 4u) covered += PixelIs(pixel, TriangleColor(primitive));
-                    const auto side = exportedSize < 3.0f ? 3u : 4u;
-                    Require(covered == side * side, "mesh point ignored its exported size or clamp");
+
+            for (const auto pointWave : {32u, 64u}) {
+                for (const auto size : {3.0f, 4.0f}) {
+                    ClearPixels();
+                    MeshDraw points{pointSubgroup, {0, static_cast<std::uint32_t>(Ordered.size()), 0, 1, 0, false}, VertexBufferDescriptor(Ordered.data(), static_cast<std::uint32_t>(Ordered.size()))};
+                    points.waveSize = pointWave;
+                    points.vertex.pointSize = size;
+                    DrawMesh(device, points);
+                    for (std::uint32_t primitive = 0; primitive < Triangles; ++primitive) {
+                        std::uint32_t covered = 0;
+                        for (std::size_t pixel = 0; pixel < Pixels.size(); pixel += 4u) covered += PixelIs(pixel, TriangleColor(primitive));
+                        Require(covered == static_cast<std::uint32_t>(size * size), "mesh point did not cover its register-sized square");
+                    }
+                }
+                for (const auto exportedSize : {6.0f, -3.0f}) {
+                    ClearPixels();
+                    const auto& baseCode = pointWave == 32u ? Wave32GeometryCode : GeometryCode;
+                    std::array<std::uint32_t, GeometryCode.size() + 4u> sizedCode{};
+                    std::copy_n(baseCode.begin(), 101u, sizedCode.begin());
+                    sizedCode[92] = 0xbf88000eu;
+                    sizedCode[99] = 0xf80000cfu;
+                    sizedCode[101] = 0x7e6802ffu;
+                    sizedCode[102] = std::bit_cast<std::uint32_t>(exportedSize);
+                    sizedCode[103] = 0xf80008d1u;
+                    sizedCode[104] = 0x00000034u;
+                    std::copy(baseCode.begin() + 101u, baseCode.end(), sizedCode.begin() + 105u);
+                    MeshDraw exported{pointSubgroup, {0, static_cast<std::uint32_t>(Ordered.size()), 0, 1, 0, false}, VertexBufferDescriptor(Ordered.data(), static_cast<std::uint32_t>(Ordered.size()))};
+                    exported.waveSize = pointWave;
+                    exported.code = sizedCode;
+                    exported.vertex.paClVsOutCntl = (1u << 16u) | (1u << 21u);
+                    exported.vertex.pointSizeMin = 3.0f;
+                    exported.vertex.pointSizeMax = 4.0f;
+                    DrawMesh(device, exported);
+                    for (std::uint32_t primitive = 0; primitive < Triangles; ++primitive) {
+                        std::uint32_t covered = 0;
+                        for (std::size_t pixel = 0; pixel < Pixels.size(); pixel += 4u) covered += PixelIs(pixel, TriangleColor(primitive));
+                        const auto side = exportedSize < 3.0f ? 3u : 4u;
+                        Require(covered == side * side, "mesh point ignored its exported size or clamp");
+                    }
                 }
             }
-        }
 
-        ClearPixels();
-        auto lineSubgroup = FastLaunchSubgroup;
-        lineSubgroup.maxPrimitives = 2u;
-        lineSubgroup.outputPrimitiveSize = 2u;
-        DrawMesh(device, {lineSubgroup, {0, LineStrips, 0, 1, 0, false}, VertexBufferDescriptor(LineStripVertices.data(), static_cast<std::uint32_t>(LineStripVertices.size())), ShaderRecompiler::MeshDrawPushOffsetBytes, false, 32u, VK_CULL_MODE_NONE, LineStripCode, 0x482030u});
-        const auto linePixel = [](std::uint32_t x, std::uint32_t y) { return (static_cast<std::size_t>(y) * Width + x) * 4u; };
-        for (std::uint32_t strip = 0; strip < LineStrips; ++strip) {
-            const auto row = LineStripRow(strip);
-            const auto color = TriangleColor(strip);
-            const auto where = "line strip " + std::to_string(strip) + ": ";
-            for (std::uint32_t x = 32; x <= 160; x += 8) Require(PixelIs(linePixel(x, row), color), where + "horizontal line pixel (" + std::to_string(x) + ", " + std::to_string(row) + ") is " + PixelText(linePixel(x, row)));
-            for (std::uint32_t y = row + 4u; y <= row + 16u; y += 4) Require(PixelIs(linePixel(168, y), color), where + "vertical line pixel (168, " + std::to_string(y) + ") is " + PixelText(linePixel(168, y)));
-            for (const auto& [x, y, what] : {std::tuple{96u, row - 3u, "above the horizontal line"}, std::tuple{96u, row + 3u, "below the horizontal line"}, std::tuple{150u, row + 5u, "inside the triangle of the strip's three vertices"}, std::tuple{96u, row + 10u, "on the edge closing the strip"}, std::tuple{96u, row + 24u, "between this strip and the next"}, std::tuple{8u, row, "left of the strip"}, std::tuple{184u, row + 10u, "right of the strip"}}) {
-                Require(PixelIs(linePixel(x, y), Background), where + "pixel (" + std::to_string(x) + ", " + std::to_string(y) + ") " + what + " is " + PixelText(linePixel(x, y)));
+            ClearPixels();
+            auto lineSubgroup = FastLaunchSubgroup;
+            lineSubgroup.maxPrimitives = 2u;
+            lineSubgroup.outputPrimitiveSize = 2u;
+            DrawMesh(device, {lineSubgroup, {0, LineStrips, 0, 1, 0, false}, VertexBufferDescriptor(LineStripVertices.data(), static_cast<std::uint32_t>(LineStripVertices.size())), ShaderRecompiler::MeshDrawPushOffsetBytes, false, 32u, VK_CULL_MODE_NONE, LineStripCode, 0x482030u});
+            const auto linePixel = [](std::uint32_t x, std::uint32_t y) { return (static_cast<std::size_t>(y) * Width + x) * 4u; };
+            for (std::uint32_t strip = 0; strip < LineStrips; ++strip) {
+                const auto row = LineStripRow(strip);
+                const auto color = TriangleColor(strip);
+                const auto where = "line strip " + std::to_string(strip) + ": ";
+                for (std::uint32_t x = 32; x <= 160; x += 8) Require(PixelIs(linePixel(x, row), color), where + "horizontal line pixel (" + std::to_string(x) + ", " + std::to_string(row) + ") is " + PixelText(linePixel(x, row)));
+                for (std::uint32_t y = row + 4u; y <= row + 16u; y += 4) Require(PixelIs(linePixel(168, y), color), where + "vertical line pixel (168, " + std::to_string(y) + ") is " + PixelText(linePixel(168, y)));
+                for (const auto& [x, y, what] : {std::tuple{96u, row - 3u, "above the horizontal line"}, std::tuple{96u, row + 3u, "below the horizontal line"}, std::tuple{150u, row + 5u, "inside the triangle of the strip's three vertices"}, std::tuple{96u, row + 10u, "on the edge closing the strip"}, std::tuple{96u, row + 24u, "between this strip and the next"}, std::tuple{8u, row, "left of the strip"}, std::tuple{184u, row + 10u, "right of the strip"}}) {
+                    Require(PixelIs(linePixel(x, y), Background), where + "pixel (" + std::to_string(x) + ", " + std::to_string(y) + ") " + what + " is " + PixelText(linePixel(x, y)));
+                }
             }
+            Require(PixelIs(0, Background) && PixelIs(Pixels.size() - 4u, Background), "line strips: the corners changed");
         }
-        Require(PixelIs(0, Background) && PixelIs(Pixels.size() - 4u, Background), "line strips: the corners changed");
 
         constexpr std::size_t recordBlockBytes = 65536;
         auto* record = static_cast<std::uint32_t*>(::operator new(recordBlockBytes, std::align_val_t{65536}));
@@ -500,22 +528,24 @@ int main() {
             ClearPixels();
             DrawMesh(device, {WideSubgroup, draw, VertexBufferDescriptor(Scrambled.data(), static_cast<std::uint32_t>(Scrambled.size()))});
         };
-        drawIndirect(static_cast<std::uint32_t>(Indices.size()), 1, 0);
-        CheckTriangles("indirect indexed triangle list");
-        drawIndirect(3u * 10u, 1, 3u * 5u);
-        for (std::uint32_t triangle = 0; triangle < Triangles; ++triangle) {
-            const auto offset = CellPixel(triangle);
-            const bool drawn = triangle >= 5u && triangle < 15u;
-            Require(drawn ? PixelIs(offset, TriangleColor(triangle)) : PixelIs(offset, Background), "indirect index range: triangle " + std::to_string(triangle) + " pixel " + PixelText(offset));
-        }
-        drawIndirect(1000u, 1, 3u * (Triangles - 2u));
-        for (std::uint32_t triangle = 0; triangle < Triangles; ++triangle) {
-            const auto offset = CellPixel(triangle);
-            Require(triangle >= Triangles - 2u ? PixelIs(offset, TriangleColor(triangle)) : PixelIs(offset, Background), "indirect index count past the buffer: triangle " + std::to_string(triangle) + " pixel " + PixelText(offset));
-        }
-        for (const auto& [count, instances, first] : {std::array<std::uint32_t, 3>{static_cast<std::uint32_t>(Indices.size()), 0u, 0u}, std::array<std::uint32_t, 3>{0u, 1u, 0u}, std::array<std::uint32_t, 3>{3u, 1u, static_cast<std::uint32_t>(Indices.size())}}) {
-            drawIndirect(count, instances, first);
-            for (std::uint32_t triangle = 0; triangle < Triangles; ++triangle) Require(PixelIs(CellPixel(triangle), Background), "an empty indirect record drew triangle " + std::to_string(triangle));
+        if (!emulated) {
+            drawIndirect(static_cast<std::uint32_t>(Indices.size()), 1, 0);
+            CheckTriangles("indirect indexed triangle list");
+            drawIndirect(3u * 10u, 1, 3u * 5u);
+            for (std::uint32_t triangle = 0; triangle < Triangles; ++triangle) {
+                const auto offset = CellPixel(triangle);
+                const bool drawn = triangle >= 5u && triangle < 15u;
+                Require(drawn ? PixelIs(offset, TriangleColor(triangle)) : PixelIs(offset, Background), "indirect index range: triangle " + std::to_string(triangle) + " pixel " + PixelText(offset));
+            }
+            drawIndirect(1000u, 1, 3u * (Triangles - 2u));
+            for (std::uint32_t triangle = 0; triangle < Triangles; ++triangle) {
+                const auto offset = CellPixel(triangle);
+                Require(triangle >= Triangles - 2u ? PixelIs(offset, TriangleColor(triangle)) : PixelIs(offset, Background), "indirect index count past the buffer: triangle " + std::to_string(triangle) + " pixel " + PixelText(offset));
+            }
+            for (const auto& [count, instances, first] : {std::array<std::uint32_t, 3>{static_cast<std::uint32_t>(Indices.size()), 0u, 0u}, std::array<std::uint32_t, 3>{0u, 1u, 0u}, std::array<std::uint32_t, 3>{3u, 1u, static_cast<std::uint32_t>(Indices.size())}}) {
+                drawIndirect(count, instances, first);
+                for (std::uint32_t triangle = 0; triangle < Triangles; ++triangle) Require(PixelIs(CellPixel(triangle), Background), "an empty indirect record drew triangle " + std::to_string(triangle));
+            }
         }
         const auto drawIndirectAuto = [&](std::uint32_t count, std::uint32_t instances, std::uint32_t first, std::uint32_t base) {
             const std::array<std::uint32_t, 4> words{count, instances, first, 0u};
@@ -534,17 +564,19 @@ int main() {
                 Require(drawn ? PixelIs(offset, TriangleColor(triangle)) : PixelIs(offset, Background), name + ": triangle " + std::to_string(triangle) + " pixel " + PixelText(offset));
             }
         };
-        drawIndirectAuto(static_cast<std::uint32_t>(Ordered.size()), 1, 0, 0);
-        CheckTriangles("indirect non-indexed triangle list");
-        drawIndirectAuto(3u * 10u, 1, 0, 0);
-        checkRange(0, 10, "indirect non-indexed vertex count");
-        drawIndirectAuto(static_cast<std::uint32_t>(Ordered.size()), 1, 0xfffffff0u, 0);
-        CheckTriangles("indirect non-indexed record start vertex ignored");
-        drawIndirectAuto(3u * 10u, 1, 0, 3u * 5u);
-        checkRange(5, 15, "indirect non-indexed GE_INDX_OFFSET");
-        for (const auto& [count, instances] : {std::array<std::uint32_t, 2>{static_cast<std::uint32_t>(Ordered.size()), 0u}, std::array<std::uint32_t, 2>{0u, 1u}, std::array<std::uint32_t, 2>{2u, 1u}}) {
-            drawIndirectAuto(count, instances, 0, 0);
-            for (std::uint32_t triangle = 0; triangle < Triangles; ++triangle) Require(PixelIs(CellPixel(triangle), Background), "an empty non-indexed indirect record drew triangle " + std::to_string(triangle));
+        if (!emulated) {
+            drawIndirectAuto(static_cast<std::uint32_t>(Ordered.size()), 1, 0, 0);
+            CheckTriangles("indirect non-indexed triangle list");
+            drawIndirectAuto(3u * 10u, 1, 0, 0);
+            checkRange(0, 10, "indirect non-indexed vertex count");
+            drawIndirectAuto(static_cast<std::uint32_t>(Ordered.size()), 1, 0xfffffff0u, 0);
+            CheckTriangles("indirect non-indexed record start vertex ignored");
+            drawIndirectAuto(3u * 10u, 1, 0, 3u * 5u);
+            checkRange(5, 15, "indirect non-indexed GE_INDX_OFFSET");
+            for (const auto& [count, instances] : {std::array<std::uint32_t, 2>{static_cast<std::uint32_t>(Ordered.size()), 0u}, std::array<std::uint32_t, 2>{0u, 1u}, std::array<std::uint32_t, 2>{2u, 1u}}) {
+                drawIndirectAuto(count, instances, 0, 0);
+                for (std::uint32_t triangle = 0; triangle < Triangles; ++triangle) Require(PixelIs(CellPixel(triangle), Background), "an empty non-indexed indirect record drew triangle " + std::to_string(triangle));
+            }
         }
 
         ClearPixels();
@@ -574,9 +606,11 @@ int main() {
         std::copy(quadWords.begin(), quadWords.end(), record);
         AgcDriver::Pm4::DrawParameters quadDraw{reinterpret_cast<std::uintptr_t>(QuadStrips.data()), static_cast<std::uint32_t>(QuadStrips.size()), 2, 1, 0, true};
         quadDraw.indirect = AgcDriver::Pm4::DrawParameters::IndirectDraw{reinterpret_cast<std::uintptr_t>(record), 0x25u, 20u, 20u, 1u, false, 0u, 0x280u, 0x280u, 0x280u, false, 0u};
-        ClearPixels();
-        DrawMesh(device, {strip, quadDraw, quadBuffer, ShaderRecompiler::MeshDrawPushOffsetBytes, true, 64u, VK_CULL_MODE_FRONT_BIT});
-        CheckQuads("indirect triangle strips with restarts", 1, 3);
+        if (!emulated) {
+            ClearPixels();
+            DrawMesh(device, {strip, quadDraw, quadBuffer, ShaderRecompiler::MeshDrawPushOffsetBytes, true, 64u, VK_CULL_MODE_FRONT_BIT});
+            CheckQuads("indirect triangle strips with restarts", 1, 3);
+        }
 
         const ShaderRecompiler::MeshConfiguration fan{5u, 3u, 5u, 9u, 3u, 64u, 1024u, 0u, 4u};
         ClearPixels();
@@ -600,17 +634,22 @@ int main() {
         std::copy(quadWords.begin(), quadWords.end(), record);
         AgcDriver::Pm4::DrawParameters quadFanDraw{reinterpret_cast<std::uintptr_t>(QuadFans.data()), static_cast<std::uint32_t>(QuadFans.size()), 2, 1, 0, true};
         quadFanDraw.indirect = AgcDriver::Pm4::DrawParameters::IndirectDraw{reinterpret_cast<std::uintptr_t>(record), 0x25u, 20u, 20u, 1u, false, 0u, 0x280u, 0x280u, 0x280u, false, 0u};
-        ClearPixels();
-        DrawMesh(device, {fan, quadFanDraw, quadBuffer, ShaderRecompiler::MeshDrawPushOffsetBytes, true, 64u, VK_CULL_MODE_FRONT_BIT});
-        CheckQuads("indirect triangle fans with restarts", 1, 3);
+        if (!emulated) {
+            ClearPixels();
+            DrawMesh(device, {fan, quadFanDraw, quadBuffer, ShaderRecompiler::MeshDrawPushOffsetBytes, true, 64u, VK_CULL_MODE_FRONT_BIT});
+            CheckQuads("indirect triangle fans with restarts", 1, 3);
+        }
         const std::array<std::uint32_t, 5> fanWords{static_cast<std::uint32_t>(FanIndices.size()), 1u, 0u, 0u, 0u};
         std::copy(fanWords.begin(), fanWords.end(), record);
         AgcDriver::Pm4::DrawParameters fanDraw{reinterpret_cast<std::uintptr_t>(FanIndices.data()), static_cast<std::uint32_t>(FanIndices.size()), 2, 1, 0, true};
         fanDraw.indirect = AgcDriver::Pm4::DrawParameters::IndirectDraw{reinterpret_cast<std::uintptr_t>(record), 0x25u, 20u, 20u, 1u, false, 0u, 0x280u, 0x280u, 0x280u, false, 0u};
-        ClearPixels();
-        DrawMesh(device, {fan, fanDraw, VertexBufferDescriptor(FanScrambled.data(), static_cast<std::uint32_t>(FanScrambled.size()))});
-        CheckFan("indirect indexed triangle fan");
+        if (!emulated) {
+            ClearPixels();
+            DrawMesh(device, {fan, fanDraw, VertexBufferDescriptor(FanScrambled.data(), static_cast<std::uint32_t>(FanScrambled.size()))});
+            CheckFan("indirect indexed triangle fan");
+        }
 
+        if (emulated) std::puts("points, lines and indirect draws skipped, mesh programs run as compute do not support them");
         std::puts("Mesh tests passed");
         return 0;
     } catch (const std::exception& error) {

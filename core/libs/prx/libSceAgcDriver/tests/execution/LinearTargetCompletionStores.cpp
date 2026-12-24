@@ -204,7 +204,6 @@ bool Label(AgcDriver::VulkanDevice& device, const Block& block, std::uint32_t va
     const auto* recorder = AgcDriver::Graphics::Recorder::Active();
     Require(!watched || (recorder != nullptr && recorder->Submissions() == submissions), std::string(what) + ": storing the drawn linear target before the label waited for recorded work (" + std::to_string(recorder != nullptr ? recorder->Submissions() - submissions : 0) + " submissions)");
     bool trapped = false;
-#if defined(__APPLE__)
     if (std::getenv("APS5_NO_LABEL_READ_TRAP") == nullptr && StorageTexture::FindPending(block.Address(), TargetBytes) != nullptr) {
         trapped = true;
         Require(watched, std::string(what) + ": the drawn linear target outside the write watch was left pending after a label the GPU writes");
@@ -212,7 +211,6 @@ bool Label(AgcDriver::VulkanDevice& device, const Block& block, std::uint32_t va
         static_cast<void>(touched);
         if (recorder != nullptr) submissions = recorder->Submissions();
     }
-#endif
     Require(StorageTexture::FindPending(block.Address(), TargetBytes) == nullptr, std::string(what) + ": the drawn linear target was still pending after a label the GPU writes and the first CPU read of its memory");
     return trapped;
 }

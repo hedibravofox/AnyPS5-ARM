@@ -58,26 +58,10 @@ std::byte* cmaskMemory = nullptr;
 std::byte* fmaskMemory = nullptr;
 
 std::byte* LowMemory(std::size_t bytes) {
-#if defined(__APPLE__)
     constexpr std::uint32_t ReadWriteProtection = 0x04;
     auto* block = static_cast<std::byte*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, 65536));
     if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, bytes, ReadWriteProtection, bytes);
     return block;
-#else
-    constexpr std::uintptr_t FirstHint = std::uintptr_t{1} << 32u;
-    constexpr std::uintptr_t MinimumStride = std::uintptr_t{1} << 32u;
-    const std::uintptr_t rounded = (bytes + 0xfffu) & ~std::uintptr_t{0xfffu};
-    const std::uintptr_t stride = rounded < MinimumStride ? MinimumStride : rounded;
-    static std::uintptr_t next = FirstHint;
-    for (std::uintptr_t hint = next; hint < (std::uintptr_t{1} << 40u); hint += stride) {
-        void* mapped = mmap(reinterpret_cast<void*>(hint), bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-        if (mapped != MAP_FAILED) {
-            next = hint + stride;
-            return static_cast<std::byte*>(mapped);
-        }
-    }
-    return nullptr;
-#endif
 }
 
 std::uint64_t AddressOf(const void* data) {

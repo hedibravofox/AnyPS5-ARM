@@ -273,9 +273,7 @@ bool RunMarkCases(const Context& original) {
 }
 
 void AgcDriver::Tests::RunCommandBatchFailureTests(const AgcDriver::Graphics::Context& context, bool native) {
-#ifdef __APPLE__
     const MockNativeProcScope natives(DeviceProc);
-#endif
     unsigned failures = 0;
     std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
     for (const auto fault : {Fault::Timing, Fault::None}) {

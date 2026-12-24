@@ -162,32 +162,21 @@ VKAPI_ATTR void VKAPI_CALL cmdCopyBufferToImage(VkCommandBuffer, VkBuffer, VkIma
     for (std::uint32_t i = 0; i < count; ++i) imageWrites.emplace_back(destination, regions[i].imageSubresource.aspectMask);
 }
 
-#ifdef __APPLE__
 std::mutex bufferSizesMutex;
 std::map<VkBuffer, VkDeviceSize> bufferSizes;
-#endif
 
 VKAPI_ATTR VkResult VKAPI_CALL createBuffer(VkDevice, const VkBufferCreateInfo* info, const VkAllocationCallbacks*, VkBuffer* buffer) {
     *buffer = newHandle<VkBuffer>();
-#ifdef __APPLE__
     std::lock_guard lock(bufferSizesMutex);
     bufferSizes[*buffer] = info->size;
-#else
-    static_cast<void>(info);
-#endif
     return VK_SUCCESS;
 }
 
 VKAPI_ATTR void VKAPI_CALL bufferMemoryRequirements(VkDevice, VkBuffer buffer, VkMemoryRequirements* requirements) {
-#ifdef __APPLE__
     std::lock_guard lock(bufferSizesMutex);
     const auto found = bufferSizes.find(buffer);
     const VkDeviceSize size = found != bufferSizes.end() ? found->second : 1;
     *requirements = {(size + 255u) / 256u * 256u, 256, 1};
-#else
-    static_cast<void>(buffer);
-    *requirements = {65536, 256, 1};
-#endif
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL bindBufferMemory(VkDevice, VkBuffer, VkDeviceMemory, VkDeviceSize) {
@@ -1204,10 +1193,8 @@ void RunDepthSurfaceReuseTests() {
     Context context{};
     context.device = reinterpret_cast<VkDevice>(&deviceTag);
     context.deviceProc = deviceProc;
-#ifdef __APPLE__
     RegisterMockBufferDevice(context.device, deviceProc);
     const MockCommandProcScope commandsThroughDevice(deviceProc);
-#endif
     context.formatProperties = formatProperties;
     context.memory.memoryTypeCount = 1;
     context.memory.memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
@@ -1281,9 +1268,7 @@ void RunDepthSurfaceReuseTests() {
     auto otherDevice = context;
     static int otherDeviceTag = 0;
     otherDevice.device = reinterpret_cast<VkDevice>(&otherDeviceTag);
-#ifdef __APPLE__
     RegisterMockBufferDevice(otherDevice.device, deviceProc);
-#endif
     Require(!storageAliasesDepth(otherDevice, {depth32, FormatR32Float, 384, 384}), "a depth surface on another device must not block a storage lookup");
 
     constexpr std::uint64_t stencil16 = 0x60000000;

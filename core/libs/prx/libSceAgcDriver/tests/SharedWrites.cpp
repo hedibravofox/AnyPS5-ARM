@@ -14,13 +14,6 @@
 #include <string_view>
 #include <thread>
 #include <vector>
-#ifdef __linux__
-#include <sys/resource.h>
-#ifndef RUSAGE_THREAD
-// macOS counts faults only per process.
-#define RUSAGE_THREAD RUSAGE_SELF
-#endif
-#endif
 
 namespace {
 using namespace AgcDriver::GuestMemory;
@@ -57,10 +50,6 @@ void benchmark(bool labels = false, bool backing = true) {
         std::vector<double> times;
         std::uint64_t faults = 0;
         for (unsigned pass = 0; pass < 10; ++pass) {
-#ifdef __linux__
-            rusage before{}, after{};
-            getrusage(RUSAGE_THREAD, &before);
-#endif
             const auto start = std::chrono::steady_clock::now();
             for (unsigned i = 0; i < 256; ++i) {
                 source[0] = static_cast<std::byte>(i);
@@ -71,10 +60,6 @@ void benchmark(bool labels = false, bool backing = true) {
                 } else Write(mapping.Address(), std::span(source).first(bytes), 1);
             }
             const auto us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / 256;
-#ifdef __linux__
-            getrusage(RUSAGE_THREAD, &after);
-            if (pass != 0) faults += after.ru_minflt - before.ru_minflt;
-#endif
             if (pass != 0) times.push_back(us);
             require(std::memcmp(mapping.data, source.data(), bytes) == 0, "copied data differs");
         }
@@ -133,16 +118,6 @@ template<class TAction> void fails(TAction&& fn) {
     require(failed, "invalid write was accepted");
 }
 
-#ifdef __linux__
-std::size_t directMappings() {
-    std::ifstream maps("/proc/self/maps");
-    require(maps.is_open(), "cannot inspect mapping lifetimes");
-    std::size_t count = 0;
-    for (std::string line; std::getline(maps, line);) if (line.find("/memfd:direct memory") != std::string::npos) ++count;
-    return count;
-}
-#endif
-
 void run() {
     constexpr std::size_t part = 65536;
     Mapping mapping(2u << 20u);
@@ -161,19 +136,6 @@ void run() {
         bytes[part + 456] = std::byte{91};
         CollectWritesUncached(mapping.Address(), mapping.size);
         require(!UnchangedSince(mapping.Address(), mapping.size, after), "subsequent guest write was lost");
-#ifdef __linux__
-        std::size_t dirty = 0;
-        const auto collect = [&] {
-            return GuestWriteWatch::GuestWriteWatchCollect_nid_postfix(mapping.Address(), mapping.size,
-                [](void* p, std::uintptr_t begin, std::uintptr_t end) { *static_cast<std::size_t*>(p) += end - begin; }, &dirty);
-        };
-        require(collect(), "guest mapping is no longer watched");
-        dirty = 0;
-        require(GuestArena::GuestArenaWriteSharedBacking_nid_no_patch(mapping.Address(), source.data(), source.size()), "shared writer rejected direct backing");
-        require(collect() && dirty == 0, "host write dirtied the tracked guest mapping");
-        bytes[part * 4] = std::byte{31};
-        require(collect() && dirty == 4096, "guest write tracking was disarmed");
-#endif
     }
     require(sceKernelMprotect(mapping.data, part, 1) == 0, "read-only protection failed");
     fails([&] { Write(mapping.Address(), source, 1); });
@@ -194,13 +156,6 @@ void run() {
         require(std::memcmp(mapping.data, across.data(), across.size()) == 0, "write across backing boundaries differs");
         require(std::memcmp(replacement.data, across.data() + part, part) == 0, "physical alias did not see the write");
         require(std::all_of(static_cast<std::byte*>(originalAlias), static_cast<std::byte*>(originalAlias) + part, [](auto x) { return x == std::byte{29}; }), "replaced virtual range wrote the old backing");
-#ifdef __linux__
-        require(sceKernelMunmap(reinterpret_cast<std::uint64_t>(middle), part) == 0, "partial unmap failed");
-        const auto saved = bytes[0];
-        across[0] = std::byte{99};
-        require(!GuestArena::GuestArenaWriteSharedBacking_nid_no_patch(mapping.Address(), across.data(), across.size()), "writer accepted an unmapped gap");
-        require(bytes[0] == saved, "failed shared write changed its prefix");
-#endif
         require(sceKernelMapDirectMemory(&middle, part, 3, 0x10, mapping.physical + part, part) == 0, "original backing restore failed");
         require(sceKernelMunmap(reinterpret_cast<std::uint64_t>(originalAlias), part) == 0, "alias unmap failed");
     }
@@ -229,14 +184,8 @@ int main(int argc, char** argv) {
         else if (argc == 2 && std::string_view(argv[1]) == "--benchmark-fallback") benchmark(false, false);
         else if (argc == 2 && std::string_view(argv[1]) == "--benchmark-labels-fallback") benchmark(true, false);
         else {
-#ifdef __linux__
-            const auto before = directMappings();
-#endif
             run();
             smallStores();
-#ifdef __linux__
-            require(directMappings() == before, "physical backing write views leaked");
-#endif
             std::cout << "Shared backing write tests passed\n";
         }
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

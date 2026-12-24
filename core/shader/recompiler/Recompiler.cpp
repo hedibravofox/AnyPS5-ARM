@@ -908,6 +908,15 @@ bool declaresAtomicLockTable(std::span<const std::uint32_t> words) {
     return false;
 }
 
+MslSlotUses readMslSlots(const std::string& source) {
+    try {
+        return CollectMslSlotUses(source);
+    } catch (const std::exception& error) {
+        NoteMslCoverage((std::string("slots not read from the text, ") + error.what()).c_str());
+        return {};
+    }
+}
+
 CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program) {
     const auto inputInfo = RequestInputInfo(request);
     constexpr BindingAllocator bindingAllocator;
@@ -1024,6 +1033,7 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
                 auto emittedMsl = EmitMsl(program, inputInfo, bindings, targetOptions);
                 result.msl = PackMslModuleWords(emittedMsl);
                 result.facts = std::move(emittedMsl.facts);
+                result.mslSlots = readMslSlots(emittedMsl.source);
                 NoteMslCoverage((std::string(kind) + " shaders written as MSL").c_str());
             } catch (const MslNotYet& error) {
                 result.mslRefusal = error.what();
@@ -1325,6 +1335,55 @@ void keepSpecializedWords(const SharedSpirv& spirv) {
         bytes -= kept.front().size() * sizeof(std::uint32_t);
         kept.pop_front();
     }
+}
+
+struct MslSlotReport {
+    std::mutex mutex;
+    std::uint64_t equal = 0;
+    std::uint64_t unusedShaderData = 0;
+    std::uint64_t different = 0;
+    std::uint64_t unread = 0;
+    std::uint64_t withoutText = 0;
+    ~MslSlotReport() {
+        std::fprintf(stderr, "[msl-bindings] equal %llu, equal but for unused shader data %llu, different %llu, slots not read %llu, without Metal text %llu\n", static_cast<unsigned long long>(equal),
+            static_cast<unsigned long long>(unusedShaderData), static_cast<unsigned long long>(different), static_cast<unsigned long long>(unread), static_cast<unsigned long long>(withoutText));
+    }
+};
+
+void verifyMslSlots(const CompiledShaderArtifact& artifact, const SpecializedModule& module, std::span<const PipelineSpecializationConstant> constants, const RecompileRequest& request) {
+    static const bool enabled = std::getenv("APS5_VERIFY_MSL_BINDINGS") != nullptr;
+    if (!enabled) return;
+    static MslSlotReport report;
+    std::lock_guard lock(report.mutex);
+    if (artifact.msl.empty()) {
+        ++report.withoutText;
+        return;
+    }
+    if (!artifact.mslSlots.complete) {
+        ++report.unread;
+        return;
+    }
+    std::map<std::uint32_t, std::uint32_t> values;
+    for (const auto& constant : constants) values.insert_or_assign(constant.id, constant.value);
+    const auto difference = CompareMslSlots(ReachedMslSlots(artifact.mslSlots, values), module.bindings, module.pushData);
+    if (difference.Equal()) {
+        ++(difference.unusedShaderData.empty() ? report.equal : report.unusedShaderData);
+        return;
+    }
+    if (++report.different > 20u) return;
+    const auto list = [](const std::vector<std::uint32_t>& bindings) {
+        std::string text;
+        for (const auto binding : bindings) text += " " + std::to_string(binding);
+        return text.empty() ? std::string(" none") : text;
+    };
+    std::string line = "[msl-bindings] different: stage " + std::to_string(static_cast<unsigned>(request.shader.stage)) + " missing" + list(difference.missing) + ", extra" + list(difference.extra) + ", uncertain" + list(difference.uncertain)
+        + ", push data " + (difference.pushData ? module.pushData ? "missing" : "extra" : "equal") + ", values";
+    for (const auto& [id, value] : values) {
+        char entry[32];
+        std::snprintf(entry, sizeof(entry), " %u=%x", id, value);
+        line += entry;
+    }
+    std::fprintf(stderr, "%s, program 0x%llx\n", line.c_str(), static_cast<unsigned long long>(request.shader.codeAddress));
 }
 
 SpecializedSpirv buildSpecializedModule(const CompiledShaderArtifact& artifact, std::span<const std::uint32_t> classes, std::span<const PipelineSpecializationConstant> constants, const SpirvTarget& target) {
@@ -1760,6 +1819,7 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
         const auto prepare = [&] {
             auto specialized = specialize();
             const auto& module = specialized.module;
+            verifyMslSlots(artifact, *module, constantsOf(), request);
             if (variant.bindings.layout.UsesPushData() && !module->pushData && variant.bindings.layout.ImageKindDword() != 0u) throw std::runtime_error("specialization removed the prepared push constant interface");
             auto selected = DescriptorBindingBuilder{}.Select(plan->bindings, module->bindings);
             entry->bindings = std::move(selected);

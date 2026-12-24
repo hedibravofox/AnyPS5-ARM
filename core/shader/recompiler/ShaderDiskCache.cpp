@@ -590,6 +590,43 @@ void decodeBinding(Reader& reader, DescriptorBinding& binding) {
     reader.List(binding.imageOverwrites, 133, [](Reader& in, ImageOverwrite& proof) { decodeOverwrite(in, proof); });
 }
 
+void encodeSlotUses(Writer& writer, const MslSlotUses& slots) {
+    writer.Value(slots.complete);
+    writer.List(slots.uses, [](Writer& out, const MslSlotUse& use) {
+        out.Value(use.binding);
+        out.Value(use.uncertain);
+        out.List(use.conditions, [](Writer& nested, const MslFixedCondition& condition) {
+            nested.Value(condition.id);
+            nested.Value(condition.test);
+            nested.Value(condition.value);
+        });
+    });
+    writer.Value<std::uint64_t>(slots.defaults.size());
+    for (const auto& [id, value] : slots.defaults) {
+        writer.Value(id);
+        writer.Value(value);
+    }
+}
+
+void decodeSlotUses(Reader& reader, MslSlotUses& slots) {
+    reader.Value(slots.complete);
+    reader.List(slots.uses, 13, [](Reader& in, MslSlotUse& use) {
+        in.Value(use.binding);
+        in.Value(use.uncertain);
+        in.List(use.conditions, 12, [](Reader& nested, MslFixedCondition& condition) {
+            nested.Value(condition.id);
+            nested.Value(condition.test);
+            nested.Value(condition.value);
+        });
+    });
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> defaults;
+    reader.List(defaults, 8, [](Reader& in, std::pair<std::uint32_t, std::uint32_t>& entry) {
+        in.Value(entry.first);
+        in.Value(entry.second);
+    });
+    slots.defaults = {defaults.begin(), defaults.end()};
+}
+
 void encodeArtifact(Writer& writer, const CompiledShaderArtifact& result, WordStorage storage) {
     writer.Value(result.runtimeAbiVersion);
     writer.Module(result.spirv, storage);
@@ -600,6 +637,7 @@ void encodeArtifact(Writer& writer, const CompiledShaderArtifact& result, WordSt
     writer.Values(std::span<const std::uint32_t>(result.facts.inputs));
     writer.Values(std::span<const std::uint32_t>(result.facts.outputs));
     writer.Values(std::span<const std::uint32_t>(result.facts.uintOutputs));
+    encodeSlotUses(writer, result.mslSlots);
     writer.Value(result.bdaAbiVersion);
     writer.Value(result.windowLaneGuards);
     writer.Value(result.descriptorFaults);
@@ -676,6 +714,7 @@ void decodeArtifact(Reader& reader, CompiledShaderArtifact& result, WordStorage 
     reader.Values(result.facts.inputs);
     reader.Values(result.facts.outputs);
     reader.Values(result.facts.uintOutputs);
+    decodeSlotUses(reader, result.mslSlots);
     reader.Value(result.bdaAbiVersion);
     reader.Value(result.windowLaneGuards);
     reader.Value(result.descriptorFaults);

@@ -63,7 +63,7 @@ static_assert(sizeof(ShaderRecompiler::TessellationConfiguration) == 40, "Tessel
 constexpr std::uint32_t FileMagic = 0x4c4a5041u;
 // Bumped when the recipe codec, CanonicalPipelineState or the store key change in a way the
 // layout guards above do not catch (a field renumbered or reinterpreted at the same size).
-constexpr std::uint32_t FileFormat = 21u;
+constexpr std::uint32_t FileFormat = 22u;
 constexpr std::uint32_t ModuleRecord = 1u;
 constexpr std::uint32_t GraphicsRecord = 2u;
 constexpr std::uint32_t ComputeRecord = 3u;
@@ -214,7 +214,6 @@ void encodeState(Writer& writer, const State& state) {
     writer.Bool(state.stencilTest);
     writer.Raw(state.stencilFront);
     writer.Raw(state.stencilBack);
-    writer.Bool(state.stencilReplayReference.has_value());
     writer.U64(state.colors.size());
     for (const auto& color : state.colors) {
         writer.U32(static_cast<std::uint32_t>(color.format));
@@ -284,7 +283,6 @@ void decodeState(Reader& reader, State& state) {
     state.stencilTest = reader.Bool();
     state.stencilFront = reader.Raw<VkStencilOpState>();
     state.stencilBack = reader.Raw<VkStencilOpState>();
-    if (reader.Bool()) state.stencilReplayReference = 0u;
     const auto colors = reader.U64();
     if (!reader.Ok() || colors > 8u) {
         reader.Fail();
@@ -1528,7 +1526,6 @@ State CanonicalPipelineState(const State& state) {
     canonical.stencilTest = state.stencilTest;
     canonical.stencilFront = state.stencilFront;
     canonical.stencilBack = state.stencilBack;
-    if (state.stencilReplayReference) canonical.stencilReplayReference = 0u;
     for (const auto& color : state.colors) {
         ColorTarget canonicalColor{};
         canonicalColor.format = color.format;

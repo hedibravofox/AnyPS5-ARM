@@ -10562,7 +10562,6 @@ void staticDiscardPipelineTests() {
     state.depthBoundsTest = true;
     state.minDepthBounds = 0.25f;
     state.maxDepthBounds = 0.75f;
-    state.stencilReplayReference = 7u;
     state.rasterizerDiscard = true;
     Require(!Pipeline::Prebuild(context, state, VertexInputLayout{}, resources, shaders), "a pipeline that bakes rasterizer discard was built from pipeline libraries");
     {
@@ -11980,9 +11979,7 @@ void stencilRefExportTests() {
     Require(both == "capability extension depth replacing builtin store ", "a depth and stencil reference export declared the wrong outputs: " + both);
     const auto depthOnly = stencilRefShape(ShaderRecompiler::Recompile(stencilRefExportRequest(0x51u, stencilExport, DepthStencilRefExportCode)).spirv.Words());
     Require(depthOnly == "depth ", "an MRTZ stencil channel without STENCIL_TEST_VAL_EXPORT_ENABLE declared the wrong outputs: " + depthOnly);
-    const auto emulated = ShaderRecompiler::Recompile(stencilRefExportRequest(0x52u, plain));
-    Require(emulated.stencilReferences == std::vector<std::uint32_t>{0u} && emulated.stencilReplaySafe && stencilRefShape(emulated.spirv.Words()).empty(), "a constant stencil reference was not lowered to replay");
-    Require(emulated.stencilReferenceDword == 0u && emulated.pushConstants.size() == sizeof(std::uint32_t), "a stencil-only shader did not reserve dynamic reference data");
+    expectFailure([&] { static_cast<void>(ShaderRecompiler::Recompile(stencilRefExportRequest(0x52u, plain))); }, "needs VK_EXT_shader_stencil_export");
     {
         const std::array<std::uint32_t, 5> literalStencil{0x7e0e02ffu, 0x00002a05u, 0xf8001882u, 0x700u, 0xbf810000u};
         const auto readsOperationByte = [](std::span<const std::uint32_t> words) {
@@ -11992,11 +11989,6 @@ void stencilRefExportTests() {
             }
             return false;
         };
-        const auto testValue = stencilRefExportRequest(0x52u, plain, literalStencil);
-        auto operationValue = testValue;
-        operationValue.context.pixel->stencilOperationValueExport = true;
-        Require(ShaderRecompiler::Recompile(testValue).stencilReferences == std::vector<std::uint32_t>{0x05u}, "a stencil test value replay did not take the low byte of the MRTZ stencil channel");
-        Require(ShaderRecompiler::Recompile(operationValue).stencilReferences == std::vector<std::uint32_t>{0x2au}, "a stencil operation value replay did not take the second byte of the MRTZ stencil channel");
         const auto exportedTest = stencilRefExportRequest(0x52u, stencilExport, literalStencil);
         auto exportedOperation = exportedTest;
         exportedOperation.context.pixel->stencilOperationValueExport = true;
@@ -12008,55 +12000,11 @@ void stencilRefExportTests() {
         ShaderRecompiler::RecompileCacheKey::Build(exportedOperation, operationKey);
         Require(testKey != operationKey, "the recompile cache key ignores the stencil operation value export");
     }
-    auto replayRequest = stencilRefExportRequest(0x52u, plain);
-    const auto replayHandle = ShaderRecompiler::PrepareShader(replayRequest);
-    const auto replayCapture = ShaderRecompiler::CaptureResources(replayRequest, ShaderRecompiler::SrtRuntime{}, *replayHandle);
-    const auto firstReplay = ShaderRecompiler::MaterializeShader(replayRequest, *replayCapture, *replayHandle);
-    replayRequest.layout.pushConstantOffsetBytes = 128u;
-    Require(ShaderRecompiler::MatchesPreparedShader(replayRequest, *replayHandle), "moving the stencil replay stage slot invalidated the prepared artifact");
-    const auto movedReplay = ShaderRecompiler::MaterializeShader(replayRequest, *replayCapture, *replayHandle);
-    Require(firstReplay->spirv != movedReplay->spirv && firstReplay->variantId == movedReplay->variantId && firstReplay->pushConstants == movedReplay->pushConstants, "prepared stencil replay did not move only the dynamic reference offset");
-    replayRequest.layout.pushConstantSizeBytes = 0u;
-    Require(!ShaderRecompiler::MatchesPreparedShader(replayRequest, *replayHandle), "prepared stencil replay accepted an exhausted push range");
-    expectFailure([&] { static_cast<void>(ShaderRecompiler::Recompile(replayRequest)); }, "unused push constant dword");
-    const std::array<std::uint32_t, 5> pushedDepthStencil{0x7e000200u, 0x7e0e02f2u, 0xf8001883u, 0x700u, 0xbf810000u};
-    const std::array<std::uint32_t, 1> pushedDepth{0x3f000000u};
-    auto pushedRequest = stencilRefExportRequest(0x53u, plain, pushedDepthStencil);
-    pushedRequest.context.userData = pushedDepth;
-    pushedRequest.layout = {0u, 0u, 96u, 32u};
-    const auto pushedHandle = ShaderRecompiler::PrepareShader(pushedRequest);
-    ShaderRecompiler::SrtRuntime pushedRuntime{};
-    pushedRuntime.userData = pushedDepth;
-    const auto pushedCapture = ShaderRecompiler::CaptureResources(pushedRequest, pushedRuntime, *pushedHandle);
-    const auto pushedResult = ShaderRecompiler::MaterializeShader(pushedRequest, *pushedCapture, *pushedHandle);
-    Require(pushedResult->stencilReferenceDword == 1u && pushedResult->pushConstants.size() == 8u, "a nonaligned replay stage did not reserve its reference after existing push data");
-    for (const auto [offset, bytes] : {std::pair{128u, 128u}, std::pair{120u, 8u}}) {
-        pushedRequest.layout.pushConstantOffsetBytes = offset;
-        pushedRequest.layout.pushConstantSizeBytes = bytes;
-        Require(ShaderRecompiler::MatchesPreparedShader(pushedRequest, *pushedHandle), "a replay payload could not move within a valid stage range");
-        const auto moved = ShaderRecompiler::MaterializeShader(pushedRequest, *pushedCapture, *pushedHandle);
-        Require(moved->pushConstants == pushedResult->pushConstants && moved->spirv != pushedResult->spirv, "moving replay push data changed its payload or retained its old offset");
-    }
-    pushedRequest.layout = {0u, 0u, 124u, 4u};
-    Require(!ShaderRecompiler::MatchesPreparedShader(pushedRequest, *pushedHandle), "a full push budget reused a replay artifact");
-    const auto spilledHandle = ShaderRecompiler::PrepareShader(pushedRequest);
-    Require(ShaderRecompiler::MatchesPreparedShader(pushedRequest, *spilledHandle), "a spilled replay payload did not match its one-dword stage range");
-    const auto spilledCapture = ShaderRecompiler::CaptureResources(pushedRequest, pushedRuntime, *spilledHandle);
-    const auto spilledResult = ShaderRecompiler::MaterializeShader(pushedRequest, *spilledCapture, *spilledHandle);
-    Require(spilledResult->stencilReferenceDword == 0u && spilledResult->pushConstants.size() == sizeof(std::uint32_t), "a full push budget did not reserve the reference after spilling shader data");
-    Require(std::ranges::any_of(spilledResult->bindings, [&](const auto& binding) { return binding.role == ShaderRecompiler::DescriptorRole::ShaderData && binding.guestDescriptor == std::vector<std::uint32_t>(pushedDepth.begin(), pushedDepth.end()); }), "spilling replay data lost its shader-data binding or payload");
-    pushedRequest.layout = {0u, 0u, 120u, 8u};
-    Require(!ShaderRecompiler::MatchesPreparedShader(pushedRequest, *spilledHandle) && ShaderRecompiler::MatchesPreparedShader(pushedRequest, *pushedHandle), "a replay payload reused the wrong push or storage ABI across its capacity boundary");
-    pushedRequest.layout = {0u, 0u, 124u, 0u};
-    Require(!ShaderRecompiler::MatchesPreparedShader(pushedRequest, *spilledHandle), "a spilled replay artifact accepted an exhausted push range");
-    expectFailure([&] { static_cast<void>(ShaderRecompiler::Recompile(pushedRequest)); }, "unused push constant dword");
-    pushedRequest.layout.pushConstantSizeBytes = 8u;
-    expectFailure([&] { static_cast<void>(ShaderRecompiler::Recompile(pushedRequest)); }, "crosses a stage slot");
     const std::array<std::uint32_t, 4> noStencilExport{0x7e0e02f2u, 0xf800180fu, 0x07070707u, 0xbf810000u};
     auto noStencilRequest = stencilRefExportRequest(0x52u, plain, noStencilExport);
     noStencilRequest.layout.pushConstantSizeBytes = 0u;
     const auto noStencil = ShaderRecompiler::Recompile(noStencilRequest);
-    Require(noStencil.stencilReferences.empty() && noStencil.stencilReferenceDword == 0xffffffffu && noStencil.pushConstants.empty(), "a stencil export flag without a remaining stencil output reserved replay state");
+    Require(noStencil.pushConstants.empty() && stencilRefShape(noStencil.spirv.Words()).empty(), "a stencil export flag without a remaining stencil output declared a stencil reference export");
     auto queue = stencilRefExportQueue(0x52u, 2u);
     queue.context[0x000] = 0;
     queue.context[0x002] = 0;
@@ -15778,11 +15726,10 @@ void pipelineJournalTests(bool longPath = false, bool extended = false) {
         fourSampleState.samples = 4;
         auto maskState = fourSampleState;
         maskState.quadSampleMask = {0x3u, 0x3u, 0x3u, 0x3u};
-        maskState.stencilReplayReference = 7u;
         maskState.reversedBlend = 1u;
         GraphicsPipelineRecipe maskDecoded;
         Require(DecodeGraphicsPipelineRecipe(EncodeGraphicsPipelineRecipe(MakeGraphicsPipelineRecipe(maskState, input, layouts.View(), shaders, VK_IMAGE_LAYOUT_GENERAL)), maskDecoded), "the sample mask recipe does not decode");
-        Require(maskDecoded.state.quadSampleMask == maskState.quadSampleMask && maskDecoded.state.stencilReplayReference.has_value() && maskDecoded.state.reversedBlend == 1u, "the recipe dropped the quad sample masks, the replayed stencil reference or the reversed blend");
+        Require(maskDecoded.state.quadSampleMask == maskState.quadSampleMask && maskDecoded.state.reversedBlend == 1u, "the recipe dropped the quad sample masks or the reversed blend");
         std::vector<std::byte> fourSamples, masked, maskReplayed;
         BuildPipelineStoreKey(fourSamples, context, fourSampleState, input, layouts.View(), shaders, VK_IMAGE_LAYOUT_GENERAL);
         BuildPipelineStoreKey(masked, context, maskState, input, layouts.View(), shaders, VK_IMAGE_LAYOUT_GENERAL);

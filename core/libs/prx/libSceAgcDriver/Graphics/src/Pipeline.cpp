@@ -1258,12 +1258,6 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
             specializations.emplace_back(shader, context.atomicLockTable, state.meshLayerBase, state.meshLayerCount);
             stages[i].pSpecializationInfo = specializations.back().Info();
         }
-        if (std::ranges::any_of(shaders, [](const CompiledShader& shader) { return shader.program != nullptr && !shader.program->stencilReferences.empty(); })) {
-            for (std::size_t i = 0; i < shaders.size(); ++i) {
-                if (shaders[i].stage != ShaderRecompiler::ShaderStage::Vertex) continue;
-                Require(stages[i].flags == 0u && stages[i].pNext == nullptr, "stencil replay vertex stage allows varying subgroup size");
-            }
-        }
         // A descriptor set layout with the same bindings as this one is compatible with the pipeline
         // layout, so later draws bind their own ShaderResources' set under it.
         const bool pixelLds = std::ranges::any_of(shaders, [](const CompiledShader& shader) { return shader.program != nullptr && shader.program->functionLdsBuffer; });
@@ -1394,8 +1388,6 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         narrowLibraryKeys = narrowLibraryKeysNow();
         libraries = !emulated && libraryKeys(keys, context, state, vertexInput, resources, shaders, narrowLibraryKeys);
         std::vector<VkDynamicState> dynamicStates{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-        if (state.stencilReplayReference && !staticDiscard) dynamicStates.push_back(VK_DYNAMIC_STATE_STENCIL_REFERENCE);
-        if (state.stencilReplayReference && state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP && context.graphicsPipelineLibrary) dynamicStates.push_back(VK_DYNAMIC_STATE_FRONT_FACE_EXT);
         if (depthBounds) dynamicStates.push_back(VK_DYNAMIC_STATE_DEPTH_BOUNDS);
         if (depthBias) dynamicStates.push_back(VK_DYNAMIC_STATE_DEPTH_BIAS);
         if (libraries) dynamicStates.assign(PipelineLibraryDynamicStates().begin(), PipelineLibraryDynamicStates().end());
@@ -1562,7 +1554,6 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
 }
 
 bool Pipeline::Prebuild(const Context& context, const State& state, const VertexInputLayout& vertexInput, const PipelineSetLayouts& resources, std::span<const CompiledShader> shaders) {
-    if (std::ranges::any_of(shaders, [](const CompiledShader& shader) { return !shader.program->stencilReferences.empty(); })) return false;
     struct Scope {
         Scope() { prebuilding = true; prebuilt = false; }
         ~Scope() { prebuilding = false; }
@@ -1747,7 +1738,6 @@ void Pipeline::Continue(CommandState& recording, const State& state, const State
     recording.BindPipeline(context, best != VK_NULL_HANDLE ? best : pipeline, dynamicSlots);
     setViewports(recording, state);
     setColorWriteMasks(recording, state, masked, false);
-    if (state.stencilReplayReference && !staticDiscard) recording.SetStencilReference(context, VK_STENCIL_FACE_FRONT_AND_BACK, *state.stencilReplayReference);
     if (libraries) {
         setLibraryState(recording, state);
         return;
@@ -1791,28 +1781,6 @@ void Pipeline::ContinueSecondChannel(CommandState& recording, const State& state
     Require(secondChannel != VK_NULL_HANDLE, "the pipeline blends every channel in one pass");
     recording.BindPipeline(context, secondChannel, dynamicSlots);
     setColorWriteMasks(recording, state, masked, true);
-}
-
-bool Pipeline::MasksStencilReplayPasses(const State& state) const {
-    return libraries && (dynamicColorWriteMask || std::ranges::all_of(state.blends, [](const VkPipelineColorBlendAttachmentState& blend) { return blend.colorWriteMask == 0u; }));
-}
-
-void Pipeline::SetStencilReplayMasks(CommandState& recording, const State& state, const State* masked, bool colorAndDepth, std::uint32_t stencilBits) const {
-    Require(MasksStencilReplayPasses(state) && state.depth.has_value(), "stencil replay passes need dynamic depth, stencil and color write masks");
-    recording.SetDepthWriteEnable(context, colorAndDepth && state.depthWrite);
-    if (colorAndDepth) setColorWriteMasks(recording, state, masked, false);
-    else if (dynamicColorWriteMask && !state.blends.empty()) {
-        const std::vector<VkColorComponentFlags> none(state.blends.size(), 0u);
-        recording.SetColorWriteMasks(context, none);
-    }
-    const auto front = state.stencilFront.writeMask & stencilBits;
-    const auto back = state.stencilBack.writeMask & stencilBits;
-    if (front == back) {
-        recording.SetStencilWriteMask(context, VK_STENCIL_FACE_FRONT_AND_BACK, front);
-        return;
-    }
-    recording.SetStencilWriteMask(context, VK_STENCIL_FACE_FRONT_BIT, front);
-    recording.SetStencilWriteMask(context, VK_STENCIL_FACE_BACK_BIT, back);
 }
 
 void Pipeline::setColorWriteMasks(CommandState& recording, const State& state, const State* masked, bool secondChannel) const {
@@ -1974,12 +1942,8 @@ std::size_t pipelineKey(std::vector<std::byte>& storage, const Context& context,
         append(key, state.depthBias && state.depthBiasClamp != 0.0f);
         append(key, state.depthBiasPerFace);
         append(key, state.stencilTest);
-        auto front = state.stencilFront;
-        auto back = state.stencilBack;
-        if (state.stencilReplayReference) front.reference = back.reference = 0u;
-        append(key, state.stencilReplayReference.has_value());
-        append(key, front);
-        append(key, back);
+        append(key, state.stencilFront);
+        append(key, state.stencilBack);
     }
     append(key, state.rasterizerDiscard);
     append(key, state.stages.mesh.has_value());

@@ -664,7 +664,24 @@ struct DepthDraw {
     std::optional<VkCompareOp> compare;
 };
 
+bool TessellationTextRequested() {
+    static const bool requested = [] {
+        const char* value = std::getenv("APS5_MSL_TESSELLATION");
+        return value != nullptr && std::string_view(value) == "1";
+    }();
+    return requested;
+}
+
+bool EveryDrawNeedsText = false;
+
+void RequireText(const Stages& stages) {
+    for (const auto& [name, stage] : {std::pair{"local", &stages.local}, std::pair{"hull", &stages.hull}, std::pair{"domain", &stages.domain}, std::pair{"pixel", &stages.fragment}}) {
+        Require(!stage->msl.empty(), std::string("the ") + name + " program of a tessellated draw has no Metal text: " + std::string(stage->mslRefusal));
+    }
+}
+
 void Draw(AgcDriver::VulkanDevice& device, const Stages& stages, VkCullModeFlags cull, VkFrontFace front, const PatchDraw& patches = Triangles, const DepthDraw* depth = nullptr) {
+    if (EveryDrawNeedsText) RequireText(stages);
     for (std::size_t i = 0; i < Pixels.size(); i += 4) {
         for (std::size_t c = 0; c < 4; ++c) Pixels[i + c] = std::byte{Background[c]};
     }
@@ -895,6 +912,7 @@ void RequireUnwrittenPixelInputs(AgcDriver::VulkanDevice& device, const ShaderRe
         };
         const auto onMetal = compile(target, std::span(metal).first(length + 1));
         Require(!onMetal.fragment.msl.empty(), std::string(input.name) + ": the pixel program has no MSL module: " + onMetal.fragment.mslRefusal);
+        if (TessellationTextRequested()) RequireText(onMetal);
         const auto onSpirv = compile(spirvTarget, std::span(spirv).first(length + 2));
         Require(onSpirv.fragment.msl.empty(), std::string(input.name) + ": the SPIR-V route compiled an MSL module");
         const auto attempt = [&](const Stages& stages) {
@@ -931,7 +949,7 @@ void RequireUnwrittenPixelInputs(AgcDriver::VulkanDevice& device, const ShaderRe
         }
     }
     const auto routes = ShaderRecompiler::ShaderRouteSummary();
-    Require(drawn == UnwrittenInputs.size() && refused == 0 && routes.find("pixel in a tessellated pipeline") == std::string::npos && routes.find("(pixel ") != std::string::npos, "the pixel programs of the tessellated pipelines did not take their MSL modules: " + routes);
+    Require(drawn == UnwrittenInputs.size() && refused == 0 && routes.find("pixel in a tessellated pipeline") == std::string::npos && routes.find("pixel ") < routes.find(", on SPIR-V "), "the pixel programs of the tessellated pipelines did not take their MSL modules: " + routes);
     std::printf("Tessellation unwritten pixel inputs: %u drawn equal on MSL and SPIR-V\n", drawn);
 }
 
@@ -1260,6 +1278,41 @@ void RequireRegisteredStages() {
     AgcDriverShutdown_nid_postfix();
 }
 
+void RequireSeparateHullDraws(AgcDriver::VulkanDevice& device, const ShaderRecompiler::SpirvTarget& target) {
+    RequirePatches(device, target, HullCode, "hull program");
+    RequirePatches(device, target, HullMaskedControlPoint, "hull program masking its control point out of v1 for its off-chip record");
+    RequirePatches(device, target, HullRestoredExecSaved, "hull program saving its restored exec");
+    RequirePatches(device, target, HullNextInput, "hull program reading the next of 4 input control points of 24 bytes", NextInputTriangles, LocalCodeStride24);
+    RequirePatches(device, target, HullDynamicIndex, "hull program reading a control point at a computed index");
+    RequirePatches(device, target, HullCode, "domain program reading control points at a computed index", Triangles, LocalCode, DomainComputedPoint);
+    RequirePatches(device, target, HullCode, "domain program reading the count of active lanes below its first active lane", Triangles, LocalCode, DomainFirstLaneCount);
+    RequirePatches(device, target, HullAndSaveexec, "hull program narrowing exec with s_and_saveexec_b64");
+    RequirePatches(device, target, HullSaveexecLoop, "hull program restoring exec through loop phis");
+    RequirePatches(device, target, HullDescendingRecords, "hull program with descending patch records in 128-patch groups", {{3u, 3u, 1u, 2u, 2u, 128u}, Indices});
+    RequireCounterClockwise(device, target);
+    RequireLevelClamps(device, target);
+    RequireIntegerPartitioning(device, target);
+    RequireFractionalEvenPartitioning(device, target);
+    RequireQuads(device, target);
+    RequirePatchConstants(device, target);
+    RequireRelativePatches(device, target);
+    RequireInstancedRelativePatches(device, target);
+    RequireHullBdaReads(device, target);
+}
+
+void RequireOnePatch(AgcDriver::VulkanDevice& device, const ShaderRecompiler::SpirvTarget& target) {
+    const PatchDraw patch{Patches, std::span<const std::uint16_t>(Indices).first(3)};
+    Draw(device, CompileTriangles(target, patch), VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE, patch);
+    Require(CoveredPixels(0, false) > 100 && CoveredPixels(0, true) == 0, "one triangle patch of level 1 was not drawn as one flat triangle");
+    Require(CoveredPixels(1, false) == 0 && CoveredPixels(2, false) == 0, "one triangle patch drew outside its column");
+}
+
+void RequireTextRoute() {
+    const auto routes = ShaderRecompiler::ShaderRouteSummary();
+    Require(!EveryDrawNeedsText || routes.ends_with(", on SPIR-V 0"), "a stage of a tessellated draw ran as SPIR-V: " + routes);
+    std::puts(EveryDrawNeedsText ? "Tessellated direct draws passed with every stage on its Metal text" : "Tessellated direct draws passed on the default route");
+}
+
 ShaderRecompiler::RecompileResult CompileHull(const ShaderRecompiler::SpirvTarget& target, std::span<const std::uint32_t> code, const ShaderRecompiler::TessellationConfiguration& configuration) {
     static const std::array<std::uint32_t, 16> userData{0x1000u};
     const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(code)}}};
@@ -1362,6 +1415,7 @@ int main(int argc, char** argv) {
             std::puts("tessellation: skipped, the device has no tessellation shaders");
             return VulkanTestSkipped;
         }
+        EveryDrawNeedsText = argc == 2 && std::string_view(argv[1]) != "--unwritten-inputs" && TessellationTextRequested();
         if (argc == 2 && std::string_view(argv[1]) == "--depth-remap") {
             RequireDepthRangeRemap(*device);
             return 0;
@@ -1372,6 +1426,12 @@ int main(int argc, char** argv) {
         }
         if (argc == 2 && std::string_view(argv[1]) == "--unwritten-inputs") {
             RequireUnwrittenPixelInputs(*device, target);
+            return 0;
+        }
+        if (argc == 2 && (std::string_view(argv[1]) == "--one-patch" || std::string_view(argv[1]) == "--direct")) {
+            if (std::string_view(argv[1]) == "--one-patch") RequireOnePatch(*device, target);
+            else RequireSeparateHullDraws(*device, target);
+            RequireTextRoute();
             return 0;
         }
         RequireSingleControlPointHulls(target);
@@ -1398,16 +1458,7 @@ int main(int argc, char** argv) {
         ExpectRefusal(target, ShaderStage::TessellationControl, HullDescendingRecords, "not affine", {{3u, 3u, 1u, 2u, 2u, 158u}, Indices});
         ExpectRefusal(target, ShaderStage::TessellationControl, HullDescendingRecords, "outside its control points and patch constants", {{3u, 3u, 1u, 2u, 2u, 129u}, Indices});
 
-        RequirePatches(*device, target, HullCode, "hull program");
-        RequirePatches(*device, target, HullMaskedControlPoint, "hull program masking its control point out of v1 for its off-chip record");
-        RequirePatches(*device, target, HullRestoredExecSaved, "hull program saving its restored exec");
-        RequirePatches(*device, target, HullNextInput, "hull program reading the next of 4 input control points of 24 bytes", NextInputTriangles, LocalCodeStride24);
-        RequirePatches(*device, target, HullDynamicIndex, "hull program reading a control point at a computed index");
-        RequirePatches(*device, target, HullCode, "domain program reading control points at a computed index", Triangles, LocalCode, DomainComputedPoint);
-        RequirePatches(*device, target, HullCode, "domain program reading the count of active lanes below its first active lane", Triangles, LocalCode, DomainFirstLaneCount);
-        RequirePatches(*device, target, HullAndSaveexec, "hull program narrowing exec with s_and_saveexec_b64");
-        RequirePatches(*device, target, HullSaveexecLoop, "hull program restoring exec through loop phis");
-        RequirePatches(*device, target, HullDescendingRecords, "hull program with descending patch records in 128-patch groups", {{3u, 3u, 1u, 2u, 2u, 128u}, Indices});
+        RequireSeparateHullDraws(*device, target);
         ExpectRefusal(target, ShaderStage::TessellationControl, MergedHullCode, "more input than output control points", {{4u, 3u, 1u, 2u, 2u, 256u, 0u, false, 0u, false, true}, Indices});
         ExpectRefusal(target, ShaderStage::TessellationControl, MergedHullForeignRecord, "outside its own control point's record", MergedTriangles);
         ExpectRefusal(target, ShaderStage::TessellationControl, MergedHullDivergentBarrier, "s_barrier that some invocations do not reach", MergedTriangles);
@@ -1421,15 +1472,6 @@ int main(int argc, char** argv) {
         RequirePatches(*device, target, MergedHullHalfRecord, "merged hull program writing its own record's position in 16-bit halves", MergedTriangles, MergedHullHalfRecord);
         RequireBarrierBeforeRingReadBack(target);
         RequirePatches(*device, target, MergedHullRingReadBack, "merged hull program reading control point 2's level back from the off-chip ring", MergedLastPointLevels, MergedHullRingReadBack);
-        RequireCounterClockwise(*device, target);
-        RequireLevelClamps(*device, target);
-        RequireIntegerPartitioning(*device, target);
-        RequireFractionalEvenPartitioning(*device, target);
-        RequireQuads(*device, target);
-        RequirePatchConstants(*device, target);
-        RequireRelativePatches(*device, target);
-        RequireInstancedRelativePatches(*device, target);
-        RequireHullBdaReads(*device, target);
         RequireCompareBranches(target);
         device.reset();
         RequireRegisteredMergedStages();

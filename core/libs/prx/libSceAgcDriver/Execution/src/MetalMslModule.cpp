@@ -134,11 +134,12 @@ std::string MslModuleSettings(const ShaderRequest& request) {
         Setting(text, (name + "_STRIDE").c_str(), attribute.stride);
         Setting(text, (name + "_PER_INSTANCE").c_str(), attribute.perInstance);
     }
+    if (request.tessellation == TessellationRole::Vertex) Setting(text, "APS5_MSL_TESS_INDEX_BYTES", request.indexBytes);
     return text;
 }
 
 ShaderTranslation MslModuleTranslation(const ShaderRequest& request, bool guardSlots) {
-    if (request.tessellation != TessellationRole::None) throw MetalUnsupported("Metal backend: MSL modules in tessellation pipelines are not implemented");
+    if ((request.tessellation == TessellationRole::Control || request.tessellation == TessellationRole::Evaluation) && !ShaderRecompiler::MslModuleTessellationModes(request.spirv)) throw MetalUnsupported("Metal backend: an MSL module without tessellation modes in a tessellation stage");
     auto shader = UnpackMslModule(request.spirv);
     if (shader.entryPoint != request.entryPoint && !(request.entryPoint == "main" && shader.entryPoint == "main0")) throw std::runtime_error("Metal backend: the pipeline names entry point " + request.entryPoint + " and its MSL module holds " + shader.entryPoint);
     shader.source.insert(0, (guardSlots ? std::string("#define APS5_MSL_GUARD_SLOTS 1\n") : std::string()) + MslModuleSettings(request) + MslModuleResources(request));

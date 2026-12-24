@@ -7,6 +7,7 @@
 #include "MslBackend/MslTargetMerge.hpp"
 #include "MslBackend/MslWordAtomics.hpp"
 #include "MslBackend/MslAtomics64.hpp"
+#include "MslTessellation.hpp"
 #include "IntermediateRepresentation/IrBlock.hpp"
 #include "IntermediateRepresentation/IrOpcode.hpp"
 #include "IntermediateRepresentation/IrValue.hpp"
@@ -1576,7 +1577,19 @@ public:
         if (scratch) result.source += PrivatePrelude;
         result.source += Definitions();
         if (!mergeTextures.empty()) result.source += MslTargetMergePrelude();
-        if (vertexStage) {
+        result.tessellationModes = MslTessellation::ModesWord(tess);
+        if (tess.stage != MslTessellation::Stage::None) {
+            if (tess.stage != MslTessellation::Stage::Control) result.source += VertexInterface();
+            result.source += MslTessellation::Interface(tess);
+            result.source += MslTessellation::Entry(tess);
+            result.source += Parameters();
+            result.source += ")\n{\n";
+            if (tess.stage == MslTessellation::Stage::Evaluation) {
+                result.source += "    aps5_vertex_out aps5_out = {};\n";
+                if (!writesPointSize) result.source += "#if APS5_MSL_POINTS\n    aps5_out.point_size = 1.0f;\n#endif\n";
+            }
+            result.source += MslTessellation::Prologue(tess, ownerReturnsFirst);
+        } else if (vertexStage) {
             result.source += VertexInterface();
             result.expandsRectLists = ExpandsRectLists();
             result.rectListRefusal = RectListRefusal();
@@ -1754,6 +1767,9 @@ private:
     std::uint32_t clipDistances = 0;
     std::optional<std::uint32_t> depthRemapClip;
     std::optional<std::uint32_t> zeroPositionClip;
+    MslTessellation::Layout tess;
+    std::uint32_t barriersLeft = 0;
+    bool ownerReturnsFirst = false;
     bool writesPointSize = false;
     bool writesLayer = false;
     bool writesViewport = false;
@@ -1886,8 +1902,19 @@ private:
     void CheckProgram() {
         const auto stage = program.Resources().stage;
         meshStage = stage == IrShaderStage::Mesh && target.meshAsCompute;
-        if (!meshStage && stage != IrShaderStage::Compute && stage != IrShaderStage::Vertex && stage != IrShaderStage::Pixel) throw MslNotYet(std::string(StageName(stage)) + " stage");
-        vertexStage = stage == IrShaderStage::Vertex;
+        const auto tessellationStage = MslTessellation::StageOf(stage);
+        if (!meshStage && stage != IrShaderStage::Compute && stage != IrShaderStage::Vertex && stage != IrShaderStage::Pixel && tessellationStage == MslTessellation::Stage::None) throw MslNotYet(std::string(StageName(stage)) + " stage");
+        if (tessellationStage != MslTessellation::Stage::None) {
+            if (inputInfo.vertex == nullptr) throw std::runtime_error("MSL emitter: tessellation input info is missing");
+            tess = MslTessellation::LayoutOf(program, inputInfo.vertex->tess);
+            if (tess.stage == MslTessellation::Stage::Control) {
+                if (const auto refusal = MslTessellation::BarrierRefusal(program)) throw MslNotYet(*refusal);
+                barriersLeft = MslTessellation::BarrierCount(program);
+                ownerReturnsFirst = barriersLeft == 0u;
+                usesPush = true;
+            }
+        }
+        vertexStage = stage == IrShaderStage::Vertex || tess.stage != MslTessellation::Stage::None;
         pixelStage = stage == IrShaderStage::Pixel;
         if (!program.Resources().srtPlanComplete || !program.Resources().resourceTrackingComplete || !program.Metadata().shaderInfoComplete || !program.Metadata().bindingLayoutComplete) throw std::runtime_error("MSL emitter requires a fully planned native shader program");
         ValidateProgram(program, true);
@@ -2816,6 +2843,7 @@ private:
 
     std::string Builtin(std::uint32_t kind, std::uint32_t component) {
         if (pixelStage) return PixelBuiltin(kind, component);
+        if (tess.stage != MslTessellation::Stage::None) return MslTessellation::Builtin(tess, static_cast<StageInputKind>(kind), component);
         if (component > 2u) throw std::runtime_error("MSL emitter: builtin component out of range");
         if (vertexStage) {
             switch (static_cast<StageInputKind>(kind)) {
@@ -6376,7 +6404,36 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return "aps5_faulted_h" + Decimal(which);
     }
 
+    void TessellationGet(const IrValue& instruction) {
+        if (tess.stage == MslTessellation::Stage::None) throw std::runtime_error("MSL emitter: a tessellation attribute read outside a tessellation stage");
+        const auto kind = static_cast<TessellationAttribute>(instruction.Argument(0)->Resolve()->ImmediateU32());
+        if (barriersLeft != 0u && (kind == TessellationAttribute::ControlOutput || kind == TessellationAttribute::PatchOutput || kind == TessellationAttribute::ControlShared)) throw MslNotYet("a tessellation control program that reads control-point or patch outputs before its last barrier");
+        const auto access = MslTessellation::Access(tess, instruction, [&](const IrValue& value) { return value.HasImmediate() ? Literal(value) : Name(value); });
+        const auto predicate = Arg(instruction, 2);
+        Define(instruction, predicate == "true" ? access : "(" + predicate + " ? " + access + " : 0u)");
+    }
+
+    void TessellationSet(const IrValue& instruction) {
+        if (tess.stage == MslTessellation::Stage::None) throw std::runtime_error("MSL emitter: a tessellation attribute write outside a tessellation stage");
+        const auto kind = static_cast<TessellationAttribute>(instruction.Argument(0)->Resolve()->ImmediateU32());
+        const auto value = Arg(instruction, 2);
+        const auto store = kind == TessellationAttribute::Factor ? MslTessellation::FactorStore(tess, instruction, value) : MslTessellation::Access(tess, instruction, [&](const IrValue& operand) { return operand.HasImmediate() ? Literal(operand) : Name(operand); }) + " = " + value + ";";
+        auto condition = Arg(instruction, 3);
+        if (condition == "true") condition.clear();
+        if (barriersLeft != 0u) condition = condition.empty() ? std::string("aps5_owner") : "aps5_owner && " + condition;
+        Line(condition.empty() ? store : "if (" + condition + ") " + store);
+    }
+
+    void TessellationBarrier() {
+        if (half != 0u) return;
+        if (indent != 1u || !loops.empty()) throw MslNotYet("a tessellation control barrier inside a condition or loop of the text");
+        if (barriersLeft == 0u) throw std::runtime_error("MSL emitter: more tessellation control barriers than counted");
+        Line("threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);");
+        if (--barriersLeft == 0u) Line("if (!aps5_owner) return;");
+    }
+
     const char* StageReturn() const {
+        if (tess.stage == MslTessellation::Stage::Local || tess.stage == MslTessellation::Stage::Control) return "return";
         return vertexStage ? "APS5_VERTEX_RETURN" : pixelStage ? "APS5_PIXEL_RETURN" : "return";
     }
 
@@ -7558,6 +7615,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
     }
 
     void EmitInstruction(const IrValue& instruction) {
+        if (barriersLeft != 0u && instruction.MayHaveSideEffects() && instruction.Opcode() != IrOpcode::SetTessellationAttribute && instruction.Opcode() != IrOpcode::Barrier) throw MslNotYet("a tessellation control program that writes memory or uses atomics before its last barrier");
         if (IsMslAtomic64(instruction.Opcode())) return Atomic64(instruction);
         const auto a = [&](std::size_t index) { return Arg(instruction, index); };
         switch (instruction.Opcode()) {
@@ -7606,7 +7664,9 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::GetInterpolationParameter: return Define(instruction, InterpolationParameter(instruction));
         case IrOpcode::SetAttribute: return Export(instruction);
         case IrOpcode::GetBuiltin: return Define(instruction, Builtin(instruction.Argument(0)->Resolve()->ImmediateU32(), instruction.Argument(1)->Resolve()->ImmediateU32()));
-        case IrOpcode::LaneId: return Define(instruction, SubgroupLane());
+        case IrOpcode::LaneId: return Define(instruction, tess.stage == MslTessellation::Stage::Control ? std::string("aps5_point") : SubgroupLane());
+        case IrOpcode::GetTessellationAttribute: return TessellationGet(instruction);
+        case IrOpcode::SetTessellationAttribute: return TessellationSet(instruction);
         case IrOpcode::BitCastU32F32: return Define(instruction, Unsigned(a(0)));
         case IrOpcode::BitCastF32U32: return Define(instruction, "as_type<float>(" + a(0) + ")");
         case IrOpcode::ConvertU16U32: return Define(instruction, "(" + a(0) + " & 0xffffu)");
@@ -7923,6 +7983,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::MeshArgument: return Define(instruction, "((" + MeshDrawWord(MeshArgumentAddressDword) + " | " + MeshDrawWord(MeshArgumentAddressDword + 1u) + ") != 0u ? " + MeshArgument(Hex(instruction.Argument(0)->Resolve()->ImmediateU32())) + " : 0u)");
         case IrOpcode::MeshRestartStart: return Define(instruction, "(" + Arg(instruction, 1) + " ? " + MeshArgument(Hex(MeshRestartTableDword) + " + min(" + Arg(instruction, 0) + ", " + MeshArgument(Hex(MeshRestartLengthDword)) + " - 1u)") + " : 0u)");
         case IrOpcode::Barrier:
+            if (tess.stage == MslTessellation::Stage::Control) return TessellationBarrier();
             if (vertexStage) {
                 if (!VertexBarrierOrdersNothing(program, instruction)) throw MslNotYet("s_barrier in a vertex function that accesses LDS or GDS or writes memory");
                 return;
@@ -8652,7 +8713,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
     }
 
     MslRectListRefusal RectListRefusal() const {
-        if (!vertexStage) return MslRectListRefusal::NotVertex;
+        if (!vertexStage || tess.stage != MslTessellation::Stage::None) return MslRectListRefusal::NotVertex;
         if (writesLayer) return MslRectListRefusal::Layer;
         if (writesViewport) return MslRectListRefusal::ViewportIndex;
         if (WritesResources()) return MslRectListRefusal::Resources;
@@ -8721,7 +8782,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
     }
 
     std::string Parameters(ParameterUse use = ParameterUse::Entry) const {
-        std::vector<std::string> parameters;
+        std::vector<std::string> parameters = MslTessellation::Parameters(tess);
         if (vertexStage && !vertexAttributes.empty() && use != ParameterUse::RectListEntry) parameters.push_back("aps5_vertex_in aps5_in [[stage_in]]");
         if (use == ParameterUse::RectListEntry) {
             for (const auto& [location, attribute] : vertexAttributes) parameters.push_back("device const uchar* aps5_attribute_" + Decimal(location) + " [[buffer(APS5_MSL_ATTRIBUTE_" + Decimal(location) + "_BUFFER)]]");
@@ -8861,6 +8922,7 @@ std::vector<std::uint32_t> PackMslModuleWords(const MslProgram& program) {
     std::vector<std::uint32_t> words(MslModuleHeaderWords + entryWords + sourceWords + 1u + appends.size(), 0u);
     words[0] = MslModuleMagic;
     words[1] = MslModuleFormat;
+    words[2] = program.tessellationModes;
     words[3] = program.workgroup[0];
     words[4] = program.workgroup[1];
     words[5] = program.workgroup[2];
@@ -8879,6 +8941,7 @@ MslProgram UnpackMslModuleWords(std::span<const std::uint32_t> words) {
     const auto layout = ModuleLayout(words);
     MslProgram program;
     program.workgroup = {words[3], words[4], words[5]};
+    program.tessellationModes = words[2];
     program.storesMemory = (words[8] & MslModuleStoresMemoryFlag) != 0u;
     program.expandsRectLists = (words[8] & MslModuleExpandsRectListsFlag) != 0u;
     program.readsBarycentrics = (words[8] & MslModuleReadsBarycentricsFlag) != 0u;
@@ -8932,6 +8995,15 @@ bool MslModuleDrawsRectLists(std::span<const std::uint32_t> words) {
 bool MslModulePullsVertexAttributes(std::span<const std::uint32_t> words) {
     ModuleLayout(words);
     return (words[8] & MslModulePullsVertexAttributesFlag) != 0u;
+}
+
+std::optional<MslTessellationModes> MslModuleTessellationModes(std::span<const std::uint32_t> words) {
+    ModuleLayout(words);
+    const auto word = words[2];
+    if ((word & MslModuleTessellationFlag) == 0u) return std::nullopt;
+    const MslTessellationModes modes{word & 3u, (word >> 2u) & 3u, (word >> 4u) & 3u, (word >> 8u) & 0xffu, (word >> 16u) & 0xffu};
+    if (modes.outputControlPoints > MslModuleMaxControlPoints || modes.inputControlPoints > MslModuleMaxControlPoints) throw std::runtime_error("the MSL module declares patches of " + std::to_string(modes.inputControlPoints) + " input and " + std::to_string(modes.outputControlPoints) + " output control points, more than " + std::to_string(MslModuleMaxControlPoints));
+    return modes;
 }
 
 std::uint32_t MslBufferFormatBytes(std::uint32_t format) {

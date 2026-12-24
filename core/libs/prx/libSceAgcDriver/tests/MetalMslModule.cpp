@@ -136,6 +136,8 @@ void SpecializationChecksItsValues() {
     const auto layered = module({Ids::MeshLayerBase});
     Expect(ShaderRecompiler::SpecializeMslModule(layered, layers) == layered, "the first layer of a window is fixed before the pipeline names it");
     Expect(ShaderRecompiler::MslPipelineConstants(ShaderRecompiler::UnpackMslModuleWords(layered).source) == std::vector<std::uint32_t>{Ids::MeshLayerBase}, "the text's pipeline constants are not listed");
+    Expect(ShaderRecompiler::MslNamesAtomicLockTable("APS5_SPEC_" + std::to_string(ShaderRecompiler::PipelineSpecialization::AtomicLockTableBase)), "a text that names the atomic lock table was not recognised");
+    Expect(!ShaderRecompiler::MslNamesAtomicLockTable("APS5_SPEC_" + std::to_string(ShaderRecompiler::PipelineSpecialization::MeshLayerBase)), "a text without the atomic lock table was taken for one that names it");
 }
 
 void IdentityComesFromTheText() {

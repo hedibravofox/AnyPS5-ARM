@@ -9109,6 +9109,10 @@ static void CheckFixedValue(const PipelineSpecializationConstant& constant) {
     if (constant.id >= PipelineSpecialization::ExportPackingBase && constant.id < PipelineSpecialization::ExportPackingBase + ColorTargets && constant.value > static_cast<std::uint32_t>(ColorExportPacking::UintMask10_10_10_2)) throw std::runtime_error("invalid prepared fragment export packing");
 }
 
+bool MslNamesAtomicLockTable(std::string_view source) {
+    return std::ranges::any_of(NamedSpecs(source), PipelineSpecialization::IsAtomicLockTable);
+}
+
 std::vector<std::uint32_t> MslPipelineConstants(std::string_view source) {
     std::vector<std::uint32_t> ids;
     for (const auto id : NamedSpecs(source)) {

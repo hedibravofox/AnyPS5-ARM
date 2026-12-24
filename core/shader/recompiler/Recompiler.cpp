@@ -1369,7 +1369,16 @@ void verifyMslSlots(const CompiledShaderArtifact& artifact, const SpecializedMod
         ++report.withoutText;
         return;
     }
-    const auto named = MslPipelineConstants(UnpackMslModuleWords(artifact.msl.Unpacked().Words()).source);
+    const auto source = UnpackMslModuleWords(artifact.msl.Unpacked().Words()).source;
+    const auto refuse = [&](const std::string& text) {
+        char program[32];
+        std::snprintf(program, sizeof(program), ", program 0x%llx", static_cast<unsigned long long>(request.shader.codeAddress));
+        const auto line = "[msl-bindings] " + text + program;
+        std::fprintf(stderr, "%s\n", line.c_str());
+        throw std::runtime_error("APS5_VERIFY_MSL_BINDINGS: " + line);
+    };
+    if (const bool names = MslNamesAtomicLockTable(source); names != artifact.facts.declaresAtomicLockTable) refuse(std::string("the Metal text ") + (names ? "names" : "does not name") + " the atomic lock table, its facts say otherwise");
+    const auto named = MslPipelineConstants(source);
     for (const auto& constant : module.specialization) {
         if (std::ranges::find(named, constant.id) != named.end()) continue;
         ++report.pipelineConstants;
@@ -1380,14 +1389,16 @@ void verifyMslSlots(const CompiledShaderArtifact& artifact, const SpecializedMod
     }
     if (!artifact.mslSlots.complete) {
         ++report.unread;
-        return;
+        refuse("the Metal text has no complete binding list");
     }
     std::map<std::uint32_t, std::uint32_t> values;
     for (const auto& constant : constants) values.insert_or_assign(constant.id, constant.value);
     const auto reached = ReachedMslSlots(artifact.mslSlots, values);
     if (!reached.uncertain.empty()) {
         ++report.unread;
-        return;
+        std::string bindings;
+        for (const auto binding : reached.uncertain) bindings += " " + std::to_string(binding);
+        refuse("the Metal text's binding list is uncertain for" + bindings);
     }
     const auto difference = CompareMslSlots(reached, module.bindings, module.pushData);
     if (difference.Equal()) {

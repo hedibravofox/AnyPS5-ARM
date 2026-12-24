@@ -56,7 +56,6 @@
     X(vkCmdResetEvent2KHR) \
     X(vkCmdResetQueryPool) \
     X(vkCmdResolveImage) \
-    X(vkCmdSetCheckpointNV) \
     X(vkCmdSetColorWriteMaskEXT) \
     X(vkCmdSetCullMode) \
     X(vkCmdSetCullModeEXT) \
@@ -94,8 +93,6 @@
     X(vkCmdWaitEvents) \
     X(vkCmdWaitEvents2) \
     X(vkCmdWaitEvents2KHR) \
-    X(vkCmdWriteBufferMarker2AMD) \
-    X(vkCmdWriteBufferMarkerAMD) \
     X(vkCmdWriteTimestamp) \
     X(vkCreateBuffer) \
     X(vkCreateCommandPool) \
@@ -150,7 +147,6 @@
     X(vkGetCalibratedTimestampsEXT) \
     X(vkGetCalibratedTimestampsKHR) \
     X(vkGetDescriptorSetLayoutSupport) \
-    X(vkGetDeviceFaultInfoEXT) \
     X(vkGetDeviceProcAddr) \
     X(vkGetDeviceQueue) \
     X(vkGetFenceStatus) \
@@ -183,7 +179,6 @@
     X(vkGetPipelineExecutablePropertiesKHR) \
     X(vkGetPipelineExecutableStatisticsKHR) \
     X(vkGetQueryPoolResults) \
-    X(vkGetQueueCheckpointDataNV) \
     X(vkGetSemaphoreCounterValueKHR) \
     X(vkGetSwapchainImagesKHR) \
     X(vkInvalidateMappedMemoryRanges) \

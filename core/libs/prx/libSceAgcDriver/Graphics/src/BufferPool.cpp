@@ -154,7 +154,6 @@ VkDeviceMemory BufferPool::allocateMemoryWithReuse(const VkMemoryAllocateInfo& a
             used += static_cast<std::size_t>(appended);
         }
     }
-    if (result == VK_ERROR_DEVICE_LOST) ReportDeviceLost();
     throw MemoryAllocationError(result, details);
 }
 

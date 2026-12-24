@@ -6,7 +6,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/PassHazards.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/SyncObjects.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
-#include "prx/libSceAgcDriver/Execution/include/SubmissionSnapshots.hpp"
 #include <unordered_map>
 #include <exception>
 #include <atomic>
@@ -468,7 +467,6 @@ public:
     bool DumpSamples(VkDeviceAddress target, std::uint64_t address = 0, std::uint32_t blocks = 0xffffu);
     void NoteSampledDraw(VkCommandBuffer commands);
     void NoteDrawTraceToken(std::uint64_t token) noexcept;
-    void NoteFaultToken(AgcDriver::FaultToken token) noexcept;
     bool QueuesSampleDumps() const;
     void PrepareSampleSlot();
     void EndPassSamples();
@@ -904,9 +902,6 @@ private:
         std::vector<ReadListNote> readLists;
         // Submission number (1-based): identifies a batch after its allocation may have been reused.
         std::uint64_t serial = 0;
-        std::uint64_t predictedSerial = 0;
-        AgcDriver::FaultToken firstToken = 0;
-        AgcDriver::FaultToken lastToken = 0;
         std::uint64_t traceId = 0;
         bool submitted = false;
         bool guestWork = false;
@@ -1300,14 +1295,6 @@ private:
     void setWriteOnlyHazards(bool present);
     bool hasWriteOnlyHazards = false;
 };
-
-inline void EmitNvCheckpointToken(VkCommandBuffer commands, AgcDriver::FaultToken token, PFN_vkCmdSetCheckpointNV setCheckpoint) noexcept {
-    try {
-        if (commands == VK_NULL_HANDLE || setCheckpoint == nullptr || token == 0) return;
-        setCheckpoint(commands, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(token)));
-    } catch (...) {
-    }
-}
 
 }
 

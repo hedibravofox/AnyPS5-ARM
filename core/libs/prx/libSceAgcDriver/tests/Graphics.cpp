@@ -11103,7 +11103,6 @@ void hostImportMemoryTypeTests() {
         mock = MockVulkan{};
         auto context = mockContext();
         context.hostImportAlignment = half;
-        context.dmaBufImport = false;
         context.memory.memoryTypeCount = 2;
         context.memory.memoryTypes[0] = {VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0};
         context.memory.memoryTypes[1] = {VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0};
@@ -11125,7 +11124,6 @@ void hostImportMemoryTypeTests() {
         mock = MockVulkan{};
         auto context = mockContext();
         context.hostImportAlignment = half;
-        context.dmaBufImport = false;
         context.memory.memoryTypeCount = 2;
         context.memory.memoryTypes[0] = {VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0};
         context.memory.memoryTypes[1] = {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 1};

@@ -128,7 +128,6 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (SkipWithoutSharedMemoryStores()) return VulkanTestSkipped;
         const auto completed = run(*device);
         if (completed == 0u) return VulkanTestSkipped;
         std::cout << "packed vertex fetch tests passed for " << completed << " of 6 formats\n";

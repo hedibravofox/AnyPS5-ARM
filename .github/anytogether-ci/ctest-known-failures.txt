@@ -48,6 +48,7 @@ metal   agc_driver_(buffer_atomics|ds_wrxchg2_b64|lds_float_atomic_modes|look_ba
 metal   agc_driver_lds_src2  Its LDS lies in device memory, where increment, decrement, reverse subtract and float minimum and maximum retry a compare-and-swap as MSL, which has not run on Metal yet; not run until it passed once in a supervised run.
 metal   agc_driver_gpu_descriptor_atomics64_locked  Its 64-bit atomics through a GPU descriptor wait for a lock as MSL, which has not run on Metal yet; not run until it passed once in a supervised run.
 metal   agc_driver_split_table_call_run  One of its programs loops for ever on purpose and ends only at the 4096-round limit in its MSL, which has not run on Metal yet; not run until it passed once in a supervised run.
+metal   agc_driver_coherent_atomic_loads(_enabled)?  Its 64 thread groups wait for each other's tickets in a loop, and Metal does not promise that waiting groups make progress; not run on Metal anywhere yet.
 metal   agc_epoch_proofs_draw_cache_.*  Can hang an Apple GPU with the Metal subset, as the line above.
 metal   (agc_driver_draw_allocations|agc_driver_draw_allocations_draw_pipeline|agc_driver_draw_allocations_plan_verify)  The Metal subset allocates more per warmed draw than the budget these tests set.
 metal   (agc_driver_image_gather_face_on_cube)  Need a Vulkan feature the Metal subset does not give yet (non-seamless cubes).

@@ -12,15 +12,6 @@ inline constexpr std::uintptr_t GuestAddressOffset = 0;
 inline constexpr std::uintptr_t MapperWindowStart = 0x0000080000000000ull + GuestAddressOffset;
 inline constexpr std::size_t MapperWindowBytes = std::size_t{512} << 30;
 
-using SharedBackingResolver = bool (*)(std::uintptr_t address, std::size_t bytes, int* file, std::uint64_t* offset);
-using SharedBackingWriter = bool (*)(std::uintptr_t address, const void* source, std::size_t bytes);
-using SharedBackingHostFallback = bool (*)(std::uintptr_t address, std::size_t bytes);
-struct SharedBackingRun {
-    std::uint64_t offset;
-    std::size_t bytes;
-};
-using SharedBackingRunsResolver = bool (*)(std::uintptr_t address, std::size_t bytes, int* file, SharedBackingRun* runs, std::size_t capacity, std::size_t* count);
-
 extern "C" {
 
 bool GuestArenaAvailable_nid_postfix();
@@ -45,14 +36,6 @@ void GuestArenaSetProtection_nid_postfix(std::uintptr_t address, std::size_t byt
 void GuestArenaCommit_nid_postfix(void* pointer, std::size_t bytes, std::uint32_t protection, std::size_t granule);
 void GuestArenaReset_nid_postfix(void* pointer, std::size_t bytes);
 void GuestArenaSetAccessObserver_nid_postfix(void (*callback)(std::uintptr_t address, std::size_t bytes));
-void GuestArenaSetSharedBacking_nid_postfix(SharedBackingResolver resolver);
-void GuestArenaSetSharedBackingWriter_nid_no_patch(SharedBackingWriter writer);
-bool GuestArenaWriteSharedBacking_nid_no_patch(std::uintptr_t address, const void* source, std::size_t bytes);
-bool GuestArenaSharedBacking_nid_postfix(std::uintptr_t address, std::size_t bytes, int* file, std::uint64_t* offset);
-void GuestArenaSetSharedBackingRuns_nid_postfix(SharedBackingRunsResolver resolver);
-bool GuestArenaSharedBackingRuns_nid_postfix(std::uintptr_t address, std::size_t bytes, int* file, SharedBackingRun* runs, std::size_t capacity, std::size_t* count);
-void GuestArenaSetSharedBackingHostFallback_nid_no_patch(SharedBackingHostFallback fallback);
-bool GuestArenaSharedBackingHostFallback_nid_no_patch(std::uintptr_t address, std::size_t bytes);
 bool GuestArenaOverlapsHostRegion_nid_no_patch(std::uintptr_t address, std::size_t bytes);
 void GuestArenaReleaseHostRegion_nid_no_patch(const void* pointer, std::size_t bytes);
 bool GuestArenaArmOwned_nid_no_patch(std::uintptr_t address, std::size_t bytes, std::uint64_t* words, std::size_t count, unsigned flags);

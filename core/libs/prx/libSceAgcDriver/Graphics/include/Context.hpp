@@ -261,7 +261,6 @@ struct Context {
     bool discreteGpu = false;
     bool integratedGpu = false;
     bool hostPointerImport = true;
-    bool dmaBufImport = false;
     bool readTrapsOverHostPointerImports = false;
     std::uint32_t timestampPoolLimit = 0;
     bool sparseBinding = false;
@@ -273,10 +272,6 @@ struct Context {
     std::uint32_t sparseFamily = VK_QUEUE_FAMILY_IGNORED;
     VkQueue sparseQueue = VK_NULL_HANDLE;
     std::mutex* sparseQueueMutex = nullptr;
-    VkQueue settleQueue = VK_NULL_HANDLE;
-    VkCommandPool settlePool = VK_NULL_HANDLE;
-    std::uint32_t settleFamily = 0;
-    std::mutex* settleQueueMutex = nullptr;
     PFN_vkGetPhysicalDeviceMemoryProperties2 memoryProperties2 = nullptr;
     VkDeviceSize (*cacheReclaim)(VkDeviceSize bytes, bool newImage) = nullptr;
     RenderCache* renderCache = nullptr;

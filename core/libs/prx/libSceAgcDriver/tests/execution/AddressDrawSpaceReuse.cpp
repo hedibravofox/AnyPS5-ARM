@@ -1119,7 +1119,7 @@ int main(int argc, char** argv) {
                     if (entry.run == ShadowPublish || entry.run == ShadowCpuOverwrite) {
                         std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
                         const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(scene.device);
-                        if (!AgcDriver::Graphics::UnitShadowEnabled() || !AgcDriver::Graphics::WatchedAfterSettle(context, scene.constants.Address(), BlockBytes)) {
+                        if (!AgcDriver::Graphics::UnitShadowEnabled() || !AgcDriver::GuestMemory::Watched(scene.constants.Address(), BlockBytes)) {
                             std::printf("skipped, %s needs a write-watched constant import for unit shadows\n", entry.name);
                             if (!only.empty()) return VulkanTestSkipped;
                             continue;

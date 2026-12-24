@@ -1169,15 +1169,7 @@ void depthFallbackInvalidatesColor(AgcDriver::VulkanDevice& device) {
     mustLookUp(device, color, {.depth = depth, .prepareOnly = true}, "depth surface creation did not invalidate color candidates");
 }
 
-struct HeldOutsideTheWatch {
-    HeldOutsideTheWatch() { SetHostImportDeferredSettles(false); }
-    ~HeldOutsideTheWatch() { SetHostImportDeferredSettles(true); }
-    HeldOutsideTheWatch(const HeldOutsideTheWatch&) = delete;
-    HeldOutsideTheWatch& operator=(const HeldOutsideTheWatch&) = delete;
-};
-
 void validRefreshBaselines(AgcDriver::VulkanDevice& device) {
-    const HeldOutsideTheWatch outsideWatch;
     auto color = colorTarget();
     auto* memory = allocateWatched(PlaneBytes);
     color.address = color.surfaceAddress = address(memory);
@@ -1203,7 +1195,6 @@ void validRefreshBaselines(AgcDriver::VulkanDevice& device) {
 }
 
 void heldBaselineUnits(AgcDriver::VulkanDevice& device) {
-    const HeldOutsideTheWatch outsideWatch;
     auto color = colorTarget();
     auto* memory = allocateWatched(2 * PlaneBytes);
     color.address = color.surfaceAddress = color.arrayAddress = address(memory);

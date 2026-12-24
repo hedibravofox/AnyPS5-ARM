@@ -39,11 +39,10 @@ struct Mapping {
     std::uint64_t Address() const { return reinterpret_cast<std::uint64_t>(data); }
 };
 
-void benchmark(bool labels = false, bool backing = true) {
+void benchmark(bool labels = false) {
     require(WriteWatched(), "write tracking unavailable for benchmark");
     std::thread([] {}).join();
     Mapping mapping(2u << 20u);
-    if (!backing) GuestArena::GuestArenaSetSharedBackingWriter_nid_no_patch(nullptr);
     std::vector<std::byte> source(1u << 20u, std::byte{17});
     const auto sizes = labels ? std::array<std::size_t, 3>{4, 8, 16} : std::array<std::size_t, 3>{4096, 65536, 1048576};
     for (const auto bytes : sizes) {
@@ -181,8 +180,6 @@ int main(int argc, char** argv) {
         }
         else if (argc == 2 && std::string_view(argv[1]) == "--benchmark") benchmark();
         else if (argc == 2 && std::string_view(argv[1]) == "--benchmark-labels") benchmark(true);
-        else if (argc == 2 && std::string_view(argv[1]) == "--benchmark-fallback") benchmark(false, false);
-        else if (argc == 2 && std::string_view(argv[1]) == "--benchmark-labels-fallback") benchmark(true, false);
         else {
             run();
             smallStores();

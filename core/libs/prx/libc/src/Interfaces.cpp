@@ -2,15 +2,9 @@
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
-#ifdef __linux__
-#include <linux/if_link.h>
-#include <net/if_arp.h>
-#include <netpacket/packet.h>
-#elif defined(__APPLE__)
 #include <net/if_dl.h>
 #include <net/if_media.h>
 #include <net/if_types.h>
-#endif
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -81,11 +75,7 @@ std::vector<std::uint8_t> GuestAddress(const sockaddr* address) {
 std::vector<std::uint8_t> GuestNetmask(const sockaddr* netmask, int family) {
     sockaddr_storage mask{};
     const std::size_t size = family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6);
-#ifdef __APPLE__
     const std::size_t length = std::min<std::size_t>(netmask->sa_len, size);
-#else
-    const std::size_t length = size;
-#endif
     if (length > offsetof(sockaddr, sa_data))
         std::memcpy(reinterpret_cast<char*>(&mask) + offsetof(sockaddr, sa_data), netmask->sa_data, length - offsetof(sockaddr, sa_data));
     mask.ss_family = static_cast<sa_family_t>(family);
@@ -110,7 +100,6 @@ std::vector<std::uint8_t> BroadcastAddress(const std::vector<std::uint8_t>& addr
     return broadcast;
 }
 
-#if defined(__linux__) || defined(__APPLE__)
 constexpr std::uint8_t guestLinkFamily = 18;
 constexpr std::size_t guestLinkNameArea = 8 + 16;
 constexpr std::size_t guestLinkMinimum = 54;
@@ -142,11 +131,6 @@ std::vector<std::uint8_t> GuestLinkAddress(const std::string& name, std::uint16_
     if (hardwareLength != 0) std::memcpy(guest.data() + 8 + name.size(), hardware, hardwareLength);
     return guest;
 }
-#endif
-
-#ifdef __linux__
-constexpr unsigned int hostLowerUp = 0x10000;
-#endif
 
 struct HostInterface {
     std::string name;
@@ -155,61 +139,6 @@ struct HostInterface {
     std::vector<Entry> addresses;
 };
 
-#ifdef __linux__
-std::optional<std::uint64_t> ReadSysfsCounter(const std::string& name, const char* file) {
-    std::ifstream input("/sys/class/net/" + name + "/" + file);
-    long long value = 0;
-    if (!(input >> value)) return std::nullopt;
-    return static_cast<std::uint64_t>(value);
-}
-
-std::uint32_t HostMtu(const std::string& name) {
-    const int probe = ::socket(AF_INET, SOCK_DGRAM, 0);
-    if (probe < 0) throw std::runtime_error(std::string("getifaddrs: no socket to read the MTU of ") + name + ": " + std::strerror(errno));
-    ifreq request{};
-    std::memcpy(request.ifr_name, name.c_str(), name.size() + 1);
-    const int result = ::ioctl(probe, SIOCGIFMTU, &request);
-    const int error = errno;
-    ::close(probe);
-    if (result != 0) throw std::runtime_error(std::string("getifaddrs: SIOCGIFMTU failed on ") + name + ": " + std::strerror(error));
-    return static_cast<std::uint32_t>(request.ifr_mtu);
-}
-
-std::vector<std::uint8_t> GuestInterfaceData(const std::string& name, unsigned int hostFlags, const void* hostStats, std::uint8_t type, std::uint8_t hardwareLength) {
-    std::vector<std::uint8_t> data(guestInterfaceDataSize, 0);
-    data[0] = type;
-    data[2] = hardwareLength;
-    data[3] = type == guestTypeEthernet ? 14 : 0;
-    if (type == guestTypeLoopback) data[4] = (hostFlags & IFF_UP) ? guestLinkStateUp : guestLinkStateDown;
-    else data[4] = (hostFlags & hostLowerUp) ? guestLinkStateUp : guestLinkStateDown;
-    Store(data, 6, static_cast<std::uint16_t>(guestInterfaceDataSize));
-    Store(data, 8, HostMtu(name));
-    if (const auto speed = ReadSysfsCounter(name, "speed"); speed && static_cast<std::int64_t>(*speed) > 0)
-        Store(data, 16, *speed * 1000000u);
-    constexpr std::pair<const char*, std::size_t> counters[] = {
-        {"statistics/rx_packets", 24}, {"statistics/rx_errors", 32}, {"statistics/tx_packets", 40}, {"statistics/tx_errors", 48},
-        {"statistics/collisions", 56}, {"statistics/rx_bytes", 64}, {"statistics/tx_bytes", 72}, {"statistics/multicast", 80},
-        {"statistics/rx_dropped", 96}, {"statistics/tx_dropped", 104},
-    };
-    bool complete = true;
-    for (const auto& [file, offset] : counters) {
-        const auto value = ReadSysfsCounter(name, file);
-        if (!value) { complete = false; break; }
-        Store(data, offset, *value);
-    }
-    if (!complete) {
-        if (!hostStats) throw std::runtime_error("getifaddrs: no counters for " + name + " in sysfs or the host list");
-        rtnl_link_stats stats{};
-        std::memcpy(&stats, hostStats, sizeof(stats));
-        const std::pair<std::uint32_t, std::size_t> fallback[] = {
-            {stats.rx_packets, 24}, {stats.rx_errors, 32}, {stats.tx_packets, 40}, {stats.tx_errors, 48}, {stats.collisions, 56},
-            {stats.rx_bytes, 64}, {stats.tx_bytes, 72}, {stats.multicast, 80}, {stats.rx_dropped, 96}, {stats.tx_dropped, 104},
-        };
-        for (const auto& [value, offset] : fallback) Store(data, offset, static_cast<std::uint64_t>(value));
-    }
-    return data;
-}
-#elif defined(__APPLE__)
 bool HostLinkActive(const std::string& name, unsigned int hostFlags) {
     const int probe = ::socket(AF_INET, SOCK_DGRAM, 0);
     if (probe < 0) throw std::runtime_error(std::string("getifaddrs: no socket to read the media status of ") + name + ": " + std::strerror(errno));
@@ -242,7 +171,6 @@ std::vector<std::uint8_t> GuestInterfaceData(const std::string& name, unsigned i
     for (const auto& [value, offset] : counters) Store(data, offset, static_cast<std::uint64_t>(value));
     return data;
 }
-#endif
 
 std::uint32_t InterfaceFlags(unsigned int host) {
     constexpr std::pair<unsigned int, std::uint32_t> flags[] = {
@@ -278,22 +206,6 @@ int HostEntries(std::vector<Entry>& entries) {
     try {
         for (auto* item = host; item; item = item->ifa_next) {
             if (!item->ifa_addr) continue;
-#ifdef __linux__
-            if (item->ifa_addr->sa_family == AF_PACKET) {
-                const auto& link = *reinterpret_cast<const sockaddr_ll*>(item->ifa_addr);
-                HostInterface& owner = interfaceFor(CheckedName(item->ifa_name));
-                if (owner.linked) throw std::runtime_error("getifaddrs: two link-level entries for " + owner.name);
-                if (link.sll_ifindex <= 0 || link.sll_ifindex > 0xFFFF) throw std::runtime_error("getifaddrs: interface index of " + owner.name + " does not fit sockaddr_dl");
-                const std::uint8_t type = link.sll_hatype == ARPHRD_ETHER ? guestTypeEthernet : link.sll_hatype == ARPHRD_LOOPBACK ? guestTypeLoopback
-                    : link.sll_hatype == ARPHRD_PPP ? guestTypePpp : guestTypeOther;
-                const std::uint8_t hardwareLength = type == guestTypeLoopback ? 0 : std::min<std::uint8_t>(link.sll_halen, sizeof(link.sll_addr));
-                owner.link = Entry{owner.name, InterfaceFlags(item->ifa_flags),
-                    GuestLinkAddress(owner.name, static_cast<std::uint16_t>(link.sll_ifindex), type, link.sll_addr, hardwareLength), {}, {},
-                    GuestInterfaceData(owner.name, item->ifa_flags, item->ifa_data, type, hardwareLength)};
-                owner.linked = true;
-                continue;
-            }
-#elif defined(__APPLE__)
             if (item->ifa_addr->sa_family == AF_LINK) {
                 const auto& link = *reinterpret_cast<const sockaddr_dl*>(item->ifa_addr);
                 HostInterface& owner = interfaceFor(CheckedName(item->ifa_name));
@@ -308,7 +220,6 @@ int HostEntries(std::vector<Entry>& entries) {
                 owner.linked = true;
                 continue;
             }
-#endif
             if (item->ifa_addr->sa_family != AF_INET && item->ifa_addr->sa_family != AF_INET6) continue;
             if (!item->ifa_netmask) throw std::runtime_error(std::string("getifaddrs: host address without a netmask on ") + item->ifa_name);
             Entry entry{CheckedName(item->ifa_name), InterfaceFlags(item->ifa_flags), GuestAddress(item->ifa_addr), GuestNetmask(item->ifa_netmask, item->ifa_addr->sa_family), {}};

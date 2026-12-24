@@ -12,19 +12,12 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#ifdef __linux__
-#include <sys/mman.h>
-#endif
 
 namespace {
 
 class TemporaryBacking {
 public:
     TemporaryBacking() {
-#if defined(__linux__)
-        writer = memfd_create("app0.zar backing", MFD_CLOEXEC | MFD_ALLOW_SEALING);
-        if (writer < 0) Fail(errno);
-#else
         std::error_code directoryError;
         const auto directory = std::filesystem::temp_directory_path(directoryError);
         if (directoryError) throw std::system_error(directoryError, "materialize app0.zar: temporary directory");
@@ -46,7 +39,6 @@ public:
             unlink(path.c_str());
             Fail(error);
         }
-#endif
     }
 
     ~TemporaryBacking() {
@@ -71,12 +63,7 @@ public:
     }
 
     int ReadOnlyDescriptor() {
-#ifdef __linux__
-        if (fcntl(writer, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL) < 0) Fail(errno);
-        const auto readerPath = std::filesystem::path("/proc/self/fd") / std::to_string(writer);
-#else
         const auto& readerPath = path;
-#endif
         const int reader = open(readerPath.c_str(), O_RDONLY | O_CLOEXEC);
         if (reader < 0) Fail(errno);
         struct stat first{};
@@ -87,14 +74,12 @@ public:
             close(reader);
             Fail(error);
         }
-#ifndef __linux__
         if (unlink(path.c_str()) != 0) {
             const int error = errno;
             close(reader);
             Fail(error);
         }
         path.clear();
-#endif
         return reader;
     }
 

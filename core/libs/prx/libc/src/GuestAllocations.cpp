@@ -1,7 +1,5 @@
 #include "prx/libc/include/GuestAllocations.hpp"
-#ifdef __APPLE__
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -17,33 +15,13 @@
 #include <iterator>
 #include <map>
 #include <stdexcept>
-#if defined(__APPLE__)
 #include "prx/libc/include/specifics/linux/ElfTypes.hpp"
 #include <cstring>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <unistd.h>
-#else
-#include <cerrno>
-#include <cstring>
-#include <filesystem>
-#include <fstream>
-#include <sstream>
-#include <system_error>
-#include <vector>
-#ifdef __APPLE__
-#include <mach-o/dyld.h>
-#include <mach-o/loader.h>
-#else
-#include <link.h>
-#endif
-#include <sys/mman.h>
-#include <unistd.h>
-#endif
-#ifdef __APPLE__
 #include "prx/libc/include/specifics/linux/ElfTypes.hpp"
-#endif
 
 namespace GuestAllocations {
 namespace {
@@ -217,7 +195,6 @@ struct MutationState {
 };
 
 void resolveTrapsUnlocked(MutationState* state, std::uintptr_t address, std::size_t bytes) {
-#ifdef __APPLE__
     if (state == nullptr || bytes == 0 || !state->lock.owns_lock()) return;
     const auto pointer = reinterpret_cast<const void*>(address);
     constexpr unsigned Tries = 64;
@@ -234,19 +211,10 @@ void resolveTrapsUnlocked(MutationState* state, std::uintptr_t address, std::siz
         state->lock.lock();
     }
     state->untrapped.emplace_back(address, bytes);
-#else
-    static_cast<void>(state);
-    static_cast<void>(address);
-    static_cast<void>(bytes);
-#endif
 }
 
 void endUntrapped(MutationState* state) noexcept {
-#ifdef __APPLE__
     for (const auto& [address, bytes] : state->untrapped) GuestWriteWatch::GuestWriteWatchEndUntrappedAccess_nid_postfix(reinterpret_cast<const void*>(address), bytes);
-#else
-    static_cast<void>(state);
-#endif
 }
 
 void recordChange(void* mutation, const void* pointer, std::size_t bytes) {
@@ -264,50 +232,6 @@ void markUntracked(void* mutation) {
 void noteMapChange(void* mutation) {
     if (mutation != nullptr) static_cast<MutationState*>(mutation)->mapChanged = true;
 }
-
-#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-std::vector<std::pair<std::uintptr_t, std::size_t>> fileBackedWritableImage() {
-    const auto image = std::filesystem::read_symlink("/proc/self/exe").string();
-    std::ifstream maps("/proc/self/maps");
-    std::vector<std::pair<std::uintptr_t, std::size_t>> mappings;
-    for (std::string line; std::getline(maps, line);) {
-        std::istringstream fields(line);
-        std::string span, permissions, offset, device, inode, path;
-        fields >> span >> permissions >> offset >> device >> inode >> std::ws;
-        std::getline(fields, path);
-        if (permissions != "rw-p" || path != image) continue;
-        const auto dash = span.find('-');
-        const auto begin = std::stoull(span.substr(0, dash), nullptr, 16);
-        mappings.emplace_back(begin, std::stoull(span.substr(dash + 1), nullptr, 16) - begin);
-    }
-    return mappings;
-}
-
-#ifdef ANYPS5_ENABLE_ASAN
-[[gnu::no_sanitize_address]] void copyImagePages(void* target, const void* source, std::size_t bytes) {
-    auto* to = static_cast<volatile std::uintptr_t*>(target);
-    const auto* from = static_cast<const volatile std::uintptr_t*>(source);
-    for (std::size_t word = 0; word < bytes / sizeof(std::uintptr_t); ++word) to[word] = from[word];
-}
-#endif
-
-bool backWritableImageAnonymously() {
-    for (const auto& [address, bytes] : fileBackedWritableImage()) {
-        auto* image = reinterpret_cast<void*>(address);
-        auto* copy = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (copy == MAP_FAILED) throw std::system_error(errno, std::generic_category(), "mmap of an anonymous main image copy failed");
-#ifdef ANYPS5_ENABLE_ASAN
-        copyImagePages(copy, image, bytes);
-#else
-        std::memcpy(copy, image, bytes);
-#endif
-        if (mremap(copy, bytes, bytes, MREMAP_MAYMOVE | MREMAP_FIXED, image) == MAP_FAILED) throw std::system_error(errno, std::generic_category(), "mremap of an anonymous main image copy failed");
-    }
-    return true;
-}
-
-[[maybe_unused]] const bool writableImageAnonymous = backWritableImageAnonymously();
-#endif
 
 }
 
@@ -428,7 +352,6 @@ struct ImagePages {
     std::map<std::uint64_t, Page> pages;
 };
 
-#ifdef __APPLE__
 void addSegmentPages(ImagePages& collected, std::uintptr_t address, std::uint64_t bytes, bool readable, bool writable) {
     const auto start = address & ~(collected.pageSize - 1);
     const auto end = (address + bytes + collected.pageSize - 1) & ~(collected.pageSize - 1);
@@ -459,25 +382,6 @@ void collectMachImagePages(ImagePages& collected) {
         return;
     }
 }
-#else
-int collectImagePages(dl_phdr_info* image, std::size_t, void* data) {
-    auto& collected = *static_cast<ImagePages*>(data);
-    if (!collected.main && image->dlpi_addr != collected.base) return 0;
-    collected.found = true;
-    for (int index = 0; index < image->dlpi_phnum; ++index) {
-        const auto& header = image->dlpi_phdr[index];
-        if (header.p_type != PT_LOAD || header.p_memsz == 0) continue;
-        const auto start = (image->dlpi_addr + header.p_vaddr) & ~(collected.pageSize - 1);
-        const auto end = (image->dlpi_addr + header.p_vaddr + header.p_memsz + collected.pageSize - 1) & ~(collected.pageSize - 1);
-        for (auto page = start; page < end; page += collected.pageSize) {
-            auto& entry = collected.pages[page];
-            entry.readable = entry.readable || (header.p_flags & (PF_R | PF_W)) != 0;
-            entry.writable = entry.writable || (header.p_flags & PF_W) != 0;
-        }
-    }
-    return 1;
-}
-#endif
 
 std::uintptr_t registerImagePages(const ImagePages& collected) {
     auto& state = registry();
@@ -503,7 +407,6 @@ std::uintptr_t registerImagePages(const ImagePages& collected) {
 }
 }
 
-#ifdef __APPLE__
 // System libraries live in the dyld shared cache, gigabytes that no guest image is part of, and
 // __PAGEZERO reserves the low 4 GB with no access at all; neither is registered. Every other image
 // loaded by then, guest or host, is.
@@ -532,18 +435,13 @@ static void collectLoadedImagePages(ImagePages& collected) {
         }
     }
 }
-#endif
 
 void GuestAllocationsRegisterMainImage_nid_postfix(void* mutation) {
     markUntracked(mutation);
     auto& state = registry();
     if (state.mainImageRegistered) return;
     ImagePages collected{.main = true, .pageSize = static_cast<std::uint64_t>(::sysconf(_SC_PAGESIZE))};
-#ifdef __APPLE__
     collectMachImagePages(collected);
-#else
-    dl_iterate_phdr(collectImagePages, &collected);
-#endif
     require(!collected.pages.empty(), "main guest image has no loadable segments");
     registerImagePages(collected);
     state.mainImageRegistered = true;
@@ -556,16 +454,10 @@ void GuestAllocationsRegisterImage_nid_postfix(void* mutation, const void* image
     auto& state = registry();
     const auto base = reinterpret_cast<std::uintptr_t>(image);
     if (state.registeredImages.contains(base)) return;
-#ifdef __APPLE__
     // Modules loaded before the main image registered are already part of it.
     if (const auto range = state.ranges.upper_bound(base); range != state.ranges.begin() && base < std::prev(range)->second->address + std::prev(range)->second->bytes) return;
-#endif
     ImagePages collected{.base = base, .pageSize = static_cast<std::uint64_t>(::sysconf(_SC_PAGESIZE))};
-#ifdef __APPLE__
     collectMachImagePages(collected);
-#else
-    dl_iterate_phdr(collectImagePages, &collected);
-#endif
     require(collected.found, "cannot locate a guest image");
     require(!collected.pages.empty(), "guest image has no loadable segments");
     require(collected.pages.begin()->first == (base & ~(collected.pageSize - 1)), "guest image does not start at its base");
@@ -759,7 +651,6 @@ bool GuestAllocationsForRegistered_nid_postfix(void*, const void* pointer, std::
 
 void GuestAllocationsGuestPages_nid_postfix(std::uintptr_t address, std::size_t bytes, std::size_t page, std::uintptr_t* first, std::uintptr_t* end) {
     std::uintptr_t bias = 0;
-#ifdef __APPLE__
     struct Search {
         std::uintptr_t address;
         std::uintptr_t hostPage;
@@ -780,14 +671,12 @@ void GuestAllocationsGuestPages_nid_postfix(std::uintptr_t address, std::size_t 
         return 0;
     }, &search);
     bias = search.bias;
-#endif
     const auto mask = static_cast<std::uintptr_t>(page - 1);
     *first = bias + ((address - bias) & ~mask);
     *end = bias + ((address + bytes - bias + mask) & ~mask);
 }
 
 void GuestAllocationsTrimToRegistered_nid_postfix(void*, std::size_t page, const void** pointer, std::size_t* bytes) {
-#ifdef __APPLE__
     auto start = reinterpret_cast<std::uintptr_t>(*pointer);
     const auto end = start + *bytes;
     const auto& ranges = registry().ranges;
@@ -796,11 +685,6 @@ void GuestAllocationsTrimToRegistered_nid_postfix(void*, std::size_t page, const
     if (!startCovered && following != ranges.end() && following->first < end && following->first - start < page) start = following->first;
     *pointer = reinterpret_cast<const void*>(start);
     *bytes = end - start;
-#else
-    static_cast<void>(page);
-    static_cast<void>(pointer);
-    static_cast<void>(bytes);
-#endif
 }
 
 bool GuestAllocationsCovers_nid_postfix(void*, const void* pointer, std::size_t bytes) {
@@ -886,10 +770,8 @@ RangePatch replaceRange(const void* pointer, std::size_t bytes, bool remove, boo
         if (base >= end) break;
         if (base > cursor) {
             const char* image = "no image";
-#ifdef __APPLE__
             Dl_info info{};
             if (::dladdr(reinterpret_cast<const void*>(cursor), &info) != 0 && info.dli_fname != nullptr) image = info.dli_fname;
-#endif
             char message[512];
             std::snprintf(message, sizeof(message), "guest protection or unmap range has a hole: range 0x%llx+0x%zx, unregistered 0x%llx-0x%llx in %s", static_cast<unsigned long long>(address), bytes, static_cast<unsigned long long>(cursor), static_cast<unsigned long long>(base), image);
             throw std::runtime_error(message);

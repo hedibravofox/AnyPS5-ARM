@@ -14,23 +14,6 @@
 #include <memory>
 #include <sys/mman.h>
 #include <unistd.h>
-#ifdef __linux__
-#include <linux/ioctl.h>
-#include <sys/syscall.h>
-#endif
-
-#ifdef __linux__
-std::atomic<int> procmapQueries{0};
-
-extern "C" int ioctl(int fd, unsigned long request, ...) {
-    va_list arguments;
-    va_start(arguments, request);
-    void* argument = va_arg(arguments, void*);
-    va_end(arguments);
-    if (request == _IOWR('f', 17, char[104])) ++procmapQueries;
-    return static_cast<int>(syscall(SYS_ioctl, fd, request, argument));
-}
-#endif
 
 namespace {
 
@@ -457,28 +440,6 @@ void GuestPointers() {
 }
 
 void InternalCallers() {
-#ifdef __linux__
-    Recorder recorder;
-    Reset(recorder);
-    std::int32_t error = -1;
-    procmapQueries = 0;
-    ft_mem_free_nid_postfix(&recorder.memory, ft_mem_alloc_nid_postfix(&recorder.memory, 8, &error));
-    if (procmapQueries == 0) {
-        std::puts("FreeType Ot memory: no PROCMAP_QUERY on this host, internal caller check skipped");
-        return;
-    }
-    procmapQueries = 0;
-    auto* tags = static_cast<unsigned char*>(FreeType::OtMemRealloc(&recorder.memory, 1, 0, 512, nullptr, &error));
-    Require(tags && error == 0 && Filled(tags, 512, 0), "an internal caller gets a cleared array");
-    FreeType::OtMemFree(&recorder.memory, tags);
-    Require(recorder.frees == 2, "an internal caller frees its array");
-    Require(procmapQueries == 0, "internal callers allocate and free without guest pointer checks");
-    auto outlinePtr = std::make_unique<FreeType::GuestOutline>();
-    auto& outline = *outlinePtr;
-    Require(FT_Outline_New_Internal_nid_postfix(&recorder.memory, 512, 16, &outline) == 0, "an outline allocates its arrays");
-    Require(outline.points && outline.tags && outline.contours && Filled(outline.tags, 512, 0), "an outline gets cleared arrays");
-    Require(FT_Outline_Done_Internal_nid_postfix(&recorder.memory, &outline) == 0 && recorder.frees == 5, "an outline frees its arrays");
-#endif
 }
 
 }

@@ -24,21 +24,12 @@
 #include <ctime>
 #include <fcntl.h>
 #include <sys/stat.h>
-#ifdef __linux__
-#include <sys/uio.h>
-#include "prx/libc/include/specifics/linux/HostMapping.hpp"
-#elif defined(__APPLE__)
 #include <sys/mman.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
-#endif
 #include <unistd.h>
-#ifdef __linux__
-#include <sys/uio.h>
-#elif defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
-#endif
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/FatalLine.hpp"
 #include "prx/libc/include/FilesystemError.hpp"
@@ -82,25 +73,11 @@ struct RestoreErrno {
 bool CopyGuestBytes(void* destination, const void* source, std::size_t bytes, bool prepare = true) {
     const RestoreErrno restore;
     if (prepare) GuestArena::GuestArenaPrepareHostRead_nid_no_patch(source, bytes);
-#if defined(__linux__)
-    iovec local{destination, bytes};
-    iovec remote{const_cast<void*>(source), bytes};
-    const int saved = errno;
-    const auto copied = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
-    if (copied < 0 && errno != EFAULT) throw std::runtime_error("guest path: process_vm_readv failed with errno " + std::to_string(errno));
-    errno = saved;
-    return copied >= 0 && static_cast<std::size_t>(copied) == bytes;
-#elif defined(__APPLE__)
     // A Mach call per copy is slow under Rosetta (upstream's checked copies are per field or character).
     if (const int copied = GuestWriteWatch::GuestWriteWatchFaultCopy_nid_no_patch(destination, source, bytes); copied >= 0) return copied == 1;
     mach_vm_size_t copied = 0;
     return mach_vm_read_overwrite(mach_task_self(), reinterpret_cast<mach_vm_address_t>(source), bytes,
                reinterpret_cast<mach_vm_address_t>(destination), &copied) == KERN_SUCCESS && copied == bytes;
-#else
-    if (destination == nullptr || source == nullptr) return false;
-    std::memcpy(destination, source, bytes);
-    return true;
-#endif
 }
 
 std::string TrimSlashes(const char* path) {
@@ -390,11 +367,7 @@ std::filesystem::path Resolve(WorkingDirectory& state, const char* path, bool mo
 using WriteMark = timespec;
 WriteMark Now() {
     timespec now;
-#ifdef __APPLE__
     clock_gettime(CLOCK_REALTIME, &now);
-#else
-    clock_gettime(CLOCK_REALTIME_COARSE, &now);
-#endif
     return now;
 }
 bool NotBefore(const WriteMark& time, const WriteMark& mark) {
@@ -410,11 +383,7 @@ struct WrittenPathRegistry {
 WrittenPathRegistry& Written() { static WrittenPathRegistry registry; return registry; }
 std::optional<WriteMark> WriteTime(const std::filesystem::path& path) {
     struct stat data;
-#ifdef __APPLE__
     if (::stat(path.c_str(), &data) == 0) return data.st_mtimespec;
-#else
-    if (::stat(path.c_str(), &data) == 0) return data.st_mtim;
-#endif
     if (errno == ENOENT || errno == ENOTDIR) return std::nullopt;
     throw std::system_error(errno, std::generic_category(), "Reading the write time of " + path.string());
 }
@@ -500,9 +469,6 @@ std::atomic<int> g_hostStandardError{-1};
 }
 
 extern "C" int KeepHostStandardError_nid_no_patch() {
-#ifdef __EMSCRIPTEN__
-    return 2;
-#else
     const std::lock_guard lock(g_hostStandardErrorMutex);
     if (const int kept = g_hostStandardError.load(); kept >= 0) return kept;
     const int kept = ::fcntl(2, F_DUPFD_CLOEXEC, 3);
@@ -525,7 +491,6 @@ extern "C" int KeepHostStandardError_nid_no_patch() {
     stderr = stream;
     g_hostStandardError.store(kept);
     return kept;
-#endif
 }
 
 extern "C" int HostStandardError_nid_no_patch() {
@@ -538,9 +503,6 @@ std::atomic<int> g_hostStandardOutput{-1};
 }
 
 extern "C" int KeepHostStandardOutput_nid_no_patch() {
-#ifdef __EMSCRIPTEN__
-    NotImplemented_nid_no_patch(__func__);
-#else
     const std::lock_guard lock(g_hostStandardOutputMutex);
     if (const int kept = g_hostStandardOutput.load(); kept >= 0) return kept;
     const int kept = ::fcntl(1, F_DUPFD_CLOEXEC, 3);
@@ -562,7 +524,6 @@ extern "C" int KeepHostStandardOutput_nid_no_patch() {
     stdout = stream;
     g_hostStandardOutput.store(kept);
     return kept;
-#endif
 }
 
 extern "C" int DuplicateHostDescriptor_nid_no_patch(int descriptor) {
@@ -705,11 +666,6 @@ extern "C" bool GuestReadable_nid_no_patch(const void* source, std::size_t bytes
     if (start == 0 || bytes > UINTPTR_MAX - start) return false;
     [[maybe_unused]] unsigned asked = 0;
     for (auto address = start; address < start + bytes;) {
-#if defined(__linux__)
-        const auto mapping = HostMapping::Find(address, "GuestReadable");
-        if (!mapping || !mapping->readable) return false;
-        address = mapping->end;
-#elif defined(__APPLE__)
         HostRegion::Region region;
         if (HostRegion::Query(address, region) != KERN_SUCCESS || region.begin > address) return false;
         if ((region.protection & VM_PROT_READ) == 0) {
@@ -725,9 +681,6 @@ extern "C" bool GuestReadable_nid_no_patch(const void* source, std::size_t bytes
         }
         asked = 0;
         address = region.end;
-#else
-        throw std::runtime_error("GuestReadable: no checked read is available on this host");
-#endif
     }
     return true;
 }
@@ -739,11 +692,6 @@ extern "C" bool GuestWritable_nid_no_patch(void* destination, std::size_t bytes)
     if (start == 0 || bytes > UINTPTR_MAX - start) return false;
     [[maybe_unused]] unsigned asked = 0;
     for (auto address = start; address < start + bytes;) {
-#if defined(__linux__)
-        const auto mapping = HostMapping::FindProtection(address, "GuestWritable");
-        if (!mapping || !mapping->writable) return false;
-        address = mapping->end;
-#elif defined(__APPLE__)
         HostRegion::Region region;
         if (HostRegion::Query(address, region) != KERN_SUCCESS || region.begin > address) return false;
         if ((region.protection & VM_PROT_WRITE) == 0) {
@@ -759,9 +707,6 @@ extern "C" bool GuestWritable_nid_no_patch(void* destination, std::size_t bytes)
         }
         asked = 0;
         address = region.end;
-#else
-        throw std::runtime_error("GuestWritable: no checked write is available on this host");
-#endif
     }
     return true;
 }
@@ -769,16 +714,9 @@ extern "C" bool GuestWritable_nid_no_patch(void* destination, std::size_t bytes)
 extern "C" bool GuestExecutableAddress_nid_no_patch(std::uintptr_t address) {
     const RestoreErrno restore;
     if (address == 0) return false;
-#if defined(__linux__)
-    const auto mapping = HostMapping::Find(address, "GuestExecutableAddress");
-    return mapping && mapping->executable;
-#elif defined(__APPLE__)
     HostRegion::Region region;
     return HostRegion::Query(address, region) == KERN_SUCCESS && region.begin <= address && address < region.end &&
         (region.protection & VM_PROT_EXECUTE) != 0;
-#else
-    return false;
-#endif
 }
 
 extern "C" bool GuestCopyOut_nid_no_patch(void* destination, const void* source, std::size_t bytes) {
@@ -788,28 +726,9 @@ extern "C" bool GuestCopyOut_nid_no_patch(void* destination, const void* source,
     const RestoreErrno restore;
     const GuestArena::HostWrite guard(destination, bytes);
     if (!guard.Open()) return false;
-#if defined(__linux__)
-    iovec local{const_cast<void*>(source), bytes};
-    iovec remote{destination, bytes};
-    const int saved = errno;
-    const ssize_t copied = ::process_vm_writev(::getpid(), &local, 1, &remote, 1, 0);
-    if (copied < 0) {
-        if (errno == EFAULT) {
-            errno = saved;
-            return false;
-        }
-        throw std::runtime_error("GuestCopyOut: process_vm_writev failed with errno " + std::to_string(errno));
-    }
-    return static_cast<std::size_t>(copied) == bytes;
-#elif defined(__APPLE__)
     if (const int copied = GuestWriteWatch::GuestWriteWatchFaultCopy_nid_no_patch(destination, source, bytes); copied >= 0) return copied == 1;
     return ::mach_vm_write(::mach_task_self(), reinterpret_cast<mach_vm_address_t>(destination),
         reinterpret_cast<vm_offset_t>(source), static_cast<mach_msg_type_number_t>(bytes)) == KERN_SUCCESS;
-#else
-    if (destination == nullptr || source == nullptr) return false;
-    std::memcpy(destination, source, bytes);
-    return true;
-#endif
 }
 
 extern "C" bool GuestCopyOutRows_nid_no_patch(void* destination, std::size_t destinationPitch, const void* source, std::size_t sourcePitch, std::size_t rowBytes, std::size_t rows) {
@@ -818,38 +737,9 @@ extern "C" bool GuestCopyOutRows_nid_no_patch(void* destination, std::size_t des
     if (start == 0 || rowBytes > UINTPTR_MAX - start || (rows > 1 && destinationPitch > (UINTPTR_MAX - start - rowBytes) / (rows - 1))) return false;
     auto* target = static_cast<std::uint8_t*>(destination);
     const auto* from = static_cast<const std::uint8_t*>(source);
-#if defined(__linux__)
-    const GuestArena::HostWrite guard(destination, (rows - 1) * destinationPitch + rowBytes);
-    if (!guard.Open()) return false;
-#endif
-#if defined(__linux__)
-    constexpr std::size_t Batch = 1024;
-    std::array<iovec, Batch> local{};
-    std::array<iovec, Batch> remote{};
-    const int saved = errno;
-    for (std::size_t first = 0; first < rows;) {
-        const std::size_t count = std::min(Batch, rows - first);
-        for (std::size_t index = 0; index < count; ++index) {
-            local[index] = {const_cast<std::uint8_t*>(from + (first + index) * sourcePitch), rowBytes};
-            remote[index] = {target + (first + index) * destinationPitch, rowBytes};
-        }
-        const ssize_t copied = ::process_vm_writev(::getpid(), local.data(), count, remote.data(), count, 0);
-        if (copied < 0) {
-            if (errno == EFAULT) {
-                errno = saved;
-                return false;
-            }
-            throw std::runtime_error("GuestCopyOutRows: process_vm_writev failed with errno " + std::to_string(errno));
-        }
-        if (static_cast<std::size_t>(copied) != count * rowBytes) return false;
-        first += count;
-    }
-    return true;
-#else
     for (std::size_t row = 0; row < rows; ++row)
         if (!GuestCopyOut_nid_no_patch(target + row * destinationPitch, from + row * sourcePitch, rowBytes)) return false;
     return true;
-#endif
 }
 
 extern "C" bool GuestCopyInUnsynced_nid_no_patch(void* destination, const void* source, std::size_t bytes) {

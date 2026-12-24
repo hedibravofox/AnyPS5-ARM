@@ -10,9 +10,6 @@
 #include <filesystem>
 #include <fstream>
 #include <dlfcn.h>
-#ifdef __linux__
-#include <link.h>
-#endif
 #include <stdexcept>
 #include <source_location>
 #include <thread>
@@ -44,14 +41,6 @@ static void CheckUnrelinkedModule(const std::filesystem::path& module) {
     Require(first && again);
 }
 static void RegisterModuleImage(const void* code) {
-#if defined(__linux__)
-    Dl_info info{};
-    link_map* map = nullptr;
-    Require(::dladdr1(code, &info, reinterpret_cast<void**>(&map), RTLD_DL_LINKMAP) != 0 && map != nullptr);
-    GuestAllocations::Mutation mutation;
-    mutation.RegisterImage(reinterpret_cast<const void*>(map->l_addr));
-    Require(mutation.Overlaps(code, 1));
-#endif
 }
 static void CheckNoLoadAndNoDelete(const char* path) {
     using Add = int (APS5_VABI *)(int, int);
@@ -82,31 +71,6 @@ static void CheckNoLoadAndNoDelete(const char* path) {
     Require(dlclose_nid_postfix(again) == 0);
     Require(add(40, 2) == 42);
 }
-#ifdef __linux__
-static int FirstLoadedImage(dl_phdr_info* info, std::size_t, void* data) {
-    *static_cast<std::uintptr_t*>(data) = info->dlpi_addr;
-    return 1;
-}
-
-static void CheckProgramImageStaysRegistered() {
-    std::uintptr_t base = 0;
-    dl_iterate_phdr(FirstLoadedImage, &base);
-    const void* code = reinterpret_cast<const void*>(&CheckProgramImageStaysRegistered);
-    {
-        GuestAllocations::Mutation mutation;
-        if (base != 0) {
-            mutation.RegisterImage(reinterpret_cast<const void*>(base));
-        } else {
-            mutation.RegisterMainImage();
-        }
-        Require(mutation.Overlaps(code, 1));
-    }
-    void* self = dlopen_nid_postfix(nullptr, 2);
-    Require(self != nullptr && dlclose_nid_postfix(self) == 0);
-    GuestAllocations::Mutation mutation;
-    Require(mutation.Overlaps(code, 1));
-}
-#endif
 int main(int argc, char** argv) {
     Require(argc == 2);
     Require(dlerror_nid_postfix() == nullptr);
@@ -139,9 +103,6 @@ int main(int argc, char** argv) {
 
     void* executable = dlopen_nid_postfix(nullptr, 2);
     Require(executable != nullptr && dlclose_nid_postfix(executable) == 0);
-#ifdef __linux__
-    CheckProgramImageStaysRegistered();
-#endif
     void* module = dlopen_nid_postfix(argv[1], 2 | 0x100);
     Require(module != nullptr);
     using Add = int (APS5_VABI *)(int, int);

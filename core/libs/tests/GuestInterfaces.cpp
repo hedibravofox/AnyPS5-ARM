@@ -3,13 +3,8 @@
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
-#ifdef __linux__
-#include <net/if_arp.h>
-#include <netpacket/packet.h>
-#elif defined(__APPLE__)
 #include <net/if_dl.h>
 #include <net/if_types.h>
-#endif
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -61,16 +56,6 @@ static HostInterfaceAddress HostAddress(const sockaddr* address) {
     return entry;
 }
 
-#ifdef __linux__
-constexpr int HostLinkFamily = AF_PACKET;
-
-static std::uint64_t SysfsCounter(const char* name, const char* file) {
-    std::ifstream input(std::string("/sys/class/net/") + name + "/statistics/" + file);
-    unsigned long long value = 0;
-    Require(static_cast<bool>(input >> value));
-    return value;
-}
-#elif defined(__APPLE__)
 constexpr int HostLinkFamily = AF_LINK;
 
 static std::uint64_t SysfsCounter(const char* name, const char* file) {
@@ -89,9 +74,6 @@ static std::uint64_t SysfsCounter(const char* name, const char* file) {
     Require(found);
     return value;
 }
-#endif
-
-#if defined(__linux__) || defined(__APPLE__)
 
 static std::uint32_t HostMtu(const char* name) {
     const int probe = ::socket(AF_INET, SOCK_DGRAM, 0);
@@ -120,7 +102,6 @@ static void SendLoopbackDatagram() {
     ::close(sender);
     ::close(receiver);
 }
-#endif
 
 
 static std::vector<HostInterfaceAddress> HostSnapshot() {
@@ -138,22 +119,6 @@ static std::vector<HostInterfaceAddress> HostSnapshot() {
     try {
         for (auto* item = host; item; item = item->ifa_next) {
             if (!item->ifa_addr) continue;
-#ifdef __linux__
-            if (item->ifa_addr->sa_family == AF_PACKET) {
-                const auto& link = *reinterpret_cast<const sockaddr_ll*>(item->ifa_addr);
-                HostInterfaceAddress entry{};
-                entry.family = AF_PACKET;
-                std::strncpy(entry.name, item->ifa_name, sizeof(entry.name) - 1);
-                entry.index = static_cast<unsigned int>(link.sll_ifindex);
-                entry.type = link.sll_hatype == ARPHRD_ETHER ? 0x6 : link.sll_hatype == ARPHRD_LOOPBACK ? 0x18 : link.sll_hatype == ARPHRD_PPP ? 0x17 : 0x1;
-                entry.hardwareLength = entry.type == 0x18 ? 0 : link.sll_halen;
-                std::memcpy(entry.hardware, link.sll_addr, entry.hardwareLength);
-                entry.loopbackUp = (item->ifa_flags & IFF_UP) != 0;
-                auto& members = group(item->ifa_name);
-                members.insert(members.begin(), entry);
-                continue;
-            }
-#elif defined(__APPLE__)
             if (item->ifa_addr->sa_family == AF_LINK) {
                 const auto& link = *reinterpret_cast<const sockaddr_dl*>(item->ifa_addr);
                 HostInterfaceAddress entry{};
@@ -168,7 +133,6 @@ static std::vector<HostInterfaceAddress> HostSnapshot() {
                 members.insert(members.begin(), entry);
                 continue;
             }
-#endif
             if (item->ifa_addr->sa_family != AF_INET && item->ifa_addr->sa_family != AF_INET6) continue;
             Require(item->ifa_netmask != nullptr);
             HostInterfaceAddress entry = HostAddress(item->ifa_addr);
@@ -195,10 +159,8 @@ int main() {
     const std::uint8_t loopbackAddress[] = {127, 0, 0, 1};
     const std::uint8_t loopbackMask[] = {255, 0, 0, 0};
     bool matched = false;
-#if defined(__linux__) || defined(__APPLE__)
     bool linkChecked = false;
     SendLoopbackDatagram();
-#endif
     for (unsigned attempt = 0; attempt < 3 && !matched; ++attempt) {
         const std::vector<HostInterfaceAddress> host = HostSnapshot();
         GuestInterfaceAddress* list = nullptr;
@@ -214,7 +176,6 @@ int main() {
             Require((item->flags & ~knownFlags) == 0);
             const auto* address = static_cast<const std::uint8_t*>(item->address);
             Require(address != nullptr && reinterpret_cast<std::uintptr_t>(address) % 8 == 0);
-#if defined(__linux__) || defined(__APPLE__)
             if (address[1] == 18) {
                 Require(item->netmask == nullptr && item->destination == nullptr);
                 const auto* data = static_cast<const std::uint8_t*>(item->data);
@@ -251,7 +212,6 @@ int main() {
                 }
                 continue;
             }
-#endif
             Require(item->data == nullptr);
             const auto* netmask = static_cast<const std::uint8_t*>(item->netmask);
             Require(address != nullptr && netmask != nullptr);
@@ -297,9 +257,7 @@ int main() {
 
     }
     Require(matched);
-#if defined(__linux__) || defined(__APPLE__)
     Require(linkChecked);
-#endif
     GuestInterfaceAddress* released = nullptr;
     Require(getifaddrs_nid_postfix(&released) == 0 && released != nullptr);
     free_nid_postfix(released);

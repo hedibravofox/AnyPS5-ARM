@@ -9,14 +9,6 @@
 #include <utility>
 #include <vector>
 
-#if defined(__linux__)
-#include <fstream>
-#include <pthread.h>
-#include <sched.h>
-#include <string>
-#include <unistd.h>
-#endif
-
 // Hybrid CPU layout (Intel P/E cores) from the OS: which logical processors belong to the lowest and
 // the highest efficiency class. Non-hybrid machines report no layout and every pin is a no-op unless
 // a mask is given explicitly. Header-only so libkernel and the AGC driver share it without a link.
@@ -28,32 +20,6 @@ struct Layout {
     std::uint64_t performant = 0;
     bool hybrid = false;
 };
-
-#ifdef __linux__
-inline std::uint64_t MaskFromCpuList(const char* path) {
-    std::ifstream file(path);
-    std::string text;
-    if (!std::getline(file, text)) return 0;
-    std::uint64_t mask = 0;
-    const char* cursor = text.c_str();
-    while (*cursor != '\0') {
-        char* end = nullptr;
-        const unsigned long first = std::strtoul(cursor, &end, 10);
-        if (end == cursor) return 0;
-        unsigned long last = first;
-        cursor = end;
-        if (*cursor == '-') {
-            last = std::strtoul(cursor + 1, &end, 10);
-            if (end == cursor + 1 || last < first) return 0;
-            cursor = end;
-        }
-        for (unsigned long cpu = first; cpu <= last && cpu < 64; ++cpu) mask |= std::uint64_t{1} << cpu;
-        if (*cursor == ',') ++cursor;
-        else if (*cursor != '\0') return 0;
-    }
-    return mask;
-}
-#endif
 
 inline Layout LayoutFromClasses(const std::uint64_t* byClass, const bool* seen, std::size_t count) {
     Layout result{};
@@ -167,64 +133,9 @@ inline std::vector<std::uint32_t> PipelineCacheSet(const std::vector<CpuSet>& se
     return ids;
 }
 
-#ifdef __linux__
-inline std::optional<unsigned long> ReadSysfsNumber(const std::string& path) {
-    std::ifstream file(path);
-    unsigned long value = 0;
-    if (file >> value) return value;
-    return std::nullopt;
-}
-
-inline std::vector<CpuSet> SysfsCpuSets(const std::string& root, std::uint64_t process, std::uint64_t efficient) {
-    std::vector<CpuSet> sets;
-    std::vector<std::pair<unsigned long, unsigned long>> cores;
-    std::vector<std::pair<unsigned long, unsigned long>> caches;
-    const auto indexOf = [](auto& seen, const auto& key) {
-        std::size_t index = 0;
-        while (index < seen.size() && seen[index] != key) ++index;
-        if (index == seen.size()) seen.push_back(key);
-        return index;
-    };
-    for (unsigned cpu = 0; cpu < 64; ++cpu) {
-        if (((process >> cpu) & 1u) == 0) continue;
-        const auto base = root + "/cpu" + std::to_string(cpu);
-        const auto core = ReadSysfsNumber(base + "/topology/core_id");
-        const auto package = ReadSysfsNumber(base + "/topology/physical_package_id");
-        if (!core.has_value() || !package.has_value()) return {};
-        const auto coreIndex = indexOf(cores, std::pair{*package, *core});
-        unsigned long level = 0;
-        unsigned long cacheId = 0;
-        for (unsigned index = 0; index < 8; ++index) {
-            const auto cacheBase = base + "/cache/index" + std::to_string(index);
-            const auto cacheLevel = ReadSysfsNumber(cacheBase + "/level");
-            const auto id = ReadSysfsNumber(cacheBase + "/id");
-            if (!cacheLevel.has_value() || !id.has_value() || *cacheLevel < level) continue;
-            level = *cacheLevel;
-            cacheId = *id;
-        }
-        const auto cacheIndex = indexOf(caches, std::pair{*package, cacheId});
-        if (coreIndex > 0xffu || cacheIndex > 0xffu) return {};
-        const bool efficientCore = ((efficient >> cpu) & 1u) != 0;
-        sets.push_back({cpu, 0, static_cast<std::uint8_t>(cpu), static_cast<std::uint8_t>(coreIndex), static_cast<std::uint8_t>(efficientCore ? 0u : 1u), static_cast<std::uint8_t>(cacheIndex), false});
-    }
-    return sets;
-}
-#endif
-
 inline const Layout& Get() {
     static const Layout layout = [] {
         Layout result{};
-#if defined(__linux__)
-        cpu_set_t set;
-        CPU_ZERO(&set);
-        if (sched_getaffinity(0, sizeof(set), &set) == 0) {
-            for (unsigned cpu = 0; cpu < 64; ++cpu)
-                if (CPU_ISSET(cpu, &set)) result.process |= std::uint64_t{1} << cpu;
-        }
-        result.performant = MaskFromCpuList("/sys/devices/cpu_core/cpus");
-        result.efficient = MaskFromCpuList("/sys/devices/cpu_atom/cpus");
-        result.hybrid = result.efficient != 0 && result.performant != 0 && (result.efficient & result.performant) == 0;
-#endif
         return result;
     }();
     return layout;
@@ -243,31 +154,16 @@ inline bool Trace() {
 }
 
 inline unsigned long ThreadId(void* handle) {
-#if defined(__linux__)
-    return handle == nullptr ? static_cast<unsigned long>(gettid()) : 0;
-#else
     (void)handle;
     return 0;
-#endif
 }
 
 // Restricts the thread (`nullptr` is the calling thread) to `mask` clipped to the process affinity;
 // returns the mask applied, 0 when nothing was.
 inline std::uint64_t Pin(void* handle, std::uint64_t mask) {
-#if defined(__linux__)
-    const auto& layout = Get();
-    if (layout.process != 0) mask &= layout.process;
-    if (mask == 0 || handle != nullptr) return 0;
-    cpu_set_t set;
-    CPU_ZERO(&set);
-    for (unsigned cpu = 0; cpu < 64; ++cpu)
-        if ((mask >> cpu) & 1u) CPU_SET(cpu, &set);
-    return pthread_setaffinity_np(pthread_self(), sizeof(set), &set) == 0 ? mask : 0;
-#else
     (void)handle;
     (void)mask;
     return 0;
-#endif
 }
 
 // Pin plus the APS5_TRACE_AFFINITY=1 line naming the thread.
@@ -285,9 +181,6 @@ inline std::atomic<std::uint64_t>& UnreservedMask() {
 }
 
 inline void PinHelperThread(const char* role) {
-#ifdef __linux__
-    if (const auto unreserved = UnreservedMask().load(std::memory_order_acquire); unreserved != 0) Pin(nullptr, unreserved);
-#endif
     static const std::uint64_t mask = MaskFromEnvironment("APS5_HELPER_AFFINITY_MASK");
     if (mask != 0) PinTraced(role, nullptr, mask);
 }

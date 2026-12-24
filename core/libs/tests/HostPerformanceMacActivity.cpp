@@ -110,7 +110,6 @@ void NilActivityIsRefused(const std::string& path) {
 
 }
 
-#ifdef __APPLE__
 void RealRuntimeStartsAndEndsAnActivity() {
     MacActivity activity;
     const auto begun = activity.Begin();
@@ -120,7 +119,6 @@ void RealRuntimeStartsAndEndsAnActivity() {
     activity.End();
     activity.End();
 }
-#endif
 
 int main(int argc, char** argv) {
     if (argc != 6) {
@@ -135,9 +133,7 @@ int main(int argc, char** argv) {
         MissingPoolFunctionsAreUnavailable(argv[4]);
         MissingClassIsUnavailableAndPoolBalanced(argv[2]);
         NilActivityIsRefused(argv[3]);
-#ifdef __APPLE__
         RealRuntimeStartsAndEndsAnActivity();
-#endif
     } catch (const std::exception& error) {
         std::cerr << "host performance mac activity: " << error.what() << "\n";
         return 1;

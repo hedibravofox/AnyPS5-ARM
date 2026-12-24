@@ -4,9 +4,7 @@
 #include <cstddef>
 #include "SceTypes.hpp"
 #include "prx/libc/include/General.hpp"
-#ifdef __APPLE__
 #include "prx/libkernel/File/include/File.hpp"
-#endif
 #include "prx/libc/include/PreciseWait.hpp"
 #include "prx/libkernel/Equeue/Equeue.hpp"
 #include "prx/libkernel/File/include/DescriptorControl.hpp"
@@ -128,7 +126,6 @@ int HostPoll(KernelSocketPoll::Entry* descriptors, int count, int timeoutMillise
     return result;
 }
 
-#ifdef __APPLE__
 // macOS poll() does not support devices: each host descriptor it refuses that is open is a file which,
 // as on FreeBSD, is always ready for reading and writing and never has exceptional conditions. It is
 // settled in `requested` and dropped from `hosts`; false when one is not open.
@@ -148,7 +145,6 @@ bool SettleUnpollable(PollGroup& hosts, std::vector<KernelSocketPoll::Entry>& re
     }
     return true;
 }
-#endif
 
 }
 
@@ -281,12 +277,10 @@ static int SelectDescriptors(int nfds, void* readfds, void* writefds, void* exce
             net.entries.erase(net.entries.begin() + static_cast<std::ptrdiff_t>(index));
             net.slots.erase(net.slots.begin() + static_cast<std::ptrdiff_t>(index));
         }
-#ifdef __APPLE__
         if (!hosts.entries.empty() && !SettleUnpollable(hosts, requested, devicesReady)) {
             *__error_nid_postfix() = EBADF;
             return -1;
         }
-#endif
         if (!net.entries.empty()) groups.push_back(std::move(net));
         if (!hosts.entries.empty()) {
             const int probe = HostPoll(hosts.entries.data(), static_cast<int>(hosts.entries.size()), 0);

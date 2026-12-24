@@ -16,10 +16,6 @@
 #include <vector>
 #include <sys/mman.h>
 #include <unistd.h>
-#ifdef __linux__
-#include <sys/mman.h>
-#include <unistd.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -30,17 +26,8 @@ static void Check(bool value, int line) {
 #define Require(value) Check((value), __LINE__)
 
 static int liveAllocations = 0;
-#ifdef __linux__
-static void* lockOnAllocate = nullptr;
-#endif
 
 static void* APS5_VABI Allocate(void*, std::uint32_t size) {
-#ifdef __linux__
-    if (lockOnAllocate) {
-        Require(mprotect(lockOnAllocate, static_cast<std::size_t>(sysconf(_SC_PAGESIZE)), PROT_READ) == 0);
-        lockOnAllocate = nullptr;
-    }
-#endif
     void* block = std::malloc(size);
     if (block) ++liveAllocations;
     return block;
@@ -96,12 +83,7 @@ static int CheckWatched() {
     using namespace GuestArena;
     constexpr std::size_t bytes = 65536;
     if (!GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
-#ifdef __APPLE__
         std::abort();
-#else
-        std::puts("Page write watch is unavailable");
-        return 77;
-#endif
     }
     auto* pages = static_cast<std::byte*>(GuestArenaAllocate_nid_postfix(bytes, bytes));
     Require(pages != nullptr);
@@ -251,17 +233,6 @@ int main(int argc, char** argv) {
     Require(sceFontOpenFontInstance(font, nullptr, unmappedHandle) == SCE_FONT_ERROR_INVALID_PARAMETER);
     Require(sceFontOpenFontSet(library, 0, 1, nullptr, unmappedHandle) == SCE_FONT_ERROR_INVALID_PARAMETER);
     Require(errno == 71);
-#ifdef __linux__
-    const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
-    void* const slotPage = mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    Require(slotPage != MAP_FAILED);
-    auto* const lateSlot = static_cast<FontHandle*>(slotPage);
-    const int allocationsBefore = liveAllocations;
-    lockOnAllocate = slotPage;
-    Require(sceFontOpenFontMemory(library, fontData.data(), fontSize, nullptr, lateSlot) == SCE_FONT_ERROR_INVALID_PARAMETER);
-    Require(lockOnAllocate == nullptr && *lateSlot == nullptr && liveAllocations == allocationsBefore);
-    Require(munmap(slotPage, page) == 0);
-#endif
     FontGlyph glyph = nullptr;
     Require(sceFontGenerateCharGlyph(font, 'A', nullptr, &glyph) == SCE_FONT_OK && glyph != nullptr);
 

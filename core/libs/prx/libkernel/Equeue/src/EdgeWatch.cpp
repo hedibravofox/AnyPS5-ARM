@@ -6,49 +6,12 @@
 #include <stdexcept>
 #include <string>
 
-#ifdef __linux__
-#include <sys/epoll.h>
-#include <unistd.h>
-#elif defined(__APPLE__)
 #include <fcntl.h>
 #include <sys/event.h>
 #include <unistd.h>
-#endif
 
 
 namespace EdgeWatch {
-
-#ifdef __linux__
-
-std::shared_ptr<Watch> Watch::Open(std::intptr_t hostDescriptor, std::intptr_t, bool write) {
-    auto watch = std::make_shared<Watch>(-1);
-    const int descriptor = ::epoll_create1(EPOLL_CLOEXEC);
-    if (descriptor < 0) {
-        throw std::runtime_error("kevent: EV_CLEAR: epoll_create1 failed, host errno " + std::to_string(errno));
-    }
-    watch->m_descriptor = descriptor;
-    epoll_event interest{};
-    interest.events = EPOLLET | (write ? EPOLLOUT : (EPOLLIN | EPOLLRDHUP));
-    if (::epoll_ctl(descriptor, EPOLL_CTL_ADD, static_cast<int>(hostDescriptor), &interest) != 0) {
-        throw std::runtime_error("kevent: EV_CLEAR: watching host descriptor " + std::to_string(hostDescriptor) + " failed, host errno " + std::to_string(errno));
-    }
-    return watch;
-}
-
-Watch::~Watch() {
-    if (m_descriptor >= 0) ::close(m_descriptor);
-}
-
-bool Watch::TakeEdge() {
-    epoll_event ready{};
-    const int result = ::epoll_wait(m_descriptor, &ready, 1, 0);
-    if (result < 0) {
-        throw std::runtime_error("kevent: EV_CLEAR: retrieving host event failed, host errno " + std::to_string(errno));
-    }
-    return result > 0;
-}
-
-#elif defined(__APPLE__)
 
 std::shared_ptr<Watch> Watch::Open(std::intptr_t hostDescriptor, std::intptr_t, bool write) {
     auto watch = std::make_shared<Watch>(-1);
@@ -84,20 +47,5 @@ bool Watch::TakeEdge() {
     }
     return result > 0;
 }
-
-#else
-
-std::shared_ptr<Watch> Watch::Open(std::intptr_t, std::intptr_t, bool) {
-    NotImplemented_nid_no_patch("kevent: EV_CLEAR on a socket or a pipe on this host");
-    return nullptr;
-}
-
-Watch::~Watch() = default;
-
-bool Watch::TakeEdge() {
-    return false;
-}
-
-#endif
 
 }

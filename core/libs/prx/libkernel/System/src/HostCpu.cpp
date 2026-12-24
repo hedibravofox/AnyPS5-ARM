@@ -207,20 +207,3 @@ void CheckHostCpu(const HostCpuRegisters& registers, const std::string& model) {
         ". The PS5's Zen 2 CPU has these extensions and titles run their instructions natively, so this CPU cannot run them.");
 }
 
-#if (defined(__x86_64__) || defined(__i386__)) && !defined(__APPLE__)
-namespace {
-
-const bool HostCpuChecked = [] {
-    const auto registers = ReadHostCpuRegisters();
-    const auto model = HostCpuModel();
-    std::vector<std::string> present;
-    std::vector<std::string> absent;
-    for (const auto& feature : HostCpuFeatures(registers))
-        (feature.Present ? present : absent).emplace_back(feature.Name);
-    APS5_LOG_OUT("host CPU %s: has %s; lacks %s", DisplayModel(model).c_str(), Join(present).c_str(), absent.empty() ? "none" : Join(absent).c_str());
-    CheckHostCpu(registers, model);
-    return true;
-}();
-
-}
-#endif

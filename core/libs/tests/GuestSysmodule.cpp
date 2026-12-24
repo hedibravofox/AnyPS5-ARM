@@ -17,19 +17,11 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#ifdef __linux__
-#include <cstdio>
-#include <fstream>
-#include <sys/mman.h>
-#include <unistd.h>
-#endif
-#ifdef __APPLE__
 #include <dlfcn.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -93,72 +85,6 @@ void RequireLibcPaths(std::initializer_list<const char*> expected) {
     gLibcPaths.clear();
 }
 
-#ifdef __linux__
-struct Mapping {
-    std::uint64_t start = 0;
-    std::uint64_t end = 0;
-    std::string path;
-};
-
-Mapping MapsEntry(std::uint64_t address) {
-    std::ifstream maps("/proc/self/maps");
-    std::string line;
-    while (std::getline(maps, line)) {
-        unsigned long long start = 0;
-        unsigned long long end = 0;
-        int prefix = 0;
-        const int parsed = std::sscanf(line.c_str(), "%llx-%llx %*s %*x %*x:%*x %*u%n", &start, &end, &prefix);
-        if (parsed >= 2 && address >= start && address < end) {
-            std::string path;
-            if (prefix > 0 && static_cast<std::size_t>(prefix) < line.size()) {
-                std::size_t begin = line.find_first_not_of(" \t", static_cast<std::size_t>(prefix));
-                if (begin != std::string::npos) path = line.substr(begin, 4095);
-            }
-            return Mapping{start, end, path};
-        }
-    }
-    std::abort();
-}
-
-void RequireUnwindMatchesMaps(const void* pointer) {
-    const auto address = reinterpret_cast<std::uint64_t>(pointer);
-    const auto expected = MapsEntry(address);
-    ModuleInfoForUnwind info{};
-    Require(sceSysmoduleGetModuleInfoForUnwind(address, 0, &info) == 0);
-    Require(info.st_size == sizeof(ModuleInfoForUnwind));
-    Require(info.seg0_addr == expected.start && info.seg0_size == expected.end - expected.start);
-    Require(std::string(info.name) == expected.path.substr(0, sizeof(info.name) - 1));
-    Require(info.eh_frame_hdr_addr == 0 && info.eh_frame_addr == 0 && info.eh_frame_size == 0);
-}
-
-void CheckUnwindInfo() {
-    RequireUnwindMatchesMaps(reinterpret_cast<const void*>(&RequireUnwindMatchesMaps));
-    RequireUnwindMatchesMaps(reinterpret_cast<const void*>(&sceSysmoduleGetModuleInfoForUnwind));
-    int local = 0;
-    RequireUnwindMatchesMaps(&local);
-    const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
-    void* anonymous = mmap(nullptr, page, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    Require(anonymous != MAP_FAILED);
-    RequireUnwindMatchesMaps(anonymous);
-    Require(munmap(anonymous, page) == 0);
-    void* gap = mmap(nullptr, page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    Require(gap != MAP_FAILED && munmap(gap, page) == 0);
-    ModuleInfoForUnwind info{};
-    bool threw = false;
-    try {
-        sceSysmoduleGetModuleInfoForUnwind(reinterpret_cast<std::uint64_t>(gap), 0, &info);
-
-    } catch (const std::runtime_error&) {
-        threw = true;
-    }
-    Require(threw);
-    Require(ThrowsRuntimeError([] { sceSysmoduleGetModuleInfoForUnwind(reinterpret_cast<std::uint64_t>(&sceSysmoduleGetModuleInfoForUnwind), 0, nullptr); }));
-    errno = 71;
-    Require(ThrowsRuntimeError([] { sceSysmoduleGetModuleInfoForUnwind(reinterpret_cast<std::uint64_t>(&sceSysmoduleGetModuleInfoForUnwind), 0, reinterpret_cast<ModuleInfoForUnwind*>(0x10)); }));
-    Require(errno == 71);
-}
-#endif
-
 std::uint16_t UnknownModuleId() {
     for (std::uint32_t id = 0xff; id != 0; --id) {
         if (kModuleTable.find(id) == kModuleTable.end()) return static_cast<std::uint16_t>(id);
@@ -190,7 +116,6 @@ void CheckUnknownIds() {
     Require(unloadResult == 0x5a5a5a5a);
 }
 
-#if defined(__APPLE__)
 void RequireUnwindMatchesRegion(const void* pointer, const char* nameEnd) {
     const auto address = reinterpret_cast<std::uint64_t>(pointer);
     mach_vm_address_t region = address;
@@ -241,7 +166,6 @@ void CheckUnwindInfo() {
     Require(ThrowsRuntimeError([] { sceSysmoduleGetModuleInfoForUnwind(reinterpret_cast<std::uint64_t>(&sceSysmoduleGetModuleInfoForUnwind), 0, reinterpret_cast<ModuleInfoForUnwind*>(0x10)); }));
     Require(errno == 71);
 }
-#endif
 
 }
 

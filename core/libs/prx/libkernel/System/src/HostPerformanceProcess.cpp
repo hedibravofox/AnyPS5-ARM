@@ -8,24 +8,11 @@
 #include <string>
 #include <utility>
 
-#if defined(__linux__)
-#include "prx/libkernel/System/include/GameModeClient.hpp"
-#elif defined(__APPLE__)
 #include "prx/libkernel/System/include/MacActivity.hpp"
-#endif
 
 namespace HostPerformance {
 
 namespace {
-
-#if !defined(__linux__) && !defined(__APPLE__)
-class UnsupportedBackend final : public IBackend {
-public:
-    const char* Name() const override { return "host-performance"; }
-    BeginResult Begin() override { return {Outcome::Unavailable, "this host has no game mode request"}; }
-    void End() override {}
-};
-#endif
 
 struct ProcessSession {
     std::unique_ptr<IBackend> Backend;
@@ -54,13 +41,7 @@ void StopProcessSession() {
 }
 
 std::unique_ptr<IBackend> CreateHostBackend() {
-#if defined(__linux__)
-    return std::make_unique<GameModeClient>();
-#elif defined(__APPLE__)
     return std::make_unique<MacActivity>();
-#else
-    return std::make_unique<UnsupportedBackend>();
-#endif
 }
 
 Session* StartProcessSession(Mode mode, std::unique_ptr<IBackend> backend) {

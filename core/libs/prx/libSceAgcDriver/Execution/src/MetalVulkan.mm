@@ -845,7 +845,7 @@ struct Table {
 };
 
 const Table& Functions() {
-    static const Table table;
+    static const auto& table = *new Table;
     return table;
 }
 
@@ -963,7 +963,7 @@ std::pair<std::string_view, PFN_vkVoidFunction> RoutedEntry() {
 }
 
 PFN_vkVoidFunction NativeDeviceFunction(const char* name) {
-    static const std::unordered_map<std::string_view, PFN_vkVoidFunction> natives{
+    static const auto& natives = *new std::unordered_map<std::string_view, PFN_vkVoidFunction>{
         RoutedEntry<CreateImageName, PFN_vkCreateImage>(),
         RoutedEntry<DestroyImageName, PFN_vkDestroyImage>(),
         RoutedEntry<ImageRequirementsName, PFN_vkGetImageMemoryRequirements>(),

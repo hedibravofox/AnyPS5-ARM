@@ -2,6 +2,9 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -94,15 +97,62 @@ void CheckWaitingLargerHoldKeepsNewHoldsOut() {
     Require(largeEntry == 0 && smallEntry == 1, "the waiting 500-byte hold did not run before the 40-byte hold that came after it");
 }
 
+class HoldsAcrossExit {
+public:
+    ~HoldsAcrossExit() {
+        if (!holder.joinable()) return;
+        leaving = true;
+        holder.join();
+        std::set_terminate(previous);
+        if (!failed) return;
+        std::fputs("the background compile budget cannot be used until the threads that hold it have ended\n", stderr);
+        std::_Exit(1);
+    }
+
+    void Start() {
+        previous = std::set_terminate([] {
+            std::fputs("releasing the background compile budget during the process exit threw\n", stderr);
+            std::_Exit(1);
+        });
+        holder = std::thread([this] {
+            {
+                const CompileBudget::Hold hold(AgcDriver::BackgroundCompileBudget(), 1);
+                held = true;
+                while (!leaving) std::this_thread::sleep_for(1ms);
+            }
+            try {
+                const CompileBudget::Hold hold(AgcDriver::BackgroundCompileBudget(), 1);
+            } catch (const std::exception&) {
+                failed = true;
+            }
+        });
+        while (!held) std::this_thread::sleep_for(1ms);
+    }
+
+private:
+    std::thread holder;
+    std::terminate_handler previous = nullptr;
+    std::atomic<bool> held{false};
+    std::atomic<bool> leaving{false};
+    std::atomic<bool> failed{false};
+};
+
+HoldsAcrossExit& ExitHolder() {
+    static HoldsAcrossExit holder;
+    return holder;
+}
+
 }
 
 int main() {
     try {
+        ExitHolder();
         CheckLimitPolicy();
         CheckSharedLimit();
         CheckZeroLimitRunsOneAtATime();
         CheckLargerHoldRunsAlone();
         CheckWaitingLargerHoldKeepsNewHoldsOut();
+        ExitHolder().Start();
         std::cout << "compile budget tests passed\n";
         return 0;
     } catch (const std::exception& error) {

@@ -1962,6 +1962,7 @@ private:
         const auto& blocks = program.Metadata().blockInfo;
         if (order.size() != blocks.size()) throw std::runtime_error("MSL emitter: block order and block info disagree");
         hostWorkgroup = workgroup;
+        waveLdsBarrier = WaveLdsBarrier(2u);
         if (!pixelStage && !singleLaneHost && program.WaveSize() == 64u && target.subgroupSize == 32u && (splitPairs || NeedsWholeWave())) {
             if (vertexStage) throw MslNotYet("wave64 cross-lane access in a vertex function");
             halves = 2;
@@ -1969,7 +1970,7 @@ private:
             const auto total = workgroup[0] * workgroup[1] * workgroup[2];
             hostWorkgroup = {(total + 63u) / 64u * 32u, 1u, 1u};
         }
-        waveLdsBarrier = WaveLdsBarrier();
+        waveLdsBarrier = WaveLdsBarrier(halves);
         masksWrites = faults && (WaveOperations() || waveLdsBarrier != nullptr || GuestBarrier());
         for (std::size_t index = 0; index < order.size(); ++index) {
             const auto kind = blocks[index].terminator.kind;
@@ -2131,6 +2132,7 @@ private:
         }
         for (const IrBlock* block : program.BlockOrder()) {
             for (const IrValue* instruction : block->Instructions()) {
+                if (LaneOrderedShared(*instruction)) return true;
                 switch (instruction->Opcode()) {
                 case IrOpcode::Ballot:
                 case IrOpcode::ReadFirstLane:
@@ -5832,7 +5834,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return (SharedReduction(opcode).has_value() || serialized) && target.laneOrderedLdsAtomics && !requirements.ldsLock && instruction.HasUses() && !singleLaneHost;
     }
 
-    const char* WaveLdsBarrier() const {
+    const char* WaveLdsBarrier(std::uint32_t hostHalves) const {
         const auto* compute = WorkgroupInfo();
         if (program.Resources().stage != IrShaderStage::Compute || compute == nullptr) return nullptr;
         bool writes = false;
@@ -5846,7 +5848,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto threads = std::max(compute->threadsNum[0], 1u) * std::max(compute->threadsNum[1], 1u) * std::max(compute->threadsNum[2], 1u);
         static const bool preferSubgroup = std::getenv("APS5_WAVE_LDS_SUBGROUP") != nullptr;
         if (!preferSubgroup && threads <= program.WaveSize()) return "threadgroup_barrier(mem_flags::mem_threadgroup);";
-        if (halves == 2u || (program.WaveSize() == compute->hostSubgroupSize && compute->hostSubgroupSize <= 32u)) return "simdgroup_barrier(mem_flags::mem_threadgroup);";
+        if (hostHalves == 2u || (program.WaveSize() == compute->hostSubgroupSize && compute->hostSubgroupSize <= 32u)) return "simdgroup_barrier(mem_flags::mem_threadgroup);";
         return threads <= program.WaveSize() ? "threadgroup_barrier(mem_flags::mem_threadgroup);" : nullptr;
     }
 
@@ -6134,7 +6136,6 @@ static inline float aps5_quantize(float texel, uint4 words) {
             return;
         }
         if (halves == 1u && program.WaveSize() > target.subgroupSize) throw MslNotYet("lane-ordered LDS atomic on a wave wider than the host subgroup");
-        if (std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityGroupNonUniformArithmetic)) == target.supportedCapabilities.end()) throw MslNotYet("lane-ordered LDS atomic without subgroup arithmetic");
         if (half != 0u) return;
         usesLane = true;
         const auto base = "v" + Decimal(Number(instruction));
@@ -9107,6 +9108,10 @@ static void CheckFixedValue(const PipelineSpecializationConstant& constant) {
         if ((constant.value & ~known) != 0u || (constant.value != 0u && (constant.value & Code::Enable) == 0u)) throw std::runtime_error("invalid prepared reversed-order blend");
     }
     if (constant.id >= PipelineSpecialization::ExportPackingBase && constant.id < PipelineSpecialization::ExportPackingBase + ColorTargets && constant.value > static_cast<std::uint32_t>(ColorExportPacking::UintMask10_10_10_2)) throw std::runtime_error("invalid prepared fragment export packing");
+}
+
+bool MslNamesAtomicLockTable(std::string_view source) {
+    return std::ranges::any_of(NamedSpecs(source), PipelineSpecialization::IsAtomicLockTable);
 }
 
 std::vector<std::uint32_t> MslPipelineConstants(std::string_view source) {

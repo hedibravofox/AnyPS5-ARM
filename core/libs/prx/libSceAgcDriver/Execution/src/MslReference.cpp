@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
@@ -367,8 +368,22 @@ ReferenceRecorder::ReferenceRecorder(const std::string& path, const std::string&
         for (std::string line; std::getline(names, line);) {
             std::istringstream words(line);
             std::string kind;
+            if (!(words >> kind)) Malformed(listed, line);
+            if (kind == "modules") {
+                std::vector<std::uint64_t> modules;
+                std::string module;
+                for (words >> std::ws; std::getline(words, module, ',');) {
+                    std::uint64_t hash = 0;
+                    const auto parsed = std::from_chars(module.data(), module.data() + module.size(), hash, 16);
+                    if (parsed.ec != std::errc{} || parsed.ptr != module.data() + module.size()) Malformed(listed, line);
+                    modules.push_back(hash);
+                }
+                if (modules.empty()) Malformed(listed, line);
+                listedModules.insert(std::move(modules));
+                continue;
+            }
             std::uint64_t number = 0;
-            if (!(words >> kind >> number) || !Kind(kind)) Malformed(listed, line);
+            if (!(words >> number) || !Kind(kind)) Malformed(listed, line);
             this->listed.insert({*Kind(kind), number});
         }
     }
@@ -393,8 +408,9 @@ std::uint64_t ReferenceRecorder::Next(ReferenceKind kind) {
     return (kind == ReferenceKind::Dispatch ? dispatches : draws).fetch_add(1, std::memory_order_relaxed);
 }
 
-std::uint32_t ReferenceRecorder::Repeats(ReferenceKind kind, std::uint64_t number, std::uint64_t bytes) const {
-    return listed.contains({kind, number}) && bytes <= RepeatedBytesLimit / (ListedRepeats + 3u) ? ListedRepeats : 1u;
+std::uint32_t ReferenceRecorder::Repeats(ReferenceKind kind, std::uint64_t number, std::span<const std::uint64_t> modules, std::uint64_t bytes) const {
+    const bool named = listed.contains({kind, number}) || listedModules.contains({modules.begin(), modules.end()});
+    return named && bytes <= RepeatedBytesLimit / (ListedRepeats + 3u) ? ListedRepeats : 1u;
 }
 
 void ReferenceRecorder::Record(const ReferenceRun& run) {
@@ -453,6 +469,7 @@ void ReferenceRecorder::Record(const ReferenceRun& run) {
     if (order == ReferenceOrder::Varying && everyTargetSettled) ++settled;
     if (differs) ++different;
     if (run.spirvAlone) ++spirvAlone;
+    if (run.again.size() >= ListedRepeats) ++named;
 }
 
 void ReferenceRecorder::Skip(ReferenceKind kind, std::string_view reason) {
@@ -464,7 +481,7 @@ void ReferenceRecorder::Skip(ReferenceKind kind, std::string_view reason) {
 
 std::string ReferenceRecorder::Summary() {
     std::lock_guard lock(mutex);
-    return "[msl-reference] " + std::to_string(dispatches.load()) + " dispatches and " + std::to_string(draws.load()) + " draws: " + std::to_string(fixed) + " with a fixed result, " + std::to_string(reordered) + " with records in any order, " + std::to_string(varying) + " that differ between two SPIR-V runs (" + std::to_string(settled) + " of them with every value listed), " + std::to_string(skipped) + " skipped, " + std::to_string(spirvAlone) + " recorded from SPIR-V alone; Metal differs from SPIR-V in " + std::to_string(different) + "; " + std::to_string(keptBytes) + " bytes kept";
+    return "[msl-reference] " + std::to_string(dispatches.load()) + " dispatches and " + std::to_string(draws.load()) + " draws: " + std::to_string(fixed) + " with a fixed result, " + std::to_string(reordered) + " with records in any order, " + std::to_string(varying) + " that differ between two SPIR-V runs (" + std::to_string(settled) + " of them with every value listed), " + std::to_string(skipped) + " skipped, " + std::to_string(spirvAlone) + " recorded from SPIR-V alone; Metal differs from SPIR-V in " + std::to_string(different) + "; " + std::to_string(keptBytes) + " bytes kept, " + std::to_string(named) + " run 32 times";
 }
 
 ReferenceChecker::ReferenceChecker(const std::string& path, const std::string& gpu) : path(path) {

@@ -275,8 +275,17 @@ struct Fence {
     std::uint64_t pending = 0;
 };
 
+struct SemaphoreProgress {
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::uint64_t completed = 0;
+    void Reach(std::uint64_t value);
+    std::uint64_t Completed();
+};
+
 struct Semaphore {
     id<MTLSharedEvent> event = nil;
+    std::shared_ptr<SemaphoreProgress> progress = std::make_shared<SemaphoreProgress>();
     bool timeline = false;
     std::uint64_t binaryValue = 0;
     std::uint64_t committedSignal = 0;

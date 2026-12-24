@@ -283,11 +283,7 @@ void FormatWideHostInto(std::u16string& out, const char16_t* format, VaList* sou
                     const std::string text = hexadecimal ? LibcDetail::HexFloat(spec, narrow, value) : LibcDetail::DecimalFloat(spec, narrow, value);
                     out.append(text.begin(), text.end());
                 } else {
-#if defined(__aarch64__)
                     AppendNumber(out, spec + narrow, static_cast<double>(value));
-#else
-                    AppendNumber(out, spec + "L" + narrow, value);
-#endif
                 }
             } else {
                 if (!length.empty() && length != "l") throw std::invalid_argument("Invalid floating length");

@@ -7,9 +7,6 @@
 static_assert(std::endian::native == std::endian::little);
 static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
 static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559);
-#if !defined(__aarch64__)
-static_assert(sizeof(X87LongDouble) == 16 && std::numeric_limits<X87LongDouble>::digits == 64);
-#endif
 
 extern "C" {
 

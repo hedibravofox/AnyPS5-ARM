@@ -56,11 +56,9 @@ namespace {
 constexpr int sceInvalidArgument = static_cast<int>(0x80020016u);
 constexpr int errnoOperationNotPermitted = 1;
 constexpr int errnoNoSuchProcess = 3;
-constexpr int errnoNoChild = 10;
 constexpr int errnoBadAddress = 14;
 constexpr int errnoInvalidArgument = 22;
 constexpr int errnoTooBig = 7;
-constexpr int errnoNoExec = 8;
 constexpr int errnoNoEnt = 2;
 constexpr int errnoAccess = 13;
 constexpr int errnoBadFile = 9;
@@ -281,12 +279,6 @@ std::size_t ExecEntriesBytes(char* const* entries) {
     for (std::size_t index = 0; entries[index] != nullptr; ++index)
         bytes += std::strlen(entries[index]) + 1;
     return bytes;
-}
-
-std::vector<std::string> ExecArgumentVector(char* const* arguments) {
-    std::vector<std::string> values;
-    for (std::size_t index = 0; arguments[index] != nullptr; ++index) values.emplace_back(arguments[index]);
-    return values;
 }
 
 }
@@ -805,48 +797,9 @@ int APS5_VABI sysarch(int operation, void* parameters) {
     const bool i386 = operation == i386GetFsBase || operation == i386GetGsBase;
     if (!i386 && operation != getFsBase && operation != getGsBase && operation != setGsBase && operation != i386SetGsBase)
         NotImplemented_nid_no_patch(("sysarch: operation " + std::to_string(operation)).c_str());
-#if defined(__x86_64__)
-    if (parameters == nullptr) {
-        *__error_nid_postfix() = guestFault;
-        return -1;
-    }
-    std::uint64_t base = 0;
-    if (operation == setGsBase || operation == i386SetGsBase) {
-        std::uint32_t low = 0;
-        if (operation == i386SetGsBase ? !GuestCopyIn_nid_no_patch(&low, parameters, sizeof(low))
-                                       : !GuestCopyIn_nid_no_patch(&base, parameters, sizeof(base))) {
-            *__error_nid_postfix() = guestFault;
-            return -1;
-        }
-        if (operation == i386SetGsBase) base = low;
-        if (base >= userAddressEnd) {
-            *__error_nid_postfix() = guestInvalid;
-            return -1;
-        }
-        GuestGsSet_nid_no_patch(base);
-        return 0;
-    }
-    const bool fs = operation == getFsBase || operation == i386GetFsBase;
-    if (fs) NotImplemented_nid_no_patch(("sysarch: operation " + std::to_string(operation)).c_str());
-    base = GuestGsGet_nid_no_patch();
-    if (i386) {
-        const auto low = static_cast<std::uint32_t>(base);
-        if (!GuestCopyOut_nid_no_patch(parameters, &low, sizeof(low))) {
-            *__error_nid_postfix() = guestFault;
-            return -1;
-        }
-        return 0;
-    }
-    if (!GuestCopyOut_nid_no_patch(parameters, &base, sizeof(base))) {
-        *__error_nid_postfix() = guestFault;
-        return -1;
-    }
-    return 0;
-#else
     static_cast<void>(parameters);
     NotImplemented_nid_no_patch(("sysarch: operation " + std::to_string(operation)).c_str());
     return 0;
-#endif
 }
 
 int APS5_VABI getrusage_nid_postfix(int who, GuestResourceUsage* usage) {

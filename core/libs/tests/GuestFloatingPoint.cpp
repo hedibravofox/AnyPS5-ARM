@@ -98,17 +98,8 @@ void CheckRounding() {
         Require(state.x87[1] == before.x87[1] && (state.sse & 0x3f) == (before.sse & 0x3f), "rounding preserves exceptions");
         for (const double input : {1.75, -1.75}) {
             const int expected = input > 0 ? positive[index] : negative[index];
-#if defined(__aarch64__)
             volatile double operand = input;
             Require(static_cast<int>(std::lrint(operand)) == expected, "host arithmetic observes rounding");
-#else
-            int x87;
-            asm volatile("fldl %1\n\tfistpl %0" : "=m"(x87) : "m"(input) : "st");
-            Require(x87 == expected, "x87 arithmetic observes rounding");
-            int sse;
-            asm volatile("cvtsd2si %1, %0" : "=r"(sse) : "x"(input));
-            Require(sse == expected, "SSE arithmetic observes rounding");
-#endif
         }
     }
     for (const int invalid : {-1, 1, 0x200, 0x1000, 0x7fffffff}) {

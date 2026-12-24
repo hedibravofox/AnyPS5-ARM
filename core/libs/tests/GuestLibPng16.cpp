@@ -11,11 +11,7 @@
 
 namespace {
 
-#if defined(__aarch64__)
 constexpr bool RunsGuestJumps = false;
-#else
-constexpr bool RunsGuestJumps = true;
-#endif
 
 constexpr png_uint_32 Width = 5;
 constexpr png_uint_32 Height = 4;

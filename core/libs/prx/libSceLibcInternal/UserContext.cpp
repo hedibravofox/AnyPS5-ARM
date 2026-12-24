@@ -72,21 +72,15 @@ void APS5_VABI makecontext_nid_postfix(UserUcontext* context, void (APS5_VABI* s
     for (int index = 0; index < count; ++index) arguments[index] = APS5_VA_ARG(std::uint64_t);
     APS5_VA_END();
     for (int index = count; index < MaximumArguments; ++index) arguments[index] = 0;
-#if defined(__aarch64__)
     stack -= 2;
     stack[1] = 0;
     stack[2] = 0;
-#endif
     *stack = 0;
     auto& machine = context->mcontext;
     machine.rdi = reinterpret_cast<std::uint64_t>(context);
     machine.rsi = reinterpret_cast<std::uint64_t>(start);
     machine.rdx = reinterpret_cast<std::uint64_t>(arguments);
-#if defined(__aarch64__)
     machine.rbp = reinterpret_cast<std::uint64_t>(stack + 1);
-#else
-    machine.rbp = 0;
-#endif
     machine.rbx = reinterpret_cast<std::uint64_t>(stack);
     machine.rsp = reinterpret_cast<std::uint64_t>(stack);
     machine.rip = reinterpret_cast<std::uint64_t>(&Aps5MakecontextStart_nid_no_patch);

@@ -20,9 +20,6 @@
 #if defined(__SSE2__)
 #include <emmintrin.h>
 #endif
-#if defined(__SSE__) || defined(__x86_64__) || defined(_M_X64)
-#include <xmmintrin.h>
-#endif
 
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/SonyCrt.hpp"
@@ -538,11 +535,7 @@ auto ParseAsciiPrefix(const char16_t* text, char16_t** end, TParse parse) {
 }
 
 bool FlushToZeroEnabled() {
-#if defined(__SSE__) || defined(__x86_64__) || defined(_M_X64)
-    return (_mm_getcsr() & 0x8000) != 0;
-#else
     return false;
-#endif
 }
 
 template<typename TFloat>

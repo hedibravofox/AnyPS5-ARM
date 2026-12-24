@@ -7,6 +7,7 @@
 #include "Recompiler.hpp"
 #include "TextureLodFidelity.hpp"
 #include "VulkanTestDevice.hpp"
+#include "prx/libSceAgcDriver/tests/MslText.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -357,18 +358,42 @@ std::set<std::uint32_t> MinLodSpecIds(std::span<const std::uint32_t> spirv) {
     return ids;
 }
 
-void CheckSpirvLanes(const ShaderRecompiler::SpirvTarget& deviceTarget) {
+std::set<std::uint32_t> MslMinLodSpecIds(std::string_view text) {
+    constexpr std::string_view prefix = "APS5_SPEC_";
+    std::set<std::uint32_t> ids;
+    for (auto at = text.find(prefix); at != std::string_view::npos; at = text.find(prefix, at + prefix.size())) {
+        std::uint32_t id = 0;
+        const auto number = text.substr(at + prefix.size());
+        if (std::from_chars(number.data(), number.data() + number.size(), id).ec == std::errc{} && MinLodSpecId(id)) ids.insert(id);
+    }
+    return ids;
+}
+
+std::string MslText(const ShaderRecompiler::CompiledShaderArtifact& artifact) {
+    Require(!artifact.msl.empty(), "the image sample LOD clamp program has no Metal text: " + artifact.mslRefusal);
+    return ShaderRecompiler::UnpackMslModuleWords(artifact.msl.Words()).source;
+}
+
+void CheckLanes(const ShaderRecompiler::SpirvTarget& deviceTarget) {
     const Case item{0x200u, 0u};
     const auto userData = UserData(item);
     const std::span<const std::uint32_t> code(Code);
     const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(code)}}};
     auto target = deviceTarget;
+    target.mslModules = true;
+    const auto clamp = "APS5_SPEC_" + std::to_string(ShaderRecompiler::PipelineSpecialization::MinLodBase);
     target.shaderImageMinLod = false;
     const auto view = ShaderRecompiler::PrepareShader(Request(code, target, userData, memory, true));
     Require(MinLodSpecIds(ShaderRecompiler::GetPreparedArtifact(*view).spirv.Words()).empty(), "a target without the shader clamp declares minimum LOD specialization constants");
+    const auto viewText = MslText(ShaderRecompiler::GetPreparedArtifact(*view));
+    RequireMslText(viewText, viewText + clamp, "a target without the shader clamp reads a minimum LOD in the Metal text", [](const std::string& text) { return MslMinLodSpecIds(text).empty(); });
     target.shaderImageMinLod = true;
     const auto shader = ShaderRecompiler::PrepareShader(Request(code, target, userData, memory, true));
     Require(MinLodSpecIds(ShaderRecompiler::GetPreparedArtifact(*shader).spirv.Words()) == std::set<std::uint32_t>{ShaderRecompiler::PipelineSpecialization::MinLodBase}, "a target with the shader clamp does not declare exactly the image's minimum LOD specialization constant");
+    const auto clampText = MslText(ShaderRecompiler::GetPreparedArtifact(*shader));
+    RequireMslText(clampText, ReplaceText(clampText, "fast::max(", "fast::min("), "a target with the shader clamp does not apply exactly the image's minimum LOD in the Metal text", [&](const std::string& text) {
+        return MslMinLodSpecIds(text) == std::set<std::uint32_t>{ShaderRecompiler::PipelineSpecialization::MinLodBase} && CountText(text, ", as_type<float>(" + clamp + ")) : ") != 0u && CountText(text, "fast::max(") != 0u;
+    });
 }
 
 }
@@ -391,7 +416,7 @@ int main(int argc, char** argv) {
             std::puts("skipped, the device has no VK_EXT_image_view_min_lod, and graphics pipeline libraries keep T# minimum LODs out of the shader");
             return VulkanTestSkipped;
         }
-        CheckSpirvLanes(device->Target());
+        CheckLanes(device->Target());
         FillTexture();
         for (const auto& item : {Case{0u, 0u}, Case{0x200u, 0u}, Case{0x200u, 1u}, Case{0x200u, 0u, 0x300u}}) RunAndCheck(*device, Code, 6u, item, false);
         if (!shaderClamp) RunAndCheck(*device, GradientCode, 1u, Case{0x100u, 1u, 0xfffu, 1u, -128}, false);

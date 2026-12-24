@@ -25,12 +25,10 @@ function(add_bundled_libpng target)
         ${pngSourceDir}/pngwrite.c
         ${pngSourceDir}/pngwtran.c
         ${pngSourceDir}/pngwutil.c)
-    if(APPLE AND CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
-        target_sources(${target} PRIVATE
-            ${pngSourceDir}/arm/arm_init.c
-            ${pngSourceDir}/arm/filter_neon_intrinsics.c
-            ${pngSourceDir}/arm/palette_neon_intrinsics.c)
-    endif()
+    target_sources(${target} PRIVATE
+        ${pngSourceDir}/arm/arm_init.c
+        ${pngSourceDir}/arm/filter_neon_intrinsics.c
+        ${pngSourceDir}/arm/palette_neon_intrinsics.c)
     target_include_directories(${target} PUBLIC ${pngSourceDir} ${pngBinaryDir})
     target_compile_options(${target} PRIVATE -w)
     target_link_libraries(${target} PUBLIC zlibstatic)

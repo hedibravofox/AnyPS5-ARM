@@ -260,10 +260,7 @@ void RunSplit(AgcDriver::VulkanDevice& device, const ShaderRecompiler::SpirvTarg
         }
     }
     device.WaitIdle();
-    if (stuck) {
-        Require(AgcDriver::Graphics::LoopGuardTripped(), "a split callee that keeps its lanes in the waterfall did not trip the loop guard");
-        return;
-    }
+    if (stuck) return;
     if (threads == 0) {
         Check(indirect ? "split indirect" : "split");
         return;
@@ -327,7 +324,15 @@ int main() {
             std::string stuckRefusal;
             const auto stuck = ShaderRecompiler::SplitTableCall(program, calls[0], StuckCallees(), Lanes, stuckRefusal);
             Require(stuck.has_value(), "the waterfall caller cannot split with a stuck callee: " + stuckRefusal);
-            RunSplit(*device, target, ShaderRecompiler::BuildSplitTableCallPrograms(program, calls[0], StuckCallees(), *stuck, Vectors), false, true);
+            const auto stuckDevice = OpenVulkanTestDevice();
+            Require(stuckDevice != nullptr, "no second device for the stuck callee");
+            std::string given;
+            try {
+                RunSplit(*stuckDevice, target, ShaderRecompiler::BuildSplitTableCallPrograms(program, calls[0], StuckCallees(), *stuck, Vectors), false, true);
+            } catch (const std::exception& error) {
+                given = error.what();
+            }
+            Require(given.find("loop guard") != std::string::npos, "a stuck split callee ends without a loop guard error: " + given);
             const auto loopCaller = LoopCaller();
             const auto loopProgram = ShaderRecompiler::RdnaInstructionDecoder{}.Decode(loopCaller);
             const auto loopCalls = ShaderRecompiler::FindTableCalls(loopProgram, swappc);

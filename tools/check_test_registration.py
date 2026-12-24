@@ -28,7 +28,6 @@ _HASH_COMMENT = re.compile(r"\s#")
 _TEST_SCRIPT_NAME = re.compile(r"^test_\w+\.py$")
 
 KNOWN_UNRUN = set()
-SANITIZER_SKIPPED_LIBRARIES = {"libSceAddressSanitizer"}
 SET_VARIABLE = re.compile(r'^[ \t]*set\(\s*(\w+)\s+"?([^"\s()]+)"?\s*\)', re.M | re.I)
 VARIABLE = re.compile(r"\$\{(\w+)\}")
 SCRIPT = re.compile(r"(?<![\w./-])(?:[\w.-]+/)*test_\w+\.py(?![\w./-])")
@@ -216,16 +215,12 @@ def compiled(build):
     return sources
 
 
-def skipped_libraries(build):
-    enabled = False
+def relinker_only(build):
     for line in (Path(build) / "CMakeCache.txt").read_text(encoding="utf-8-sig").splitlines():
         name, _, value = line.partition(":")
-        on = value.partition("=")[2].strip().upper() in ("ON", "1", "TRUE", "YES", "Y")
-        if name == "ANYPS5_RELINKER_ONLY" and on:
-            return None
-        if name in ("ANYPS5_ENABLE_ASAN", "ANYPS5_ENABLE_TSAN"):
-            enabled = enabled or on
-    return set(SANITIZER_SKIPPED_LIBRARIES) if enabled else set()
+        if name == "ANYPS5_RELINKER_ONLY" and value.partition("=")[2].strip().upper() in ("ON", "1", "TRUE", "YES", "Y"):
+            return True
+    return False
 
 
 def source_directory(build):
@@ -237,7 +232,7 @@ def source_directory(build):
     raise ValueError(f"CMAKE_HOME_DIRECTORY is not set in {cache}")
 
 
-def unbuilt_exports(root, sources, skipped=()):
+def unbuilt_exports(root, sources):
     prx = (Path(root) / "core" / "libs" / "prx").resolve()
     built_sources = {source for source in sources if prx in source.parents}
     if not built_sources:
@@ -259,8 +254,6 @@ def unbuilt_exports(root, sources, skipped=()):
     unbuilt = []
     for file in sorted(prx.glob("*/**/*.cpp")):
         relative = file.relative_to(prx)
-        if relative.parts[0] in skipped:
-            continue
         if any(part in ("tests", "test") for part in relative.parts[1:-1]) or file.resolve() in built_sources:
             continue
         if EXPORTED.search(cpp_source(file.read_text(encoding="utf-8", errors="replace"))):
@@ -720,8 +713,7 @@ def main(argv=None):
     try:
         every = sorted(built(args.build))
         run = registered(args.build)
-        skipped = skipped_libraries(args.build)
-        unbuilt = None if skipped is None else unbuilt_exports(source_directory(args.build), compiled(args.build), skipped)
+        unbuilt = None if relinker_only(args.build) else unbuilt_exports(source_directory(args.build), compiled(args.build))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
     if args.list:
@@ -742,8 +734,6 @@ def main(argv=None):
         return 1
     for name in sorted(set(unrun) & KNOWN_UNRUN):
         print(f"note: {name} is built and not run, as recorded")
-    for name in sorted(skipped or ()):
-        print(f"note: {name} is not built in this ASan/TSan configuration")
     for name in stale:
         print(f"error: {name} is run by ctest now; remove it from KNOWN_UNRUN")
     for name in fresh:

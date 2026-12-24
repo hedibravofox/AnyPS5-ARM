@@ -18,11 +18,7 @@ target_include_directories(libSceAudioOut PRIVATE
         ${LIBS_INCLUDE_DIR}
         ${ANYPS5_SDL2_INCLUDE_DIR}
 )
-if(APPLE)
-    target_link_libraries(libSceAudioOut PRIVATE libc libkernel libScePad libSceAgcDriver)
-else()
-    target_link_libraries(libSceAudioOut PRIVATE libc libkernel libScePad SDL2-static)
-endif()
+target_link_libraries(libSceAudioOut PRIVATE libc libkernel libScePad libSceAgcDriver)
 
 if(BUILD_TESTING)
     add_test_executable(audio_out_vibration_timeline_tests tests/AudioOutVibrationTimeline.cpp)
@@ -213,10 +209,7 @@ if(BUILD_TESTING)
     target_include_directories(audio_out2_timing_tests PRIVATE ${LIBS_INCLUDE_DIR} ${ANYPS5_SDL2_INCLUDE_DIR})
     target_compile_definitions(audio_out2_timing_tests PRIVATE SDL_MAIN_HANDLED)
     target_link_libraries(audio_out2_timing_tests PRIVATE libSceAudioOut libc)
-    if(APPLE)
-        # The test calls SDL itself: on macOS SDL lives in libSceAgcDriver (libSceAudioOut links it there).
-        target_link_libraries(audio_out2_timing_tests PRIVATE libSceAgcDriver)
-    endif()
+    target_link_libraries(audio_out2_timing_tests PRIVATE libSceAgcDriver)
     add_test(NAME audio_out2_timing COMMAND audio_out2_timing_tests)
     add_test_executable(audio_out_shutdown_tests tests/AudioOutShutdown.cpp)
     target_include_directories(audio_out_shutdown_tests PRIVATE ${LIBS_INCLUDE_DIR})
@@ -301,4 +294,3 @@ if(BUILD_TESTING)
     add_test(NAME guest_audio_out_system_state_output_time_bounds COMMAND guest_audio_out_system_state_output_time_bounds_tests)
     set_tests_properties(guest_audio_out_system_state_output_time_bounds PROPERTIES TIMEOUT 10 ENVIRONMENT "SDL_AUDIODRIVER=dummy")
 endif()
-

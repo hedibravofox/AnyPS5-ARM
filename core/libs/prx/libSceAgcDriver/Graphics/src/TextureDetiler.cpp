@@ -12,19 +12,10 @@
 #include "prx/libSceAgcDriver/Graphics/shaders/TextureDetileImage_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/TextureDetileImageWords_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/TextureDetileWords_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/TextureDetile_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/CmaskClear_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/CmaskClear_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/HtileClearCheck_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/HtileClearCheck_spv.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/TextureDetileImage_spv.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/TextureRepack_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/TextureRepack_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/DepthConvert_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/DepthConvert_spv.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/TextureDetileImageWords_spv.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/TextureDetileWords_spv.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/Bc1Decode_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/Bc1Decode_msl.h"
 #include <algorithm>
 #include <array>
@@ -153,7 +144,7 @@ TextureDetiler::TextureDetiler(const Context& context) : context(context) {
         pipelineLayoutInfo.pushConstantRangeCount = 1;
         pipelineLayoutInfo.pPushConstantRanges = &pushRange;
         Check(NativeFunction<PFN_vkCreatePipelineLayout>(context, "vkCreatePipelineLayout")(context.device, &pipelineLayoutInfo, nullptr, &pipelineLayout), "vkCreatePipelineLayout");
-        module = CreateInternalShader(context, TEXTURE_DETILE_MSL, {8, 8, 1}, TEXTURE_DETILE_SPV, "vkCreateShaderModule");
+        module = CreateInternalShader(context, TEXTURE_DETILE_MSL, {8, 8, 1}, "vkCreateShaderModule");
         std::array<VkDescriptorSetLayoutBinding, 3> depthBindings{};
         for (std::uint32_t index = 0; index < depthBindings.size(); ++index) {
             depthBindings[index].binding = index;
@@ -330,9 +321,9 @@ VkPipeline TextureDetiler::pipeline(TextureTileMode tileMode, std::uint32_t elem
     const bool words = UsesWordGroups(context.detileWordGroupsFaulty, elementBytes, values[2] == 2u, retile, image);
     auto& shader = image ? (words ? imageWordModule : imageModule) : (words ? wordModule : module);
     if (shader == VK_NULL_HANDLE) {
-        if (!image) shader = CreateInternalShader(context, TEXTURE_DETILE_WORDS_MSL, {8, 8, 1}, TEXTURE_DETILE_WORDS_SPV, "vkCreateShaderModule detile words");
-        else if (words) shader = CreateInternalShader(context, TEXTURE_DETILE_IMAGE_WORDS_MSL, {8, 8, 1}, TEXTURE_DETILE_IMAGE_WORDS_SPV, "vkCreateShaderModule detile image words");
-        else shader = CreateInternalShader(context, TEXTURE_DETILE_IMAGE_MSL, {8, 8, 1}, TEXTURE_DETILE_IMAGE_SPV, "vkCreateShaderModule");
+        if (!image) shader = CreateInternalShader(context, TEXTURE_DETILE_WORDS_MSL, {8, 8, 1}, "vkCreateShaderModule detile words");
+        else if (words) shader = CreateInternalShader(context, TEXTURE_DETILE_IMAGE_WORDS_MSL, {8, 8, 1}, "vkCreateShaderModule detile image words");
+        else shader = CreateInternalShader(context, TEXTURE_DETILE_IMAGE_MSL, {8, 8, 1}, "vkCreateShaderModule");
     }
     std::array<VkSpecializationMapEntry, 26> entries{};
     for (std::uint32_t index = 0; index < entries.size(); ++index) entries[index] = {index, index * 4u, 4};
@@ -457,7 +448,7 @@ void TextureDetiler::DispatchRepack(VkCommandBuffer commands, VkBuffer source, s
     sourceOffset -= sourceOffset % 4u;
     destinationOffset -= destinationOffset % 4u;
     if (repackPipeline == VK_NULL_HANDLE) {
-        repackModule = CreateInternalShader(context, TEXTURE_REPACK_MSL, {64, 1, 1}, TEXTURE_REPACK_SPV, "vkCreateShaderModule repack");
+        repackModule = CreateInternalShader(context, TEXTURE_REPACK_MSL, {64, 1, 1}, "vkCreateShaderModule repack");
         VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
         stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
         stage.module = repackModule;
@@ -514,7 +505,7 @@ void TextureDetiler::DispatchDepthConvert(VkCommandBuffer commands, VkBuffer sou
     const std::uint32_t destinationWordsPerRow = destinationRowPitchBytes / 4u;
     const std::uint32_t mode = (toDepth ? 0u : 2u) + (depthFormat == VK_FORMAT_D32_SFLOAT_S8_UINT ? 1u : 0u);
     if (depthConvertPipeline == VK_NULL_HANDLE) {
-        if (depthConvertModule == VK_NULL_HANDLE) depthConvertModule = CreateInternalShader(context, DEPTH_CONVERT_MSL, {8, 8, 1}, DEPTH_CONVERT_SPV, "vkCreateShaderModule depth convert");
+        if (depthConvertModule == VK_NULL_HANDLE) depthConvertModule = CreateInternalShader(context, DEPTH_CONVERT_MSL, {8, 8, 1}, "vkCreateShaderModule depth convert");
         VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
         stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
         stage.module = depthConvertModule;
@@ -598,7 +589,7 @@ void TextureDetiler::DispatchCmaskClear(VkCommandBuffer commands, VkBuffer cmask
         pipelineLayoutInfo.pushConstantRangeCount = 1;
         pipelineLayoutInfo.pPushConstantRanges = &pushRange;
         Check(NativeFunction<PFN_vkCreatePipelineLayout>(context, "vkCreatePipelineLayout")(context.device, &pipelineLayoutInfo, nullptr, &cmaskPipelineLayout), "vkCreatePipelineLayout CMASK clear");
-        VkShaderModule cmaskModule = CreateInternalShader(context, CMASK_CLEAR_MSL, {8, 8, 1}, CMASK_CLEAR_SPV, "vkCreateShaderModule CMASK clear");
+        VkShaderModule cmaskModule = CreateInternalShader(context, CMASK_CLEAR_MSL, {8, 8, 1}, "vkCreateShaderModule CMASK clear");
         VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         pipelineInfo.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
         pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -678,7 +669,7 @@ void TextureDetiler::DispatchHtileCheck(VkCommandBuffer commands, VkBuffer htile
         pipelineLayoutInfo.pushConstantRangeCount = 1;
         pipelineLayoutInfo.pPushConstantRanges = &pushRange;
         Check(NativeFunction<PFN_vkCreatePipelineLayout>(context, "vkCreatePipelineLayout")(context.device, &pipelineLayoutInfo, nullptr, &htileCheckPipelineLayout), "vkCreatePipelineLayout HTILE clear check");
-        VkShaderModule checkModule = CreateInternalShader(context, HTILE_CLEAR_CHECK_MSL, {64, 1, 1}, HTILE_CLEAR_CHECK_SPV, "vkCreateShaderModule HTILE clear check");
+        VkShaderModule checkModule = CreateInternalShader(context, HTILE_CLEAR_CHECK_MSL, {64, 1, 1}, "vkCreateShaderModule HTILE clear check");
         VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         pipelineInfo.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
         pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -810,7 +801,7 @@ void TextureDetiler::DispatchBc1Decode(VkCommandBuffer commands, VkBuffer source
         const auto create = NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines");
         const auto destroy = NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule");
         auto pipelineCacheLock = context.LockPipelineCacheForUse();
-        const auto shader = CreateInternalShader(context, BC1_DECODE_MSL, {64, 1, 1}, BC1_DECODE_SPV, "vkCreateShaderModule BC1 decode");
+        const auto shader = CreateInternalShader(context, BC1_DECODE_MSL, {64, 1, 1}, "vkCreateShaderModule BC1 decode");
         VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         info.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, shader, "main", nullptr};
         info.layout = pipelineLayout;

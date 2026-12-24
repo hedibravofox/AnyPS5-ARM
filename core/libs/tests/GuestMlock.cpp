@@ -104,19 +104,15 @@ int main() {
 
     void* reserved = nullptr;
     Require(sceKernelReserveVirtualRange(&reserved, page, 0, 0) == 0);
-#if !defined(ANYPS5_ENABLE_ASAN) && !defined(ANYPS5_ENABLE_TSAN)
     Require(sceKernelMlock_nid_postfix(reserved, page) == sceOutOfMemory);
-#endif
     *__error_nid_postfix() = untouched;
     Require(sceKernelMunlock_nid_postfix(reserved, page) == 0);
     Require(*__error_nid_postfix() == untouched);
     Require(sceKernelMunmap(reinterpret_cast<std::uint64_t>(reserved), page) == 0);
 
     Require(sceKernelMunmap(reinterpret_cast<std::uint64_t>(mapped), length) == 0);
-#if !defined(ANYPS5_ENABLE_ASAN) && !defined(ANYPS5_ENABLE_TSAN)
     Require(sceKernelMlock_nid_postfix(mapped, page) == sceOutOfMemory);
     Require(sceKernelMunlock_nid_postfix(mapped, page) == sceOutOfMemory);
-#endif
 
     for (const int flags : {0, 1, 2, 3, 4, 1 | 4, -1}) RequireLockAllDenied(flags);
     void* posixMapped = nullptr;
@@ -127,18 +123,14 @@ int main() {
     Require(munlock_nid_postfix(posixMapped, 0) == 0);
     Require(sceKernelMunmap(reinterpret_cast<std::uint64_t>(posixMapped), page) == 0);
     for (const std::size_t size : {page, length}) {
-#if !defined(ANYPS5_ENABLE_ASAN) && !defined(ANYPS5_ENABLE_TSAN)
         *__error_nid_postfix() = 0;
         Require(mlock_nid_postfix(mapped, size) == -1 && *__error_nid_postfix() == 12);
-#endif
         *__error_nid_postfix() = 0;
         Require(munlock_nid_postfix(mapped, size) == -1 && *__error_nid_postfix() == 12);
     }
     for (const void* address : {static_cast<const void*>(nullptr), reinterpret_cast<const void*>(0x10), static_cast<const void*>(reserved)}) {
-#if !defined(ANYPS5_ENABLE_ASAN) && !defined(ANYPS5_ENABLE_TSAN)
         *__error_nid_postfix() = 0;
         Require(mlock_nid_postfix(address, page * 2) == -1 && *__error_nid_postfix() == 12);
-#endif
         *__error_nid_postfix() = 0;
         Require(munlock_nid_postfix(address, page * 2) == -1 && *__error_nid_postfix() == 12);
     }

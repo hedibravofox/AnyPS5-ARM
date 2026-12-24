@@ -1,22 +1,4 @@
-foreach(agcSampleOrderTestVariant IN ITEMS "ReadDepth;SampleOrderRead.comp;-DPLAIN=1" "ReadColor;SampleOrderRead.comp;-DCOLOR=1")
-    list(GET agcSampleOrderTestVariant 0 agcSampleOrderTestName)
-    list(GET agcSampleOrderTestVariant 1 agcSampleOrderTestFile)
-    list(GET agcSampleOrderTestVariant 2 agcSampleOrderTestDefine)
-    string(TOUPPER "${agcSampleOrderTestName}" agcSampleOrderTestSymbol)
-    set(agcSampleOrderTestSource ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/${agcSampleOrderTestFile})
-    set(agcSampleOrderTestSpv ${agcTestShaderGeneratedRoot}/SampleOrderTest${agcSampleOrderTestName}.spv)
-    set(agcSampleOrderTestHeader ${agcTestShaderGeneratedRoot}/SampleOrderTest${agcSampleOrderTestName}_spv.h)
-    add_custom_command(
-        OUTPUT "${agcSampleOrderTestHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTestShaderGeneratedRoot}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 ${agcSampleOrderTestDefine} -o "${agcSampleOrderTestSpv}" "${agcSampleOrderTestSource}"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcSampleOrderTestSpv} -DOUTPUT=${agcSampleOrderTestHeader}
-        -DSYMBOL=SAMPLE_ORDER_TEST_${agcSampleOrderTestSymbol}_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${agcSampleOrderTestSource}" glslang-standalone
-        VERBATIM
-    )
-    target_sources(agc_driver_sample_order_tests PRIVATE ${agcSampleOrderTestHeader})
-endforeach()
+target_sources(agc_driver_sample_order_tests PRIVATE ${agcTestMslHeaders})
 target_include_directories(agc_driver_sample_order_tests PRIVATE ${agcTestShaderGeneratedRoot})
 
 if(BUILD_TESTING)

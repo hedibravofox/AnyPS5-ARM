@@ -8,15 +8,11 @@ target_sources(libcairo PRIVATE SurfacePattern.cpp)
 target_sources(libcairo PRIVATE Pattern.cpp)
 target_sources(libcairo PRIVATE GlyphDrawing.cpp)
 target_sources(libcairo PRIVATE ContextFontOptions.cpp)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_link_options(libcairo PRIVATE LINKER:--exclude-libs,ALL)
-elseif(APPLE)
-    target_link_options(libcairo PRIVATE
-        LINKER:-unexported_symbol,_aps5_cairo_*
-        LINKER:-unexported_symbol,_pixman_*
-        LINKER:-unexported_symbol,__pixman_*
-        LINKER:-unexported_symbol,_png_*)
-endif()
+target_link_options(libcairo PRIVATE
+    LINKER:-unexported_symbol,_aps5_cairo_*
+    LINKER:-unexported_symbol,_pixman_*
+    LINKER:-unexported_symbol,__pixman_*
+    LINKER:-unexported_symbol,_png_*)
 
 target_sources(libcairo PRIVATE ScaledFont.cpp)
 

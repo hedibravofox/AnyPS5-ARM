@@ -456,8 +456,6 @@ def facts_of(atom):
                 facts.dynamic_tests.append((test, executable))
         elif name in SUBJECT_FIRST and arguments:
             subject(facts, arguments[:1], "target")
-        elif name == "add_asan_test_options" and arguments:
-            subject(facts, arguments[:1], "test")
         elif name == "set_target_properties":
             subject(facts, until(arguments, {"PROPERTIES"}), "target")
         elif name == "set_tests_properties":

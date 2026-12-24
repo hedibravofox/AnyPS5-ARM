@@ -14,8 +14,9 @@
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#include "SampleOrderTestReadColor_spv.h"
-#include "SampleOrderTestReadDepth_spv.h"
+#include "SampleOrderReadColor_msl.h"
+#include "SampleOrderReadDepth_msl.h"
+#include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -35,6 +36,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace AgcDriver {
@@ -165,7 +167,7 @@ struct Binding {
 
 class Program {
 public:
-    Program(const Context& context, std::span<const std::uint32_t> compute, std::span<const Binding> bindings, std::uint32_t pushBytes, VkShaderStageFlags stages = VK_SHADER_STAGE_COMPUTE_BIT) : context(context), stages(stages), pushBytes(pushBytes) {
+    Program(const Context& context, std::string_view compute, std::span<const Binding> bindings, std::uint32_t pushBytes, VkShaderStageFlags stages = VK_SHADER_STAGE_COMPUTE_BIT) : context(context), stages(stages), pushBytes(pushBytes) {
         try {
             std::vector<VkDescriptorSetLayoutBinding> layoutBindings;
             std::vector<VkDescriptorPoolSize> sizes;
@@ -193,7 +195,7 @@ public:
             layoutCreate.pPushConstantRanges = &range;
             Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &layoutCreate, nullptr, &layout), "sample order test pipeline layout");
             if (compute.empty()) return;
-            const auto shader = Module(compute);
+            const auto shader = AgcDriver::Graphics::CreateInternalShader(context, compute, {8u, 8u, 1u}, "sample order test shader module");
             VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
             info.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0u, VK_SHADER_STAGE_COMPUTE_BIT, shader, "main", nullptr};
             info.layout = layout;
@@ -209,14 +211,6 @@ public:
     Program(const Program&) = delete;
     Program& operator=(const Program&) = delete;
 
-    VkShaderModule Module(std::span<const std::uint32_t> code) const {
-        VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        info.codeSize = code.size_bytes();
-        info.pCode = code.data();
-        VkShaderModule module = VK_NULL_HANDLE;
-        Check(context.Function<PFN_vkCreateShaderModule>("vkCreateShaderModule")(context.device, &info, nullptr, &module), "sample order test shader module");
-        return module;
-    }
     void Image(std::uint32_t binding, VkImageView view) const {
         const VkDescriptorImageInfo image{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
         VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -431,6 +425,7 @@ void Draw(AgcDriver::VulkanDevice& device, const Context& context, const Pass& p
     };
     fragment.useCache = false;
     const auto pixelResult = ShaderRecompiler::Recompile(fragment);
+    Require(!target.mslModules || !pixelResult.msl.empty(), "the pixel program has no Metal text: " + pixelResult.mslRefusal);
     std::vector<AgcDriver::Graphics::CompiledShader> shaders{{ShaderStage::Vertex, &vertexResult, 0}};
     ShaderRecompiler::RecompileResult geometry;
     if (pixelResult.barycentricEmulation.active) {
@@ -652,6 +647,41 @@ void CoverageOrder(AgcDriver::VulkanDevice& device, const Context& context, std:
     std::printf("%ux a quad sample mask reaches the pixel shader in the guest's order and exports coverage in the host's\n", samples);
 }
 
+alignas(256) constexpr std::array<std::uint32_t, 11> InterpolateCode{
+    0xc8080000, 0xc80c0100, 0xc8100200, 0xc8140300, 0xc8090001, 0xc80d0101, 0xc8110201, 0xc8150301,
+    0xf800180f, 0x05040302, 0xbf810000,
+};
+
+void ParameterQualifiers(const AgcDriver::VulkanDevice& device) {
+    const auto target = device.Target();
+    if (!target.mslModules) return;
+    for (const auto& [input, perSample, expected] : {std::tuple{PixelInput::PerspectiveSample, true, "sample_perspective"}, std::tuple{PixelInput::PerspectiveCenter, true, "center_perspective"},
+                                                     std::tuple{PixelInput::LinearSample, true, "sample_no_perspective"}, std::tuple{PixelInput::LinearCenter, true, "center_no_perspective"},
+                                                     std::tuple{PixelInput::PerspectiveCenter, false, "center_perspective"}}) {
+        AgcDriver::Graphics::State state{};
+        state.stages = {AgcDriver::Graphics::ShaderPath::Vertex, 0u, WaveSize, WaveSize, std::nullopt, std::nullopt};
+        state.samples = 4u;
+        state.perSampleShading = perSample;
+        const AgcDriver::Registers registers{{0x1b3, PixelInputBit(input)}, {0x1b4, PixelInputBit(input)}, {0x1b6, 1u}, {0x191, 0u}, {0x1c5, 9u}, {0x203, 0u}};
+        auto pixel = AgcDriver::Graphics::DecodePixelStageInfo(registers, AgcDriver::Graphics::ExportMappings(state));
+        pixel.iteratesSamples = perSample;
+        pixel.targetOutputMode[0] = 9u;
+        pixel.targetExportMapping.fill(0xe4u);
+        ShaderRecompiler::RecompileRequest request{};
+        request.shader = {ShaderStage::Fragment, reinterpret_cast<std::uintptr_t>(InterpolateCode.data()), InterpolateCode, 0, {}};
+        request.context.waveSize = WaveSize;
+        request.context.pixel = pixel;
+        request.target = target;
+        request.layout.pushConstantSizeBytes = 128;
+        request.useCache = false;
+        const auto result = ShaderRecompiler::Recompile(request);
+        Require(!result.msl.empty(), "the interpolating pixel program has no Metal text: " + result.mslRefusal);
+        const auto& words = result.msl.Words();
+        const std::string_view text(reinterpret_cast<const char*>(words.data()), words.size() * sizeof(std::uint32_t));
+        Require(text.find(std::string("[[user(locn0), ") + expected + "]]") != std::string_view::npos, std::string("a parameter was not interpolated as ") + expected);
+    }
+}
+
 std::uint32_t ShaderRemaps(AgcDriver::VulkanDevice& device, const Context& context) {
     std::uint32_t checked = 0;
     for (const std::uint32_t samples : {2u, 4u, 8u}) {
@@ -763,7 +793,7 @@ Samples ReadTarget(const Context& context, VkImageView view, bool color, std::ui
     const auto count = static_cast<std::size_t>(ReferenceExtent.width) * ReferenceExtent.height * samples;
     AgcDriver::Graphics::Buffer values(context, count * 16u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     const std::array<Binding, 2> bindings{{{0u, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE}, {2u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}}};
-    Program read(context, color ? std::span<const std::uint32_t>(SAMPLE_ORDER_TEST_READCOLOR_SPV) : std::span<const std::uint32_t>(SAMPLE_ORDER_TEST_READDEPTH_SPV), bindings, 12u);
+    Program read(context, color ? SAMPLE_ORDER_READ_COLOR_MSL : SAMPLE_ORDER_READ_DEPTH_MSL, bindings, 12u);
     read.Image(0u, view);
     read.Storage(2u, values.Handle());
     const std::array<std::uint32_t, 3> push{ReferenceExtent.width, ReferenceExtent.height, samples};
@@ -1024,6 +1054,7 @@ int main(int argc, char** argv) {
             std::printf("skipped, the device lacks sampleRateShading\n");
             return VulkanTestSkipped;
         }
+        ParameterQualifiers(*device);
         const auto remapped = ShaderRemaps(*device, context);
         const auto scenes = SceneChecks(*device, context);
         if (remapped == 0u && scenes == 0u) {

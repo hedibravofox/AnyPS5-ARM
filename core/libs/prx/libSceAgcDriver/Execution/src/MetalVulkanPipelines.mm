@@ -5,6 +5,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalMslModule.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalShaderCache.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
+#include "ShaderCacheDirectory.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -34,7 +35,8 @@ static MTLCompileOptions* LibraryOptions() {
     return options;
 }
 
-id<MTLLibrary> CompileLibrary(Device& device, const std::string& source) {
+id<MTLLibrary> CompileLibrary(Device& device, const std::string& original, const std::string& name) {
+    const auto source = device.loopGuard.rounds == 0 ? original : device.loopGuard.Guard(original, name);
     {
         std::lock_guard lock(device.libraryMutex);
         if (const auto found = device.libraries.find(source); found != device.libraries.end()) return found->second;
@@ -168,25 +170,37 @@ ShaderRequest RequestFor(const VkPipelineShaderStageCreateInfo& stage, const Pip
     return request;
 }
 
-static id<MTLFunction> FunctionOf(Device& device, const ShaderTranslation& translation) {
-    const auto key = device.store.directory.empty() ? std::string() : LibraryStoreKey(translation.source, LibraryOptions());
+static const char* StageText(VkShaderStageFlagBits stage) {
+    switch (stage) {
+    case VK_SHADER_STAGE_VERTEX_BIT: return "vertex";
+    case VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT: return "tessellation control";
+    case VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT: return "tessellation evaluation";
+    case VK_SHADER_STAGE_FRAGMENT_BIT: return "pixel";
+    case VK_SHADER_STAGE_COMPUTE_BIT: return "compute";
+    case VK_SHADER_STAGE_MESH_BIT_EXT: return "mesh";
+    default: return "other";
+    }
+}
+
+static std::string ProgramName(const ShaderRequest& request, const std::string& source) {
+    const auto hash = ShaderRecompiler::HashBytes<2>(std::as_bytes(std::span(source.data(), source.size())), {0x4c4f4f50ull, 0x47554152ull});
+    char text[128];
+    if (const auto address = ProgramAddressScope::Current(); address != 0) std::snprintf(text, sizeof(text), "%s program 0x%llx, text %016llx", StageText(request.stage), static_cast<unsigned long long>(address), static_cast<unsigned long long>(hash[0]));
+    else std::snprintf(text, sizeof(text), "%s program of unknown address, text %016llx", StageText(request.stage), static_cast<unsigned long long>(hash[0]));
+    return text;
+}
+
+static id<MTLFunction> FunctionOf(Device& device, const ShaderRequest& request, const ShaderTranslation& translation) {
+    const bool limited = device.loopGuard.rounds != 0;
+    const auto key = device.store.directory.empty() || limited ? std::string() : LibraryStoreKey(translation.source, LibraryOptions());
     id<MTLFunction> function = key.empty() ? nil : StoredFunction(device.store, device.metal, key);
     if (function != nil) return function;
-    id<MTLLibrary> library = CompileLibrary(device, translation.source);
+    id<MTLLibrary> library = CompileLibrary(device, translation.source, limited ? ProgramName(request, translation.source) : std::string());
     NSError* error = nil;
     function = [library newFunctionWithName:[NSString stringWithUTF8String:translation.entryPoint.c_str()] constantValues:[MTLFunctionConstantValues new] error:&error];
     if (function == nil) throw std::runtime_error(std::string("Metal backend: the translated entry point is missing: ") + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
     if (!key.empty()) NoteCompiledFunction(device.store, function, key);
     return function;
-}
-
-static const char* StageText(VkShaderStageFlagBits stage) {
-    switch (stage) {
-    case VK_SHADER_STAGE_VERTEX_BIT: return "vertex";
-    case VK_SHADER_STAGE_FRAGMENT_BIT: return "pixel";
-    case VK_SHADER_STAGE_COMPUTE_BIT: return "compute";
-    default: return "other";
-    }
 }
 
 id<MTLFunction> TranslatedFunction(Device& device, const ShaderRequest& request, MTLSize* workgroup, std::size_t* sourceBytes) {
@@ -195,14 +209,14 @@ id<MTLFunction> TranslatedFunction(Device& device, const ShaderRequest& request,
     auto translation = written ? MslModuleTranslation(request, guarded) : CachedTranslation(request);
     id<MTLFunction> function = nil;
     try {
-        function = FunctionOf(device, translation);
+        function = FunctionOf(device, request, translation);
     } catch (const std::runtime_error& error) {
         const auto missing = guarded ? Graphics::MissingSlotBindings(error.what()) : std::vector<std::uint32_t>{};
         if (missing.empty()) throw;
         const auto program = ShaderRecompiler::SharedSpirv(std::vector<std::uint32_t>(request.spirv.begin(), request.spirv.end())).ContentHash().low;
         for (const auto binding : missing) Graphics::NoteEmptySlot({Graphics::EmptySlotKind::Missing, StageText(request.stage), "slot", 0u, program, binding, 0u}, {});
         translation = MslModuleTranslation(request);
-        function = FunctionOf(device, translation);
+        function = FunctionOf(device, request, translation);
     }
     if (sourceBytes != nullptr) *sourceBytes = translation.source.size();
     if (workgroup != nullptr) *workgroup = MTLSizeMake(translation.workgroup[0], translation.workgroup[1], translation.workgroup[2]);

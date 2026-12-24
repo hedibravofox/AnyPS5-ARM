@@ -125,6 +125,10 @@ struct BdaUnalignedAccess : std::runtime_error {
     std::uint32_t instruction;
 };
 
+struct LoopGuardExceeded : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 void TrackedCommandOutsideCommandState();
 
 class FunctionName {

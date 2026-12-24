@@ -5,10 +5,8 @@
 #include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
-#include "prx/libSceAgcDriver/Graphics/shaders/MultisampleUploadFrag_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/MultisampleUploadFrag_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/PresentationPassVert_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/PresentationPassVert_spv.h"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -133,8 +131,8 @@ void createColorUploadPipeline(ColorUpload& upload, VkExtent2D extent, VkSampleC
     layout.pushConstantRangeCount = 1;
     layout.pPushConstantRanges = &push;
     Check(NativeFunction<PFN_vkCreatePipelineLayout>(context, "vkCreatePipelineLayout")(context.device, &layout, nullptr, &upload.layout), "vkCreatePipelineLayout multisample color upload");
-    upload.vertex = CreateInternalShader(context, PRESENTATION_PASS_VERT_MSL, {1, 1, 1}, PRESENTATION_PASS_VERT_SPV, "vkCreateShaderModule multisample color vertex", false);
-    upload.fragment = CreateInternalShader(context, MULTISAMPLE_UPLOAD_FRAG_MSL, {1, 1, 1}, MULTISAMPLE_UPLOAD_FRAG_SPV, "vkCreateShaderModule multisample color fragment", false);
+    upload.vertex = CreateInternalShader(context, PRESENTATION_PASS_VERT_MSL, {1, 1, 1}, "vkCreateShaderModule multisample color vertex", false);
+    upload.fragment = CreateInternalShader(context, MULTISAMPLE_UPLOAD_FRAG_MSL, {1, 1, 1}, "vkCreateShaderModule multisample color fragment", false);
     const VkSpecializationMapEntry entry{0u, 0u, sizeof(elementBytes)};
     const VkSpecializationInfo specialization{1u, &entry, sizeof(elementBytes), &elementBytes};
     const std::array<VkPipelineShaderStageCreateInfo, 2> stages{{

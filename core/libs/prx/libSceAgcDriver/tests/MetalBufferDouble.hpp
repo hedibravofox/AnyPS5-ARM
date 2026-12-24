@@ -520,6 +520,11 @@ const AgcDriver::Metal::TestHooks* MockBufferHooks() {
             MockCommand<PFN_vkCmdDispatchIndirect>(Proc, "vkCmdDispatchIndirect")(commands, arguments, offset);
             return true;
         },
+        .beginPass = +[](VkCommandBuffer commands, const AgcDriver::Metal::PassTargets& targets, VkSubpassContents contents) {
+            VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+            begin.renderArea.extent = {targets.width, targets.height};
+            return RouteUnobservedCommand<PFN_vkCmdBeginRenderPass>(Proc, "vkCmdBeginRenderPass", commands, &begin, contents);
+        },
         .beginRenderPass = +[](VkCommandBuffer commands, const VkRenderPassBeginInfo& begin, VkSubpassContents contents) {
             return RouteCommand<PFN_vkCmdBeginRenderPass>(Proc, "vkCmdBeginRenderPass", &AgcDriver::Graphics::DeviceFunctions::cmdBeginRenderPass, commands, &begin, contents);
         },

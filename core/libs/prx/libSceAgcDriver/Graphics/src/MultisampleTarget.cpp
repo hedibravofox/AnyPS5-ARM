@@ -965,40 +965,6 @@ public:
         return twinFormat != VK_FORMAT_UNDEFINED && use.format == twinFormat && sameTarget(target, twin);
     }
 
-    VkRenderPass ResolvePass(VkFormat format) {
-        auto& resolvePass = resolvePasses[format];
-        if (resolvePass != VK_NULL_HANDLE) return resolvePass;
-        std::array<VkAttachmentDescription, 2> attachments{};
-        attachments[0].format = format;
-        attachments[0].samples = static_cast<VkSampleCountFlagBits>(target.samples);
-        attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-        attachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        attachments[1].format = format;
-        attachments[1].samples = VK_SAMPLE_COUNT_1_BIT;
-        attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-        attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        for (auto& attachment : attachments) {
-            attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-            attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-            attachment.initialLayout = VK_IMAGE_LAYOUT_GENERAL;
-            attachment.finalLayout = VK_IMAGE_LAYOUT_GENERAL;
-        }
-        const VkAttachmentReference color{0, VK_IMAGE_LAYOUT_GENERAL};
-        const VkAttachmentReference resolve{1, VK_IMAGE_LAYOUT_GENERAL};
-        VkSubpassDescription subpass{};
-        subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-        subpass.colorAttachmentCount = 1;
-        subpass.pColorAttachments = &color;
-        subpass.pResolveAttachments = &resolve;
-        VkRenderPassCreateInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-        info.attachmentCount = static_cast<std::uint32_t>(attachments.size());
-        info.pAttachments = attachments.data();
-        info.subpassCount = 1;
-        info.pSubpasses = &subpass;
-        Check(NativeFunction<PFN_vkCreateRenderPass>(context, "vkCreateRenderPass")(context.device, &info, nullptr, &resolvePass), "vkCreateRenderPass resolve");
-        return resolvePass;
-    }
-
     Context context;
     std::shared_ptr<std::atomic<bool>> active = std::make_shared<std::atomic<bool>>(true);
     std::shared_ptr<TargetUse> use = std::make_shared<TargetUse>();
@@ -1007,7 +973,6 @@ public:
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
-    std::map<VkFormat, VkRenderPass> resolvePasses;
     MultisampledCmask cmask;
     MultisampledColorFill colorFill;
     bool fromTexture = false;
@@ -1359,7 +1324,6 @@ private:
         reinterpretCopies.clear();
         for (const auto& [format, copy] : resolveCopies) destroy(copy);
         resolveCopies.clear();
-        for (const auto& [format, resolvePass] : resolvePasses) NativeFunction<PFN_vkDestroyRenderPass>(context, "vkDestroyRenderPass")(context.device, resolvePass, nullptr);
         if (twinView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, twinView, nullptr);
         releaseColumns();
         destroy({image, memory, view});
@@ -2396,8 +2360,6 @@ bool probeResolveFollowsView(const Context& context, VkFormat viewFormat, VkForm
     bool follows = false;
     std::array<VkImageView, 2> sourceViews{};
     std::array<VkImageView, 2> resolveViews{};
-    VkRenderPass pass = VK_NULL_HANDLE;
-    std::array<VkFramebuffer, 2> framebuffers{};
     std::array<std::shared_ptr<OwnedImage>, 2> sources;
     std::array<std::shared_ptr<OwnedImage>, 2> resolved;
     try {
@@ -2441,58 +2403,16 @@ bool probeResolveFollowsView(const Context& context, VkFormat viewFormat, VkForm
             view(sources[index]->image, sourceViews[index]);
             view(resolved[index]->image, resolveViews[index]);
         }
-        std::array<VkAttachmentDescription, 2> attachments{};
-        attachments[0].format = viewFormat;
-        attachments[0].samples = static_cast<VkSampleCountFlagBits>(samples);
-        attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        attachments[0].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        attachments[1].format = viewFormat;
-        attachments[1].samples = VK_SAMPLE_COUNT_1_BIT;
-        attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-        attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        for (auto& attachment : attachments) {
-            attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-            attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-            attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            attachment.finalLayout = VK_IMAGE_LAYOUT_GENERAL;
-        }
-        const VkAttachmentReference color{0, VK_IMAGE_LAYOUT_GENERAL};
-        const VkAttachmentReference resolve{1, VK_IMAGE_LAYOUT_GENERAL};
-        VkSubpassDescription subpass{};
-        subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-        subpass.colorAttachmentCount = 1;
-        subpass.pColorAttachments = &color;
-        subpass.pResolveAttachments = &resolve;
-        VkRenderPassCreateInfo passInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-        passInfo.attachmentCount = static_cast<std::uint32_t>(attachments.size());
-        passInfo.pAttachments = attachments.data();
-        passInfo.subpassCount = 1;
-        passInfo.pSubpasses = &subpass;
-        Check(NativeFunction<PFN_vkCreateRenderPass>(context, "vkCreateRenderPass")(context.device, &passInfo, nullptr, &pass), "vkCreateRenderPass resolve view probe");
         const auto texels = static_cast<std::size_t>(extent.width) * extent.height * elementBytes;
         Buffer linear(context, texels * resolved.size(), VK_BUFFER_USAGE_TRANSFER_DST_BIT);
         CommandBatch batch(context);
         const auto commands = batch.Handle();
         for (std::size_t index = 0; index < resolved.size(); ++index) {
-            const std::array<VkImageView, 2> views{sourceViews[index], resolveViews[index]};
-            VkFramebufferCreateInfo framebufferInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-            framebufferInfo.renderPass = pass;
-            framebufferInfo.attachmentCount = static_cast<std::uint32_t>(views.size());
-            framebufferInfo.pAttachments = views.data();
-            framebufferInfo.width = extent.width;
-            framebufferInfo.height = extent.height;
-            framebufferInfo.layers = 1;
-            Check(NativeFunction<PFN_vkCreateFramebuffer>(context, "vkCreateFramebuffer")(context.device, &framebufferInfo, nullptr, &framebuffers[index]), "vkCreateFramebuffer resolve view probe");
-            std::array<VkClearValue, 2> clears{};
-            clears[0].color.float32[0] = 1.0f;
-            clears[0].color.float32[3] = 1.0f;
-            VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-            begin.renderPass = pass;
-            begin.framebuffer = framebuffers[index];
-            begin.renderArea = {{0, 0}, {extent.width, extent.height}};
-            begin.clearValueCount = static_cast<std::uint32_t>(clears.size());
-            begin.pClearValues = clears.data();
-            RecordBeginRenderPass(context, commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
+            VkClearValue clear{};
+            clear.color.float32[0] = 1.0f;
+            clear.color.float32[3] = 1.0f;
+            const Metal::PassTarget color{sourceViews[index], viewFormat, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_DONT_CARE, clear, resolveViews[index]};
+            RecordBeginPass(context, commands, {.width = extent.width, .height = extent.height, .samples = samples, .colors = std::span(&color, 1)});
             RecordEndRenderPass(context, commands);
             RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
             VkBufferImageCopy region{};
@@ -2512,10 +2432,6 @@ bool probeResolveFollowsView(const Context& context, VkFormat viewFormat, VkForm
         failure = "not a standard exception";
     }
     if (!failure.empty()) follows = false;
-    for (const auto framebuffer : framebuffers) {
-        if (framebuffer != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyFramebuffer>(context, "vkDestroyFramebuffer")(context.device, framebuffer, nullptr);
-    }
-    if (pass != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyRenderPass>(context, "vkDestroyRenderPass")(context.device, pass, nullptr);
     for (const auto created : resolveViews) {
         if (created != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, created, nullptr);
     }
@@ -2560,19 +2476,15 @@ void ResolveMultisampleTarget(const Context& context, const ColorTarget& source,
         auto* averaging = packed ? &target.PackedResolve() : nullptr;
         const auto* staged = stage ? &target.ResolveCopy(source.format) : nullptr;
         const auto destinationView = staged != nullptr ? staged->view : destination.AttachmentView(format, mip);
-        const std::array<VkImageView, 2> views{target.View(source.format), destinationView};
-        auto framebuffer = averaging != nullptr ? nullptr : std::make_shared<Framebuffer>(context, target.ResolvePass(source.format), views, source.extent);
+        const auto sourceView = target.View(source.format);
         std::shared_ptr<void> averaged;
         recordCommands(context, [&](VkCommandBuffer commands, Recorder* recorder) {
             RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT);
             if (averaging != nullptr) {
-                averaged = averaging->RecordInto(commands, recorder, views[0], VK_IMAGE_LAYOUT_GENERAL, destinationView);
+                averaged = averaging->RecordInto(commands, recorder, sourceView, VK_IMAGE_LAYOUT_GENERAL, destinationView);
             } else {
-                VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-                begin.renderPass = target.ResolvePass(source.format);
-                begin.framebuffer = framebuffer->Handle();
-                begin.renderArea = {{0, 0}, source.extent};
-                RecordBeginRenderPass(context, commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
+                const Metal::PassTarget color{.view = sourceView, .format = source.format, .resolve = destinationView};
+                RecordBeginPass(context, commands, {.width = source.extent.width, .height = source.extent.height, .samples = source.samples, .colors = std::span(&color, 1)});
                 RecordEndRenderPass(context, commands);
             }
             if (staged != nullptr) {
@@ -2587,7 +2499,6 @@ void ResolveMultisampleTarget(const Context& context, const ColorTarget& source,
             RecordMemoryBarrier(context, commands, staged != nullptr ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, staged != nullptr ? VK_ACCESS_TRANSFER_WRITE_BIT : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT);
             if (recorder != nullptr) {
                 Recorder::CountBarriers(Recorder::CommandClass::Draw, staged != nullptr ? 3 : 2);
-                if (framebuffer != nullptr) recorder->Keep(framebuffer);
             }
         });
     }

@@ -11,8 +11,8 @@ ROOT = Path(__file__).resolve().parent.parent
 LIBRARIES = Path("core/libs/prx")
 AGC = Path("core/libs/prx/libSceAgcDriver")
 RECOMPILER = Path("core/shader/recompiler")
-WORKFLOW = Path(".github/workflows/anytogether-ci.yml")
-KNOWN_FAILURES = Path(".github/anytogether-ci/ctest-known-failures.txt")
+WORKFLOW = Path(".github/workflows/mac-ci.yml")
+KNOWN_FAILURES = Path(".github/mac-ci/ctest-known-failures.txt")
 SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".inc", ".inl", ".m", ".mm", ".S", ".s"}
 STATES = {
     "original": ("To do", "\u25cb"),

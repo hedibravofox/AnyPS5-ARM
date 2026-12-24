@@ -7,7 +7,7 @@ This page covers the oldest supported macOS and what the port changed in the eng
 - Building the engine: [BUILD.md](BUILD.md)
 - Making an app from a game: [native mode](../user/NATIVE.md)
 - The design of the translator: [NATIVE_ARM64.md](NATIVE_ARM64.md)
-- Tests that fail on macOS: [ctest-known-failures.txt](../../.github/anytogether-ci/ctest-known-failures.txt)
+- Tests that fail on macOS: [ctest-known-failures.txt](../../.github/mac-ci/ctest-known-failures.txt)
 
 ## Oldest macOS
 

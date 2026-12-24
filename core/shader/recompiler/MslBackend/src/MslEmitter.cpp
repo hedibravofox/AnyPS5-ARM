@@ -3356,6 +3356,16 @@ static inline uint aps5_integer_half(uint value) {
         return Spec(id);
     }
 
+    std::string ImageSwizzleMode(std::uint32_t resource) {
+        if (program.Info().images.at(resource).table != NoTable) {
+            if (!table.active) throw std::runtime_error("MSL emitter: an image table swizzle mode is used outside its table access");
+            return "extract_bits(" + table.dword3 + ", 20u, 5u)";
+        }
+        const auto id = PipelineSpecialization::PackedStoreSwizzleModeBase + resource;
+        dispatchSpecs.emplace(id, 0u);
+        return Spec(id);
+    }
+
     std::string TableWord(const IrValue& instruction, std::uint32_t source, std::uint32_t index, std::size_t argument, const std::string& map, const std::string& name) {
         const IrValue& handle = *instruction.Argument(argument)->Resolve();
         const auto& sources = program.Resources().descriptorSources;
@@ -3438,8 +3448,6 @@ static inline uint aps5_integer_half(uint value) {
         if (memory.resource >= images.size()) throw std::runtime_error("MSL emitter: an image read names no image");
         const auto& base = images[memory.resource];
         const bool tabled = base.table != NoTable;
-        if (memory.imageByElements != 0u) throw MslNotYet("image read by elements");
-        if (memory.imagePacked) throw MslNotYet("packed image read");
         if (memory.dataBits != 32u && memory.dataBits != 16u) throw std::runtime_error("MSL emitter: an image read is neither 16-bit nor 32-bit");
         const IrValue* address = instruction.Argument(1)->Resolve();
         if (address->Opcode() != IrOpcode::MakeImageAddress) throw std::runtime_error("MSL emitter: an image address was not constructed by MakeImageAddress");
@@ -3577,7 +3585,92 @@ static inline uint aps5_integer_half(uint value) {
         Line(name + " = uint4(" + size[0] + ", " + size[1] + ", " + size[2] + ", " + levels + ");");
     }
 
+    static BufferFormatInfo PackedFormat(const ImageResource& image) {
+        if (image.packedFormat == IrBufferFormat::Invalid || image.depthBits || image.conversionFormat != IrBufferFormat::Invalid) throw std::runtime_error("MSL emitter: accesses packed texels of an image without a packed format");
+        const auto info = GetImageFormatInfo(image.packedFormat);
+        if (info.packedBitfield) throw std::runtime_error("MSL emitter: accesses packed texels of a bitfield format");
+        return info;
+    }
+
+    static std::uint32_t TexelBits(const BufferFormatInfo& info) {
+        std::uint32_t bits = 0;
+        for (std::uint32_t component = 0; component < info.componentCount; ++component) bits += info.componentBits[component];
+        return bits;
+    }
+
+    static std::string PackedTexel(const MemoryInfo& memory, const ImageResource& image, const std::string& texel) {
+        const auto info = PackedFormat(image);
+        std::string words[4] = {"0u", "0u", "0u", "0u"};
+        std::uint32_t position = 0;
+        for (std::uint32_t component = 0; component < info.componentCount; ++component) {
+            const auto bits = info.componentBits[component];
+            const bool exact = info.type == FormatComponentType::Uint || info.type == FormatComponentType::Sint || (info.type == FormatComponentType::Unorm && bits <= 16u) || (info.type == FormatComponentType::Float && bits == 32u);
+            if (!exact) throw std::runtime_error("MSL emitter: reads packed texels of a format whose bits are not recoverable from the view");
+            const auto scalar = texel + "[" + Decimal(component) + "]";
+            auto value = info.type == FormatComponentType::Unorm ? "uint(" + scalar + " * " + FloatLiteral(static_cast<float>((1u << bits) - 1u)) + " + 0.5f)" : image.numericClass == IrTextureNumericClass::Uint ? scalar : "as_type<uint>(" + scalar + ")";
+            if (bits < 32u) value = "(" + value + " & " + Hex((1u << bits) - 1u) + ")";
+            if (position % 32u != 0u) value = "(" + value + " << " + Decimal(position % 32u) + "u)";
+            auto& word = words[position / 32u];
+            word = word == "0u" ? value : "(" + word + " | " + value + ")";
+            position += bits;
+        }
+        if (memory.dataSigned && position < 32u) words[0] = "as_type<uint>(as_type<int>(" + words[0] + " << " + Decimal(32u - position) + "u) >> " + Decimal(32u - position) + ")";
+        return "uint4(" + words[0] + ", " + words[1] + ", " + words[2] + ", " + words[3] + ")";
+    }
+
+    void LevelExtent(const std::string& name, const std::string& texture, const std::string& level) {
+        Line("const uint " + name + "_w = max(" + texture + ".get_width() >> " + level + ", 1u);");
+        Line("const uint " + name + "_h = max(" + texture + ".get_height() >> " + level + ", 1u);");
+    }
+
+    void ReadImageElements(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const ImageResource& image) {
+        const auto elements = memory.imageByElements;
+        const bool packed = memory.imagePacked;
+        const auto components = packed ? 1u : memory.dataDwords / elements;
+        if (image.dimension != RdnaImageDimension::Dim2D || components == 0u || (packed ? memory.dataDwords != 1u : components * elements != memory.dataDwords) || memory.dataBits != 32u) throw std::runtime_error("MSL emitter: a MIMG BY2/BY4 load outside the measured 2D, 32-bit data subset");
+        const auto texelBits = packed ? TexelBits(PackedFormat(image)) : 0u;
+        if (texelBits * elements > 32u) throw std::runtime_error("MSL emitter: a MIMG PCK2/PCK4 load whose elements do not fit one dword");
+        std::string level = "0u";
+        if (memory.imageHasMip) {
+            const auto component = RdnaImageDimensionInfoFor(memory.imageDimension).coordinateComponents;
+            if (memory.imageAddressComponents <= component) throw std::runtime_error("MSL emitter: an image address has no mip level component");
+            level = ImageAddressComponent(address, memory, component);
+        }
+        const auto texture = Texture(image, memory.resource);
+        const auto fenced = image.resourceClass == ImageResourceClass::Storage ? "aps5_fenced(" + texture + ")" : texture;
+        const auto name = Name(instruction);
+        Line("if (" + Arg(instruction, 2) + ") {");
+        ++indent;
+        Line("const uint " + name + "_x = " + ImageAddressComponent(address, memory, 0u) + ";");
+        Line("const uint " + name + "_y = " + ImageAddressComponent(address, memory, 1u) + ";");
+        Line("const uint " + name + "_level = " + level + ";");
+        Line("if (" + name + "_level < " + texture + ".get_num_mip_levels()) {");
+        ++indent;
+        LevelExtent(name, texture, name + "_level");
+        Line("if (" + name + "_x < " + name + "_w && " + name + "_w - " + name + "_x >= " + Decimal(elements) + "u && " + name + "_y < " + name + "_h) {");
+        ++indent;
+        std::string words[4] = {"0u", "0u", "0u", "0u"};
+        for (std::uint32_t element = 0; element < elements; ++element) {
+            const auto texel = name + "_e" + Decimal(element);
+            Line("const " + VectorTypeOf(image.numericClass) + " " + texel + " = " + fenced + ".read(uint2((" + name + "_x & " + Hex(~(elements - 1u)) + ") + " + Decimal(element) + "u, " + name + "_y), " + name + "_level);");
+            if (packed) {
+                const auto shift = element * texelBits;
+                const auto bits = "(" + PackedTexel(memory, image, texel) + ".x & " + Hex(texelBits == 32u ? 0xffffffffu : (1u << texelBits) - 1u) + ")";
+                words[0] = "(" + words[0] + " | " + (shift == 0u ? bits : "(" + bits + " << " + Decimal(shift) + "u)") + ")";
+                continue;
+            }
+            Line("const uint4 " + texel + "_loaded = " + LoadedTexel(memory, image, texel) + ";");
+            for (std::uint32_t component = 0; component < components; ++component) words[element * components + component] = texel + "_loaded[" + Decimal(component) + "]";
+        }
+        Line(name + " = uint4(" + words[0] + ", " + words[1] + ", " + words[2] + ", " + words[3] + ");");
+        for (std::uint32_t scope = 0; scope < 3u; ++scope) {
+            --indent;
+            Line("}");
+        }
+    }
+
     void ReadImageMode(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const ImageResource& image) {
+        if (memory.imageByElements != 0u) return ReadImageElements(instruction, memory, address, image);
         const auto& info = RdnaImageDimensionInfoFor(image.dimension);
         const auto& addressed = RdnaImageDimensionInfoFor(memory.imageDimension);
         if (info.multisampled != 0u && image.resourceClass != ImageResourceClass::Sampled) throw MslNotYet("multisampled storage image read");
@@ -3615,7 +3708,7 @@ static inline uint aps5_integer_half(uint value) {
         const auto& shaderInfo = program.Info();
         std::uint32_t aliasImage = NoTable;
         std::vector<std::uint32_t> aliasModes;
-        if (image.table == NoTable && !memory.imageHasMip && memory.imageDimension == image.dimension && std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityStorageImageReadWithoutFormat)) != target.supportedCapabilities.end()) {
+        if (!memory.imagePacked && image.table == NoTable && !memory.imageHasMip && memory.imageDimension == image.dimension && std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityStorageImageReadWithoutFormat)) != target.supportedCapabilities.end()) {
             aliasImage = ResourceMaterializer::StorageReadImage(shaderInfo, memory.resource);
             if (aliasImage != NoTable && aliasImage < shaderInfo.runtimeImageModes.size()) {
                 const auto& aliasRuntime = shaderInfo.runtimeImageModes[aliasImage];
@@ -3639,7 +3732,7 @@ static inline uint aps5_integer_half(uint value) {
                 Line("}");
             }
         }
-        const auto loaded = memory.dataBits == 16u ? D16Texel(memory, image, texel) : LoadedTexel(memory, image, texel);
+        const auto loaded = memory.imagePacked ? PackedTexel(memory, image, texel) : memory.dataBits == 16u ? D16Texel(memory, image, texel) : LoadedTexel(memory, image, texel);
         Line(name + " = " + loaded + ";");
         --indent;
         Line("}");
@@ -3946,7 +4039,6 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (memory.resource >= images.size()) throw std::runtime_error("MSL emitter: an image store names no image");
         const auto& base = images[memory.resource];
         const bool tabled = base.table != NoTable;
-        if (memory.imagePacked) throw MslNotYet("packed image store");
         if (memory.dataBits != 32u && memory.dataBits != 16u) throw std::runtime_error("MSL emitter: an image store is neither 16-bit nor 32-bit");
         const IrValue* address = instruction.Argument(1)->Resolve();
         if (address->Opcode() != IrOpcode::MakeImageAddress) throw std::runtime_error("MSL emitter: an image address was not constructed by MakeImageAddress");
@@ -4060,30 +4152,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         Line("}");
     }
 
-    void WriteImageMode(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const ImageResource& image) {
-        if (image.resourceClass != ImageResourceClass::Storage) throw std::runtime_error("MSL emitter: an image store to a non-storage image");
-        const auto& info = RdnaImageDimensionInfoFor(image.dimension);
-        const auto& addressed = RdnaImageDimensionInfoFor(memory.imageDimension);
-        if (info.multisampled != 0u) throw MslNotYet("multisampled image store");
-        const auto component = [&](std::uint32_t index) { return ImageAddressComponent(address, memory, index); };
-        const bool dynamicMips = image.mipMode == ImageMipMode::DynamicStorage;
-        if (dynamicMips && image.table != NoTable) throw MslNotYet("image table store through dynamic mips");
-        auto condition = Arg(instruction, 3);
-        if ((memory.imageDimension == RdnaImageDimension::Dim2DArray && image.dimension == RdnaImageDimension::Dim1D) || (memory.imageDimension == RdnaImageDimension::Dim3D && image.dimension == RdnaImageDimension::Dim2D)) condition = "(" + condition + " && " + component(2u) + " == 0u)";
-        const bool layered = memory.imageDimension == RdnaImageDimension::Dim1DArray || memory.imageDimension == RdnaImageDimension::Dim2DArray;
-        if (layered && !image.layerRows && (image.dimension == RdnaImageDimension::Dim2D || (image.dimension == RdnaImageDimension::Dim1D && memory.imageDimension == RdnaImageDimension::Dim1DArray))) condition = "(" + condition + " && " + component(addressed.coordinateComponents - 1u) + " == 0u)";
-        const bool volumeSlice = memory.imageDimension == RdnaImageDimension::Dim2DArray && image.dimension == RdnaImageDimension::Dim3D;
-        const bool arraySlice = memory.imageDimension == RdnaImageDimension::Dim3D && image.dimension == RdnaImageDimension::Dim2DArray;
-        if (volumeSlice || arraySlice) {
-            if (dynamicMips) throw std::runtime_error("MSL emitter: stores a 2D-array address to a 3D image or a 3D address to a 2D-array image with dynamic mips, which is not implemented");
-            condition = "(" + condition + " && " + component(2u) + " < " + Texture(image, memory.resource) + (volumeSlice ? ".get_depth()" : ".get_array_size()") + ")";
-        }
-        const auto encoded = std::min(info.coordinateComponents, addressed.coordinateComponents);
-        if (memory.imageAddressComponents < encoded) throw std::runtime_error("MSL emitter: an image address has too few coordinate components");
-        const auto coordinate = [&](std::uint32_t index) { return index < encoded ? component(index) : std::string("0u"); };
-        const auto name = "s" + Decimal(Number(instruction)) + (halves == 2u ? "_h" + Decimal(half) : std::string());
-        Line("if (" + condition + ") {");
-        ++indent;
+    std::string StoredTexel(const IrValue& instruction, const MemoryInfo& memory, const ImageResource& image, const std::string& name) {
         const bool uintImage = image.numericClass == IrTextureNumericClass::Uint;
         const auto data = Arg(instruction, 2);
         const bool narrowUint = NarrowImageAtomicBits(image) != 0u && !NarrowImageAtomicSigned(image);
@@ -4131,35 +4200,147 @@ static inline float aps5_quantize(float texel, uint4 words) {
             texel = "float4(aps5_quantize(" + texel + ".x, " + words + "), aps5_quantize(" + texel + ".y, " + words + "), aps5_quantize(" + texel + ".z, " + words + "), aps5_quantize(" + texel + ".w, " + words + "))";
         }
         Line("const " + std::string(uintImage ? "uint4 " : "float4 ") + name + "_stored = " + texel + ";");
-        texel = name + "_stored";
+        return name + "_stored";
+    }
+
+    std::string PackedStored(const MemoryInfo& memory, const ImageResource& image, const std::string& data, const std::string& name) {
+        const auto info = PackedFormat(image);
+        if (info.byteSize == 12u) throw std::runtime_error("MSL emitter: stores packed texels of a format the hardware does not write");
+        const bool floating = image.numericClass == IrTextureNumericClass::Float;
+        std::string values[4];
+        for (std::uint32_t component = 0; component < 4u; ++component) {
+            values[component] = floating ? "0.0f" : "0u";
+            if (component >= info.componentCount) continue;
+            const auto bits = info.componentBits[component];
+            const auto offset = info.componentBitOffset[component];
+            const bool exact = image.numericClass == IrTextureNumericClass::Uint || (bits == 32u && info.type == FormatComponentType::Float && floating);
+            if (!exact || offset % 32u + bits > 32u) throw std::runtime_error("MSL emitter: stores packed texels of a format whose bits are not reproducible through the view");
+            const auto word = offset / 32u;
+            auto value = ((memory.dmask >> word) & 1u) == 0u ? std::string("0u") : data + "[" + Decimal(DmaskIndex(memory.dmask, word)) + "]";
+            if (offset % 32u != 0u) value = "(" + value + " >> " + Decimal(offset % 32u) + "u)";
+            if (bits < 32u) value = "(" + value + " & " + Hex((1u << bits) - 1u) + ")";
+            values[component] = floating ? "as_type<float>(" + value + ")" : value;
+        }
+        const std::string type = floating ? "float4" : "uint4";
+        Line("const " + type + " " + name + "_stored = " + type + "(" + values[0] + ", " + values[1] + ", " + values[2] + ", " + values[3] + ");");
+        return name + "_stored";
+    }
+
+    void WriteTexel(const MemoryInfo& memory, const ImageResource& image, const std::string& texel, const std::string& level, const std::array<std::string, 3>& coordinates) {
         const auto write = [&](const std::string& texture) {
             switch (image.dimension) {
-            case RdnaImageDimension::Dim1D: return texture + ".write(" + texel + ", uint2(" + coordinate(0u) + ", 0u))";
-            case RdnaImageDimension::Dim1DArray: return texture + ".write(" + texel + ", uint2(" + coordinate(0u) + ", 0u), " + coordinate(1u) + ")";
-            case RdnaImageDimension::Dim2D: return texture + ".write(" + texel + ", uint2(" + coordinate(0u) + ", " + coordinate(1u) + "))";
-            case RdnaImageDimension::Dim2DArray: return texture + ".write(" + texel + ", uint2(" + coordinate(0u) + ", " + coordinate(1u) + "), " + coordinate(2u) + ")";
-            case RdnaImageDimension::Dim3D: return texture + ".write(" + texel + ", uint3(" + coordinate(0u) + ", " + coordinate(1u) + ", " + coordinate(2u) + "))";
+            case RdnaImageDimension::Dim1D: return texture + ".write(" + texel + ", uint2(" + coordinates[0] + ", 0u))";
+            case RdnaImageDimension::Dim1DArray: return texture + ".write(" + texel + ", uint2(" + coordinates[0] + ", 0u), " + coordinates[1] + ")";
+            case RdnaImageDimension::Dim2D: return texture + ".write(" + texel + ", uint2(" + coordinates[0] + ", " + coordinates[1] + "))";
+            case RdnaImageDimension::Dim2DArray: return texture + ".write(" + texel + ", uint2(" + coordinates[0] + ", " + coordinates[1] + "), " + coordinates[2] + ")";
+            case RdnaImageDimension::Dim3D: return texture + ".write(" + texel + ", uint3(" + coordinates[0] + ", " + coordinates[1] + ", " + coordinates[2] + "))";
             default: throw MslNotYet("image dimension");
             }
         };
-        if (!dynamicMips) {
+        if (image.mipMode != ImageMipMode::DynamicStorage) {
             Line(write(Texture(image, memory.resource)) + ";");
         } else {
             if (image.mipCount == 0u) throw std::runtime_error("MSL emitter: a dynamic storage image has no mip descriptors");
-            std::string lod = "0u";
-            if (memory.imageHasMip) {
-                if (memory.imageAddressComponents <= addressed.coordinateComponents) throw std::runtime_error("MSL emitter: an image address has no mip level component");
-                lod = component(addressed.coordinateComponents);
-            }
             const auto count = PipelineSpecialization::MipCountBase + memory.resource;
             dispatchSpecs.emplace(count, image.mipCount);
-            Line("switch (" + lod + ") {");
+            Line("switch (" + level + ") {");
             for (std::uint32_t mip = 0; mip < image.mipCount; mip++) {
                 Line("case " + Hex(mip) + ": if (" + Hex(mip) + " < " + Spec(count) + ") " + write(Texture(image, memory.resource, mip)) + "; break;");
             }
             Line("default: break;");
             Line("}");
         }
+    }
+
+    void WriteImageElements(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const ImageResource& image) {
+        const auto elements = memory.imageByElements;
+        if (image.dimension != RdnaImageDimension::Dim2D || memory.dataDwords != 1u || memory.dmask != 1u || memory.dataBits != 32u) throw std::runtime_error("MSL emitter: a MIMG PCK2/PCK4 store outside the measured 2D, one-dword subset");
+        if (image.mipMode == ImageMipMode::DynamicStorage && image.table != NoTable) throw MslNotYet("image table store through dynamic mips");
+        const auto texelBits = TexelBits(PackedFormat(image));
+        if (texelBits == 0u || texelBits % 8u != 0u || texelBits * elements > 32u) throw std::runtime_error("MSL emitter: a MIMG PCK2/PCK4 store whose elements do not fit one dword");
+        const auto groupTexels = 32u / texelBits;
+        std::string level = "0u";
+        if (memory.imageHasMip) {
+            const auto component = RdnaImageDimensionInfoFor(memory.imageDimension).coordinateComponents;
+            if (memory.imageAddressComponents <= component) throw std::runtime_error("MSL emitter: an image address has no mip level component");
+            level = ImageAddressComponent(address, memory, component);
+        }
+        const auto name = "s" + Decimal(Number(instruction)) + (halves == 2u ? "_h" + Decimal(half) : std::string());
+        const auto x = name + "_x";
+        const auto y = name + "_y";
+        Line("if (" + Arg(instruction, 3) + ") {");
+        ++indent;
+        Line("const uint " + x + " = " + ImageAddressComponent(address, memory, 0u) + ";");
+        Line("const uint " + y + " = " + ImageAddressComponent(address, memory, 1u) + ";");
+        Line("const uint " + name + "_level = " + level + ";");
+        LevelExtent(name, Texture(image, memory.resource), "min(" + name + "_level, 31u)");
+        Line("if (" + x + " < " + name + "_w && " + name + "_w - " + x + " >= " + Decimal(elements) + "u && " + y + " < " + name + "_h) {");
+        ++indent;
+        const bool bytes = texelBits == 8u;
+        if (bytes) {
+            Line("const bool " + name + "_z = " + ImageSwizzleMode(memory.resource) + " == 24u;");
+            Line("const uint " + name + "_zb = (" + x + " & 1u) | ((" + y + " & 1u) << 1u);");
+        }
+        for (std::uint32_t element = 0; element < elements; ++element) {
+            const auto one = name + "_e" + Decimal(element);
+            const auto offset = Decimal(element) + "u";
+            auto enabled = "((" + x + " & " + Decimal(groupTexels - 1u) + "u) + " + offset + ") < " + Decimal(groupTexels) + "u";
+            auto column = x + " + " + offset;
+            auto row = y;
+            if (bytes) {
+                Line("const uint " + one + "_b = " + name + "_zb + " + offset + ";");
+                Line("const uint " + one + "_zy = (" + y + " & 0xfffffffeu) | (" + one + "_b >> 1u);");
+                enabled = "(" + name + "_z ? (" + one + "_b < 4u && " + one + "_zy < " + name + "_h) : (" + enabled + "))";
+                column = name + "_z ? ((" + x + " & 0xfffffffeu) | (" + one + "_b & 1u)) : " + column;
+                row = name + "_z ? " + one + "_zy : " + y;
+            }
+            Line("if (" + enabled + ") {");
+            ++indent;
+            Line("const uint " + one + "_x = " + column + ";");
+            Line("const uint " + one + "_y = " + row + ";");
+            Line("const uint4 " + one + "_source = uint4((" + Arg(instruction, 2) + ".x >> " + Decimal(element * texelBits) + "u) & " + Hex((1u << texelBits) - 1u) + ", 0u, 0u, 0u);");
+            WriteTexel(memory, image, PackedStored(memory, image, one + "_source", one), name + "_level", {one + "_x", one + "_y", "0u"});
+            --indent;
+            Line("}");
+        }
+        --indent;
+        Line("}");
+        --indent;
+        Line("}");
+    }
+
+    void WriteImageMode(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const ImageResource& image) {
+        if (memory.imagePacked && memory.imageByElements != 0u) return WriteImageElements(instruction, memory, address, image);
+        if (image.resourceClass != ImageResourceClass::Storage) throw std::runtime_error("MSL emitter: an image store to a non-storage image");
+        const auto& info = RdnaImageDimensionInfoFor(image.dimension);
+        const auto& addressed = RdnaImageDimensionInfoFor(memory.imageDimension);
+        if (info.multisampled != 0u) throw MslNotYet("multisampled image store");
+        const auto component = [&](std::uint32_t index) { return ImageAddressComponent(address, memory, index); };
+        const bool dynamicMips = image.mipMode == ImageMipMode::DynamicStorage;
+        if (dynamicMips && image.table != NoTable) throw MslNotYet("image table store through dynamic mips");
+        auto condition = Arg(instruction, 3);
+        if ((memory.imageDimension == RdnaImageDimension::Dim2DArray && image.dimension == RdnaImageDimension::Dim1D) || (memory.imageDimension == RdnaImageDimension::Dim3D && image.dimension == RdnaImageDimension::Dim2D)) condition = "(" + condition + " && " + component(2u) + " == 0u)";
+        const bool layered = memory.imageDimension == RdnaImageDimension::Dim1DArray || memory.imageDimension == RdnaImageDimension::Dim2DArray;
+        if (layered && !image.layerRows && (image.dimension == RdnaImageDimension::Dim2D || (image.dimension == RdnaImageDimension::Dim1D && memory.imageDimension == RdnaImageDimension::Dim1DArray))) condition = "(" + condition + " && " + component(addressed.coordinateComponents - 1u) + " == 0u)";
+        const bool volumeSlice = memory.imageDimension == RdnaImageDimension::Dim2DArray && image.dimension == RdnaImageDimension::Dim3D;
+        const bool arraySlice = memory.imageDimension == RdnaImageDimension::Dim3D && image.dimension == RdnaImageDimension::Dim2DArray;
+        if (volumeSlice || arraySlice) {
+            if (dynamicMips) throw std::runtime_error("MSL emitter: stores a 2D-array address to a 3D image or a 3D address to a 2D-array image with dynamic mips, which is not implemented");
+            condition = "(" + condition + " && " + component(2u) + " < " + Texture(image, memory.resource) + (volumeSlice ? ".get_depth()" : ".get_array_size()") + ")";
+        }
+        const auto encoded = std::min(info.coordinateComponents, addressed.coordinateComponents);
+        if (memory.imageAddressComponents < encoded) throw std::runtime_error("MSL emitter: an image address has too few coordinate components");
+        const auto coordinate = [&](std::uint32_t index) { return index < encoded ? component(index) : std::string("0u"); };
+        const auto name = "s" + Decimal(Number(instruction)) + (halves == 2u ? "_h" + Decimal(half) : std::string());
+        Line("if (" + condition + ") {");
+        ++indent;
+        const auto texel = memory.imagePacked ? PackedStored(memory, image, Arg(instruction, 2), name) : StoredTexel(instruction, memory, image, name);
+        std::string level = "0u";
+        if (dynamicMips && memory.imageHasMip) {
+            if (memory.imageAddressComponents <= addressed.coordinateComponents) throw std::runtime_error("MSL emitter: an image address has no mip level component");
+            level = component(addressed.coordinateComponents);
+        }
+        WriteTexel(memory, image, texel, level, {coordinate(0u), coordinate(1u), coordinate(2u)});
         --indent;
         Line("}");
     }
@@ -4291,7 +4472,6 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const bool tabled = base.table != NoTable;
         if (samplers[memory.sampler].table != NoTable) throw MslNotYet("sampler table");
         if (memory.dataBits != 32u && memory.dataBits != 16u) throw std::runtime_error("MSL emitter: an image sample is neither 16-bit nor 32-bit");
-        if (memory.imagePacked) throw MslNotYet("packed horizontal gather");
         const IrValue* address = instruction.Argument(2)->Resolve();
         if (address->Opcode() != IrOpcode::MakeImageAddress) throw std::runtime_error("MSL emitter: an image address was not constructed by MakeImageAddress");
         const auto modes = tabled ? program.Info().runtimeImageModes.at(memory.resource) : ResourceMaterializer::RuntimeImageModes(base);
@@ -4439,6 +4619,45 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
     }
 
+    void PackedRowGather(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const ImageResource& image) {
+        const auto layout = SampleLayout(memory);
+        const bool plane = image.dimension == RdnaImageDimension::Dim2D;
+        if (!plane && image.dimension != RdnaImageDimension::Dim1D) throw std::runtime_error("MSL emitter: a packed horizontal gather of an image dimension whose row and slice rules are not measured");
+        if (layout.clamp != NoImageComponent || layout.dref != NoImageComponent) throw std::runtime_error("MSL emitter: a packed horizontal gather with depth comparison or an LOD clamp, which is not implemented");
+        if (RdnaImageDimensionInfoFor(memory.imageDimension).coordinateComponents < RdnaImageDimensionInfoFor(image.dimension).coordinateComponents) throw std::runtime_error("MSL emitter: an image address has too few coordinate components");
+        const auto texelBits = TexelBits(PackedFormat(image));
+        if (texelBits > 32u) return;
+        const auto name = Name(instruction) + "_m" + Decimal(sampleModes++);
+        const auto texture = Texture(image, memory.resource);
+        const auto axis = [&](std::uint32_t component) { return ImageAddressF32(address, memory, component); };
+        const auto scaled = [&](const std::string& left, const std::string& right) { return target.fusedExactArithmetic ? "aps5_fma(" + left + ", " + right + ", -0.0f)" : "spvFMul(" + left + ", " + right + ")"; };
+        Line("const int " + name + "_w = int(" + texture + ".get_width(0));");
+        Line("const int " + name + "_anchor = int(floor(" + scaled(axis(0u), "float(" + name + "_w)") + " - 0.5f));");
+        std::string row = "0";
+        if (plane) {
+            Line("const int " + name + "_h = int(" + texture + ".get_height(0));");
+            Line("const int " + name + "_raw = int(floor(" + scaled(axis(1u), "float(" + name + "_h)") + "));");
+            row = "min(max(" + name + "_raw, 0), " + name + "_h - 1)";
+        }
+        std::string words[4] = {"0u", "0u", "0u", "0u"};
+        for (std::uint32_t element = 0; element < 4u; ++element) {
+            const auto texel = name + "_e" + Decimal(element);
+            Line("const " + VectorTypeOf(image.numericClass) + " " + texel + " = " + texture + ".read(uint2(int2(min(max(" + name + "_anchor + " + Decimal(element) + " - 1, 0), " + name + "_w - 1), " + row + ")), 0u);");
+            Line("const uint " + texel + "_bits = " + PackedTexel(memory, image, texel) + ".x;");
+            const auto word = element * texelBits / 32u;
+            const auto shift = element * texelBits % 32u;
+            words[word] = "(" + words[word] + " | (" + texel + "_bits << " + Decimal(shift) + "u))";
+            if (shift != 0u && shift + texelBits > 32u) words[word + 1u] = "(" + words[word + 1u] + " | (" + texel + "_bits >> " + Decimal(32u - shift) + "u))";
+        }
+        std::string selected[4] = {"0u", "0u", "0u", "0u"};
+        std::uint32_t next = 0;
+        for (std::uint32_t bit = 0; bit < 4u; ++bit) {
+            if (((memory.dmask >> bit) & 1u) != 0u) selected[next++] = words[bit];
+        }
+        const auto result = "uint4(" + selected[0] + ", " + selected[1] + ", " + selected[2] + ", " + selected[3] + ")";
+        Line(Name(instruction) + " = " + (plane ? name + "_raw < " + name + "_h ? " + result + " : uint4(0u)" : result) + ";");
+    }
+
     void SampleImageMode(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const ImageResource& image) {
         const bool gather = instruction.Opcode() == IrOpcode::ImageGatherRaw;
         const auto name = Name(instruction) + "_m" + Decimal(sampleModes++);
@@ -4454,6 +4673,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             return;
         }
         if (image.srgbDecode) throw MslNotYet("sample of an sRGB image");
+        if (memory.imagePacked) return PackedRowGather(instruction, memory, address, image);
         if (image.layerRows) throw MslNotYet("sample of a 1D array laid out as rows");
         if (image.resourceClass != ImageResourceClass::Sampled) throw std::runtime_error("MSL emitter: samples a non-sampled image");
         const auto layout = SampleLayout(memory);

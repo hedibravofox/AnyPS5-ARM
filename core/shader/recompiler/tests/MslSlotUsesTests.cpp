@@ -79,6 +79,12 @@ void DisabledStore() {
     Expect(store, {{1u, 0x16facu}}, {0u}, "a formatted store through a buffer");
 }
 
+void NoLanes() {
+    Expect("if (false) { APS5_IMAGE_0_38(0); } else { APS5_BUFFER_0_1(0); }", {}, {1u}, "an access without a lane");
+    Expect("if ((false && APS5_SPEC_1 != 0u)) { APS5_BUFFER_0_0(0); }\nAPS5_BUFFER_0_2(0);", {{1u, 1u}}, {2u}, "a store without a lane");
+    Expect("if (false || v1) { APS5_BUFFER_0_0(0); }\nz = false ? APS5_BUFFER_0_3(0) : APS5_BUFFER_0_4(0);", {}, {0u, 4u}, "a condition with one false side");
+}
+
 void Uncertain() {
     Expect("if ((APS5_SPEC_1 & 1u) != 0u) { APS5_BUFFER_0_1(0); } else { APS5_BUFFER_0_2(0); }", {{1u, 1u}}, {}, "a masked fixed value", false, {1u, 2u});
     Expect("if (APS5_SPEC_1 == 1u || v1) { APS5_BUFFER_0_1(0); }\nAPS5_BUFFER_0_2(0);", {{1u, 1u}}, {2u}, "an either-or with a fixed value", false, {1u});
@@ -126,6 +132,7 @@ int main() {
         Choices();
         TargetMerges();
         DisabledStore();
+        NoLanes();
         Uncertain();
         SuppliedLater();
         Compared();

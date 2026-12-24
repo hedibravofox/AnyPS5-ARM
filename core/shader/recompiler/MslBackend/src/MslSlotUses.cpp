@@ -76,6 +76,7 @@ bool Holds(const MslFixedCondition& condition, std::uint32_t value) {
 struct Path {
     std::vector<MslFixedCondition> conditions;
     bool uncertain = false;
+    bool never = false;
 
     Path With(const std::vector<MslFixedCondition>& added, bool unsure) const {
         Path path = *this;
@@ -89,6 +90,7 @@ struct Condition {
     std::vector<MslFixedCondition> fixed;
     bool runtime = false;
     bool uncertain = false;
+    bool never = false;
 };
 
 class SlotReader {
@@ -187,6 +189,7 @@ private:
     bool Opens(std::size_t index) const { return tokens[index] == "(" || tokens[index] == "[" || tokens[index] == "{"; }
 
     void Use(std::uint32_t binding, const Path& path) {
+        if (path.never) return;
         MslSlotUse use{binding, path.uncertain, path.conditions};
         std::ranges::sort(use.conditions);
         const auto repeated = std::ranges::unique(use.conditions);
@@ -198,6 +201,7 @@ private:
         into.fixed.insert(into.fixed.end(), part.fixed.begin(), part.fixed.end());
         into.runtime |= part.runtime;
         into.uncertain |= part.uncertain;
+        into.never |= part.never;
     }
 
     std::optional<MslFixedCondition> Comparison(std::size_t begin, std::size_t end) const {
@@ -253,11 +257,13 @@ private:
             auto result = parts(either);
             result.uncertain |= !result.fixed.empty();
             result.fixed.clear();
+            result.never = false;
             result.runtime = true;
             return result;
         }
         if (!both.empty()) return parts(both);
-        if (const auto comparison = Comparison(begin, end)) return {{*comparison}, false, false};
+        if (end - begin == 1u && tokens[begin] == "false") return {{}, false, false, true};
+        if (const auto comparison = Comparison(begin, end)) return {{*comparison}, false, false, false};
         bool fixed = false;
         bool runtime = false;
         for (auto index = begin; index < end; ++index) {
@@ -268,12 +274,17 @@ private:
                 runtime = true;
             }
         }
-        return {{}, runtime || !fixed, fixed && !runtime};
+        return {{}, runtime || !fixed, fixed && !runtime, false};
     }
 
-    Path Taken(const Path& path, const Condition& condition) const { return path.With(condition.fixed, condition.uncertain); }
+    Path Taken(const Path& path, const Condition& condition) const {
+        auto taken = path.With(condition.fixed, condition.uncertain);
+        taken.never |= condition.never;
+        return taken;
+    }
 
     Path Skipped(const Path& path, const Condition& condition) const {
+        if (condition.never) return path;
         if (condition.uncertain) return path.With({}, true);
         if (condition.runtime || condition.fixed.empty()) return path;
         if (condition.fixed.size() == 1u) return path.With({Opposite(condition.fixed.front())}, false);

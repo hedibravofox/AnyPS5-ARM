@@ -1,4 +1,5 @@
 #include "Recompiler.hpp"
+#include "MslBackend/MslMesh.hpp"
 #include "SpirvBackend/SpirvModule.hpp"
 #if ANYPS5_ENABLE_SPIRV_TOOLS
 #include "SpirvBackend/SpirvOptimizer.hpp"
@@ -184,7 +185,7 @@ RecompileResult BuildMeshPassthroughVertexShader(const RecompileResult& mesh, co
         parameters.push_back({input.location, static_cast<std::uint32_t>(found - mesh.parameterExports.begin()) + 1u, found == mesh.parameterExports.end()});
     }
     const auto recordSlots = static_cast<std::uint32_t>(mesh.parameterExports.size()) + 1u;
-    std::vector<std::uint32_t> key{target.vulkanVersion, target.spirvVersion, recordSlots, layered ? 1u : 0u, mesh.hostSubgroupSize};
+    std::vector<std::uint32_t> key{target.vulkanVersion, target.spirvVersion, recordSlots, layered ? 1u : 0u, mesh.hostSubgroupSize, target.mslModules ? 1u : 0u};
     for (const auto& parameter : parameters) key.insert(key.end(), {parameter.location, parameter.slot, parameter.missing ? 1u : 0u});
     static std::mutex cacheMutex;
     static std::map<std::vector<std::uint32_t>, RecompileResult> cache;
@@ -194,6 +195,13 @@ RecompileResult BuildMeshPassthroughVertexShader(const RecompileResult& mesh, co
     RecompileResult result;
     result.spirv = emitter.Emit();
     result.meshEmulation = MeshEmulationRole::Passthrough;
+    if (target.mslModules) {
+        std::vector<MslMeshParameter> members;
+        for (const auto& parameter : parameters) members.push_back({parameter.location, parameter.slot, parameter.missing});
+        auto written = MslMeshPassthrough(recordSlots, members, layered);
+        result.msl = PackMslModuleWords(written);
+        result.facts = std::move(written.facts);
+    }
     result.hostSubgroupSize = mesh.hostSubgroupSize;
 #if ANYPS5_ENABLE_SPIRV_TOOLS
     result.spirv = ValidateAndOptimizeSpirv(result.spirv, target.vulkanVersion, target.spirvVersion);

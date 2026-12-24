@@ -1,4 +1,5 @@
 #include "MslBackend/MslEmitter.hpp"
+#include "MslBackend/MslMesh.hpp"
 #include "MslBackend/MslDataCounters.hpp"
 #include "MslBackend/MslFloat64.hpp"
 #include "MslBackend/MslImageAtomics.hpp"
@@ -1547,6 +1548,7 @@ public:
         if (vertexStage && (ldsDwords != 0u || usesGroup || usesLocal || usesIndex || usesGlobal || usesOrigin)) throw MslNotYet("workgroup state in a vertex function");
         if (pixelStage && flatLds && ldsDwords != 0u) throw MslNotYet("flat access beside LDS in a pixel function");
         if (pixelStage && (usesGroup || usesLocal || usesIndex || usesGlobal || usesOrigin)) throw MslNotYet("workgroup state in a pixel function");
+        std::string meshEntry;
         MslProgram result;
         result.entryPoint = "main0";
         result.workgroup = hostWorkgroup;
@@ -1601,6 +1603,10 @@ public:
             if (pixelValidMask) result.source += "    uint aps5_valid = 1u;\n";
             if (inputInfo.pixel->psAlphaToCoverage) result.source += "    uint aps5_alpha_coverage = 0xffffffffu;\n    uint aps5_exported_coverage = 0xffffffffu;\n    aps5_out.coverage = 0xffffffffu;\n";
             if (inputInfo.pixel->QuadMasked()) result.source += QuadCoverage();
+        } else if (meshStage) {
+            meshEntry = MeshEntry();
+            result.source += std::string(MslMeshPrelude()) + MslMeshInterface(meshLayout);
+            result.source += "static void aps5_guest_mesh(" + Parameters(ParameterUse::GuestVertex) + ", constant aps5_mesh_slot* aps5_records, thread aps5_mesh_lane* aps5_mesh" + (ldsDwords != 0u ? ", threadgroup uint* aps5_lds" : "") + ")\n{\n";
         } else {
             result.source += "kernel void main0(";
             result.source += Parameters();
@@ -1615,13 +1621,7 @@ public:
             result.source += "    const aps5_bda aps5_b = {APS5_BUFFER_0_" + Decimal(BindingNumber(RuntimeAbi::Binding::BdaPagetable)) + "(0), uint(APS5_BUFFER_BYTES_0_" + Decimal(BindingNumber(RuntimeAbi::Binding::BdaPagetable)) + "(0) >> 2u), aps5_fault, " + Hex(static_cast<std::uint32_t>(program.Resources().stage)) + ", " + (program.Info().bdaWrites ? Spec(PipelineSpecialization::StorePages) : std::string("0u")) + "};\n";
         }
         if (splitState) result.source += SplitStateStart() + "    uint aps5_loop_visits = 0u;\n    uint aps5_loop_pc = 0u;\n";
-        if (privateLds) result.source += "    uint aps5_lds[" + Decimal(ldsDwords) + "];\n";
-        else if (deviceLds) result.source += DeviceLdsStart();
-        else if (ldsDwords != 0u) result.source += "    threadgroup uint aps5_lds[" + Decimal(ldsDwords + (requirements.ldsLock ? 1u : 0u)) + "];\n";
-        if (locksLds) {
-            result.source += "    if (aps5_index == 0u) atomic_store_explicit(" + LdsLock() + ", 0u, memory_order_relaxed);\n";
-            result.source += LdsText("    threadgroup_barrier(mem_flags::mem_threadgroup);\n");
-        }
+        if (!meshStage) result.source += LdsDeclaration();
         if (scratch) {
             for (std::uint32_t lane = 0; lane < halves; ++lane) result.source += "    uint aps5_scratch_h" + Decimal(lane) + "[" + Decimal(program.Info().scratchDwords) + "];\n";
         }
@@ -1636,6 +1636,7 @@ public:
         result.source += body;
         result.source += "}\n";
         if (result.expandsRectLists) result.source += RectListEntry();
+        if (meshStage) result.source += meshEntry;
         return result;
     }
 
@@ -1719,6 +1720,8 @@ private:
     bool ldsParts = false;
     bool scratch = false;
     bool vertexStage = false;
+    bool meshStage = false;
+    MslMeshLayout meshLayout;
     bool pixelStage = false;
     std::map<std::uint32_t, std::string> pixelInputs;
     std::map<std::uint32_t, std::uint32_t> parameterSlots;
@@ -1768,6 +1771,78 @@ private:
         }
     }
 
+    const ShaderWorkgroupInputInfo* WorkgroupInfo() const {
+        if (meshStage) return inputInfo.vertex != nullptr ? &inputInfo.vertex->mesh : nullptr;
+        return inputInfo.compute;
+    }
+
+    void PrepareMesh() {
+        if (inputInfo.vertex == nullptr) throw std::runtime_error("MSL emitter: mesh input info is missing");
+        const auto& mesh = inputInfo.vertex->mesh;
+        if (mesh.outputPrimitiveSize != 3u) throw MslNotYet("mesh program that does not draw triangles");
+        if (mesh.capturedInput) throw MslNotYet("captured geometry input");
+        if (program.Info().sharedMemoryBytes != 0u) throw MslNotYet("mesh program with LDS in device memory");
+        meshLayout.vertexSlots = std::min(mesh.maxVertices, mesh.threadsNum[0]);
+        meshLayout.primitiveSlots = std::min(mesh.maxPrimitives, mesh.threadsNum[0]);
+        meshLayout.maxVertices = mesh.maxVertices;
+        meshLayout.maxPrimitives = mesh.maxPrimitives;
+        meshLayout.provokingVertex = mesh.provokingVertex;
+        for (const auto& output : program.Info().outputs) {
+            switch (output.kind) {
+            case StageOutputKind::Position: exportsPosition = true; break;
+            case StageOutputKind::Parameter:
+                meshLayout.parameters.push_back(output.index);
+                parameterOutputs.emplace(output.index, output.index);
+                break;
+            case StageOutputKind::Layer: writesLayer = true; break;
+            default: throw MslNotYet("mesh output " + Decimal(static_cast<std::uint32_t>(output.kind)));
+            }
+        }
+        meshLayout.layer = writesLayer;
+        usesGroup = true;
+        usesIndex = true;
+    }
+
+    std::string MeshArgument(const std::string& index) const {
+        return "aps5_mesh_argument(aps5_records, " + index + ")";
+    }
+
+    std::string MeshDrawWord(std::uint32_t dword) {
+        usesPush = true;
+        return "aps5_push[" + Hex(MeshDrawPushOffsetBytes / 4u + dword) + "]";
+    }
+
+    std::string MeshEntry() {
+        std::vector<std::string> lanes;
+        for (half = 0; half < halves; ++half) lanes.push_back(Builtin(static_cast<std::uint32_t>(StageInputKind::LocalInvocationIndex), 0u));
+        half = 0;
+        const bool lds = ldsDwords != 0u;
+        std::string text = "kernel void main0(" + Parameters() + ", constant aps5_mesh_slot* aps5_records [[buffer(2)]], uint3 aps5_groups [[threadgroups_per_grid]])\n{\n";
+        text += LdsDeclaration();
+        text += "    threadgroup uint2 aps5_mesh_allocation;\n";
+        if (meshLayout.layer) text += "    threadgroup uint aps5_mesh_layers[" + Decimal(meshLayout.maxVertices) + "];\n";
+        text += "    aps5_mesh_lane aps5_mesh[" + Decimal(halves) + "] = {};\n";
+        for (std::uint32_t lane = 0; lane < halves; ++lane) text += "    aps5_mesh[" + Decimal(lane) + "].primitive = 0x80000000u;\n";
+        text += "    aps5_guest_mesh(" + Parameters(ParameterUse::GuestCall) + ", aps5_records, aps5_mesh" + (lds ? ", aps5_lds" : "") + ");\n";
+        return text + MslMeshRecords(meshLayout, lanes) + "}\n";
+    }
+
+    std::string LdsDeclaration() const {
+        std::string text;
+        if (privateLds) text += "    uint aps5_lds[" + Decimal(ldsDwords) + "];\n";
+        else if (deviceLds) text += DeviceLdsStart();
+        else if (ldsDwords != 0u) text += "    threadgroup uint aps5_lds[" + Decimal(ldsDwords + (requirements.ldsLock ? 1u : 0u)) + "];\n";
+        if (locksLds) {
+            text += "    if (aps5_index == 0u) atomic_store_explicit(" + LdsLock() + ", 0u, memory_order_relaxed);\n";
+            text += LdsText("    threadgroup_barrier(mem_flags::mem_threadgroup);\n");
+        }
+        return text;
+    }
+
+    std::string ExportMember(const std::string& member) const {
+        return (meshStage ? "aps5_mesh[" + Decimal(half) + "]." : std::string("aps5_out.")) + member;
+    }
+
     void PrepareVertex() {
         if (inputInfo.vertex == nullptr) throw std::runtime_error("MSL emitter: vertex input info is missing");
         const auto& vertex = *inputInfo.vertex;
@@ -1810,8 +1885,8 @@ private:
 
     void CheckProgram() {
         const auto stage = program.Resources().stage;
-        if (target.meshAsCompute) throw MslNotYet("mesh as compute");
-        if (stage != IrShaderStage::Compute && stage != IrShaderStage::Vertex && stage != IrShaderStage::Pixel) throw MslNotYet(std::string(StageName(stage)) + " stage");
+        meshStage = stage == IrShaderStage::Mesh && target.meshAsCompute;
+        if (!meshStage && stage != IrShaderStage::Compute && stage != IrShaderStage::Vertex && stage != IrShaderStage::Pixel) throw MslNotYet(std::string(StageName(stage)) + " stage");
         vertexStage = stage == IrShaderStage::Vertex;
         pixelStage = stage == IrShaderStage::Pixel;
         if (!program.Resources().srtPlanComplete || !program.Resources().resourceTrackingComplete || !program.Metadata().shaderInfoComplete || !program.Metadata().bindingLayoutComplete) throw std::runtime_error("MSL emitter requires a fully planned native shader program");
@@ -1837,11 +1912,12 @@ private:
             workgroup = {1u, 1u, 1u};
             singleLaneHost = target.subgroupSize == 1u || (target.subgroupStages & PixelSubgroupStage) == 0u;
         } else {
-            const auto* compute = inputInfo.compute;
+            const auto* compute = WorkgroupInfo();
             if (compute == nullptr) throw std::runtime_error("MSL emitter: compute input info is missing");
             workgroup = {compute->threadsNum[0] != 0u ? compute->threadsNum[0] : 1u, compute->threadsNum[1] != 0u ? compute->threadsNum[1] : 1u, compute->threadsNum[2] != 0u ? compute->threadsNum[2] : 1u};
             singleLaneHost = target.subgroupSize == 1u || target.subgroupStages == 0u;
             if (program.Metadata().splitState) PrepareSplitState();
+            if (meshStage) PrepareMesh();
         }
         deviceLds = program.Info().sharedMemoryBytes != 0u;
         if (deviceLds) {
@@ -5546,7 +5622,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             if (const auto found = requirements.functionLdsAddresses.find(&instruction); found != requirements.functionLdsAddresses.end()) return Hex(found->second + memory.offset);
             return memory.offset == 0u ? Arg(instruction, 0) : "(" + Arg(instruction, 0) + " + " + Hex(memory.offset) + ")";
         }
-        const auto* compute = inputInfo.compute;
+        const auto* compute = WorkgroupInfo();
         if (compute == nullptr || compute->ldsSizeDwords == 0u) throw std::runtime_error("MSL emitter: LDS access without an LDS size");
         SetLdsSize(compute->ldsSizeDwords);
         return memory.offset == 0u ? Arg(instruction, 0) : "(" + Arg(instruction, 0) + " + " + Hex(memory.offset) + ")";
@@ -5648,7 +5724,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
     }
 
     const char* WaveLdsBarrier() const {
-        const auto* compute = inputInfo.compute;
+        const auto* compute = WorkgroupInfo();
         if (program.Resources().stage != IrShaderStage::Compute || compute == nullptr) return nullptr;
         bool writes = false;
         for (const auto* block : program.BlockOrder()) {
@@ -6641,7 +6717,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (memory.kind == ResourceKind::Flat) {
             if (program.Info().scratchDwords != 0u) UseScratch();
             if (!vertexStage && !pixelStage) {
-                const auto* compute = inputInfo.compute;
+                const auto* compute = WorkgroupInfo();
                 if (compute == nullptr) throw std::runtime_error("MSL emitter: compute input info is missing");
                 if (compute->ldsSizeDwords != 0u) SetLdsSize(compute->ldsSizeDwords);
             }
@@ -7775,6 +7851,12 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::WriteSharedU32x2: return SharedStore(instruction, 2u);
         case IrOpcode::WriteSharedU32x3: return SharedStore(instruction, 3u);
         case IrOpcode::WriteSharedU32x4: return SharedStore(instruction, 4u);
+        case IrOpcode::MeshAllocate:
+            Line("if (" + Builtin(static_cast<std::uint32_t>(StageInputKind::LocalInvocationIndex), 0u) + " == 0u) aps5_mesh[" + Decimal(half) + "].request = uint2(extract_bits(" + Arg(instruction, 0) + ", 0u, 10u), extract_bits(" + Arg(instruction, 0) + ", 12u, 11u));");
+            return;
+        case IrOpcode::MeshDrawParameter: return Define(instruction, MeshDrawWord(instruction.Argument(0)->Resolve()->ImmediateU32()));
+        case IrOpcode::MeshArgument: return Define(instruction, "((" + MeshDrawWord(MeshArgumentAddressDword) + " | " + MeshDrawWord(MeshArgumentAddressDword + 1u) + ") != 0u ? " + MeshArgument(Hex(instruction.Argument(0)->Resolve()->ImmediateU32())) + " : 0u)");
+        case IrOpcode::MeshRestartStart: return Define(instruction, "(" + Arg(instruction, 1) + " ? " + MeshArgument(Hex(MeshRestartTableDword) + " + min(" + Arg(instruction, 0) + ", " + MeshArgument(Hex(MeshRestartLengthDword)) + " - 1u)") + " : 0u)");
         case IrOpcode::Barrier:
             if (vertexStage) {
                 if (!VertexBarrierOrdersNothing(program, instruction)) throw MslNotYet("s_barrier in a vertex function that accesses LDS or GDS or writes memory");
@@ -7949,7 +8031,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (zeroPositionClip) {
             Line("aps5_out.clip[" + Decimal(*zeroPositionClip) + "] = ((as_type<uint4>(" + name + ").x | as_type<uint4>(" + name + ").y | as_type<uint4>(" + name + ").z | as_type<uint4>(" + name + ").w) & 0x7fffffffu) == 0u ? -1.0f : 0.0f;");
         }
-        Line("aps5_out.position = " + name + ";");
+        Line(ExportMember("position") + " = " + name + ";");
     }
 
     void AuxPositionExport(const std::string& data, const ExportInfo& exp) {
@@ -7961,7 +8043,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             if (output.layer || output.viewport) {
                 if (output.layer) {
                     if (!writesLayer) throw std::runtime_error("MSL emitter: a layer export without a layer output");
-                    Line("aps5_out.layer = " + raw + " & 0x7ffu;");
+                    Line(ExportMember("layer") + " = " + raw + " & 0x7ffu;");
                 }
                 if (output.viewport) {
                     if (!writesViewport) throw std::runtime_error("MSL emitter: a viewport export without a viewport output");
@@ -8391,7 +8473,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     void Export(const IrValue& instruction) {
         if (pixelStage) return PixelExport(instruction);
-        if (!vertexStage) throw MslNotYet("opcode SetAttribute");
+        if (!vertexStage && !meshStage) throw MslNotYet("opcode SetAttribute");
         const auto& exports = program.Metadata().exportInfo;
         const auto index = instruction.Flags<ExportFlags>().index;
         if (index >= exports.size()) throw std::runtime_error("MSL emitter: an export without export info");
@@ -8405,9 +8487,11 @@ static inline float aps5_quantize(float texel, uint4 words) {
             AuxPositionExport(data, exp);
         } else if (exp.kind == ExportTargetKind::Position) {
             PositionExport(name, data, exp);
+        } else if (meshStage && exp.kind == ExportTargetKind::Primitive) {
+            Line(ExportMember("primitive") + " = " + data + ".x;");
         } else if (exp.kind != ExportTargetKind::Primitive && exp.kind != ExportTargetKind::Mrt && exp.kind != ExportTargetKind::MrtZ) {
             const auto output = parameterOutputs.find(exp.index);
-            if (output != parameterOutputs.end()) Line("aps5_out.p" + Decimal(output->second) + " = " + ExportVector(data, exp) + ";");
+            if (output != parameterOutputs.end()) Line(ExportMember("p" + Decimal(output->second)) + " = " + ExportVector(data, exp) + ";");
         }
         --indent;
         Line("}");

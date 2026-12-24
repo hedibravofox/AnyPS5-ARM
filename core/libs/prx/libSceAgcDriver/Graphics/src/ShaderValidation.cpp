@@ -703,6 +703,7 @@ Module InterfaceOf(const CompiledShader& compiled, const State& state) {
     const auto& shader = *compiled.program;
     const auto& facts = shader.facts;
     Module module;
+    if (EmulatedMesh(compiled)) return module;
     if (compiled.stage == ShaderRecompiler::ShaderStage::Vertex) {
         for (const auto& attribute : shader.vertexAttributes) Require(module.inputs.emplace(attribute.location, "vertex:" + VertexAttributeSignature(attribute)).second, "duplicate vertex attribute metadata");
         Require(module.inputs.size() == facts.inputs.size() && std::ranges::all_of(facts.inputs, [&](std::uint32_t location) { return module.inputs.contains(location); }), "vertex attribute metadata disagrees with shader input");
@@ -779,7 +780,7 @@ std::set<std::uint32_t> ValidateShaders(std::span<const CompiledShader> shaders,
         Require(shaders[i].stage == expected, "graphics stage order disagrees");
         for (const auto& binding : shaders[i].program->bindings) Require(binding.descriptorSet == ShaderRecompiler::RuntimeAbi::DescriptorSet || (shaders[i].stage == ShaderRecompiler::ShaderStage::Fragment && binding.descriptorSet == ShaderRecompiler::RuntimeAbi::FragmentDescriptorSet), "graphics resource uses a descriptor set other than its stage's");
         const auto inspect = [&] { return Inspect(shaders[i], state, rectCorners, subgroup, fragmentShaderBarycentric, descriptorIndexing, imageInt64Atomics, geometryShader, sampleRateShading, bufferInt64Atomics, shaderClipDistance, shaderCullDistance, viewportIndexLayer, runtimeDescriptorArray, demoteToHelperInvocation, shaderTerminateInvocation, shaderResourceMinLod, fmaFloat16, primitiveLocations); };
-        const bool written = !shaders[i].program->msl.empty() && shaders.size() == 2u && state.stages.path == ShaderPath::Vertex && !rectPatches;
+        const bool written = !shaders[i].program->msl.empty() && (emulated || (shaders.size() == 2u && state.stages.path == ShaderPath::Vertex && !rectPatches));
         const auto current = written ? InterfaceOf(shaders[i], state) : inspect();
         if (written && InstalledDrawVerifier() != nullptr) {
             const auto inspected = inspect();

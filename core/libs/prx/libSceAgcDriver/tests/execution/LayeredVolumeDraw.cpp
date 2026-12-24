@@ -78,6 +78,15 @@ alignas(256) constexpr std::array<std::uint32_t, 6> LayerFieldPixelCode{
     0x2c020090, 0x7e020d01, 0x100202f0, 0xf800180f, 0x01010101, 0xbf810000,
 };
 
+alignas(256) constexpr std::array<std::uint32_t, 4> ParameterPixelCode{
+    0xc8020002, 0xf800180f, 0x00000000, 0xbf810000,
+};
+
+constexpr auto ParameterBands = [] {
+    std::array<std::uint8_t, Layers> bands{};
+    for (std::uint32_t i = 0; i < Layers; ++i) bands[i] = static_cast<std::uint8_t>(15u + 7u * i);
+    return bands;
+}();
 constexpr auto WhiteBands = [] {
     std::array<std::uint8_t, Layers> bands{};
     bands.fill(255);
@@ -109,8 +118,9 @@ void BuildBands(std::uint32_t layers = Layers) {
     for (std::uint32_t layer = 0; layer < layers; ++layer) {
         const float left = -1.0f + 2.0f * static_cast<float>(layer) / layers;
         const float right = -1.0f + 2.0f * static_cast<float>(layer + 1u) / layers;
+        const float shade = layer < Layers ? static_cast<float>(ParameterBands[layer]) / 255.0f : 1.0f;
         const std::array<std::array<float, 2>, 6> corners{{{left, -1.0f}, {right, -1.0f}, {left, 1.0f}, {right, -1.0f}, {right, 1.0f}, {left, 1.0f}}};
-        for (std::uint32_t k = 0; k < corners.size(); ++k) Vertices[6u * layer + k] = {{corners[k][0], corners[k][1], 0.5f, 1.0f}, {1.0f, 1.0f, 1.0f}, layer};
+        for (std::uint32_t k = 0; k < corners.size(); ++k) Vertices[6u * layer + k] = {{corners[k][0], corners[k][1], 0.5f, 1.0f}, {shade, shade, shade}, layer};
     }
 }
 
@@ -199,6 +209,8 @@ void Run(AgcDriver::VulkanDevice& device, const AgcDriver::Graphics::ColorTarget
     ShaderRecompiler::ShaderPixelStageInfo pixel{};
     pixel.targetOutputMode[0] = color.uintExport ? 7u : 9u;
     pixel.targetExportMapping.fill(0xe4u);
+    pixel.interpolatorCount = 1;
+    pixel.interpolatorSettings[0] = 0x400u;
     if (layerField) {
         pixel.inputAddr = ShaderRecompiler::PixelInputBit(ShaderRecompiler::PixelInput::Ancillary);
         pixel.ancillary = true;
@@ -218,6 +230,7 @@ void Run(AgcDriver::VulkanDevice& device, const AgcDriver::Graphics::ColorTarget
     ShaderRecompiler::RecompileResult passthrough;
     if (emulated) {
         Require(geometryResult.meshEmulation == ShaderRecompiler::MeshEmulationRole::Compute, "the mesh program was not compiled for emulation");
+        Require(!target.mslModules || !geometryResult.msl.empty(), "the emulated mesh program has no Metal text: " + geometryResult.mslRefusal);
         passthrough = ShaderRecompiler::BuildMeshPassthroughVertexShader(geometryResult, pixelResult, target, true);
         shaders.push_back({ShaderStage::Vertex, &passthrough, 0});
     }
@@ -475,6 +488,9 @@ int main(int argc, char** argv) {
             std::memset(fieldVolume.Data(), Kept, fieldColor.bytes);
             Run(*device, fieldColor, true, LayerFieldPixelCode, true);
             Check(fieldVolume.Data(), fieldColor, "emulated mesh draw with a pixel shader reading the render target index of its packed ancillary word", LayerFieldBands);
+            std::memset(volume.Data(), Kept, color.bytes);
+            Run(*device, color, true, ParameterPixelCode, false);
+            Check(volume.Data(), color, "emulated mesh draw with a pixel shader reading a parameter", ParameterBands);
         }
         else if (meshExecution) {
             const GuestVolume meshVolume((VolumeTarget(nullptr).bytes + 65535u) & ~std::size_t{65535u});

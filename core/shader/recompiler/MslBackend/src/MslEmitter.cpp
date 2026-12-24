@@ -6871,6 +6871,10 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::FPMedTri32: return Define(instruction, "aps5_med3(" + a(0) + ", " + a(1) + ", " + a(2) + ")");
         case IrOpcode::BitCastF16U16:
         case IrOpcode::BitCastU16F16: return Define(instruction, a(0));
+        case IrOpcode::PackHalf2x16: {
+            const char* convert = NarrowHalfNans() ? "aps5_f16_rte_narrow((" : "aps5_f16_rte((";
+            return Define(instruction, "(" + std::string(convert) + a(0) + ").x) | (" + convert + a(0) + ").y) << 16u))");
+        }
         case IrOpcode::PackFloat2x16Rtz: {
             const char* convert = NarrowHalfNans() ? "aps5_f16_rtz_narrow(" : "aps5_f16_rtz(";
             return Define(instruction, "(" + std::string(convert) + a(0) + ") | (" + convert + a(1) + ") << 16u))");

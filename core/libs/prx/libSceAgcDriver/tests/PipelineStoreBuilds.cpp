@@ -1,6 +1,7 @@
 #include "MetalBufferDouble.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/VertexInput.hpp"
+#include "prx/libSceAgcDriver/tests/TestShader.hpp"
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -97,9 +98,8 @@ int main(int argc, char** argv) {
     context.device = reinterpret_cast<VkDevice>(std::uintptr_t{1});
     context.deviceProc = Resolve;
     context.limits.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT;
-    ShaderRecompiler::RecompileResult vertex, fragment;
-    vertex.spirv = {0x07230203u, 0x00010000u, 1, 1, 0};
-    fragment.spirv = {0x07230203u, 0x00010000u, 2, 1, 0};
+    const auto vertex = TestShader("vertex", 1u, TestVertexFacts({}, {}));
+    const auto fragment = TestShader("fragment", 2u, {});
     const std::array shaders{CompiledShader{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, CompiledShader{ShaderRecompiler::ShaderStage::Fragment, &fragment, 0}};
     const auto build = [&](VkCullModeFlags cull, bool* created, std::uint64_t* storeHash = nullptr) {
         State state{};

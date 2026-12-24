@@ -3398,13 +3398,15 @@ private:
         const auto& samplers = program.Info().samplers;
         if (memory.resource >= images.size() || memory.sampler >= samplers.size()) throw std::runtime_error("MSL emitter: an LOD query names no image or sampler");
         const auto& base = images[memory.resource];
-        if (base.table != NoTable || samplers[memory.sampler].table != NoTable) throw MslNotYet("LOD query of an image or sampler table");
+        const bool tabled = base.table != NoTable;
+        if (samplers[memory.sampler].table != NoTable) throw MslNotYet("LOD query through a sampler table");
         const IrValue* address = instruction.Argument(2)->Resolve();
         if (address->Opcode() != IrOpcode::MakeImageAddress) throw std::runtime_error("MSL emitter: an image address was not constructed by MakeImageAddress");
         if (program.Metadata().bindings.ImageKindSlot(memory.resource).has_value()) throw MslNotYet("LOD query of an image whose kind is chosen at run time");
-        const auto modes = ResourceMaterializer::RuntimeImageModes(base);
-        if (modes.empty()) throw MslNotYet("image without runtime modes");
+        const auto modes = tabled ? program.Info().runtimeImageModes.at(memory.resource) : ResourceMaterializer::RuntimeImageModes(base);
+        if (modes.empty() && !tabled) throw MslNotYet("image without runtime modes");
         Line(Declare(instruction) + " = uint4(0);");
+        if (tabled) return TableModes(instruction, base, modes, false, [&](const ImageResource& mode) { QueryLodMode(instruction, memory, *address, mode); });
         if (modes.size() == 1u) return QueryLodMode(instruction, memory, *address, modes.front());
         const auto selector = PipelineSpecialization::ImageBase + memory.resource * PipelineSpecialization::ImageWords;
         dispatchSpecs.emplace(selector, 0u);
@@ -3424,15 +3426,18 @@ private:
     void QueryLodMode(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const ImageResource& image) {
         const auto& info = RdnaImageDimensionInfoFor(image.dimension);
         const auto& addressed = RdnaImageDimensionInfoFor(memory.imageDimension);
-        if (image.cube || image.remappedDepth1D) throw MslNotYet("LOD query of a cube or remapped depth image");
         if (image.resourceClass != ImageResourceClass::Sampled || info.multisampled != 0u) throw MslNotYet("LOD query of a storage or multisampled image");
-        if (info.spatialComponents < 2u || addressed.spatialComponents != info.spatialComponents) throw MslNotYet("LOD query of this image dimension");
-        if (image.conversionFormat != IrBufferFormat::Invalid) throw MslNotYet("LOD query of a converted image");
+        if (image.layerRows) throw MslNotYet("LOD query of a 1D array laid out as rows");
+        if (image.conversionFormat != IrBufferFormat::Invalid) {
+            const auto type = GetImageFormatInfo(image.conversionFormat).type;
+            if (type == FormatComponentType::Unorm || type == FormatComponentType::Float) throw MslNotYet("LOD query of a converted image");
+        }
         const auto name = Name(instruction);
         const auto texture = Texture(image, memory.resource);
-        const bool point = image.numericClass == IrTextureNumericClass::Uint || image.numericClass == IrTextureNumericClass::Sint || image.depthBits;
+        const bool point = image.numericClass == IrTextureNumericClass::Uint || image.numericClass == IrTextureNumericClass::Sint || image.conversionFormat != IrBufferFormat::Invalid || image.depthBits;
         const auto sampler = Sampler(memory.sampler, point);
-        const auto coordinate = SampleCoord(address, memory, 0u, info.spatialComponents, addressed.spatialComponents);
+        const bool line = info.spatialComponents == 1u || (image.depthCompare && (image.remappedDepth1D || addressed.spatialComponents == 1u));
+        const auto coordinate = line ? "float2(" + SampleCoord(address, memory, 0u, 1u, addressed.spatialComponents) + ", 0.5f)" : SampleCoord(address, memory, 0u, info.spatialComponents, addressed.spatialComponents, image.cube ? &image : nullptr, texture);
         Line("const float " + name + "_clamped = " + texture + ".calculate_clamped_lod(" + sampler + ", " + coordinate + ");");
         Line("const float " + name + "_unclamped = " + texture + ".calculate_unclamped_lod(" + sampler + ", " + coordinate + ");");
         Line(name + " = uint4(as_type<uint>(" + name + "_clamped), as_type<uint>(" + name + "_unclamped), 0u, 0u);");

@@ -957,36 +957,7 @@ std::uint32_t ExecuteStep(AgcDriver::VulkanDevice& device, const Context& contex
 void VerifyEarlyFragmentTestsMemoryWriteRefusal(AgcDriver::VulkanDevice& device, const Context& context, const Shaders& baseShaders) {
     if (HostDepthFormat(context, VK_FORMAT_D16_UNORM_S8_UINT) == VK_FORMAT_D16_UNORM_S8_UINT) return;
     ShaderRecompiler::RecompileResult earlyWritePixel = baseShaders.pixel;
-    const auto words = earlyWritePixel.spirv.Words();
-    std::uint32_t entryPointId = 0u;
-    bool hasEarly = false;
-    for (std::size_t cursor = 5; cursor < words.size();) {
-        const auto count = words[cursor] >> 16u;
-        const auto op = words[cursor] & 0xffffu;
-        if (op == 15u && count >= 3u) entryPointId = words[cursor + 2];
-        if (op == 16u && count >= 3u && words[cursor + 2] == 9u) hasEarly = true;
-        if (op == 54u) break;
-        cursor += count;
-    }
-    if (!hasEarly && entryPointId != 0u) {
-        std::vector<std::uint32_t> patched;
-        patched.reserve(words.size() + 3u);
-        for (std::size_t cursor = 0; cursor < words.size();) {
-            if (cursor < 5u) {
-                patched.push_back(words[cursor++]);
-                continue;
-            }
-            const auto count = words[cursor] >> 16u;
-            const auto op = words[cursor] & 0xffffu;
-            patched.insert(patched.end(), words.begin() + static_cast<std::ptrdiff_t>(cursor), words.begin() + static_cast<std::ptrdiff_t>(cursor + count));
-            if (op == 15u) {
-                patched.insert(patched.end(), {(3u << 16u) | 16u, entryPointId, 9u});
-            }
-            cursor += count;
-        }
-        earlyWritePixel.spirv = std::move(patched);
-        earlyWritePixel.msl = ShaderRecompiler::SharedSpirv{};
-    }
+    earlyWritePixel.facts.earlyFragmentTests = true;
     ShaderRecompiler::DescriptorBinding storageBinding{};
     storageBinding.role = ShaderRecompiler::DescriptorRole::GuestBuffers;
     storageBinding.kind = ShaderRecompiler::DescriptorKind::StorageBuffer;

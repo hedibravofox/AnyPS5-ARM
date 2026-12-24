@@ -21,7 +21,10 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#include "SpirvBackend/SpirvModule.hpp"
+#include "DepthOnlyFrag_msl.h"
+#include "DepthOnlyVert_msl.h"
+#include "DepthSamplesFetch_msl.h"
+#include "prx/libSceAgcDriver/tests/TestShader.hpp"
 #include "VulkanTestDevice.hpp"
 #include "FixtureDeviceSelection.hpp"
 #include "FixtureVulkanLoader.hpp"
@@ -385,83 +388,28 @@ void QueueTargetWordFill(const Context& context, Recorder& recorder, std::uint64
     AgcDriver::GuestMemory::MarkWritten(address, bytes);
 }
 
-std::uint32_t FetchGroupIndex(ShaderRecompiler::SpirvModule& module, std::uint32_t u32, std::uint32_t v3, std::uint32_t group) {
-    const auto block = module.Type(spv::OpTypeStruct, u32);
-    module.AddAnnotation(spv::OpDecorate, block, spv::DecorationBlock);
-    module.AddAnnotation(spv::OpMemberDecorate, block, 0u, spv::DecorationOffset, 0u);
-    const auto push = module.DefineGlobalVariable(module.Type(spv::OpTypePointer, spv::StorageClassPushConstant, block), spv::StorageClassPushConstant);
-    const auto loaded = module.AllocateId();
-    module.AddFunction(spv::OpLoad, v3, loaded, group);
-    const auto groupX = module.AllocateId();
-    module.AddFunction(spv::OpCompositeExtract, u32, groupX, loaded, 0u);
-    const auto pointer = module.AllocateId();
-    module.AddFunction(spv::OpAccessChain, module.Type(spv::OpTypePointer, spv::StorageClassPushConstant, u32), pointer, push, module.Constant(spv::OpConstant, u32, 0u));
-    const auto base = module.AllocateId();
-    module.AddFunction(spv::OpLoad, u32, base, pointer);
-    const auto index = module.AllocateId();
-    module.AddFunction(spv::OpIAdd, u32, index, base, groupX);
-    return index;
+std::vector<std::uint32_t> ShaderText(const std::string& defines, std::string_view source) {
+    ShaderRecompiler::MslProgram program;
+    program.source = defines + std::string(source);
+    program.entryPoint = "main0";
+    return ShaderRecompiler::PackMslModuleWords(program);
+}
+
+std::string FetchSizes(std::uint32_t width, std::uint32_t height, std::uint32_t fragments) {
+    return "#define WIDTH " + std::to_string(width) + "u\n#define HEIGHT " + std::to_string(height) + "u\n#define FRAGMENTS " + std::to_string(fragments) + "u\n";
 }
 
 std::vector<std::uint32_t> FetchShader(std::uint32_t width, std::uint32_t height, std::uint32_t fragments, bool arrayed, bool floating) {
-    ShaderRecompiler::SpirvModule module;
-    module.EmitCapability(spv::CapabilityShader);
-    module.AddMemoryModel(spv::AddressingModelLogical, spv::MemoryModelGLSL450);
-    const auto u32 = module.Type(spv::OpTypeInt, 32u, 0u);
-    const auto i32 = module.Type(spv::OpTypeInt, 32u, 1u);
-    const auto scalar = floating ? module.Type(spv::OpTypeFloat, 32u) : u32;
-    const auto v4 = module.Type(spv::OpTypeVector, scalar, 4u);
-    const auto v3 = module.Type(spv::OpTypeVector, u32, 3u);
-    const auto coordinateType = module.Type(spv::OpTypeVector, i32, arrayed ? 3u : 2u);
-    const auto voidType = module.Type(spv::OpTypeVoid);
-    const auto constant = [&](std::uint32_t value) { return module.Constant(spv::OpConstant, u32, value); };
-    const auto array = module.Type(spv::OpTypeRuntimeArray, v4);
-    module.AddAnnotation(spv::OpDecorate, array, spv::DecorationArrayStride, 16u);
-    const auto block = module.Type(spv::OpTypeStruct, array);
-    module.AddAnnotation(spv::OpDecorate, block, spv::DecorationBlock);
-    module.AddAnnotation(spv::OpMemberDecorate, block, 0u, spv::DecorationOffset, 0u);
-    const auto buffer = module.DefineGlobalVariable(module.Type(spv::OpTypePointer, spv::StorageClassStorageBuffer, block), spv::StorageClassStorageBuffer);
-    module.AddAnnotation(spv::OpDecorate, buffer, spv::DecorationDescriptorSet, 0u);
-    module.AddAnnotation(spv::OpDecorate, buffer, spv::DecorationBinding, 1u);
-    const auto imageType = module.Type(spv::OpTypeImage, scalar, spv::Dim2D, 0u, arrayed ? 1u : 0u, 1u, 1u, spv::ImageFormatUnknown);
-    const auto image = module.DefineGlobalVariable(module.Type(spv::OpTypePointer, spv::StorageClassUniformConstant, imageType), spv::StorageClassUniformConstant);
-    module.AddAnnotation(spv::OpDecorate, image, spv::DecorationDescriptorSet, 0u);
-    module.AddAnnotation(spv::OpDecorate, image, spv::DecorationBinding, 0u);
-    const auto group = module.DefineGlobalVariable(module.Type(spv::OpTypePointer, spv::StorageClassInput, v3), spv::StorageClassInput);
-    module.AddAnnotation(spv::OpDecorate, group, spv::DecorationBuiltIn, spv::BuiltInWorkgroupId);
-    const auto main = module.AllocateId();
-    module.AddFunction(spv::OpFunction, voidType, main, spv::FunctionControlMaskNone, module.Type(spv::OpTypeFunction, voidType));
-    module.AddFunction(spv::OpLabel, module.AllocateId());
-    const auto index = FetchGroupIndex(module, u32, v3, group);
-    const auto binary = [&](spv::Op op, std::uint32_t a, std::uint32_t b) {
-        const auto result = module.AllocateId();
-        module.AddFunction(op, u32, result, a, b);
-        return result;
-    };
-    const auto pixel = binary(spv::OpUDiv, index, constant(fragments));
-    const auto x = binary(spv::OpUMod, pixel, constant(width));
-    const auto y = binary(spv::OpUMod, binary(spv::OpUDiv, pixel, constant(width)), constant(height));
-    const auto z = binary(spv::OpUDiv, pixel, constant(width * height));
-    const auto signedValue = [&](std::uint32_t value) {
-        const auto result = module.AllocateId();
-        module.AddFunction(spv::OpBitcast, i32, result, value);
-        return result;
-    };
-    const auto coordinate = module.AllocateId();
-    if (arrayed) module.AddFunction(spv::OpCompositeConstruct, coordinateType, coordinate, signedValue(x), signedValue(y), signedValue(z));
-    else module.AddFunction(spv::OpCompositeConstruct, coordinateType, coordinate, signedValue(x), signedValue(y));
-    const auto object = module.AllocateId();
-    module.AddFunction(spv::OpLoad, imageType, object, image);
-    const auto value = module.AllocateId();
-    module.AddFunction(spv::OpImageFetch, v4, value, object, coordinate, spv::ImageOperandsSampleMask, binary(spv::OpUMod, index, constant(fragments)));
-    const auto pointer = module.AllocateId();
-    module.AddFunction(spv::OpAccessChain, module.Type(spv::OpTypePointer, spv::StorageClassStorageBuffer, v4), pointer, buffer, constant(0u), binary(spv::OpIAdd, index, constant(1u)));
-    module.AddFunction(spv::OpStore, pointer, value);
-    module.AddFunction(spv::OpReturn);
-    module.AddFunction(spv::OpFunctionEnd);
-    module.EmitEntryPoint(spv::ExecutionModelGLCompute, main, "main", {group});
-    module.AddExecutionMode(main, spv::ExecutionModeLocalSize, 1u, 1u, 1u);
-    return module.Finalize();
+    Require(!arrayed || floating, "an integer fetch of a layered depth texture is not used");
+    return ShaderText(FetchSizes(width, height, fragments) + (arrayed ? "#define FETCH_ARRAY 1\n" : floating ? "" : "#define FETCH_UINT 1\n"), DEPTH_SAMPLES_FETCH_MSL);
+}
+
+std::vector<std::uint32_t> SingleSampleFetchShader(std::uint32_t width, std::uint32_t height) {
+    return ShaderText(FetchSizes(width, height, 1u) + "#define FETCH_SINGLE_SAMPLE 1\n", DEPTH_SAMPLES_FETCH_MSL);
+}
+
+std::vector<std::uint32_t> DepthStencilFetchShader(std::uint32_t width, std::uint32_t height, std::uint32_t fragments) {
+    return ShaderText(FetchSizes(width, height, fragments) + "#define FETCH_DEPTH_STENCIL 1\n", DEPTH_SAMPLES_FETCH_MSL);
 }
 
 class Fetch {
@@ -536,164 +484,16 @@ private:
     VkPipeline pipeline = VK_NULL_HANDLE;
 };
 
-std::vector<std::uint32_t> DepthStencilFetchShader(std::uint32_t width, std::uint32_t height, std::uint32_t fragments) {
-    ShaderRecompiler::SpirvModule module;
-    module.EmitCapability(spv::CapabilityShader);
-    module.AddMemoryModel(spv::AddressingModelLogical, spv::MemoryModelGLSL450);
-    const auto u32 = module.Type(spv::OpTypeInt, 32u, 0u);
-    const auto i32 = module.Type(spv::OpTypeInt, 32u, 1u);
-    const auto f32 = module.Type(spv::OpTypeFloat, 32u);
-    const auto u4 = module.Type(spv::OpTypeVector, u32, 4u);
-    const auto f4 = module.Type(spv::OpTypeVector, f32, 4u);
-    const auto v3 = module.Type(spv::OpTypeVector, u32, 3u);
-    const auto v2 = module.Type(spv::OpTypeVector, i32, 2u);
-    const auto voidType = module.Type(spv::OpTypeVoid);
-    const auto constant = [&](std::uint32_t value) { return module.Constant(spv::OpConstant, u32, value); };
-    const auto array = module.Type(spv::OpTypeRuntimeArray, u4);
-    module.AddAnnotation(spv::OpDecorate, array, spv::DecorationArrayStride, 16u);
-    const auto block = module.Type(spv::OpTypeStruct, array);
-    module.AddAnnotation(spv::OpDecorate, block, spv::DecorationBlock);
-    module.AddAnnotation(spv::OpMemberDecorate, block, 0u, spv::DecorationOffset, 0u);
-    const auto buffer = module.DefineGlobalVariable(module.Type(spv::OpTypePointer, spv::StorageClassStorageBuffer, block), spv::StorageClassStorageBuffer);
-    module.AddAnnotation(spv::OpDecorate, buffer, spv::DecorationDescriptorSet, 0u);
-    module.AddAnnotation(spv::OpDecorate, buffer, spv::DecorationBinding, 1u);
-    const auto depthType = module.Type(spv::OpTypeImage, f32, spv::Dim2D, 0u, 0u, 1u, 1u, spv::ImageFormatUnknown);
-    const auto stencilType = module.Type(spv::OpTypeImage, u32, spv::Dim2D, 0u, 0u, 1u, 1u, spv::ImageFormatUnknown);
-    const auto depth = module.DefineGlobalVariable(module.Type(spv::OpTypePointer, spv::StorageClassUniformConstant, depthType), spv::StorageClassUniformConstant);
-    module.AddAnnotation(spv::OpDecorate, depth, spv::DecorationDescriptorSet, 0u);
-    module.AddAnnotation(spv::OpDecorate, depth, spv::DecorationBinding, 0u);
-    const auto stencil = module.DefineGlobalVariable(module.Type(spv::OpTypePointer, spv::StorageClassUniformConstant, stencilType), spv::StorageClassUniformConstant);
-    module.AddAnnotation(spv::OpDecorate, stencil, spv::DecorationDescriptorSet, 0u);
-    module.AddAnnotation(spv::OpDecorate, stencil, spv::DecorationBinding, 2u);
-    const auto group = module.DefineGlobalVariable(module.Type(spv::OpTypePointer, spv::StorageClassInput, v3), spv::StorageClassInput);
-    module.AddAnnotation(spv::OpDecorate, group, spv::DecorationBuiltIn, spv::BuiltInWorkgroupId);
-    const auto main = module.AllocateId();
-    module.AddFunction(spv::OpFunction, voidType, main, spv::FunctionControlMaskNone, module.Type(spv::OpTypeFunction, voidType));
-    module.AddFunction(spv::OpLabel, module.AllocateId());
-    const auto index = FetchGroupIndex(module, u32, v3, group);
-    const auto operation = [&](spv::Op op, std::uint32_t type, auto... operands) {
-        const auto result = module.AllocateId();
-        module.AddFunction(op, type, result, operands...);
-        return result;
-    };
-    const auto pixel = operation(spv::OpUDiv, u32, index, constant(fragments));
-    const auto sample = operation(spv::OpUMod, u32, index, constant(fragments));
-    const auto x = operation(spv::OpBitcast, i32, operation(spv::OpUMod, u32, pixel, constant(width)));
-    const auto y = operation(spv::OpBitcast, i32, operation(spv::OpUMod, u32, operation(spv::OpUDiv, u32, pixel, constant(width)), constant(height)));
-    const auto coordinate = operation(spv::OpCompositeConstruct, v2, x, y);
-    const auto depthValue = operation(spv::OpImageFetch, f4, operation(spv::OpLoad, depthType, depth), coordinate, spv::ImageOperandsSampleMask, sample);
-    const auto stencilValue = operation(spv::OpImageFetch, u4, operation(spv::OpLoad, stencilType, stencil), coordinate, spv::ImageOperandsSampleMask, sample);
-    const auto depthBits = operation(spv::OpBitcast, u32, operation(spv::OpCompositeExtract, f32, depthValue, 0u));
-    const auto value = operation(spv::OpCompositeConstruct, u4, depthBits, operation(spv::OpCompositeExtract, u32, stencilValue, 0u), operation(spv::OpCompositeExtract, u32, stencilValue, 1u), operation(spv::OpCompositeExtract, u32, stencilValue, 3u));
-    const auto pointer = operation(spv::OpAccessChain, module.Type(spv::OpTypePointer, spv::StorageClassStorageBuffer, u4), buffer, constant(0u), operation(spv::OpIAdd, u32, index, constant(1u)));
-    module.AddFunction(spv::OpStore, pointer, value);
-    module.AddFunction(spv::OpReturn);
-    module.AddFunction(spv::OpFunctionEnd);
-    module.EmitEntryPoint(spv::ExecutionModelGLCompute, main, "main", {group});
-    module.AddExecutionMode(main, spv::ExecutionModeLocalSize, 1u, 1u, 1u);
-    return module.Finalize();
+std::string ConstantDepth(float depth) {
+    return "#define DEPTH_BITS " + std::to_string(std::bit_cast<std::uint32_t>(depth)) + "u\n" + DEPTH_ONLY_FRAG_MSL;
 }
 
-std::vector<std::uint32_t> DepthVertexShader() {
-    ShaderRecompiler::SpirvModule module;
-    module.EmitCapability(spv::CapabilityShader);
-    module.AddMemoryModel(spv::AddressingModelLogical, spv::MemoryModelGLSL450);
-    const auto f32 = module.Type(spv::OpTypeFloat, 32u);
-    const auto i32 = module.Type(spv::OpTypeInt, 32u, 1u);
-    const auto boolean = module.Type(spv::OpTypeBool);
-    const auto v4 = module.Type(spv::OpTypeVector, f32, 4u);
-    const auto voidType = module.Type(spv::OpTypeVoid);
-    const auto index = module.DefineGlobalVariable(module.Type(spv::OpTypePointer, spv::StorageClassInput, i32), spv::StorageClassInput);
-    const auto position = module.DefineGlobalVariable(module.Type(spv::OpTypePointer, spv::StorageClassOutput, v4), spv::StorageClassOutput);
-    module.AddAnnotation(spv::OpDecorate, index, spv::DecorationBuiltIn, spv::BuiltInVertexIndex);
-    module.AddAnnotation(spv::OpDecorate, position, spv::DecorationBuiltIn, spv::BuiltInPosition);
-    const auto main = module.AllocateId();
-    module.AddFunction(spv::OpFunction, voidType, main, spv::FunctionControlMaskNone, module.Type(spv::OpTypeFunction, voidType));
-    module.AddFunction(spv::OpLabel, module.AllocateId());
-    const auto loaded = module.AllocateId();
-    module.AddFunction(spv::OpLoad, i32, loaded, index);
-    const auto coordinate = [&](std::uint32_t vertex) {
-        const auto equal = module.AllocateId(), value = module.AllocateId();
-        module.AddFunction(spv::OpIEqual, boolean, equal, loaded, module.Constant(spv::OpConstant, i32, vertex));
-        module.AddFunction(spv::OpSelect, f32, value, equal, module.Constant(spv::OpConstant, f32, std::bit_cast<std::uint32_t>(3.0f)), module.Constant(spv::OpConstant, f32, std::bit_cast<std::uint32_t>(-1.0f)));
-        return value;
-    };
-    const auto value = module.AllocateId();
-    module.AddFunction(spv::OpCompositeConstruct, v4, value, coordinate(1u), coordinate(2u), module.Constant(spv::OpConstant, f32, 0u), module.Constant(spv::OpConstant, f32, std::bit_cast<std::uint32_t>(1.0f)));
-    module.AddFunction(spv::OpStore, position, value);
-    module.AddFunction(spv::OpReturn);
-    module.AddFunction(spv::OpFunctionEnd);
-    module.EmitEntryPoint(spv::ExecutionModelVertex, main, "main", {index, position});
-    return module.Finalize();
+ShaderRecompiler::RecompileResult DepthVertex() {
+    return TestShader(DEPTH_ONLY_VERT_MSL, 1u, TestVertexFacts({}, {}));
 }
 
-std::vector<std::uint32_t> DepthFragmentShader() {
-    ShaderRecompiler::SpirvModule module;
-    module.EmitCapability(spv::CapabilityShader);
-    module.AddMemoryModel(spv::AddressingModelLogical, spv::MemoryModelGLSL450);
-    const auto f32 = module.Type(spv::OpTypeFloat, 32u);
-    const auto u32 = module.Type(spv::OpTypeInt, 32u, 0u);
-    const auto voidType = module.Type(spv::OpTypeVoid);
-    const auto block = module.Type(spv::OpTypeStruct, f32);
-    module.AddAnnotation(spv::OpDecorate, block, spv::DecorationBlock);
-    module.AddAnnotation(spv::OpMemberDecorate, block, 0u, spv::DecorationOffset, 0u);
-    const auto push = module.DefineGlobalVariable(module.Type(spv::OpTypePointer, spv::StorageClassPushConstant, block), spv::StorageClassPushConstant);
-    const auto depth = module.DefineGlobalVariable(module.Type(spv::OpTypePointer, spv::StorageClassOutput, f32), spv::StorageClassOutput);
-    module.AddAnnotation(spv::OpDecorate, depth, spv::DecorationBuiltIn, spv::BuiltInFragDepth);
-    const auto main = module.AllocateId();
-    module.AddFunction(spv::OpFunction, voidType, main, spv::FunctionControlMaskNone, module.Type(spv::OpTypeFunction, voidType));
-    module.AddFunction(spv::OpLabel, module.AllocateId());
-    const auto pointer = module.AllocateId(), value = module.AllocateId();
-    module.AddFunction(spv::OpAccessChain, module.Type(spv::OpTypePointer, spv::StorageClassPushConstant, f32), pointer, push, module.Constant(spv::OpConstant, u32, 0u));
-    module.AddFunction(spv::OpLoad, f32, value, pointer);
-    module.AddFunction(spv::OpStore, depth, value);
-    module.AddFunction(spv::OpReturn);
-    module.AddFunction(spv::OpFunctionEnd);
-    module.EmitEntryPoint(spv::ExecutionModelFragment, main, "main", {depth});
-    module.AddExecutionMode(main, spv::ExecutionModeOriginUpperLeft);
-    module.AddExecutionMode(main, spv::ExecutionModeDepthReplacing);
-    return module.Finalize();
-}
-
-std::vector<std::uint32_t> DepthFeedbackFragmentShader(std::uint32_t binding, bool sampling, float constantDepth = 0.0f) {
-    ShaderRecompiler::SpirvModule module;
-    module.EmitCapability(spv::CapabilityShader);
-    module.AddMemoryModel(spv::AddressingModelLogical, spv::MemoryModelGLSL450);
-    const auto f32 = module.Type(spv::OpTypeFloat, 32u);
-    const auto i32 = module.Type(spv::OpTypeInt, 32u, 1u);
-    const auto v4 = module.Type(spv::OpTypeVector, f32, 4u);
-    const auto v2 = module.Type(spv::OpTypeVector, i32, 2u);
-    const auto voidType = module.Type(spv::OpTypeVoid);
-    const auto imageType = module.Type(spv::OpTypeImage, f32, spv::Dim2D, 0u, 0u, 1u, 1u, spv::ImageFormatUnknown);
-    const auto imageArray = module.Type(spv::OpTypeArray, imageType, module.Constant(spv::OpConstant, i32, 1u));
-    const auto image = sampling ? module.DefineGlobalVariable(module.Type(spv::OpTypePointer, spv::StorageClassUniformConstant, imageArray), spv::StorageClassUniformConstant) : 0u;
-    if (sampling) {
-        module.AddAnnotation(spv::OpDecorate, image, spv::DecorationDescriptorSet, ShaderRecompiler::RuntimeAbi::DescriptorSet);
-        module.AddAnnotation(spv::OpDecorate, image, spv::DecorationBinding, binding);
-    }
-    const auto depth = module.DefineGlobalVariable(module.Type(spv::OpTypePointer, spv::StorageClassOutput, f32), spv::StorageClassOutput);
-    module.AddAnnotation(spv::OpDecorate, depth, spv::DecorationBuiltIn, spv::BuiltInFragDepth);
-    const auto zero = module.Constant(spv::OpConstant, i32, 0u);
-    const auto coordinate = module.Constant(spv::OpConstantComposite, v2, zero, zero);
-    const auto main = module.AllocateId();
-    module.AddFunction(spv::OpFunction, voidType, main, spv::FunctionControlMaskNone, module.Type(spv::OpTypeFunction, voidType));
-    module.AddFunction(spv::OpLabel, module.AllocateId());
-    auto value = module.Constant(spv::OpConstant, f32, std::bit_cast<std::uint32_t>(constantDepth));
-    if (sampling) {
-        const auto element = module.AllocateId(), object = module.AllocateId(), fetched = module.AllocateId();
-        value = module.AllocateId();
-        module.AddFunction(spv::OpAccessChain, module.Type(spv::OpTypePointer, spv::StorageClassUniformConstant, imageType), element, image, zero);
-        module.AddFunction(spv::OpLoad, imageType, object, element);
-        module.AddFunction(spv::OpImageFetch, v4, fetched, object, coordinate, spv::ImageOperandsSampleMask, zero);
-        module.AddFunction(spv::OpCompositeExtract, f32, value, fetched, 0u);
-    }
-    module.AddFunction(spv::OpStore, depth, value);
-    module.AddFunction(spv::OpReturn);
-    module.AddFunction(spv::OpFunctionEnd);
-    module.EmitEntryPoint(spv::ExecutionModelFragment, main, "main", {depth});
-    module.AddExecutionMode(main, spv::ExecutionModeOriginUpperLeft);
-    module.AddExecutionMode(main, spv::ExecutionModeDepthReplacing);
-    return module.Finalize();
+ShaderRecompiler::RecompileResult DepthPixel(std::string_view source, std::uint64_t variant) {
+    return TestShader(source, variant, {});
 }
 
 struct StencilUse {
@@ -790,7 +590,7 @@ private:
             layoutInfo.pPushConstantRanges = &push;
             Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &entry.layout), "depth sample pipeline layout");
             std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
-            const std::array codes{DepthVertexShader(), DepthFragmentShader()};
+            const std::array codes{ShaderText({}, DEPTH_ONLY_VERT_MSL), ShaderText("#define DEPTH_FROM_PUSH 1\n", DEPTH_ONLY_FRAG_MSL)};
             for (std::uint32_t i = 0u; i < 2u; ++i) {
                 VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
                 info.codeSize = codes[i].size() * 4u;
@@ -856,18 +656,6 @@ private:
     const DepthRasterPipelines* shared;
     VkFramebuffer framebuffer = VK_NULL_HANDLE;
 };
-
-std::vector<std::uint32_t> SingleSampleFetchShader(std::uint32_t width, std::uint32_t height) {
-    auto code = FetchShader(width, height, 1u, false, true);
-    for (std::size_t word = 5u; word < code.size();) {
-        const auto count = code[word] >> 16u;
-        const auto opcode = code[word] & 0xffffu;
-        if (opcode == spv::OpTypeImage && count > 6u) code[word + 6u] = 0u;
-        if (opcode == spv::OpImageFetch && count > 5u && code[word + 5u] == spv::ImageOperandsSampleMask) code[word + 5u] = spv::ImageOperandsLodMask;
-        word += count != 0u ? count : 1u;
-    }
-    return code;
-}
 
 std::array<std::uint32_t, 8> DepthSampleWords(const DepthTarget& target) {
     const auto base = (target.address | target.pipeBankXor) >> 8u;
@@ -1493,12 +1281,9 @@ void CheckDrawFeedback() {
     state.cullMode = VK_CULL_MODE_NONE;
     state.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     state.samples = samples;
-    ShaderRecompiler::RecompileResult vertex, producer, reader;
-    vertex.spirv = DepthVertexShader();
-    vertex.variantId = 1u;
+    const auto vertex = DepthVertex();
     constexpr auto binding = ShaderRecompiler::RuntimeAbi::FirstImageBinding;
-    producer.spirv = DepthFeedbackFragmentShader(binding, false);
-    producer.variantId = 2u;
+    const auto producer = DepthPixel(ConstantDepth(0.0f), 2u);
     const auto pixelOffset = PixelPushOffset(0u, device->Target());
     const AgcDriver::Pm4::DrawParameters draw{0u, 3u, 0u, 1u, 0u, false};
     const std::array<CompiledShader, 2> initial{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0u}, {ShaderRecompiler::ShaderStage::Fragment, &producer, pixelOffset}}};
@@ -1506,8 +1291,7 @@ void CheckDrawFeedback() {
     device->WaitIdle();
     std::array<std::byte, 1> probe{};
     Require(DepthSurfaceAt(depth.address), "a draw left no resident native depth surface");
-    reader.spirv = DepthFeedbackFragmentShader(binding, true);
-    reader.variantId = 3u;
+    auto reader = DepthPixel("#define DEPTH_FROM_IMAGE 1\n#define DEPTH_BINDING " + std::to_string(binding) + "\n" + DEPTH_ONLY_FRAG_MSL, 3u);
     const auto words = DepthSampleWords(depth);
     ShaderRecompiler::DescriptorBinding image{};
     image.kind = ShaderRecompiler::DescriptorKind::SampledImage;
@@ -1571,12 +1355,9 @@ void CheckWrittenPublication(std::uint32_t samples, VkExtent2D extent, bool dept
     state.cullMode = VK_CULL_MODE_NONE;
     state.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     state.samples = samples;
-    ShaderRecompiler::RecompileResult vertex, producer;
-    vertex.spirv = DepthVertexShader();
-    vertex.variantId = 1u;
+    const auto vertex = DepthVertex();
     constexpr float written = 0.375f;
-    producer.spirv = DepthFeedbackFragmentShader(ShaderRecompiler::RuntimeAbi::FirstImageBinding, false, written);
-    producer.variantId = 2u;
+    const auto producer = DepthPixel(ConstantDepth(written), 2u);
     const AgcDriver::Pm4::DrawParameters draw{0u, 3u, 0u, 1u, 0u, false};
     const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0u}, {ShaderRecompiler::ShaderStage::Fragment, &producer, PixelPushOffset(0u, device->Target())}}};
     device->Draw(state, draw, shaders);
@@ -1664,16 +1445,12 @@ void CheckSingleSampleRead(AgcDriver::VulkanDevice& device, std::uint32_t sample
     state.cullMode = VK_CULL_MODE_NONE;
     state.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     state.samples = samples;
-    ShaderRecompiler::RecompileResult vertex;
-    vertex.spirv = DepthVertexShader();
-    vertex.variantId = 1u;
+    const auto vertex = DepthVertex();
     const AgcDriver::Pm4::DrawParameters draw{0u, 3u, 0u, 1u, 0u, false};
     const VkExtent2D unfolded{extent.width * (samples == 8u ? 4u : 2u), extent.height * (samples == 2u ? 1u : 2u)};
     std::optional<std::uint32_t> previous;
     for (const auto& [written, variant] : std::array{std::pair{0.375f, 6u}, std::pair{0.625f, 7u}}) {
-        ShaderRecompiler::RecompileResult producer;
-        producer.spirv = DepthFeedbackFragmentShader(ShaderRecompiler::RuntimeAbi::FirstImageBinding, false, written);
-        producer.variantId = variant;
+        const auto producer = DepthPixel(ConstantDepth(written), variant);
         const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0u}, {ShaderRecompiler::ShaderStage::Fragment, &producer, PixelPushOffset(0u, device.Target())}}};
         device.Draw(state, draw, shaders);
         device.WaitIdle();

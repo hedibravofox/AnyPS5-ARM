@@ -1,3 +1,5 @@
+target_sources(agc_driver_native_multisample_depth_tests PRIVATE ${agcTestMslHeaders})
+target_include_directories(agc_driver_native_multisample_depth_tests PRIVATE ${agcTestShaderGeneratedRoot})
 target_include_directories(agc_driver_native_multisample_depth_tests PRIVATE $<TARGET_PROPERTY:shader_recompiler_agc_driver,INTERFACE_INCLUDE_DIRECTORIES>)
 
 if(BUILD_TESTING)

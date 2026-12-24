@@ -549,6 +549,28 @@ void CheckDivergentGuestFlow() {
     Require(rejected == controls, "the uniformity check accepts " + std::to_string(controls - rejected) + " of " + std::to_string(controls) + " lane loops whose ballots were made per-invocation");
 }
 
+void CheckWave64MetalText() {
+    const auto count = [](const std::string& text, const std::string& part) { return CountText(MslMain(text, "LDS atomic"), part); };
+    for (const std::uint32_t threads : {64u, 128u, 256u}) {
+        for (const bool spanned : {false, true}) {
+            Options options;
+            options.moltenVk = true;
+            options.threads = threads;
+            options.spanned = spanned;
+            const auto label = "a lane-ordered wave64 atomic, " + std::to_string(threads) + " threads" + (spanned ? ", spanned" : "");
+            const auto add = Compile({DsAddRtnU32, ReturnOperands, WaitLds, DsWriteB32, WriteReturn}, options);
+            Require(!add.metal.empty(), label + ": ds_add_rtn_u32 has no Metal text");
+            Require(count(add.metal, "atomic_fetch_add_explicit(") == 1u && count(add.metal, "simd_prefix_exclusive_sum(") == 2u, label + ": ds_add_rtn_u32 does not add once for both halves in the Metal text");
+            const auto swap = Compile({DsWrxchgRtnB32, ReturnOperands, WaitLds, DsWriteB32, WriteReturn}, options);
+            Require(!swap.metal.empty(), label + ": ds_wrxchg_rtn_b32 has no Metal text");
+            Require(count(swap.metal, "simd_any(") != 0u, label + ": ds_wrxchg_rtn_b32 has no lane rounds in the Metal text");
+            options.ordered = false;
+            const auto plain = Compile({DsAddRtnU32, ReturnOperands, WaitLds, DsWriteB32, WriteReturn}, options);
+            Require(!plain.metal.empty() && count(plain.metal, "simd_any(") == 0u, label + ": an unordered ds_add_rtn_u32 has lane rounds in the Metal text");
+        }
+    }
+}
+
 void CheckWithoutArithmetic() {
     const auto ordered = Compile({DsAddRtnU32, ReturnOperands, WaitLds, DsWriteB32, WriteReturn}, {64u, true, false});
     Require(Count(ordered, spv::OpAtomicIAdd) == 2u && GroupArithmetic(ordered) == 0u && !ordered.arithmeticCapability, "without subgroup arithmetic, a lane-ordered ds_add_rtn_u32 does not take the serialized path");
@@ -565,6 +587,7 @@ int main() {
         CheckLockedProgramsAreUnchanged();
         CheckSplitSubgroups();
         CheckWithoutArithmetic();
+        CheckWave64MetalText();
         CheckSwapRoundsAreOrdered();
         CheckOtherRoundsAreOrdered();
         CheckUnscopedWavesTakeThePlainPath();

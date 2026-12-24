@@ -1516,14 +1516,13 @@ struct Recorder::ProgressWatcher {
                     continue;
                 }
                 const std::uint64_t target = seen + 1;
-                const auto result = WaitSemaphore(context, timeline, target, 50'000'000ull);
+                std::uint64_t value = target;
+                const auto result = WatchSemaphore(context, timeline, target, 50'000'000ull, value);
                 if (result == VK_TIMEOUT) continue;
                 if (result != VK_SUCCESS) {
                     std::fprintf(stderr, "[gpu] progress watcher: vkWaitSemaphoresKHR failed (%d), watcher stops\n", static_cast<int>(result));
                     return;
                 }
-                std::uint64_t value = target;
-                if (SemaphoreValue(context, timeline, value) != VK_SUCCESS) value = target;
                 seen = std::max(target, value);
                 KernelWakeSleepers_nid_no_patch();
             }

@@ -245,7 +245,7 @@ VkResult VKAPI_CALL SignalSemaphore(VkDevice device, const VkSemaphoreSignalInfo
     return VK_SUCCESS;
 }
 
-VkResult VKAPI_CALL WaitSemaphores(VkDevice device, const VkSemaphoreWaitInfo* info, std::uint64_t timeout) {
+VkResult AwaitSemaphores(VkDevice device, const VkSemaphoreWaitInfo* info, std::uint64_t timeout) {
     const auto& lost = As<Device>(device)->queue->flight->lost;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(std::min<std::uint64_t>(timeout, 1ull << 62u));
     const bool any = (info->flags & VK_SEMAPHORE_WAIT_ANY_BIT) != 0;
@@ -255,7 +255,7 @@ VkResult VKAPI_CALL WaitSemaphores(VkDevice device, const VkSemaphoreWaitInfo* i
         for (std::uint32_t i = 0; i < info->semaphoreCount; ++i) {
             reached += As<Semaphore>(info->pSemaphores[i])->progress->Completed() >= info->pValues[i] ? 1u : 0u;
         }
-        if (reached == info->semaphoreCount || (any && reached != 0)) return Finished(device);
+        if (reached == info->semaphoreCount || (any && reached != 0)) return VK_SUCCESS;
         if (lost.load()) return VK_ERROR_DEVICE_LOST;
         if (timeout == 0 || std::chrono::steady_clock::now() >= deadline) return VK_TIMEOUT;
         for (std::uint32_t i = 0; i < info->semaphoreCount; ++i) {
@@ -267,6 +267,11 @@ VkResult VKAPI_CALL WaitSemaphores(VkDevice device, const VkSemaphoreWaitInfo* i
             break;
         }
     }
+}
+
+VkResult VKAPI_CALL WaitSemaphores(VkDevice device, const VkSemaphoreWaitInfo* info, std::uint64_t timeout) {
+    const auto result = AwaitSemaphores(device, info, timeout);
+    return result == VK_SUCCESS ? Finished(device) : result;
 }
 
 VkResult VKAPI_CALL CreateCommandPool(VkDevice, const VkCommandPoolCreateInfo* info, const VkAllocationCallbacks*, VkCommandPool* result) {
@@ -442,6 +447,21 @@ VkResult WaitSemaphores(VkDevice device, std::span<const VkSemaphore> semaphores
     if (VkResult result = VK_SUCCESS; Hooked<&TestHooks::waitSemaphores>(device, semaphores, values, any, timeout, result)) return result;
     const VkSemaphoreWaitInfo info{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, nullptr, any ? static_cast<VkSemaphoreWaitFlags>(VK_SEMAPHORE_WAIT_ANY_BIT) : 0u, static_cast<std::uint32_t>(semaphores.size()), semaphores.data(), values.data()};
     return WaitSemaphores(device, &info, timeout);
+}
+
+VkResult WatchSemaphore(VkDevice device, VkSemaphore semaphore, std::uint64_t value, std::uint64_t timeout, std::uint64_t& reached) {
+    if (VkResult result = VK_SUCCESS; Hooked<&TestHooks::waitSemaphores>(device, std::span<const VkSemaphore>(&semaphore, 1), std::span<const std::uint64_t>(&value, 1), false, timeout, result)) {
+        if (result != VK_SUCCESS) return result;
+    } else {
+        const VkSemaphoreWaitInfo info{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, nullptr, 0u, 1u, &semaphore, &value};
+        if (const auto waited = AwaitSemaphores(device, &info, timeout); waited != VK_SUCCESS) return waited;
+    }
+    if (VkResult result = VK_SUCCESS; Hooked<&TestHooks::semaphoreValue>(device, semaphore, reached, result)) {
+        if (result != VK_SUCCESS) reached = value;
+        return VK_SUCCESS;
+    }
+    reached = As<Semaphore>(semaphore)->progress->Completed();
+    return VK_SUCCESS;
 }
 
 void RegisterMemoryFunctions(const Register& use) {

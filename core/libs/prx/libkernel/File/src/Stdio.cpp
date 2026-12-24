@@ -41,10 +41,8 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
-#ifdef __APPLE__
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
-#endif
 
 static_assert(sizeof(KernelIovec) == sizeof(GuestSockets::Iovec));
 static_assert(sizeof(KernelIovec) == sizeof(AppArchiveBuffer) && offsetof(KernelIovec, length) == offsetof(AppArchiveBuffer, Length));
@@ -56,7 +54,6 @@ static constexpr std::uint64_t KERNEL_MNT_RDONLY = 0x1;
 static constexpr std::uint64_t KERNEL_MNT_NOEXEC = 0x4;
 static constexpr std::uint64_t KERNEL_MNT_NOSUID = 0x8;
 
-#if defined(__APPLE__)
 struct PositionedLock {
     std::mutex mutex;
 };
@@ -78,13 +75,10 @@ void File::SharePositionedTransfer(int from, int to) {
     if (!source) source = std::make_shared<PositionedLock>();
     g_positionedLocks[to] = source;
 }
-#endif
-#ifdef __APPLE__
 std::optional<File::PositionedTransferLock> File::LockAppendingTransfer(int descriptor) {
     if (!File::Appends(descriptor)) return std::nullopt;
     return LockPositionedTransfer(descriptor);
 }
-#endif
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -93,9 +87,7 @@ std::optional<File::PositionedTransferLock> File::LockAppendingTransfer(int desc
 #include <dirent.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
-#ifdef __APPLE__
 extern "C" ssize_t __getdirentries64(int fd, void* buffer, size_t bytes, off_t* base);
-#endif
 static int NativeRmdir(const std::filesystem::path& path) {
     return ::rmdir(path.c_str());
 }
@@ -175,7 +167,6 @@ static std::int64_t NativePread(int descriptor, void* buf, std::size_t nbytes, s
     const auto parts = File::TransferInParts(descriptor, &whole, 1, &offset, false);
     return parts == -2 ? static_cast<std::int64_t>(::pread(descriptor, buf, nbytes, static_cast<off_t>(offset))) : parts;
 }
-#ifdef __APPLE__
 std::int64_t File::WritevAtEnd(int descriptor, const iovec* iov, int iovcnt) {
     struct stat status{};
     if (!File::Appends(descriptor) || ::fstat(descriptor, &status) != 0 || !S_ISREG(status.st_mode)) return -2;
@@ -189,14 +180,11 @@ std::int64_t File::WritevAtEnd(int descriptor, const iovec* iov, int iovcnt) {
     errno = error;
     return result;
 }
-#endif
 static std::int64_t NativePwrite(int descriptor, const void* buf, std::size_t nbytes, std::int64_t offset) {
     const auto result = File::PwriteSharedMemory_nid_no_patch(descriptor, buf, nbytes, offset);
     if (result != -2) return result;
     const iovec whole{const_cast<void*>(buf), nbytes};
-#ifdef __APPLE__
     if (const auto appended = File::WritevAtEnd(descriptor, &whole, 1); appended != -2) return appended;
-#endif
     const auto parts = File::TransferInParts(descriptor, &whole, 1, &offset, true);
     return parts == -2 ? static_cast<std::int64_t>(::pwrite(descriptor, buf, nbytes, static_cast<off_t>(offset))) : parts;
 }
@@ -314,23 +302,11 @@ static int DeviceFilesystem(KernelStatfs* fs) {
 }
 
 #include <sys/statvfs.h>
-#ifdef __APPLE__
 #include <sys/mount.h>
-#else
-#include <sys/vfs.h>
-#endif
 static bool NativeIsPipe(int descriptor) {
-#ifdef __APPLE__
     struct stat file{};
     struct statfs kind{};
     return ::fstat(descriptor, &file) == 0 && S_ISFIFO(file.st_mode) && ::fstatfs(descriptor, &kind) != 0;
-#else
-    constexpr long PipeFilesystem = 0x50495045;
-    struct stat file{};
-    struct statfs kind{};
-    return ::fstat(descriptor, &file) == 0 && S_ISFIFO(file.st_mode) && ::fstatfs(descriptor, &kind) == 0
-        && static_cast<long>(kind.f_type) == PipeFilesystem;
-#endif
 }
 
 static int FillStatfs(const struct statvfs& host, bool noexec, KernelStatfs* fs);
@@ -338,22 +314,13 @@ static int FillStatfs(const struct statvfs& host, bool noexec, KernelStatfs* fs)
 static int NativeFstatfs(int descriptor, KernelStatfs* fs) {
     struct stat file{};
     if (::fstat(descriptor, &file) != 0) return SceErrorFromErrno(errno) & 0xffff;
-#ifdef __APPLE__
     if (S_ISSOCK(file.st_mode)) return GUEST_EINVAL;
     if (NativeIsPipe(descriptor)) return GUEST_EINVAL;
-#else
-    if (S_ISSOCK(file.st_mode) && (::fcntl(descriptor, F_GETFL) & O_PATH) == 0) return GUEST_EINVAL;
-    if (NativeIsPipe(descriptor)) return GUEST_EINVAL;
-#endif
     if (S_ISCHR(file.st_mode)) return DeviceFilesystem(fs);
     struct statvfs host{};
     if (::fstatvfs(descriptor, &host) != 0) return SceErrorFromErrno(errno) & 0xffff;
-#ifdef __APPLE__
     struct statfs mount{};
     const bool noexec = ::fstatfs(descriptor, &mount) == 0 && (mount.f_flags & MNT_NOEXEC);
-#else
-    const bool noexec = (host.f_flag & ST_NOEXEC) != 0;
-#endif
     return FillStatfs(host, noexec, fs);
 }
 
@@ -375,12 +342,8 @@ static int FillStatfs(const struct statvfs& host, bool noexec, KernelStatfs* fs)
 static int NativeStatfs(const std::filesystem::path& path, KernelStatfs* fs) {
     struct statvfs host{};
     if (::statvfs(path.c_str(), &host) != 0) return SceErrorFromErrno(errno == ENOENT ? NotFoundError_nid_no_patch(path) : errno) & 0xffff;
-#ifdef __APPLE__
     struct statfs mount{};
     const bool noexec = ::statfs(path.c_str(), &mount) == 0 && (mount.f_flags & MNT_NOEXEC);
-#else
-    const bool noexec = (host.f_flag & ST_NOEXEC) != 0;
-#endif
     return FillStatfs(host, noexec, fs);
 }
 
@@ -389,7 +352,6 @@ static int NativeStatfs(const std::filesystem::path& path, KernelStatfs* fs) {
 extern "C" int APS5_VABI pipe2_nid_postfix(int* descriptors, int flags) {
     if ((flags & ~(SCE_KERNEL_O_NONBLOCK | SCE_KERNEL_O_CLOEXEC)) != 0) return PosixFailure(GUEST_EINVAL);
     int native[2];
-#if defined(__APPLE__)
     int result = ::pipe(native);
     if (result == 0) {
         for (const int descriptor : native) {
@@ -404,16 +366,6 @@ extern "C" int APS5_VABI pipe2_nid_postfix(int* descriptors, int flags) {
             }
         }
     }
-#else
-    int hostFlags = 0;
-#ifdef O_CLOEXEC
-    if ((flags & SCE_KERNEL_O_CLOEXEC) != 0) hostFlags |= O_CLOEXEC;
-#endif
-#ifdef O_NONBLOCK
-    if ((flags & SCE_KERNEL_O_NONBLOCK) != 0) hostFlags |= O_NONBLOCK;
-#endif
-    const int result = ::pipe2(native, hostFlags);
-#endif
     if (result != 0) return PosixFailure(SceErrorFromErrno(errno) & 0xffff);
     File::RememberPipe(native[0], flags);
     File::RememberPipe(native[1], flags);
@@ -783,21 +735,6 @@ int APS5_VABI dup2_nid_postfix(int from, int to) {
     return result;
 }
 
-#ifdef __linux__
-static std::mutex g_flockTransitions;
-
-static bool HoldsSharedFlock(int descriptor) {
-    std::FILE* info = std::fopen(("/proc/self/fdinfo/" + std::to_string(descriptor)).c_str(), "re");
-    if (info == nullptr) throw std::runtime_error("flock: cannot read the lock state of fd=" + std::to_string(descriptor) + ", errno=" + std::to_string(errno));
-    char line[256];
-    bool shared = false;
-    while (std::fgets(line, sizeof(line), info) != nullptr)
-        if (std::strncmp(line, "lock:", 5) == 0 && std::strstr(line, " FLOCK ") != nullptr && std::strstr(line, " READ ") != nullptr) shared = true;
-    std::fclose(info);
-    return shared;
-}
-#endif
-
 int APS5_VABI flock_nid_postfix(int d, int operation) {
     if (File::IsVirtualDirectoryDescriptor(d)) return PosixFailure(GUEST_EISDIR);
     if (GuestSockets::IsOpen(d) || IsKqueueDescriptor_nid_no_patch(d) || IsKsemDescriptor(d) || File::IsSharedMemoryDescriptor_nid_no_patch(d)) return PosixFailure(GUEST_EOPNOTSUPP);
@@ -807,18 +744,9 @@ int APS5_VABI flock_nid_postfix(int d, int operation) {
     if (S_ISFIFO(status.st_mode)) return PosixFailure(GUEST_EOPNOTSUPP);
     const int type = operation & 8 ? 8 : operation & 2 ? 2 : operation & 1 ? 1 : 0;
     if (type == 0) return PosixFailure(GUEST_EBADF);
-#ifdef __linux__
-    std::unique_lock serial(g_flockTransitions, std::defer_lock);
-    if ((operation & 4) || type == 8) serial.lock();
-    const bool keepShared = type == 2 && (operation & 4) && HoldsSharedFlock(d);
-#endif
     if (NativeFlock(d, type | (operation & 4)) != 0) {
         const int error = errno;
         if ((operation & 4) && error == EWOULDBLOCK) {
-#ifdef __linux__
-            if (keepShared && ::flock(d, LOCK_SH | LOCK_NB) != 0)
-                throw std::runtime_error(std::string(__func__) + ": cannot take back the shared lock the host dropped in a failed upgrade, fd=" + std::to_string(d) + ", errno=" + std::to_string(errno));
-#endif
             return PosixFailure(GUEST_EWOULDBLOCK);
         }
         throw std::runtime_error(std::string(__func__) + ": flock failed, fd=" + std::to_string(d) + ", errno=" + std::to_string(error));
@@ -1110,11 +1038,7 @@ static int KernelFdatasync(int fd) {
     if (File::IsVirtualDirectoryDescriptor(fd)) return SceErrorFromErrno(GUEST_EISDIR);
     if (GuestSockets::IsOpen(fd) || IsKqueueDescriptor_nid_no_patch(fd) || IsKsemDescriptor(fd) || File::IsSharedMemoryDescriptor_nid_no_patch(fd)) return SceErrorFromErrno(GUEST_EINVAL);
     if (File::IsArchivedFile(fd) || AppArchiveMaterializedDescriptor_nid_no_patch(fd, nullptr)) return 0;
-#if defined(__APPLE__)
     if (::fsync(fd) != 0) return SceErrorFromErrno(errno);
-#else
-    if (::fdatasync(fd) != 0) return SceErrorFromErrno(errno);
-#endif
     return 0;
 }
 
@@ -1149,7 +1073,6 @@ static bool InsideApp0(int fd) {
     return inside;
 }
 
-#ifdef __APPLE__
 static unsigned char GuestEntryType(int fd, const struct dirent& entry, bool followLinks) {
     if (entry.d_type != DT_LNK && entry.d_type != DT_UNKNOWN) return entry.d_type;
     if (entry.d_type == DT_LNK && !followLinks) return DT_LNK;
@@ -1232,81 +1155,6 @@ static int KernelGetdirentries(int fd, char* buf, int nbytes, int64_t* basep) {
     }
     return finish(index, static_cast<int>(written));
 }
-#else
-static unsigned char GuestEntryType(int fd, const struct dirent64& entry, bool followLinks) {
-    if (entry.d_type != DT_LNK && entry.d_type != DT_UNKNOWN) return entry.d_type;
-    if (entry.d_type == DT_LNK && !followLinks) return DT_LNK;
-    const int savedErrno = errno;
-    struct stat target{};
-    const bool found = ::fstatat(fd, entry.d_name, &target, followLinks ? 0 : AT_SYMLINK_NOFOLLOW) == 0;
-    errno = savedErrno;
-    if (!found) return entry.d_type;
-    if (S_ISDIR(target.st_mode)) return DT_DIR;
-    if (S_ISREG(target.st_mode)) return DT_REG;
-    if (S_ISLNK(target.st_mode)) return DT_LNK;
-    return entry.d_type;
-}
-
-static int KernelGetdirentries(int fd, char* buf, int nbytes, int64_t* basep) {
-    if (GuestSockets::IsOpen(fd) || File::IsArchivedFile(fd)) return SceErrorFromErrno(GUEST_EINVAL);
-    constexpr std::size_t GuestHeaderBytes = 8;
-    constexpr std::size_t GuestMaxName = 255;
-    const bool tracked = File::IsDirectoryDescriptor(fd);
-    struct stat status{};
-    if (!tracked && ::fstat(fd, &status) != 0) return SceErrorFromErrno(errno);
-    if (!tracked && !S_ISDIR(status.st_mode)) return SceErrorFromErrno(GUEST_EINVAL);
-    if (buf == nullptr) return SceErrorFromErrno(GUEST_EFAULT);
-    if (nbytes <= 0) return SceErrorFromErrno(GUEST_EINVAL);
-    if (tracked) return File::ReadDirectoryDescriptor(fd, buf, nbytes, basep);
-    const off_t base = ::lseek(fd, 0, SEEK_CUR);
-    if (base < 0) return SceErrorFromErrno(errno);
-    constexpr std::size_t MaxHostChunk = 64 * 1024;
-    std::vector<char> host(std::min(std::max(static_cast<std::size_t>(nbytes), std::size_t{4096}), MaxHostChunk));
-#ifdef __EMSCRIPTEN__
-    const auto read = ::getdents(fd, reinterpret_cast<struct dirent*>(host.data()), host.size());
-#else
-    const auto read = ::syscall(SYS_getdents64, fd, host.data(), host.size());
-#endif
-    if (read < 0) return SceErrorFromErrno(errno);
-    off_t resume = base;
-    const bool followLinks = InsideApp0(fd);
-    std::string staged;
-    std::size_t written = 0;
-    const auto finish = [&](off_t resumeAt, int result) {
-        const auto guestBase = static_cast<int64_t>(base);
-        if ((written != 0 && !GuestCopyOut_nid_no_patch(buf, staged.data(), written)) ||
-            (basep != nullptr && !GuestCopyOut_nid_no_patch(basep, &guestBase, sizeof(guestBase)))) {
-            ::lseek(fd, base, SEEK_SET);
-            return SceErrorFromErrno(GUEST_EFAULT);
-        }
-        if (::lseek(fd, resumeAt, SEEK_SET) < 0) return SceErrorFromErrno(errno);
-        return result;
-    };
-    for (long offset = 0; offset < read;) {
-        const auto* entry = reinterpret_cast<const struct dirent64*>(host.data() + offset);
-        const auto nameLength = std::strlen(entry->d_name);
-        const auto record = (GuestHeaderBytes + nameLength + 1 + 3) & ~std::size_t{3};
-        if (nameLength > GuestMaxName || written + record > static_cast<std::size_t>(nbytes)) {
-            if (written != 0) return finish(resume, static_cast<int>(written));
-            return finish(resume, nameLength > GuestMaxName ? static_cast<int>(0x80020000u | GUEST_ENAMETOOLONG) : SceErrorFromErrno(GUEST_EINVAL));
-        }
-        staged.resize(written + record);
-        char* out = staged.data() + written;
-        const auto fileNumber = static_cast<std::uint32_t>(entry->d_ino);
-        const auto recordLength = static_cast<std::uint16_t>(record);
-        const auto nameBytes = static_cast<std::uint8_t>(nameLength);
-        std::memcpy(out, &fileNumber, sizeof(fileNumber));
-        std::memcpy(out + 4, &recordLength, sizeof(recordLength));
-        out[6] = static_cast<char>(GuestEntryType(fd, *entry, followLinks));
-        out[7] = static_cast<char>(nameBytes);
-        std::memcpy(out + GuestHeaderBytes, entry->d_name, nameLength);
-        written += record;
-        resume = entry->d_off;
-        offset += entry->d_reclen;
-    }
-    return finish(resume, static_cast<int>(written));
-}
-#endif
 
 
 int APS5_VABI sceKernelGetdirentries(int fd, char* buf, int nbytes, int64_t* basep) {
@@ -1363,21 +1211,9 @@ static int CopyIovecs(const KernelIovec* iov, int iovcnt, std::vector<KernelIove
     if (address == 0 || bytes > UINTPTR_MAX - address) return SceErrorFromErrno(GUEST_EFAULT);
     GuestArena::GuestArenaPrepareHostRead_nid_no_patch(iov, bytes);
     vectors.resize(static_cast<std::size_t>(iovcnt));
-#if defined(__linux__)
-    iovec local{vectors.data(), bytes};
-    iovec remote{const_cast<KernelIovec*>(iov), bytes};
-    const int saved = errno;
-    const auto copied = ::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0);
-    if (copied < 0 && errno != EFAULT) throw std::runtime_error("iovec: process_vm_readv failed with errno " + std::to_string(errno));
-    errno = saved;
-    if (copied < 0 || static_cast<std::size_t>(copied) != bytes) return SceErrorFromErrno(GUEST_EFAULT);
-#elif defined(__APPLE__)
     mach_vm_size_t copied = 0;
     if (::mach_vm_read_overwrite(::mach_task_self(), reinterpret_cast<mach_vm_address_t>(iov), bytes,
             reinterpret_cast<mach_vm_address_t>(vectors.data()), &copied) != KERN_SUCCESS || copied != bytes) return SceErrorFromErrno(GUEST_EFAULT);
-#else
-    throw std::runtime_error("iovec: checked guest copies are not implemented on this host");
-#endif
     std::size_t total = 0;
     for (const auto& vector : vectors) {
         if (vector.length > static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max()) - total) return SceErrorFromErrno(GUEST_EINVAL);
@@ -1434,7 +1270,6 @@ static int64_t KernelPwrite(int d, const void* buf, size_t nbytes, int64_t offse
     return result < 0 ? SceErrorFromErrno(errno) : result;
 }
 
-#ifdef __APPLE__
 static std::int64_t EmptyIovecsResult(int d, bool write, bool positioned) {
     const int flags = ::fcntl(d, F_GETFL);
     if (flags < 0) return SceErrorFromErrno(errno);
@@ -1442,7 +1277,6 @@ static std::int64_t EmptyIovecsResult(int d, bool write, bool positioned) {
     if (positioned && ::lseek(d, 0, SEEK_CUR) < 0) return SceErrorFromErrno(errno);
     return 0;
 }
-#endif
 
 static int64_t KernelReadv(int d, const KernelIovec* guestIov, int iovcnt) {
     if (File::IsDirectoryDescriptor(d)) return SceErrorFromErrno(GUEST_EISDIR);
@@ -1458,10 +1292,8 @@ static int64_t KernelReadv(int d, const KernelIovec* guestIov, int iovcnt) {
     }
     if (File::IsRandomDevice(d)) return ReadRandomIovecs(d, iov, iovcnt);
     if (const auto archived = File::ReadArchivedIovecs(d, iov, iovcnt, nullptr)) return *archived < 0 ? SceErrorFromErrno(static_cast<int>(-*archived)) : *archived;
-#ifdef __APPLE__
     if (iovcnt == 0) return EmptyIovecsResult(d, false, false);
     const auto appending = File::LockAppendingTransfer(d);
-#endif
     const auto parts = File::TransferInParts(d, NativeIovecs(iov), iovcnt, nullptr, false);
     const auto result = parts == -2 ? static_cast<std::int64_t>(::readv(d, NativeIovecs(iov), iovcnt)) : parts;
     return result < 0 ? SceErrorFromErrno(errno) : result;
@@ -1481,10 +1313,8 @@ static int64_t KernelWritev(int d, const KernelIovec* guestIov, int iovcnt) {
     PrepareWriteIovecs(iov, iovcnt);
     const auto sharedResult = File::WritevSharedMemory_nid_no_patch(d, NativeIovecs(iov), iovcnt);
     if (sharedResult != -2) return sharedResult < 0 ? SceErrorFromErrno(errno) : sharedResult;
-#ifdef __APPLE__
     if (iovcnt == 0) return EmptyIovecsResult(d, true, false);
     const auto appending = File::LockAppendingTransfer(d);
-#endif
     const auto parts = File::TransferInParts(d, NativeIovecs(iov), iovcnt, nullptr, true);
     const auto result = parts == -2 ? static_cast<std::int64_t>(::writev(d, NativeIovecs(iov), iovcnt)) : parts;
     return result < 0 ? SceErrorFromErrno(errno) : result;
@@ -1501,9 +1331,7 @@ static int64_t KernelPreadv(int d, const KernelIovec* guestIov, int iovcnt, int6
     if (!OpenIovecs(iov, iovcnt, destinations)) return SceErrorFromErrno(GUEST_EFAULT);
     if (File::IsRandomDevice(d)) return ReadRandomIovecs(d, iov, iovcnt);
     if (const auto archived = File::ReadArchivedIovecs(d, iov, iovcnt, &offset)) return *archived < 0 ? SceErrorFromErrno(static_cast<int>(-*archived)) : *archived;
-#ifdef __APPLE__
     if (iovcnt == 0) return EmptyIovecsResult(d, false, true);
-#endif
     const auto parts = File::TransferInParts(d, NativeIovecs(iov), iovcnt, &offset, false);
     const auto result = parts == -2 ? static_cast<std::int64_t>(::preadv(d, NativeIovecs(iov), iovcnt, static_cast<off_t>(offset))) : parts;
     return result < 0 ? SceErrorFromErrno(errno) : result;
@@ -1520,10 +1348,8 @@ static int64_t KernelPwritev(int d, const KernelIovec* guestIov, int iovcnt, int
     PrepareWriteIovecs(iov, iovcnt);
     const auto sharedResult = File::PwritevSharedMemory_nid_no_patch(d, NativeIovecs(iov), iovcnt, offset);
     if (sharedResult != -2) return sharedResult < 0 ? SceErrorFromErrno(errno) : sharedResult;
-#ifdef __APPLE__
     if (iovcnt == 0) return EmptyIovecsResult(d, true, true);
     if (const auto appended = File::WritevAtEnd(d, NativeIovecs(iov), iovcnt); appended != -2) return appended < 0 ? SceErrorFromErrno(errno) : appended;
-#endif
     const auto parts = File::TransferInParts(d, NativeIovecs(iov), iovcnt, &offset, true);
     const auto result = parts == -2 ? static_cast<std::int64_t>(::pwritev(d, NativeIovecs(iov), iovcnt, static_cast<off_t>(offset))) : parts;
     return result < 0 ? SceErrorFromErrno(errno) : result;

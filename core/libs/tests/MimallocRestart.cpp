@@ -8,11 +8,9 @@
 #include <memory>
 #include <string>
 #include <string_view>
-#ifdef __APPLE__
 #include <cstdint>
 #include <mach-o/dyld.h>
 #include <vector>
-#endif
 
 namespace {
 
@@ -22,7 +20,6 @@ void Require(bool condition, const char* message) {
     std::exit(1);
 }
 
-#ifdef __APPLE__
 std::string Executable() {
     std::uint32_t size = 0;
     _NSGetExecutablePath(nullptr, &size);
@@ -30,12 +27,6 @@ std::string Executable() {
     if (_NSGetExecutablePath(executable.data(), &size) != 0) return {};
     return executable.data();
 }
-#else
-std::string Executable() {
-    std::error_code error;
-    return std::filesystem::read_symlink("/proc/self/exe", error).string();
-}
-#endif
 
 void RunChild(const std::string& executable, const char* mode, const char* envValue) {
     const pid_t pid = fork();

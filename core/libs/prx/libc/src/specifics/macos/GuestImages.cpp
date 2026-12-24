@@ -1,5 +1,3 @@
-#ifdef __APPLE__
-
 #include "prx/libc/include/specifics/linux/ElfTypes.hpp"
 #include <mach-o/dyld.h>
 #include <mach-o/getsect.h>
@@ -66,4 +64,3 @@ extern "C" int dl_iterate_phdr(int (*callback)(dl_phdr_info*, std::size_t, void*
     return 0;
 }
 
-#endif

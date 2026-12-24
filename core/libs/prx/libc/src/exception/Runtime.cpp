@@ -15,7 +15,6 @@
 #include <cerrno>
 #include <unistd.h>
 
-#ifdef __APPLE__
 namespace {
 
 [[maybe_unused]] const bool hostRefstringPrepared = [] {
@@ -28,7 +27,6 @@ namespace {
 }();
 
 }
-#endif
 
 namespace __cxxabiv1 {
 struct __class_type_info::__upcast_result {
@@ -115,7 +113,6 @@ inline std::atomic<void(*)()> terminateHandler {DefaultTerminate};
 }
 [[noreturn]] void Terminate() { InvokeTerminate(terminateHandler.load(std::memory_order_acquire)); }
 
-#ifdef __APPLE__
 // On macOS an exception the host C++ runtime threw (NotImplemented's, any libc++ throw) that nothing
 // catches ends in the host's std::terminate, not in InvokeTerminate as on Linux and Windows, where
 // the host runtime is this one. The host's handler is this function: it does what InvokeTerminate
@@ -158,7 +155,6 @@ inline std::atomic<void(*)()> terminateHandler {DefaultTerminate};
 }
 
 [[maybe_unused]] const bool hostTerminateInstalled = (std::set_terminate(HostTerminate), true);
-#endif
 
 _Unwind_Exception* UnwindOf(Header* header) {
     return Native(header->unwind.exception_class) ? &header->unwind : reinterpret_cast<_Unwind_Exception*>(header->landing);

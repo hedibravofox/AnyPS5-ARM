@@ -25,12 +25,7 @@
 #include <tuple>
 
 #include <sys/utsname.h>
-#ifdef __linux__
-#include <sys/sysinfo.h>
-#endif
-#ifdef __APPLE__
 #include <sys/sysctl.h>
-#endif
 #include <climits>
 #include <fcntl.h>
 #include <sys/file.h>
@@ -38,14 +33,8 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
-#ifdef __APPLE__
 #include <crt_externs.h>
 #include <mach-o/dyld.h>
-#endif
-
-#if !defined(__APPLE__)
-extern char** environ;
-#endif
 
 #if __has_include("RunReportRevision.hpp")
 #include "RunReportRevision.hpp"
@@ -252,18 +241,6 @@ std::optional<std::string> CpuBrand() {
         if (!text.empty()) return text;
     }
 #endif
-#ifdef __linux__
-    std::ifstream cpuinfo("/proc/cpuinfo");
-    for (std::string line; std::getline(cpuinfo, line);) {
-        if (line.rfind("model name", 0) == 0 || line.rfind("Model", 0) == 0) {
-            const auto colon = line.find(':');
-            if (colon != std::string::npos) {
-                auto text = CollapseSpaces(line.substr(colon + 1u));
-                if (!text.empty()) return text;
-            }
-        }
-    }
-#endif
     return std::nullopt;
 }
 
@@ -276,19 +253,6 @@ std::int64_t WholeGiB(std::uint64_t bytes) {
 SystemInfo ProbeHost() {
     SystemInfo info;
     info.cpu = CpuBrand();
-#if defined(__linux__)
-    std::string name, versionId;
-    std::ifstream release("/etc/os-release");
-    for (std::string line; std::getline(release, line);) {
-        if (line.rfind("NAME=", 0) == 0) name = OsReleaseValue(line.substr(5u)).value_or("");
-        else if (line.rfind("VERSION_ID=", 0) == 0) versionId = OsReleaseValue(line.substr(11u)).value_or("");
-    }
-    utsname kernel{};
-    const std::string release_ = uname(&kernel) == 0 ? std::string(kernel.release) : std::string();
-    if (const auto version = FormatOsVersion(name.empty() ? "Linux" : name, versionId, release_); !version.empty()) info.osVersion = version;
-    struct sysinfo memory{};
-    if (sysinfo(&memory) == 0) info.ramGiB = WholeGiB(static_cast<std::uint64_t>(memory.totalram) * memory.mem_unit);
-#elif defined(__APPLE__)
     char buffer[256] = {};
     std::size_t size = sizeof(buffer);
     if (sysctlbyname("kern.osproductversion", buffer, &size, nullptr, 0) == 0) info.osVersion = "macOS " + CollapseSpaces(buffer);
@@ -298,7 +262,6 @@ SystemInfo ProbeHost() {
     size = sizeof(buffer);
     std::memset(buffer, 0, sizeof(buffer));
     if (!info.cpu && sysctlbyname("machdep.cpu.brand_string", buffer, &size, nullptr, 0) == 0) info.cpu = CollapseSpaces(buffer);
-#endif
     if (info.ramGiB && *info.ramGiB < 1) info.ramGiB.reset();
     return info;
 }
@@ -370,12 +333,7 @@ std::string LowerAscii(std::string_view text) {
 
 std::vector<std::string> OsIdentityWords() {
     std::vector<std::string> words;
-#if defined(__linux__)
-    std::ifstream release("/etc/os-release");
-    words = OsIdentityFromOsRelease(release);
-#elif defined(__APPLE__)
     words.push_back("macos");
-#endif
     return words;
 }
 
@@ -518,19 +476,8 @@ std::optional<std::string> FlagFromArguments(const std::vector<std::string>& arg
 
 std::vector<std::string> CommandLineArguments() {
     std::vector<std::string> arguments;
-#if defined(__APPLE__)
     char** argv = *_NSGetArgv();
     for (int index = 0; index < *_NSGetArgc(); ++index) arguments.emplace_back(argv[index]);
-#else
-    std::ifstream file("/proc/self/cmdline", std::ios::binary);
-    std::string all((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    for (std::size_t begin = 0; begin < all.size();) {
-        const auto end = all.find('\0', begin);
-        arguments.push_back(all.substr(begin, end == std::string::npos ? std::string::npos : end - begin));
-        if (end == std::string::npos) break;
-        begin = end + 1u;
-    }
-#endif
     return arguments;
 }
 
@@ -558,11 +505,7 @@ EnvironmentVariables RecipeEnvironment(const EnvironmentVariables& all) {
 
 EnvironmentVariables ProcessEnvironment() {
     std::vector<std::string> entries;
-#if defined(__APPLE__)
     char** variables = *_NSGetEnviron();
-#else
-    char** variables = ::environ;
-#endif
     for (char** entry = variables; entry != nullptr && *entry != nullptr; ++entry) entries.emplace_back(*entry);
     EnvironmentVariables all;
     for (const auto& entry : entries) {
@@ -587,25 +530,16 @@ std::vector<std::string> ConfigFileNames(const EnvironmentVariables& environment
 
 fs::path ExecutableDirectory() {
     std::error_code error;
-#if defined(__APPLE__)
     std::uint32_t size = 0;
     _NSGetExecutablePath(nullptr, &size);
     std::string path(size, '\0');
     if (_NSGetExecutablePath(path.data(), &size) != 0) return {};
     path.resize(std::strlen(path.c_str()));
     return fs::weakly_canonical(path, error).parent_path();
-#else
-    return fs::read_symlink("/proc/self/exe", error).parent_path();
-#endif
 }
 
 fs::path UserStateDirectory() {
-#if defined(__APPLE__)
     if (const char* home = std::getenv("HOME"); home != nullptr && *home != '\0') return fs::path(home) / "Library" / "Application Support" / "AnyPS5";
-#else
-    if (const char* base = std::getenv("XDG_DATA_HOME"); base != nullptr && *base == '/') return fs::path(base) / "AnyPS5";
-    if (const char* home = std::getenv("HOME"); home != nullptr && *home == '/') return fs::path(home) / ".local" / "share" / "AnyPS5";
-#endif
     return {};
 }
 
@@ -1038,7 +972,7 @@ bool WriteAtomically(const fs::path& target, std::string_view bytes, std::string
         done += static_cast<std::size_t>(count);
     }
     bool durable = done == bytes.size();
-#if defined(__APPLE__) && defined(F_FULLFSYNC)
+#if defined(F_FULLFSYNC)
     durable = durable && (::fcntl(descriptor, F_FULLFSYNC) == 0 || ::fsync(descriptor) == 0);
 #else
     durable = durable && ::fsync(descriptor) == 0;
@@ -1267,11 +1201,7 @@ Report Collector::Snapshot(Exit exit, Stop stop, std::optional<std::int64_t> exi
         if (!std::regex_match(*report.game.contentVersion, version)) report.game.contentVersion.reset();
     }
     if (report.game.name) report.game.name = SafeText(*report.game.name, host);
-#if defined(__APPLE__)
     report.os = "macos";
-#else
-    report.os = "linux";
-#endif
     report.runId = settings.runId;
     report.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     report.exit = exit;

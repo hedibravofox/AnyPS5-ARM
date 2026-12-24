@@ -16,17 +16,13 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#ifdef __APPLE__
 #include <filesystem>
-#endif
-#ifdef __APPLE__
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include <atomic>
 #include <cstdio>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <stdexcept>
-#endif
 
 namespace {
 
@@ -60,30 +56,18 @@ int HostFailure(const char* operation, int error) {
 
 class JitObject {
 public:
-#if defined(__APPLE__)
     JitObject(std::size_t bytes, void* memory) : bytes(bytes), memory(memory) {}
     ~JitObject() { ::munmap(memory, bytes); }
-#else
-    explicit JitObject(std::size_t bytes) : bytes(bytes) {}
-#endif
     JitObject(const JitObject&) = delete;
     JitObject& operator=(const JitObject&) = delete;
 
     std::size_t Bytes() const { return bytes; }
 
-#ifdef __APPLE__
     void* Memory() const { return memory; }
-#else
-    HostSharedMemory Host(int descriptor) const {
-        return descriptor;
-    }
-#endif
 
 private:
     std::size_t bytes;
-#if defined(__APPLE__)
     void* memory;
-#endif
 };
 
 struct JitDescriptor {
@@ -94,7 +78,6 @@ struct JitDescriptor {
 std::mutex g_jitLock;
 std::map<int, JitDescriptor> g_jitDescriptors;
 
-#ifdef __APPLE__
 // Under Rosetta no descriptor maps runnable code: a PROT_EXEC mapping of a regular file is refused (EPERM) and
 // code in a POSIX shared memory mapping faults when run. The object's memory is anonymous shared memory that
 // every view aliases (MapView); the descriptor is an unlinked shared memory object of the same size that names
@@ -155,32 +138,6 @@ int MapView(void** address, const JitObject& object, int protection) {
     }
     return 0;
 }
-#else
-int CreateBacking(std::size_t bytes, int* descriptor, std::shared_ptr<JitObject>* object) {
-#ifdef __APPLE__
-    auto path = (std::filesystem::temp_directory_path() / "anyps5-jit-XXXXXX").string();
-    const int file = mkstemp(path.data());
-    if (file < 0) return HostFailure("create JIT shared memory", errno);
-    if (unlink(path.c_str()) != 0 || fcntl(file, F_SETFD, FD_CLOEXEC) != 0) {
-        const int error = errno;
-        ::close(file);
-        return HostFailure("create JIT shared memory", error);
-    }
-#else
-    const int file = memfd_create("anyps5 jit shared memory", MFD_CLOEXEC);
-    if (file < 0) return HostFailure("create JIT shared memory", errno);
-#endif
-    const bool representable = bytes <= static_cast<std::uint64_t>(std::numeric_limits<off_t>::max());
-    if (!representable || ftruncate(file, static_cast<off_t>(bytes)) != 0) {
-        const int error = !representable || errno == EFBIG ? ENOMEM : errno;
-        ::close(file);
-        return HostFailure("size JIT shared memory", error);
-    }
-    *descriptor = file;
-    *object = std::make_shared<JitObject>(bytes);
-    return 0;
-}
-#endif
 
 int DuplicateDescriptor(int descriptor) {
     return fcntl(descriptor, F_DUPFD_CLOEXEC, 0);
@@ -259,11 +216,7 @@ int APS5_VABI sceKernelJitMapSharedMemory(int fd, int prot, void** startOut) {
         std::size_t arenaBytes = 0;
         GuestArena::GuestArenaRange_nid_postfix(&arenaBase, &arenaBytes);
         if (arenaBytes != 0 && reinterpret_cast<std::uintptr_t>(address) - arenaBase >= arenaBytes) address = nullptr;
-#ifdef __APPLE__
         if (const int result = MapView(&address, object, prot)) return result;
-#else
-        if (const int result = DoMapShared(&address, object.Bytes(), prot, object.Host(fd))) return result;
-#endif
         bytes = object.Bytes();
     }
     if (!GuestCopyOut_nid_no_patch(startOut, &address, sizeof(address))) {

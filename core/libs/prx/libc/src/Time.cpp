@@ -65,14 +65,12 @@ std::int64_t utcSeconds(const std::tm& time) {
     return days * SECONDS_PER_DAY + std::int64_t{time.tm_hour} * 3600 + std::int64_t{time.tm_min} * 60 + time.tm_sec;
 }
 
-#if defined(__APPLE__)
 constexpr std::int64_t CALENDAR_CYCLE_SECONDS = 146097 * SECONDS_PER_DAY;
 constexpr int HOST_ORDINARY_FIRST_YEAR = 0;
 constexpr int HOST_ORDINARY_LAST_YEAR = std::numeric_limits<int>::max();
 constexpr std::int64_t HOST_FIRST_SECOND = -2208988800;
 constexpr std::int64_t HOST_LAST_SECOND = std::numeric_limits<std::int64_t>::max();
 
-#ifdef __APPLE__
 bool timeOfLocalSeconds(std::int64_t local, std::int64_t& time) {
     if (local < std::numeric_limits<std::int64_t>::min() + SECONDS_PER_DAY) return false;
     time = local;
@@ -86,9 +84,6 @@ bool timeOfLocalSeconds(std::int64_t local, std::int64_t& time) {
     }
     return true;
 }
-#endif
-
-#endif
 
 void copyCalendarFields(const std::tm& host, GuestTm& guest) {
     guest.tm_sec = host.tm_sec;
@@ -114,11 +109,7 @@ std::tm toHostTm(const GuestTm& guest) {
     host.tm_yday = guest.tm_yday;
     host.tm_isdst = guest.tm_isdst;
     host.tm_gmtoff = static_cast<long>(guest.tm_gmtoff);
-#ifdef __APPLE__
     host.tm_zone = const_cast<char*>(guest.tm_zone);
-#else
-    host.tm_zone = guest.tm_zone;
-#endif
     return host;
 }
 
@@ -158,22 +149,6 @@ bool utcCalendarFields(std::int64_t time, GuestTm& result) {
 }
 
 }
-
-#ifdef __linux__
-#include <cstdlib>
-
-namespace {
-
-const bool timeZoneFixed = [] {
-    const int savedErrno = errno;
-    if (std::getenv("TZ") == nullptr) ::setenv("TZ", ":/etc/localtime", 0);
-    ::tzset();
-    errno = savedErrno;
-    return true;
-}();
-
-}  // namespace
-#endif
 
 namespace {
 
@@ -702,13 +677,11 @@ int64_t APS5_VABI libc_mktime_nid_postfix(GuestTm* timeptr) {
     }
     host.tm_wday = -1;
     int64_t moved = 0;
-#if defined(__APPLE__)
     const bool ordinary = host.tm_year > HOST_ORDINARY_FIRST_YEAR && host.tm_year < HOST_ORDINARY_LAST_YEAR && host.tm_mon >= 0 && host.tm_mon < 12
         && host.tm_mday >= 1 && host.tm_mday <= 31 && host.tm_hour >= 0 && host.tm_hour < 24 && host.tm_min >= 0 && host.tm_min < 60
         && host.tm_sec >= 0 && host.tm_sec <= 60;
     constexpr std::int64_t firstOrdinary = HOST_FIRST_SECOND + SECONDS_PER_DAY;
     const std::int64_t approximate = ordinary ? firstOrdinary : utcSeconds(host);
-#ifdef __APPLE__
     if (approximate < firstOrdinary) {
         std::int64_t time = 0;
         GuestTm normalized{};
@@ -719,7 +692,6 @@ int64_t APS5_VABI libc_mktime_nid_postfix(GuestTm* timeptr) {
         }
         return time;
     }
-#endif
     if (!ordinary || approximate < firstOrdinary || approximate > HOST_LAST_SECOND - SECONDS_PER_DAY) {
         if (approximate < firstOrdinary || approximate > HOST_LAST_SECOND - SECONDS_PER_DAY)
             moved = calendarCycles(approximate - firstOrdinary, CALENDAR_CYCLE_SECONDS) * CALENDAR_CYCLE_SECONDS;
@@ -729,7 +701,6 @@ int64_t APS5_VABI libc_mktime_nid_postfix(GuestTm* timeptr) {
         host = toHostTm(window);
         host.tm_wday = -1;
     }
-#endif
     const std::time_t t = std::mktime(&host);
     if (t == static_cast<std::time_t>(-1) && host.tm_wday == -1) return -1;
     const int64_t time = static_cast<int64_t>(t) + moved;

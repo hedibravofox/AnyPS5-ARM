@@ -1,4 +1,3 @@
-#ifdef __APPLE__
 #include "prx/libc/include/GuestGs.hpp"
 #include <pthread.h>
 #include <cstdio>
@@ -23,4 +22,3 @@ extern "C" void GuestGsSet_nid_no_patch(std::uint64_t base) {
         std::abort();
     }
 }
-#endif

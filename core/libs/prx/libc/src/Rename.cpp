@@ -5,16 +5,13 @@
 #include <cerrno>
 #include <filesystem>
 #include <new>
-#ifdef __APPLE__
 #include <string>
 #include <sys/stat.h>
-#endif
 
 std::error_code RenameNative_nid_no_patch(const std::filesystem::path& source, const std::filesystem::path& destination, [[maybe_unused]] bool replacesExisting) {
     namespace fs = std::filesystem;
     std::error_code error;
     fs::rename(source, destination, error);
-#ifdef __APPLE__
     if (error == std::errc::permission_denied && replacesExisting) {
         struct stat from{};
         struct stat to{};
@@ -29,7 +26,6 @@ std::error_code RenameNative_nid_no_patch(const std::filesystem::path& source, c
             }
         }
     }
-#endif
     if (error == std::errc::file_exists) return std::make_error_code(std::errc::directory_not_empty);
     return error;
 }
@@ -78,9 +74,7 @@ static int RenamePath_nid_no_patch(const std::filesystem::path& source, const st
         error.clear();
         sameFile = fs::equivalent(actualSource, checkedDest, error);
         if (error == std::errc::no_such_file_or_directory) error.clear();
-#ifdef __APPLE__
         if (error == std::errc::not_supported) error.clear();
-#endif
         if (error) return FilesystemError(error);
         if (!sameFile && sourceIsDirectory && !destinationIsDirectory) return GuestEnotdir;
         if (!sameFile && !sourceIsDirectory && destinationIsDirectory) return GuestEisdir;

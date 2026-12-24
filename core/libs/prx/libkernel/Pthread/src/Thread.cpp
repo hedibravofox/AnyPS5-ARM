@@ -49,22 +49,12 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <unistd.h>
-#ifdef __APPLE__
 #include <mach/mach.h>
-#endif
 
-#ifdef __linux__
-#include <sys/syscall.h>
-#else
 static const auto initialThreadId = std::this_thread::get_id();
-#endif
 
 extern "C" bool IsInitialPthread_nid_no_patch() {
-#ifdef __linux__
-    return ::syscall(SYS_gettid) == ::getpid();
-#else
     return std::this_thread::get_id() == initialThreadId;
-#endif
 }
 
 static constexpr int SCE_OK = 0;
@@ -81,18 +71,14 @@ struct ThreadArgs {
     PthreadEntry entry;
     void* arg;
     PthreadPrivate* self;
-#if defined(__APPLE__)
     std::uint64_t gsBase = 0;
-#endif
     sigset_t signalMask;
     GuestSignalSet guestSignalMask{};
 };
 
-#ifdef __APPLE__
 static void KeepHostFaultSignalsUnblocked(sigset_t& mask) {
     for (const int signal : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP}) sigdelset(&mask, signal);
 }
-#endif
 
 static std::atomic<thread_dtors_func_t> threadDtors{nullptr};
 static std::atomic<get_thread_atexit_count_func_t> threadAtexitCount{nullptr};
@@ -120,302 +106,18 @@ static StackRegistry& Stacks() {
     static auto* registry = new StackRegistry;
     return *registry;
 }
-#if defined(__linux__)
-struct GuestStackMapping {
-    std::uintptr_t mappingEnd;
-    std::uintptr_t stackStart;
-    std::uintptr_t stackEnd;
-};
-static std::mutex guestStackMappingsLock;
-static auto& guestStackMappings = *new std::map<std::uintptr_t, GuestStackMapping>();
 
-static void RegisterGuestStackMapping(PthreadPrivate* thread) {
-    const auto mappingStart = reinterpret_cast<std::uintptr_t>(thread->guestStack);
-    const auto stackStart = reinterpret_cast<std::uintptr_t>(thread->stackAddress);
-    std::lock_guard lock(guestStackMappingsLock);
-    guestStackMappings[mappingStart] = {mappingStart + thread->guestStackBytes, stackStart, stackStart + thread->stackSize};
-}
-
-static void UnregisterGuestStackMapping(void* mapping) {
-    std::lock_guard lock(guestStackMappingsLock);
-    guestStackMappings.erase(reinterpret_cast<std::uintptr_t>(mapping));
-}
-
-static constexpr std::uintptr_t GUEST_MAIN_STACK_TOP = 0x7eeffc000;
-static constexpr int GUEST_MAP_FIXED = 0x10;
-static std::atomic<std::uintptr_t> guestMainStackLow{0};
-static std::atomic<std::uintptr_t> guestMainStackHigh{0};
-#endif
-
-#if defined(__linux__)
-static constexpr std::size_t GUEST_STACK_GUARD = PS5_PAGE_SIZE;
-
-struct RetiredStack {
-    void* address;
-    std::size_t bytes;
-    int hostTid;
-};
-
-struct FinishedStack {
-    void* address;
-    std::size_t bytes;
-};
-
-static std::mutex retiredStacksLock;
-static std::vector<RetiredStack> retiredStacks;
-static std::vector<FinishedStack> spareStacks;
-static std::size_t spareStackBytes = 0;
-
-static std::size_t SpareStackLimit() {
-    static const auto limit = [] {
-        const auto pages = sysconf(_SC_PHYS_PAGES);
-        const auto pageSize = sysconf(_SC_PAGESIZE);
-        if (pages <= 0 || pageSize <= 0) return std::size_t{4u << 20};
-        const auto total = static_cast<std::uint64_t>(pages) * static_cast<std::uint64_t>(pageSize);
-        return std::clamp<std::size_t>(static_cast<std::size_t>(total / 1024), 4u << 20, 64u << 20);
-    }();
-    return limit;
-}
-
-static void ReleaseFinishedStack(const FinishedStack& stack) {
-    UnregisterGuestStackMapping(stack.address);
-    DoMunmap(stack.address, stack.bytes);
-}
-
-static bool DiscardFinishedStackPages(const FinishedStack& stack) {
-    auto* usable = static_cast<std::byte*>(stack.address) + GUEST_STACK_GUARD;
-    const auto bytes = stack.bytes - GUEST_STACK_GUARD;
-    return madvise(usable, bytes, MADV_DONTNEED) == 0;
-}
-
-static void CollectFinishedStack(void* address, std::size_t bytes) {
-    UnregisterGuestStackMapping(address);
-    const FinishedStack finished{address, bytes};
-    if (!DiscardFinishedStackPages(finished)) {
-        ReleaseFinishedStack(finished);
-        return;
-    }
-    std::vector<FinishedStack> release;
-    {
-        std::lock_guard lock(retiredStacksLock);
-        spareStacks.push_back({address, bytes});
-        spareStackBytes += bytes;
-        const auto limit = SpareStackLimit();
-        while (spareStackBytes > limit && !spareStacks.empty()) {
-            spareStackBytes -= spareStacks.front().bytes;
-            release.push_back(spareStacks.front());
-            spareStacks.erase(spareStacks.begin());
-        }
-    }
-    if (!release.empty()) {
-        static std::atomic_flag logged = ATOMIC_FLAG_INIT;
-        if (!logged.test_and_set(std::memory_order_relaxed))
-            std::fprintf(stderr, "scePthread: spare stack cache reached its host-memory limit; releasing cached mappings\n");
-        for (const auto& stack : release) ReleaseFinishedStack(stack);
-    }
-}
-
-static bool TakeSpareStack(std::size_t bytes, FinishedStack* stack) {
-    std::lock_guard lock(retiredStacksLock);
-    const auto found = std::find_if(spareStacks.begin(), spareStacks.end(), [bytes](const FinishedStack& candidate) { return candidate.bytes == bytes; });
-    if (found == spareStacks.end()) return false;
-    *stack = *found;
-    spareStackBytes -= found->bytes;
-    spareStacks.erase(found);
-    return true;
-}
-
-static void ReleaseSpareStacks() {
-    std::vector<FinishedStack> release;
-    {
-        std::lock_guard lock(retiredStacksLock);
-        release.swap(spareStacks);
-        spareStackBytes = 0;
-    }
-    for (const auto& stack : release) ReleaseFinishedStack(stack);
-}
-
-static std::size_t GuestMainStackBytes() {
-    constexpr std::size_t fallback = std::size_t{8} << 20;
-    constexpr std::size_t largest = std::size_t{1} << 30;
-    rlimit stack{};
-    if (getrlimit(RLIMIT_STACK, &stack) != 0 || stack.rlim_cur == RLIM_INFINITY || stack.rlim_cur == 0) return fallback;
-    const auto bytes = static_cast<std::size_t>(std::min<rlim_t>(stack.rlim_cur, largest));
-    return (bytes + PS5_PAGE_SIZE - 1) / PS5_PAGE_SIZE * PS5_PAGE_SIZE;
-}
-
-extern "C" [[noreturn]] void APS5_VABI Aps5CallOnGuestMainStack_nid_no_patch(std::uintptr_t top, void* arguments, void (APS5_VABI* entry)(void*));
-
-#if defined(__aarch64__)
-asm(".text\n"
-    APS5_ASM_FUNCTION("Aps5CallOnGuestMainStack_nid_no_patch") R"(
-    .cfi_startproc
-    .cfi_undefined lr
-    mov sp, x0
-    stp xzr, xzr, [sp, #-16]!
-    mov x29, sp
-    mov x0, x1
-    mov x1, #0
-    blr x2
-    brk #1
-    .cfi_endproc
-)" APS5_ASM_FUNCTION_END("Aps5CallOnGuestMainStack_nid_no_patch"));
-#else
-asm(".text\n"
-    APS5_ASM_FUNCTION("Aps5CallOnGuestMainStack_nid_no_patch") R"(
-    .cfi_startproc
-    .cfi_undefined %rip
-    mov %rdi, %rsp
-    push $0
-    push $0
-    mov %rsp, %rbp
-    mov %rsi, %rdi
-    xor %esi, %esi
-    call *%rdx
-    ud2
-    .cfi_endproc
-)" APS5_ASM_FUNCTION_END("Aps5CallOnGuestMainStack_nid_no_patch"));
-#endif
-
-extern "C" [[noreturn]] void APS5_VABI EnterGuestMainStack_nid_no_patch(void* arguments, void (APS5_VABI* entry)(void*)) {
-    if (entry == nullptr) throw std::invalid_argument("EnterGuestMainStack: null entry point");
-    if (guestMainStackLow.load(std::memory_order_acquire) != 0) throw std::runtime_error("EnterGuestMainStack: the guest main stack was already entered");
-    std::uintptr_t arenaBase = 0;
-    std::size_t arenaBytes = 0;
-    GuestArena::GuestArenaRange_nid_postfix(&arenaBase, &arenaBytes);
-    const std::uintptr_t top = GuestArena::GuestAddressOffset + GUEST_MAIN_STACK_TOP;
-    const std::size_t bytes = GuestMainStackBytes() + GUEST_STACK_GUARD;
-    if (top - bytes < arenaBase || top > arenaBase + arenaBytes)
-        throw std::runtime_error("EnterGuestMainStack: the guest arena does not cover the console's main stack range");
-    void* mapping = reinterpret_cast<void*>(top - bytes);
-    const int mapped = DoMapAnon(&mapping, bytes, 3, GUEST_MAP_FIXED, PS5_PAGE_SIZE, true);
-    if (mapped == SCE_KERNEL_ERROR_ENOMEM) {
-        char message[160];
-        std::snprintf(message, sizeof(message), "EnterGuestMainStack: the guest main stack [%#zx, %#zx) overlaps a guest mapping", static_cast<std::size_t>(top - bytes), static_cast<std::size_t>(top));
-        throw std::runtime_error(message);
-    }
-    if (mapped != 0 || reinterpret_cast<std::uintptr_t>(mapping) + bytes != top)
-        throw std::runtime_error("EnterGuestMainStack: cannot map the guest main stack");
-    if (DoMprotect(mapping, GUEST_STACK_GUARD, 0) != 0) throw std::runtime_error("EnterGuestMainStack: cannot protect the guest main stack guard");
-    guestMainStackHigh.store(top, std::memory_order_release);
-    guestMainStackLow.store(reinterpret_cast<std::uintptr_t>(mapping) + GUEST_STACK_GUARD, std::memory_order_release);
-    if (auto* self = CurrentGuestState().current) {
-        const auto live = LockLiveGuestThread(self);
-        if (!live) throw std::runtime_error("EnterGuestMainStack: the current guest thread is not live");
-        self->stackAddress = reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(mapping) + GUEST_STACK_GUARD);
-        self->stackSize = bytes - GUEST_STACK_GUARD;
-    }
-    Aps5CallOnGuestMainStack_nid_no_patch(top, arguments, entry);
-}
-
-static void AllocateGuestStack(PthreadPrivate* thread, std::size_t usableBytes) {
-    const std::size_t bytes = (usableBytes + PS5_PAGE_SIZE - 1) / PS5_PAGE_SIZE * PS5_PAGE_SIZE + GUEST_STACK_GUARD;
-    FinishedStack spare{};
-    if (TakeSpareStack(bytes, &spare)) {
-        if (DoMprotect(spare.address, spare.bytes, 3) == 0 && DoMprotect(spare.address, GUEST_STACK_GUARD, 0) == 0) {
-            thread->guestStack = spare.address;
-            thread->guestStackBytes = spare.bytes;
-            return;
-        }
-        UnregisterGuestStackMapping(spare.address);
-        DoMunmap(spare.address, spare.bytes);
-    }
-    void* stack = nullptr;
-    if (DoMapAnon(&stack, bytes, 3, 0) != 0) {
-        ReleaseSpareStacks();
-        if (DoMapAnon(&stack, bytes, 3, 0) != 0)
-            throw std::runtime_error("scePthreadCreate: cannot map the guest thread stack");
-    }
-    if (DoMprotect(stack, GUEST_STACK_GUARD, 0) != 0) {
-        DoMunmap(stack, bytes);
-        throw std::runtime_error("scePthreadCreate: cannot protect the guest thread stack guard");
-    }
-    thread->guestStack = stack;
-    thread->guestStackBytes = bytes;
-}
-
-static void FreeGuestStack(PthreadPrivate* thread) {
-    if (thread->guestStack == nullptr) return;
-    CollectFinishedStack(thread->guestStack, thread->guestStackBytes);
-    thread->guestStack = nullptr;
-    thread->guestStackBytes = 0;
-}
-
-static bool HostThreadGone(int hostTid) {
-    if (hostTid == 0) return false;
-    char path[48];
-    std::snprintf(path, sizeof(path), "/proc/self/task/%d", hostTid);
-    return access(path, F_OK) != 0;
-}
-
-static void ReapRetiredStacks() {
-    std::vector<RetiredStack> ready;
-    {
-        std::lock_guard lock(retiredStacksLock);
-        for (auto it = retiredStacks.begin(); it != retiredStacks.end();) {
-            if (HostThreadGone(it->hostTid)) {
-                ready.push_back(*it);
-                it = retiredStacks.erase(it);
-            } else {
-                ++it;
-            }
-        }
-    }
-    for (const auto& stack : ready) CollectFinishedStack(stack.address, stack.bytes);
-}
-
-static void RetireGuestStack(PthreadPrivate* thread) {
-    if (thread->guestStack == nullptr) return;
-    {
-        std::lock_guard lock(retiredStacksLock);
-        retiredStacks.push_back({thread->guestStack, thread->guestStackBytes, thread->hostTid});
-    }
-    thread->guestStack = nullptr;
-    thread->guestStackBytes = 0;
-}
-#else
 static void FreeGuestStack(PthreadPrivate*) {}
 static void RetireGuestStack(PthreadPrivate*) {}
-#endif
 
 
 static bool HostStackLimits(std::uintptr_t* low, std::uintptr_t* high) {
-#if defined(__linux__)
-    const auto mainLow = guestMainStackLow.load(std::memory_order_acquire);
-    const auto mainHigh = guestMainStackHigh.load(std::memory_order_acquire);
-    const auto frame = reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0));
-    if (mainLow != 0 && frame >= mainLow && frame < mainHigh) {
-        *low = mainLow;
-        *high = mainHigh;
-        return true;
-    }
-#endif
-#if defined(__APPLE__)
     const pthread_t self = pthread_self();
     auto* top = static_cast<std::byte*>(pthread_get_stackaddr_np(self));
     const std::size_t size = pthread_get_stacksize_np(self);
     if (top == nullptr || size == 0) return false;
     *low = reinterpret_cast<std::uintptr_t>(top - size);
     *high = reinterpret_cast<std::uintptr_t>(top);
-#else
-    static thread_local std::uintptr_t stackLow = 0;
-    static thread_local std::uintptr_t stackHigh = 0;
-    if (stackHigh == 0) {
-        pthread_attr_t attr;
-        if (pthread_getattr_np(pthread_self(), &attr) != 0)
-            return false;
-        void* address = nullptr;
-        std::size_t size = 0;
-        const bool queried = pthread_attr_getstack(&attr, &address, &size) == 0;
-        pthread_attr_destroy(&attr);
-        if (!queried || size == 0)
-            return false;
-        stackLow = reinterpret_cast<std::uintptr_t>(address);
-        stackHigh = stackLow + size;
-    }
-    *low = stackLow;
-    *high = stackHigh;
-#endif
     return *high > *low;
 }
 
@@ -540,20 +242,8 @@ bool GuestThreadStack(std::uintptr_t address, std::uintptr_t* start, std::uintpt
 }
 
 bool GuestThreadStackHostRangeOverlaps(std::uintptr_t start, std::uintptr_t end) {
-#if defined(__linux__)
-    std::lock_guard lock(guestStackMappingsLock);
-    auto it = guestStackMappings.upper_bound(start);
-    if (it != guestStackMappings.begin()) --it;
-    for (; it != guestStackMappings.end() && it->first < end; ++it) {
-        const auto mappingStart = it->first;
-        const auto& stack = it->second;
-        if (start < stack.stackStart && end > mappingStart) return true;
-        if (start < stack.mappingEnd && end > stack.stackEnd) return true;
-    }
-#else
     (void)start;
     (void)end;
-#endif
     return false;
 }
 
@@ -579,7 +269,6 @@ static bool GuestThreadEnded(const PthreadPrivate* thread) {
 static bool GuestThreadCpuTimes(const PthreadPrivate* thread, std::uint64_t* userNanos, std::uint64_t* systemNanos) {
     *userNanos = 0;
     *systemNanos = 0;
-#if defined(__APPLE__)
     if (!thread->hostCpuClockBound) return true;
     thread_basic_info_data_t info{};
     mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
@@ -587,46 +276,6 @@ static bool GuestThreadCpuTimes(const PthreadPrivate* thread, std::uint64_t* use
     *userNanos = (static_cast<std::uint64_t>(info.user_time.seconds) * 1000000ULL + static_cast<std::uint64_t>(info.user_time.microseconds)) * 1000ULL;
     *systemNanos = (static_cast<std::uint64_t>(info.system_time.seconds) * 1000000ULL + static_cast<std::uint64_t>(info.system_time.microseconds)) * 1000ULL;
     return true;
-#else
-    if (!thread->hostCpuClockBound || thread->hostTid == 0) return true;
-    char path[48];
-    std::snprintf(path, sizeof(path), "/proc/self/task/%d/stat", thread->hostTid);
-    FILE* file = std::fopen(path, "r");
-    if (file == nullptr) return false;
-    char stat[2048]{};
-    const bool read = std::fgets(stat, sizeof(stat), file) != nullptr;
-    std::fclose(file);
-    if (!read) return false;
-    char* field = std::strrchr(stat, ')');
-    if (field == nullptr) return false;
-    ++field;
-    const auto skipField = [&field] {
-        while (*field == ' ') ++field;
-        if (*field == '\0') return false;
-        while (*field != '\0' && *field != ' ') ++field;
-        return true;
-    };
-    for (int index = 3; index < 14; ++index) if (!skipField()) return false;
-    while (*field == ' ') ++field;
-    char* end = nullptr;
-    errno = 0;
-    const auto userTicks = std::strtoull(field, &end, 10);
-    if (end == field || errno != 0) return false;
-    field = end;
-    while (*field == ' ') ++field;
-    errno = 0;
-    const auto systemTicks = std::strtoull(field, &end, 10);
-    if (end == field || errno != 0) return false;
-    const long rate = sysconf(_SC_CLK_TCK);
-    if (rate <= 0) return false;
-    const auto toNanos = [rate](std::uint64_t value) {
-        const auto frequency = static_cast<std::uint64_t>(rate);
-        return value / frequency * 1000000000ULL + value % frequency * 1000000000ULL / frequency;
-    };
-    *userNanos = toNanos(userTicks);
-    *systemNanos = toNanos(systemTicks);
-    return true;
-#endif
 }
 
 static void RetireGuestThreadCpu(CpuClockRegistry& registry, PthreadPrivate* thread) {
@@ -694,21 +343,10 @@ void PthreadPrivate::operator delete(void* pointer) noexcept {
 }
 
 static void BindHostCpuClock(PthreadPrivate* self) {
-#if defined(__APPLE__)
     auto& registry = CpuClocks();
     std::lock_guard lock(registry.lock);
     self->hostMachThread = pthread_mach_thread_np(pthread_self());
     self->hostCpuClockBound = true;
-#else
-    clockid_t clock{};
-    const int error = pthread_getcpuclockid(pthread_self(), &clock);
-    if (error != 0)
-        throw std::system_error(error, std::generic_category(), "Querying the guest thread CPU clock");
-    auto& registry = CpuClocks();
-    std::lock_guard lock(registry.lock);
-    self->hostCpuClock = clock;
-    self->hostCpuClockBound = true;
-#endif
 }
 
 int GuestThreadCpuClockId(const PthreadPrivate* thread) {
@@ -909,15 +547,8 @@ bool GuestThreadCpuNanos(int cpuClockThread, std::uint64_t* nanos) {
         *nanos = 0;
         return true;
     }
-#ifdef __APPLE__
     if (!HostMachThreadCpuNanos_nid_no_patch(thread->hostMachThread, nanos))
         return false;
-#else
-    struct timespec time{};
-    if (clock_gettime(thread->hostCpuClock, &time) != 0)
-        throw std::system_error(errno, std::generic_category(), "Querying guest thread CPU time");
-    *nanos = static_cast<std::uint64_t>(time.tv_sec) * 1000000000ULL + static_cast<std::uint64_t>(time.tv_nsec);
-#endif
     return true;
 }
 
@@ -1127,18 +758,12 @@ static void RunThread(std::unique_ptr<ThreadArgs> args) {
     RegisterStack(self);
     sigprocmask_nid_postfix(3, &args->guestSignalMask, nullptr);
     const sigset_t signalMask = args->signalMask;
-#if defined(__APPLE__)
     GuestGsSet_nid_no_patch(args->gsBase);
-#endif
     args.reset();
     self->suspended.wait(true, std::memory_order_acquire);
-#ifdef __APPLE__
     sigset_t hostMask = signalMask;
     KeepHostFaultSignalsUnblocked(hostMask);
     pthread_sigmask(SIG_SETMASK, &hostMask, nullptr);
-#else
-    pthread_sigmask(SIG_SETMASK, &signalMask, nullptr);
-#endif
     finishThread(self, Aps5CallGuestEntry_nid_no_patch(entry, arg));
 #if defined(__aarch64__)
     GuestCpu::SetMxcsr(self->hostMxcsr);
@@ -1257,10 +882,6 @@ static void* StartNativeThread(void* opaque) {
             self->stackSize = guestSize;
         }
         self->threadId = std::this_thread::get_id();
-#if defined(__linux__)
-        self->hostTid = static_cast<int>(gettid());
-        RegisterGuestStackMapping(self);
-#endif
         args->initialized.set_value();
     } catch (...) {
         args->initialized.set_exception(std::current_exception());
@@ -1333,9 +954,7 @@ int APS5_VABI scePthreadCreate(Pthread* thread, const PthreadAttr* attr, Pthread
     std::promise<bool> start;
     auto args = std::make_unique<ThreadArgs>(ThreadArgs{entry, arg, p.get()});
     sigprocmask_nid_postfix(1, nullptr, &args->guestSignalMask);
-#if defined(__APPLE__)
     args->gsBase = GuestGsGet_nid_no_patch();
-#endif
     const auto reserve = HostStackReserve();
     const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     if (p->stackSize < 16384 || p->stackSize > std::numeric_limits<std::size_t>::max() - reserve - HOST_STACK_MARGIN - page)
@@ -1344,10 +963,6 @@ int APS5_VABI scePthreadCreate(Pthread* thread, const PthreadAttr* attr, Pthread
     sigset_t creatorMask;
     pthread_sigmask(SIG_SETMASK, nullptr, &creatorMask);
     args->signalMask = creatorMask;
-#if defined(__linux__)
-    ReapRetiredStacks();
-    AllocateGuestStack(p.get(), nativeStack);
-#endif
     auto native = std::make_unique<NativeThreadArgs>(NativeThreadArgs{std::move(args), start.get_future(), {}});
     auto initialized = native->initialized.get_future();
     pthread_attr_t nativeAttr;
@@ -1355,20 +970,14 @@ int APS5_VABI scePthreadCreate(Pthread* thread, const PthreadAttr* attr, Pthread
         FreeGuestStack(p.get());
         throw std::system_error(result, std::generic_category(), "Creating guest thread");
     }
-#if defined(__linux__)
-    int created = pthread_attr_setstack(&nativeAttr, static_cast<char*>(p->guestStack) + GUEST_STACK_GUARD, p->guestStackBytes - GUEST_STACK_GUARD);
-#else
     int created = pthread_attr_setstacksize(&nativeAttr, nativeStack);
-#endif
     if (created == 0) {
         // On macOS the fault signals stay open: a fault while they are blocked is never delivered
         // (a write-watched page then faults forever), and under Rosetta the creator's mask falls
         // back to this blocked set some time after the creation.
         sigset_t allSignals;
         sigfillset(&allSignals);
-#ifdef __APPLE__
         KeepHostFaultSignalsUnblocked(allSignals);
-#endif
         pthread_sigmask(SIG_BLOCK, &allSignals, nullptr);
         created = pthread_create(&p->hostThread, &nativeAttr, StartNativeThread, native.get());
         pthread_sigmask(SIG_SETMASK, &creatorMask, nullptr);
@@ -1519,9 +1128,6 @@ Pthread APS5_VABI scePthreadSelf() {
         BindHostCpuClock(adoptedThread.get());
         adoptedThread->threadId = std::this_thread::get_id();
         adoptedThread->hostThread = pthread_self();
-#ifdef __linux__
-        adoptedThread->hostTid = static_cast<int>(gettid());
-#endif
         SetAdoptedStack(adoptedThread.get());
         CurrentGuestState().current = adoptedThread.get();
     }

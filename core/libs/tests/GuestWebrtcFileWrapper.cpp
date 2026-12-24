@@ -81,37 +81,12 @@ void WriteFailure() {
     Require(stream.Close() == 0, "close original stream");
 }
 
-#ifdef __linux__
-void BufferedFailures() {
-    for (bool flushFirst : {false, true}) {
-        auto* native = std::fopen("/dev/full", "wb");
-        Require(native != nullptr, "open full device");
-        Require(std::setvbuf(native, nullptr, _IOFBF, 4096) == 0, "enable buffering");
-        FileStream stream(native);
-        WebRtcFileWrapper wrapper{&stream};
-        Require(Write(&wrapper, "data", 4), "buffer write before device failure");
-        if (flushFirst) {
-            Require(!Flush(&wrapper), "flush reports device failure");
-            Require(wrapper.file == &stream && stream.IsOpen(), "failed flush retains ownership");
-            Close(&wrapper);
-        } else {
-            Require(!Close(&wrapper), "close reports implicit flush failure");
-        }
-        Require(wrapper.file == nullptr && !stream.IsOpen(), "failed close still releases ownership");
-        Require(Close(&wrapper), "close after error succeeds");
-    }
-}
-#endif
-
 }
 
 int main() {
     RoundTrip();
     Ownership();
     WriteFailure();
-#ifdef __linux__
-    BufferedFailures();
-#endif
     WebRtcFileWrapper empty{};
     Require(Close(&empty), "close unopened wrapper");
     RequireThrows([] { Close(nullptr); });

@@ -10,10 +10,8 @@
 #include <string>
 #include <sys/wait.h>
 #include <unistd.h>
-#ifdef __APPLE__
 #include <mach-o/dyld.h>
 #include <vector>
-#endif
 
 namespace {
 
@@ -28,15 +26,11 @@ void Require(bool value, const char* message) {
 }
 
 std::filesystem::path Own() {
-#ifdef __APPLE__
     std::uint32_t size = 0;
     _NSGetExecutablePath(nullptr, &size);
     std::vector<char> path(size);
     Require(_NSGetExecutablePath(path.data(), &size) == 0, "locating the test executable");
     return std::filesystem::absolute(path.data());
-#else
-    return std::filesystem::read_symlink("/proc/self/exe");
-#endif
 }
 
 int StartThirdFromSecond(const std::filesystem::path& own, const std::string& extension) {

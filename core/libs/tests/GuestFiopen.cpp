@@ -8,9 +8,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
-#ifdef __APPLE__
 #include <unistd.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -174,7 +172,6 @@ int main() {
     Require(stream != nullptr && std::fgetc(stream->GetHandle()) == 'k');
     fclose_nid_postfix(stream);
 
-#ifdef __APPLE__
     // macOS has no /dev/full; a pipe without a reader fails the flush on close the same way.
     int ends[2];
     Require(pipe(ends) == 0);
@@ -185,13 +182,6 @@ int main() {
     auto* fullStream = new FileStream(full, true);
     Require(std::fwrite("buffered", 1, 8, full) == 8);
     Require(fclose_nid_postfix(fullStream) == EOF);
-#else
-    auto* full = std::fopen("/dev/full", "wb");
-    Require(full != nullptr);
-    auto* fullStream = new FileStream(full, true);
-    Require(std::fwrite("buffered", 1, 8, full) == 8);
-    Require(fclose_nid_postfix(fullStream) == EOF);
-#endif
 
     std::filesystem::remove_all(dir);
     return 0;

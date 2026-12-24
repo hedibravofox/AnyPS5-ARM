@@ -247,9 +247,7 @@ int main(int argc,char** argv) {
     Require(library!=nullptr,"load libc");
     updateEnvironment=reinterpret_cast<UpdateEnvironment>(dlsym(library,"feupdateenv_nid_postfix"));
     Require(updateEnvironment!=nullptr,"export is missing");
-#ifdef __APPLE__
     { const std::invalid_argument first("feupdateenv"); }
-#endif
     const auto fallback=static_cast<const Environment*>(dlsym(library,"__fe_dfl_env_nid_postfix"));
     if(argc==4) Pending(static_cast<unsigned>(std::atoi(argv[2])),static_cast<unsigned>(std::atoi(argv[3])));
     Matrix(); TagsAndPointers(); BoundsAndErrors(); MasksAndThreads(); DefaultEnvironment(fallback);

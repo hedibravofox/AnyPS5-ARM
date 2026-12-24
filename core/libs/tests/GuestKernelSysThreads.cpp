@@ -44,24 +44,6 @@ int main(int argc, char** argv) {
     const auto directory = std::filesystem::absolute(ArgumentPath(argv, 1));
     const bool patched = std::strcmp(argv[2], "patched") == 0;
     const std::string test = argv[3];
-#ifdef __linux__
-    if (test == "main_late_load") {
-        int (APS5_VABI* isMain)() = nullptr;
-        int (APS5_VABI* sceIsMain)() = nullptr;
-        int other = -1;
-        int sceOther = -1;
-        std::thread loader([&] {
-            auto* module = LoadLibraryFile(directory / "libkernel_sys.prx");
-            isMain = LoadFunction<int (APS5_VABI*)()>(module, "pthread_main_np", patched);
-            sceIsMain = LoadFunction<int (APS5_VABI*)()>(module, "scePthreadMain", patched, "scePthreadMain");
-            other = isMain();
-            sceOther = sceIsMain();
-        });
-        loader.join();
-        Require(other == 0 && isMain() == 1 && sceOther == 0 && sceIsMain() == 1);
-        return 0;
-    }
-#endif
     Require(test == "main");
     auto* sys = LoadLibraryFile(directory / "libkernel_sys.prx");
     LoadLibraryFile(directory / "libkernel.prx");

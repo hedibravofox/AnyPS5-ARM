@@ -229,7 +229,6 @@ bool LibcExitStarted_nid_no_patch() {
 
 [[noreturn]] void LibcExit_nid_no_patch(int code) {
     StartExit();
-#ifdef __APPLE__
     // exit runs the guest images' finalizers, and on macOS one in PPSA02929's libc.prx waits forever,
     // so the exit is bounded.
     std::thread([code] {
@@ -237,7 +236,6 @@ bool LibcExitStarted_nid_no_patch() {
         std::fflush(nullptr);
         std::_Exit(code);
     }).detach();
-#endif
     CxaFinalize_nid_no_patch(nullptr);
     LibcRunShutdown_nid_postfix();
     LibcRunReportFinishExit_nid_no_patch(code);
@@ -279,7 +277,6 @@ void APS5_VABI exit_nid_postfix(int code) {
     std::abort();
 }
 
-#ifdef __APPLE__
 namespace {
 // The guest's errno is the host's. libc++ on macOS leaves errno at ENOENT after the first
 // std::logic_error or std::runtime_error a process makes and drops (measured on the macOS runner,
@@ -292,7 +289,6 @@ namespace {
     return true;
 }();
 }
-#endif
 
 int* APS5_VABI libc_error_nid_postfix() {
     return &errno;

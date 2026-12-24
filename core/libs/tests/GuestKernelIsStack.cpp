@@ -68,9 +68,6 @@ int main() {
     Require(context.start <= context.local && context.local < context.end);
     Require(context.regionResult == SCE_OK);
     Require(context.region.start <= reinterpret_cast<std::uintptr_t>(context.local) && reinterpret_cast<std::uintptr_t>(context.local) < context.region.end);
-#if defined(__linux__)
-    Require(reinterpret_cast<std::uintptr_t>(context.local) < APPLICATION_AREA_END);
-#endif
     Require(sceKernelIsStack(&local, &start, &end) == SCE_OK);
     Require(context.end <= start || context.start >= end);
     void* workerStart = nullptr;

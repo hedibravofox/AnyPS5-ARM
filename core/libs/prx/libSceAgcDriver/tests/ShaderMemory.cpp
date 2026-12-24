@@ -25,6 +25,7 @@
 #include "IntermediateRepresentation/IrBuilder.hpp"
 #include "IntermediateRepresentation/IrProgram.hpp"
 #include "EmitterSupport/ProgramRequirements.hpp"
+#include "MslBackend/MslEmitter.hpp"
 #include "SavedExecMaskLoop.hpp"
 #include "ShaderDiskCache.hpp"
 #include "CacheKey.hpp"
@@ -7955,10 +7956,8 @@ void verifySingleLaneCrossLaneReads() {
     }};
     for (const auto& [name, code] : accepted) {
         const auto result = compiled(code);
-        if (!std::string_view(name).starts_with("image_sample_cd")) {
-            const auto text = MslSource(result, name);
-            RequireMslText(text, ReplaceText(text, " main0(", " simd_shuffle main0("), std::string("single-lane cross-lane reads: the Metal text of ") + name + " uses SIMD-group operations", [](const std::string& source) { return !UsesSimdGroup(source); });
-        }
+        const auto text = MslSource(result, name);
+        RequireMslText(text, ReplaceText(text, " main0(", " simd_shuffle main0("), std::string("single-lane cross-lane reads: the Metal text of ") + name + " uses SIMD-group operations", [](const std::string& source) { return !UsesSimdGroup(source); });
     }
     const std::array<std::tuple<const char*, std::vector<std::uint32_t>, const char*>, 17> rejected{{
         {"a DPP quad_perm:[1,0,3,2]", exported({0x7e0202fau, 0xff00b105u}), "DPP read of lane 1 "},
@@ -7981,6 +7980,50 @@ void verifySingleLaneCrossLaneReads() {
     }};
     for (const auto& [name, code, reason] : rejected) {
         expectRefusal(compiled(code), std::string(reason) + "outside the host subgroup", (std::string("single-lane cross-lane reads: ") + name + " built without vertex subgroups"));
+    }
+    enum class FirstActiveAddress { Translated, ShiftedBy3, NextQuad };
+    const auto emitted = [](FirstActiveAddress shape) {
+        IrProgram program;
+        IrBuilder builder{program};
+        program.SetWaveSize(64);
+        program.Resources().stage = IrShaderStage::Vertex;
+        program.Resources().srtPlanComplete = true;
+        program.Resources().resourceTrackingComplete = true;
+        program.Metadata().shaderInfoComplete = true;
+        program.Metadata().bindingLayoutComplete = true;
+        auto& block = program.CreateBlock();
+        program.SetEntryBlock(block);
+        program.BlockOrder().push_back(&block);
+        BlockInfo info;
+        info.id = block.Id();
+        program.Metadata().blockInfo.push_back(info);
+        builder.SetInsertionPoint(block);
+        auto& ballot = builder.Emit(IrOpcode::Ballot, IrType::U32x4, {&builder.ConstantBool(true)});
+        auto& lane = builder.Emit(IrOpcode::LaneId, IrType::U32, {});
+        auto& quad = builder.BitwiseAnd(lane, builder.Constant(~3u));
+        auto& word = builder.Select(builder.ULessThan(lane, builder.Constant(32u)), builder.CompositeExtract(ballot, 0u), builder.CompositeExtract(ballot, 1u));
+        auto& active = builder.BitwiseAnd(builder.ShiftRightLogical(word, builder.BitwiseAnd(quad, builder.Constant(31u))), builder.Constant(15u));
+        auto& first = builder.Emit(IrOpcode::FindILsb32, IrType::U32, {&active});
+        auto& base = shape == FirstActiveAddress::NextQuad ? builder.IAdd(quad, builder.Constant(4u)) : quad;
+        auto& source = builder.Select(builder.INotEqual(active, builder.Constant(0u)), builder.IAdd(base, first), lane);
+        auto& address = builder.ShiftLeftLogical(source, builder.Constant(shape == FirstActiveAddress::ShiftedBy3 ? 3u : 2u));
+        auto& read = builder.Emit(IrOpcode::BpermuteU32, IrType::U32, {&lane, &address, &builder.ConstantBool(true)});
+        static_cast<void>(builder.Emit(IrOpcode::ReferenceU32, IrType::Void, {&read}));
+        ShaderVertexInputInfo vertex;
+        ShaderStageInputInfo inputs;
+        inputs.vertex = &vertex;
+        CompiledBindingLayout bindings;
+        bindings.layout = program.Metadata().bindings;
+        ShaderTargetOptions target{};
+        target.vulkanVersion = 0x00401000u;
+        target.spirvVersion = 0x00010300u;
+        target.subgroupSize = 1u;
+        return EmitMsl(program, inputs, bindings, target).source;
+    };
+    require(!emitted(FirstActiveAddress::Translated).empty(), "single-lane cross-lane reads: the image_sample_*_cd address did not build in a one-lane IR program");
+    const std::array<std::pair<FirstActiveAddress, const char*>, 2> addresses{{{FirstActiveAddress::ShiftedBy3, "the quad's first active lane shifted left by 3"}, {FirstActiveAddress::NextQuad, "the next quad's first active lane"}}};
+    for (const auto& [shape, name] : addresses) {
+        expectFailure([&] { static_cast<void>(emitted(shape)); }, "ds_bpermute_b32 of a register-selected lane outside the host subgroup of a one-lane wave", (std::string("single-lane cross-lane reads: the Metal text of ds_bpermute_b32 of ") + name + " was written").c_str());
     }
 }
 
@@ -8024,7 +8067,7 @@ void verifySingleLaneVertexWave() {
     require(single.msl == compiled(waveInfo, 4u, false).msl, "single-lane vertex wave: the program without vertex subgroups depended on the device subgroup size");
     require(!usesSubgroups(compiled(laneOps, 32u, false)), "single-lane vertex wave: a vertex program without vertex subgroups uses SIMD-group operations");
     for (const auto code : {std::span<const std::uint32_t>(waterfall), std::span<const std::uint32_t>(guardedWaterfall), std::span<const std::uint32_t>(execLane)}) {
-        expectRefusal(compiled(code, 32u, false), "v_readlane_b32 of a register-selected lane outside the host subgroup", "single-lane vertex wave: a vertex program without vertex subgroups read the lane s_ff1 took from its exec mask");
+        require(!usesSubgroups(compiled(code, 32u, false)), "single-lane vertex wave: a vertex program without vertex subgroups read the lane s_ff1 took from its exec mask with SIMD-group operations");
     }
     expectRefusal(compiled(lane31, 32u, false), "v_readlane_b32", "single-lane vertex wave: a vertex program without vertex subgroups read lane 31");
     const char* registerLane = "v_readlane_b32 of a register-selected lane outside the host subgroup";
@@ -8044,7 +8087,7 @@ void verifySingleLaneVertexWave() {
         {"a copy of EXEC ORed with a compare result", firstLaneRead({0x7d880a84u, 0xbe87036au, 0xbe86037eu, 0x88000706u}, false)},
     }};
     for (const auto& [name, code] : ownMasks) {
-        expectRefusal(compiled(code, 32u, false), registerLane, std::string("single-lane vertex wave: the lane s_ff1 took from ") + name + " was accepted");
+        require(!usesSubgroups(compiled(code, 32u, false)), (std::string("single-lane vertex wave: the lane s_ff1 took from ") + name + " was read with SIMD-group operations").c_str());
     }
     const std::array<std::pair<const char*, std::vector<std::uint32_t>>, 12> otherMasks{{
         {"an AND of two words v_readfirstlane_b32 took from the vertex index, tested for zero", firstLaneRead({0x7e080505u, 0x80058104u, 0x87000504u}, true)},
@@ -8062,6 +8105,47 @@ void verifySingleLaneVertexWave() {
     }};
     for (const auto& [name, code] : otherMasks) {
         expectRefusal(compiled(code, 32u, false), registerLane, (std::string("single-lane vertex wave: the lane s_ff1 took from ") + name + " was accepted"));
+    }
+
+    enum class LaneMask { Exec, Tested, Shifted };
+    const auto laneRead = [](LaneMask shape) {
+        IrProgram program;
+        IrBuilder builder{program};
+        program.SetWaveSize(64);
+        program.Resources().stage = IrShaderStage::Vertex;
+        program.Resources().srtPlanComplete = true;
+        program.Resources().resourceTrackingComplete = true;
+        program.Metadata().shaderInfoComplete = true;
+        program.Metadata().bindingLayoutComplete = true;
+        auto& block = program.CreateBlock();
+        program.SetEntryBlock(block);
+        program.BlockOrder().push_back(&block);
+        BlockInfo blockInfo;
+        blockInfo.id = block.Id();
+        program.Metadata().blockInfo.push_back(blockInfo);
+        builder.SetInsertionPoint(block);
+        auto& lane = builder.Emit(IrOpcode::LaneId, IrType::U32, {});
+        auto& active = shape == LaneMask::Tested ? static_cast<IrValue&>(builder.INotEqual(lane, builder.Constant(4u))) : builder.ConstantBool(true);
+        auto& word = builder.CompositeExtract(builder.Emit(IrOpcode::Ballot, IrType::U32x4, {&active}), 0u);
+        auto& mask = shape == LaneMask::Shifted ? builder.ShiftLeftLogical(word, builder.Constant(1u)) : word;
+        auto& selector = builder.Emit(IrOpcode::FindILsb32, IrType::U32, {&mask});
+        auto& read = builder.Emit(IrOpcode::ReadLane, IrType::U32, {&lane, &selector});
+        static_cast<void>(builder.Emit(IrOpcode::ReferenceU32, IrType::Void, {&read}));
+        ShaderVertexInputInfo vertexInput;
+        ShaderStageInputInfo inputs;
+        inputs.vertex = &vertexInput;
+        CompiledBindingLayout bindings;
+        bindings.layout = program.Metadata().bindings;
+        ShaderTargetOptions target{};
+        target.vulkanVersion = 0x00401000u;
+        target.spirvVersion = 0x00010300u;
+        target.subgroupSize = 1u;
+        return EmitMsl(program, inputs, bindings, target).source;
+    };
+    require(!laneRead(LaneMask::Exec).empty(), "single-lane vertex wave: the Metal text of v_readlane_b32 of the s_ff1 of EXEC was not written");
+    const std::array<std::pair<LaneMask, const char*>, 2> otherLanes{{{LaneMask::Tested, "a compare result that can be empty"}, {LaneMask::Shifted, "EXEC shifted left by one"}}};
+    for (const auto& [shape, name] : otherLanes) {
+        expectFailure([&] { static_cast<void>(laneRead(shape)); }, "v_readlane_b32 of a register-selected lane outside the host subgroup of a one-lane wave", (std::string("single-lane vertex wave: the Metal text of v_readlane_b32 of the s_ff1 of ") + name + " was written").c_str());
     }
 
     ShaderPixelStageInfo info{};
@@ -8210,7 +8294,7 @@ void verifySingleLaneDomainWave() {
 
     require(!usesSubgroups(compiled(laneOps, 32u, false)), "single-lane domain wave: a domain program without tessellation evaluation subgroups uses SIMD-group operations");
     require(compiled(laneOps, 32u, false).msl == compiled(laneOps, 4u, false).msl, "single-lane domain wave: the program without tessellation evaluation subgroups depended on the device subgroup size");
-    expectRefusal(compiled(waterfall, 32u, false), "v_readlane_b32 of a register-selected lane outside the host subgroup", "single-lane domain wave: a domain program without tessellation evaluation subgroups read the lane s_ff1 took from its exec mask");
+    require(!usesSubgroups(compiled(waterfall, 32u, false)), "single-lane domain wave: a domain program without tessellation evaluation subgroups read the lane s_ff1 took from its exec mask with SIMD-group operations");
     expectRefusal(compiled(lane31, 32u, false), "v_readlane_b32", "single-lane domain wave: a domain program without tessellation evaluation subgroups read lane 31");
     expectRefusal(compiled(selectedLane, 32u, false), "v_readlane_b32 of a register-selected lane outside the host subgroup", "single-lane domain wave: a domain program without tessellation evaluation subgroups read the lane v_readfirstlane_b32 took from v5");
 

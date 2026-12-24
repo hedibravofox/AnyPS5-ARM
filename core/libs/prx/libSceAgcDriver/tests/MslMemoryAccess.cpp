@@ -28,6 +28,10 @@ constexpr std::array<std::uint32_t, 13> AcquireBetweenLoads{
     0x34040082u, 0xe0305000u, 0x80000302u, 0xbf8c3f70u, 0xe1c40000u, 0x00000000u,
     0xe0305004u, 0x80000402u, 0xbf8c3f70u, 0x4a060903u, 0xe0705400u, 0x80000302u, 0xbf810000u,
 };
+constexpr std::array<std::uint32_t, 13> PlainAfterInvalidation{
+    0x34040082u, 0xe0305000u, 0x80000302u, 0xbf8c3f70u, 0xe1c40000u, 0x00000000u,
+    0xe0301004u, 0x80000402u, 0xbf8c3f70u, 0x4a060903u, 0xe0701400u, 0x80000302u, 0xbf810000u,
+};
 constexpr std::array<std::uint32_t, 17> LdsLoads{
     0x34040082u, 0xd8d80040u, 0x03000002u, 0xd8e80001u, 0x04000002u, 0xd8f00002u, 0x05000002u, 0xdbfc0080u, 0x08000002u,
     0xbf8cc07fu, 0x4a060903u, 0x4a060b03u, 0x4a061103u, 0x4a061703u, 0xe0701000u, 0x80000302u, 0xbf810000u,
@@ -174,6 +178,20 @@ void CheckAccessModes() {
     RequireMslText(ordered, ReplaceText(ordered, "b.access = 1u;", "b.access = 0u;"), "glc buffer accesses are not coherent on a target without coherent buffer atomics", modes("1u;", 5));
     const auto plain = MainText(PlainCopy, true, "plain accesses");
     RequireMslText(plain, ReplaceText(plain, "b.access = 0u;", "b.access = 2u;"), "buffer accesses without glc or dlc became coherent", modes("0u;", 2));
+    const auto counts = [](std::size_t none, std::size_t shared, std::size_t atomic) {
+        return [=](const std::string& text) { return CountText(text, "b.access = 0u;") == none && CountText(text, "b.access = 1u;") == shared && CountText(text, "b.access = 2u;") == atomic; };
+    };
+    auto code = PlainAfterInvalidation;
+    const auto invalidated = MainText(code, true, "invalidated accesses");
+    RequireMslText(invalidated, ReplaceText(invalidated, "b.access = 1u;", "b.access = 0u;"), "plain buffer accesses beside buffer_gl0_inv and a glc access are not coherent", counts(0, 2, 1));
+    code[4] = 0xf4800000u;
+    code[5] = 0xfa000000u;
+    const auto scalar = MainText(code, true, "scalar invalidation");
+    RequireMslText(scalar, ReplaceText(scalar, "b.access = 1u;", "b.access = 0u;"), "plain buffer accesses beside s_dcache_inv and a glc access are not coherent", counts(0, 2, 1));
+    code[4] = 0xbf800000u;
+    code[5] = 0xbf800000u;
+    const auto kept = MainText(code, true, "no invalidation");
+    RequireMslText(kept, ReplaceText(kept, "b.access = 0u;", "b.access = 1u;"), "plain buffer accesses became coherent without a cache invalidation", counts(2, 0, 1));
 
     const auto source = MslSource(Compile(Publication, true), "coherent accesses");
     const auto function = [&](const std::string& name) {

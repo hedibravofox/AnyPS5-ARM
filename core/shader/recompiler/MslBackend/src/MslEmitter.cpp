@@ -1492,7 +1492,7 @@ static inline float4 aps5_fetch_unorm10a2(device const uchar* data)
 static inline float4 aps5_fetch_snorm10a2(device const uchar* data)
 {
     const int packed = *reinterpret_cast<device const int*>(data);
-    return max(float4(float(extract_bits(packed, 0u, 10u)), float(extract_bits(packed, 10u, 10u)), float(extract_bits(packed, 20u, 10u)), float(packed >> 30)) / float4(511.0f, 511.0f, 511.0f, 1.0f), -1.0f);
+    return max(float4(float(extract_bits(packed, 0u, 10u)), float(extract_bits(packed, 10u, 10u)), float(extract_bits(packed, 20u, 10u)), float(packed >> 30)) * float4(0x1.00804p-9f, 0x1.00804p-9f, 0x1.00804p-9f, 1.0f), -1.0f);
 }
 
 static inline float4 aps5_fetch_float11_11_10(device const uchar* data)

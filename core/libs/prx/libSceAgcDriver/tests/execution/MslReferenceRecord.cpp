@@ -522,7 +522,7 @@ int main(int argc, char** argv) {
         std::ofstream(repeated + ".list") << "dispatch 0\ndispatch 2\ndraw 0\n";
         Expect(Run(argv[0], "repeat", repeated), ", 3 run 32 times");
         Expect(Run(argv[0], "check", repeated), " 0 different, 0 after a difference, 0 from other memory, ");
-        const auto named = directory.path + "/named";
+        const auto named = directory.path + "/by-modules";
         std::ofstream(named + ".list") << "modules " << ModulesOf(path, "dispatch 0 ") << '\n';
         Expect(Run(argv[0], "repeat", named), ", 3 run 32 times");
         const auto samples = directory.path + "/samples";

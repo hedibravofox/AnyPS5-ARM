@@ -1,0 +1,6 @@
+# shader
+
+## add Functional
+
+- [Programs without Metal text](../../../core/shader/recompiler/MslBackend/src/MslEmitter.cpp) (shader, macOS) - a program the Metal writer does not cover stops with `cannot run on Metal`, its hash and the reason when its pipeline is built. The writer throws `MslNotYet` for each reason. The largest groups: 64-bit GDS atomics; lane-ordered LDS atomics of a wave64 program that runs one lane per thread; shader clocks; LOD queries through a sampler table or outside pixel programs; multisampled image atomics and storage reads; image samples with a texel offset that is not a constant; cull distances; LDS or a cross-lane read in a vertex function beyond the reductions it recognises. Closes when: each reason is written as MSL or shown to be unreachable. Labels: code, macos
+- [Scratch over 64 KiB per invocation](../../../core/shader/recompiler/MslBackend/src/MslEmitter.cpp) (shader, macOS) - an invocation runs one lane, or two of a wave64 program, and keeps their scratch in function memory of at most 65,536 bytes. A program that needs more stops with an error that gives its size. No game log shows one yet. Closes when: such scratch lives in a device buffer. Labels: code, macos

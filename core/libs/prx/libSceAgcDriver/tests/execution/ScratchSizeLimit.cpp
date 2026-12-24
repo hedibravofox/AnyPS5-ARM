@@ -98,6 +98,17 @@ void Run(AgcDriver::VulkanDevice& device, std::uint32_t waveSize, std::uint32_t 
     if (device.Target().mslModules) {
         Require(result.msl.empty() != fitsMsl, name + (fitsMsl ? ": the program was not written as MSL" : ": the program was written as MSL past the scratch limit"));
     }
+    if (device.Target().mslModules && !fitsMsl) {
+        std::string error;
+        try {
+            device.Dispatch(result, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));
+            device.WaitIdle();
+        } catch (const std::exception& refused) {
+            error = refused.what();
+        }
+        Require(error.find("cannot run on Metal: scratch of ") != std::string::npos, name + ": the dispatch did not stop with the scratch limit: " + (error.empty() ? "no error" : error));
+        return;
+    }
     device.Dispatch(result, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));
     device.WaitIdle();
     for (std::uint32_t lane = 0; lane < waveSize; ++lane) {
@@ -120,6 +131,9 @@ int main() {
         for (const std::uint32_t waveSize : {32u, 64u}) {
             if (waveSize == 64u && !wave64) continue;
             Run(*device, waveSize, MslScratchBytes / 4u / (waveSize / 32u), true);
+        }
+        for (const std::uint32_t waveSize : {32u, 64u}) {
+            if (waveSize == 64u && !wave64) continue;
             Run(*device, waveSize, MslScratchBytes / 4u + 1u, false);
         }
         std::puts("scratch size limit tests passed");

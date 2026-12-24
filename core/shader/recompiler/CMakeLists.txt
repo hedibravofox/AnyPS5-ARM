@@ -270,6 +270,7 @@ function(add_shader_recompiler target runtimeTarget)
             RuntimeAbi::BindingNumber
             SharedSpirv
             ReportShaderRoutes
+            RequireMetalText
             UnpackMslModuleWords
             RestoreNanSpeculation
             InjectNanSpeculationFailures

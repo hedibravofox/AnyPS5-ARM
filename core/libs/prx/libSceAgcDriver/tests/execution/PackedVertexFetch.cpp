@@ -1,7 +1,8 @@
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "VulkanTestDevice.hpp"
-#include "PackedFetch_Cover_vert.h"
-#include "PackedFetch_PackedVertexProducer_frag.h"
+#include "CoverVert_msl.h"
+#include "PackedVertexProducer_msl.h"
+#include "prx/libSceAgcDriver/tests/TestShader.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -37,16 +38,9 @@ float component(std::uint32_t value, unsigned bits, unsigned format) {
     return static_cast<float>(format == 53u || format == 55u ? signedValue : static_cast<int>(value));
 }
 
-ShaderRecompiler::RecompileResult shader(std::span<const std::uint32_t> words, std::uint64_t id) {
-    ShaderRecompiler::RecompileResult result;
-    result.spirv = std::vector<std::uint32_t>(words.begin(), words.end());
-    result.variantId = id;
-    return result;
-}
-
 unsigned run(AgcDriver::VulkanDevice& device) {
-    auto producerVertex = shader(PACKED_FETCH_COVER_VERT_SPV, 1u);
-    auto producerPixel = shader(PACKED_FETCH_PACKEDVERTEXPRODUCER_FRAG_SPV, 2u);
+    auto producerVertex = TestShader(COVER_VERT_MSL, 1u, TestVertexFacts({}, {}));
+    auto producerPixel = TestShader(PACKED_VERTEX_PRODUCER_MSL, 2u, TestFragmentFacts({}));
     const std::array producerShaders{CompiledShader{ShaderStage::Vertex, &producerVertex, 0}, CompiledShader{ShaderStage::Fragment, &producerPixel, 0}};
     const auto address = reinterpret_cast<std::uintptr_t>(vertices.data());
     State consumer{};

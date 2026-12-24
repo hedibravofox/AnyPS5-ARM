@@ -36,11 +36,6 @@ if(BUILD_TESTING)
     add_test(NAME guest_legacy_freetype_new_glyph COMMAND guest_legacy_freetype_new_glyph_tests $<TARGET_FILE:libfreetype> unpatched)
     add_test(NAME guest_legacy_freetype_new_glyph_nid COMMAND ${legacyFreeTypeNewGlyphPatchedExecutable} ${legacyFreeTypeNewGlyphPatchedModule} nid)
     set_tests_properties(guest_legacy_freetype_new_glyph guest_legacy_freetype_new_glyph_nid PROPERTIES TIMEOUT 20)
-    if(APPLE)
-        set_tests_properties(guest_legacy_freetype_new_glyph_nid PROPERTIES ENVIRONMENT_MODIFICATION
-            "DYLD_LIBRARY_PATH=path_list_prepend:${legacyFreeTypeNewGlyphPatchedDir}")
-    else()
-        set_tests_properties(guest_legacy_freetype_new_glyph_nid PROPERTIES ENVIRONMENT_MODIFICATION
-            "LD_LIBRARY_PATH=path_list_prepend:${legacyFreeTypeNewGlyphPatchedDir}")
-    endif()
+    set_tests_properties(guest_legacy_freetype_new_glyph_nid PROPERTIES ENVIRONMENT_MODIFICATION
+        "DYLD_LIBRARY_PATH=path_list_prepend:${legacyFreeTypeNewGlyphPatchedDir}")
 endif()

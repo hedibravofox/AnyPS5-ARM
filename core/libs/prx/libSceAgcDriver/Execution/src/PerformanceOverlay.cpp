@@ -7,9 +7,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/shaders/PerformanceOverlayFrag_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/PerformanceOverlayFrag_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/PerformanceOverlayVert_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/PerformanceOverlayVert_spv.h"
 #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
@@ -802,8 +800,8 @@ PerformanceOverlay::PerformanceOverlay(const Graphics::Context& context, std::si
         layoutInfo.pushConstantRangeCount = 1;
         layoutInfo.pPushConstantRanges = &push;
         Graphics::Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &pipelineLayout), "vkCreatePipelineLayout performance overlay");
-        vertex = Graphics::CreateInternalShader(context, PERFORMANCE_OVERLAY_VERT_MSL, {1, 1, 1}, PERFORMANCE_OVERLAY_VERT_SPV, "vkCreateShaderModule performance overlay vertex", false);
-        fragment = Graphics::CreateInternalShader(context, PERFORMANCE_OVERLAY_FRAG_MSL, {1, 1, 1}, PERFORMANCE_OVERLAY_FRAG_SPV, "vkCreateShaderModule performance overlay fragment", false);
+        vertex = Graphics::CreateInternalShader(context, PERFORMANCE_OVERLAY_VERT_MSL, {1, 1, 1}, "vkCreateShaderModule performance overlay vertex", false);
+        fragment = Graphics::CreateInternalShader(context, PERFORMANCE_OVERLAY_FRAG_MSL, {1, 1, 1}, "vkCreateShaderModule performance overlay fragment", false);
     } catch (...) {
         release();
         throw;

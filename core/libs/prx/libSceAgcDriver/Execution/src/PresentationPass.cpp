@@ -9,9 +9,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/shaders/PresentationPassFrag_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/PresentationPassFrag_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/PresentationPassVert_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/PresentationPassVert_spv.h"
 #include <array>
 #include <bit>
 #include <cmath>
@@ -77,8 +75,8 @@ PresentationPass::PresentationPass(const Graphics::Context& context, std::size_t
             tableWrites[i].pBufferInfo = &tableInfo;
         }
         context.Function<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets")(context.device, static_cast<std::uint32_t>(tableWrites.size()), tableWrites.data(), 0, nullptr);
-        vertex = Graphics::CreateInternalShader(context, PRESENTATION_PASS_VERT_MSL, {1, 1, 1}, PRESENTATION_PASS_VERT_SPV, "vkCreateShaderModule presentation vertex", false);
-        fragment = Graphics::CreateInternalShader(context, PRESENTATION_PASS_FRAG_MSL, {1, 1, 1}, PRESENTATION_PASS_FRAG_SPV, "vkCreateShaderModule presentation fragment", false);
+        vertex = Graphics::CreateInternalShader(context, PRESENTATION_PASS_VERT_MSL, {1, 1, 1}, "vkCreateShaderModule presentation vertex", false);
+        fragment = Graphics::CreateInternalShader(context, PRESENTATION_PASS_FRAG_MSL, {1, 1, 1}, "vkCreateShaderModule presentation fragment", false);
     } catch (...) {
         release();
         throw;

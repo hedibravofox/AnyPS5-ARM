@@ -56,176 +56,21 @@ if(BUILD_TESTING)
     set_tests_properties(agc_aspect_fit PROPERTIES TIMEOUT 20)
 endif()
 
-set(agcTextureDetileShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/TextureDetile.comp)
 set(agcTextureDetileGeneratedRoot ${CMAKE_CURRENT_BINARY_DIR}/generated)
 set(agcTextureDetileGeneratedDir ${agcTextureDetileGeneratedRoot}/prx/libSceAgcDriver/Graphics/shaders)
-set(agcTextureDetileShaderSpv ${agcTextureDetileGeneratedDir}/TextureDetile.spv)
-set(agcTextureDetileShaderHeader ${agcTextureDetileGeneratedDir}/TextureDetile_spv.h)
-add_custom_command(
-        OUTPUT "${agcTextureDetileShaderHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcTextureDetileShaderSpv}" "${agcTextureDetileShaderSource}"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcTextureDetileShaderSpv} -DOUTPUT=${agcTextureDetileShaderHeader}
-        -DSYMBOL=TEXTURE_DETILE_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${agcTextureDetileShaderSource}" glslang-standalone
-        VERBATIM
-)
-set(agcTextureDetileImageShaderSpv ${agcTextureDetileGeneratedDir}/TextureDetileImage.spv)
-set(agcTextureDetileImageShaderHeader ${agcTextureDetileGeneratedDir}/TextureDetileImage_spv.h)
-add_custom_command(
-        OUTPUT "${agcTextureDetileImageShaderHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -DLINEAR_IMAGE=1 -o "${agcTextureDetileImageShaderSpv}" "${agcTextureDetileShaderSource}"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcTextureDetileImageShaderSpv} -DOUTPUT=${agcTextureDetileImageShaderHeader}
-        -DSYMBOL=TEXTURE_DETILE_IMAGE_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${agcTextureDetileShaderSource}" glslang-standalone
-        VERBATIM
-)
-set(agcTextureDetileWordsShaderSpv ${agcTextureDetileGeneratedDir}/TextureDetileWords.spv)
-set(agcTextureDetileWordsShaderHeader ${agcTextureDetileGeneratedDir}/TextureDetileWords_spv.h)
-add_custom_command(
-        OUTPUT "${agcTextureDetileWordsShaderHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -DWORD_GROUPS=1 -o "${agcTextureDetileWordsShaderSpv}" "${agcTextureDetileShaderSource}"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcTextureDetileWordsShaderSpv} -DOUTPUT=${agcTextureDetileWordsShaderHeader}
-        -DSYMBOL=TEXTURE_DETILE_WORDS_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${agcTextureDetileShaderSource}" glslang-standalone
-        VERBATIM
-)
-set(agcTextureDetileImageWordsShaderSpv ${agcTextureDetileGeneratedDir}/TextureDetileImageWords.spv)
-set(agcTextureDetileImageWordsShaderHeader ${agcTextureDetileGeneratedDir}/TextureDetileImageWords_spv.h)
-add_custom_command(
-        OUTPUT "${agcTextureDetileImageWordsShaderHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -DLINEAR_IMAGE=1 -DWORD_GROUPS=1 -o "${agcTextureDetileImageWordsShaderSpv}" "${agcTextureDetileShaderSource}"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcTextureDetileImageWordsShaderSpv} -DOUTPUT=${agcTextureDetileImageWordsShaderHeader}
-        -DSYMBOL=TEXTURE_DETILE_IMAGE_WORDS_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${agcTextureDetileShaderSource}" glslang-standalone
-        VERBATIM
-)
-
-set(agcMeshArgumentsShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/MeshArguments.comp)
-foreach(agcReadbackKind IN ITEMS Uint Depth)
-    string(TOUPPER ${agcReadbackKind} agcReadbackSymbol)
-    if(agcReadbackKind STREQUAL "Depth")
-        set(agcReadbackDepth 1)
-    else()
-        set(agcReadbackDepth 0)
-    endif()
-    set(agcReadbackSpv ${agcTextureDetileGeneratedDir}/MultisampleReadback${agcReadbackKind}.spv)
-    set(agcReadbackHeader ${agcTextureDetileGeneratedDir}/MultisampleReadback${agcReadbackKind}_spv.h)
-    add_custom_command(
-            OUTPUT "${agcReadbackHeader}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-            COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -DREAD_DEPTH=${agcReadbackDepth} -o "${agcReadbackSpv}" "${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/MultisampleSampledReadback.comp"
-            COMMAND ${CMAKE_COMMAND} -DINPUT=${agcReadbackSpv} -DOUTPUT=${agcReadbackHeader}
-            -DSYMBOL=MULTISAMPLE_READBACK_${agcReadbackSymbol}_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/MultisampleSampledReadback.comp" glslang-standalone
-            VERBATIM
-    )
-    list(APPEND agcReadbackHeaders ${agcReadbackHeader})
-endforeach()
-
-set(agcMultisampleUploadFragSpv ${agcTextureDetileGeneratedDir}/MultisampleUploadFrag.spv)
-set(agcMultisampleUploadFragHeader ${agcTextureDetileGeneratedDir}/MultisampleUploadFrag_spv.h)
-add_custom_command(
-        OUTPUT "${agcMultisampleUploadFragHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -S frag -o "${agcMultisampleUploadFragSpv}" "${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/MultisampleUpload.frag"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcMultisampleUploadFragSpv} -DOUTPUT=${agcMultisampleUploadFragHeader}
-        -DSYMBOL=MULTISAMPLE_UPLOAD_FRAG_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/MultisampleUpload.frag" glslang-standalone
-        VERBATIM
-)
-
-set(agcMeshArgumentsShaderSpv ${agcTextureDetileGeneratedDir}/MeshArguments.spv)
-set(agcMeshArgumentsShaderHeader ${agcTextureDetileGeneratedDir}/MeshArguments_spv.h)
-add_custom_command(
-        OUTPUT "${agcMeshArgumentsShaderHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcMeshArgumentsShaderSpv}" "${agcMeshArgumentsShaderSource}"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcMeshArgumentsShaderSpv} -DOUTPUT=${agcMeshArgumentsShaderHeader}
-        -DSYMBOL=MESH_ARGUMENTS_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${agcMeshArgumentsShaderSource}" glslang-standalone
-        VERBATIM
-)
-
-set(agcStagingCopyBackShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/StagingCopyBack.comp)
-set(agcStagingCopyBackShaderSpv ${agcTextureDetileGeneratedDir}/StagingCopyBack.spv)
-set(agcStagingCopyBackShaderHeader ${agcTextureDetileGeneratedDir}/StagingCopyBack_spv.h)
-add_custom_command(
-        OUTPUT "${agcStagingCopyBackShaderHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcStagingCopyBackShaderSpv}" "${agcStagingCopyBackShaderSource}"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcStagingCopyBackShaderSpv} -DOUTPUT=${agcStagingCopyBackShaderHeader}
-        -DSYMBOL=STAGING_COPY_BACK_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${agcStagingCopyBackShaderSource}" glslang-standalone
-        VERBATIM
-)
-
-set(agcCmaskClearShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/CmaskClear.comp)
-set(agcCmaskClearShaderSpv ${agcTextureDetileGeneratedDir}/CmaskClear.spv)
-set(agcCmaskClearShaderHeader ${agcTextureDetileGeneratedDir}/CmaskClear_spv.h)
-add_custom_command(
-        OUTPUT "${agcCmaskClearShaderHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcCmaskClearShaderSpv}" "${agcCmaskClearShaderSource}"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcCmaskClearShaderSpv} -DOUTPUT=${agcCmaskClearShaderHeader}
-        -DSYMBOL=CMASK_CLEAR_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${agcCmaskClearShaderSource}" glslang-standalone
-        VERBATIM
-)
-
-foreach(agcHtileClearShader IN ITEMS "HtileClearCheck;comp;HTILE_CLEAR_CHECK_SPV" "HtileClearApply;frag;HTILE_CLEAR_APPLY_SPV")
-    list(GET agcHtileClearShader 0 agcHtileClearName)
-    list(GET agcHtileClearShader 1 agcHtileClearExtension)
-    list(GET agcHtileClearShader 2 agcHtileClearSymbol)
-    set(agcHtileClearShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/${agcHtileClearName}.${agcHtileClearExtension})
-    set(agcHtileClearShaderSpv ${agcTextureDetileGeneratedDir}/${agcHtileClearName}.spv)
-    set(agcHtileClearShaderHeader ${agcTextureDetileGeneratedDir}/${agcHtileClearName}_spv.h)
-    add_custom_command(
-            OUTPUT "${agcHtileClearShaderHeader}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-            COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcHtileClearShaderSpv}" "${agcHtileClearShaderSource}"
-            COMMAND ${CMAKE_COMMAND} -DINPUT=${agcHtileClearShaderSpv} -DOUTPUT=${agcHtileClearShaderHeader}
-            -DSYMBOL=${agcHtileClearSymbol} -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-            DEPENDS "${agcHtileClearShaderSource}" glslang-standalone
-            VERBATIM
-    )
-    list(APPEND agcHtileClearShaderHeaders ${agcHtileClearShaderHeader})
-endforeach()
-
-set(agcTextureRepackShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/TextureRepack.comp)
-set(agcTextureRepackShaderSpv ${agcTextureDetileGeneratedDir}/TextureRepack.spv)
-set(agcTextureRepackShaderHeader ${agcTextureDetileGeneratedDir}/TextureRepack_spv.h)
-add_custom_command(
-        OUTPUT "${agcTextureRepackShaderHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcTextureRepackShaderSpv}" "${agcTextureRepackShaderSource}"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcTextureRepackShaderSpv} -DOUTPUT=${agcTextureRepackShaderHeader}
-        -DSYMBOL=TEXTURE_REPACK_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${agcTextureRepackShaderSource}" glslang-standalone
-        VERBATIM
-)
-
-set(agcBc1DecodeShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/Bc1Decode.comp)
-set(agcBc1DecodeShaderSpv ${agcTextureDetileGeneratedDir}/Bc1Decode.spv)
-set(agcBc1DecodeShaderHeader ${agcTextureDetileGeneratedDir}/Bc1Decode_spv.h)
-add_custom_command(
-        OUTPUT "${agcBc1DecodeShaderHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcBc1DecodeShaderSpv}" "${agcBc1DecodeShaderSource}"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcBc1DecodeShaderSpv} -DOUTPUT=${agcBc1DecodeShaderHeader}
-        -DSYMBOL=BC1_DECODE_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${agcBc1DecodeShaderSource}" glslang-standalone
-        VERBATIM
-)
 
 function(agc_embed_msl name symbol)
-    cmake_parse_arguments(PARSE_ARGV 2 agcMsl "" "LIBRARY;VARIANT" "DEFINES")
+    cmake_parse_arguments(PARSE_ARGV 2 agcMsl "TEST" "LIBRARY;VARIANT" "DEFINES")
     set(source ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/${name}.metal)
+    set(directory ${agcTextureDetileGeneratedDir})
+    set(headers agcMslHeaders)
+    if(agcMsl_TEST)
+        set(source ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/${name}.metal)
+        set(directory ${agcTestShaderGeneratedRoot})
+        set(headers agcTestMslHeaders)
+    endif()
     set(common ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/InternalShader.metal)
-    set(header ${agcTextureDetileGeneratedDir}/${name}${agcMsl_VARIANT}_msl.h)
+    set(header ${directory}/${name}${agcMsl_VARIANT}_msl.h)
     set(options "")
     if(DEFINED agcMsl_LIBRARY)
         list(APPEND options -DLIBRARY=${agcMsl_LIBRARY})
@@ -236,13 +81,13 @@ function(agc_embed_msl name symbol)
     endif()
     add_custom_command(
             OUTPUT "${header}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${directory}"
             COMMAND ${CMAKE_COMMAND} -DINPUT=${source} -DCOMMON=${common} -DOUTPUT=${header} -DSYMBOL=${symbol} ${options}
             -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_msl.cmake"
             DEPENDS "${source}" "${common}" ${agcMsl_LIBRARY} "${CMAKE_CURRENT_SOURCE_DIR}/embed_msl.cmake"
             VERBATIM
     )
-    set(agcMslHeaders ${agcMslHeaders} ${header} PARENT_SCOPE)
+    set(${headers} ${${headers}} ${header} PARENT_SCOPE)
 endfunction()
 
 agc_embed_msl(Bc1Decode BC1_DECODE_MSL)
@@ -297,199 +142,6 @@ agc_embed_msl(StagingCopyBack STAGING_COPY_BACK_MSL LIBRARY ${CMAKE_CURRENT_SOUR
 agc_embed_msl(StagingCopyBackBound STAGING_COPY_BACK_BOUND_MSL LIBRARY ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/StagingCopyCommon.metal)
 agc_embed_msl(StorePageGather STORE_PAGE_GATHER_MSL)
 agc_embed_msl(TextureRepack TEXTURE_REPACK_MSL)
-
-set(agcDispatchArgumentsShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/DispatchArguments.comp)
-set(agcDispatchArgumentsShaderSpv ${agcTextureDetileGeneratedDir}/DispatchArguments.spv)
-set(agcDispatchArgumentsShaderHeader ${agcTextureDetileGeneratedDir}/DispatchArguments_spv.h)
-add_custom_command(
-        OUTPUT "${agcDispatchArgumentsShaderHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcDispatchArgumentsShaderSpv}" "${agcDispatchArgumentsShaderSource}"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcDispatchArgumentsShaderSpv} -DOUTPUT=${agcDispatchArgumentsShaderHeader}
-        -DSYMBOL=DISPATCH_ARGUMENTS_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${agcDispatchArgumentsShaderSource}" glslang-standalone
-        VERBATIM
-)
-
-set(agcSplitSelectShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/SplitSelect.comp)
-set(agcSplitSelectShaderSpv ${agcTextureDetileGeneratedDir}/SplitSelect.spv)
-set(agcSplitSelectShaderHeader ${agcTextureDetileGeneratedDir}/SplitSelect_spv.h)
-add_custom_command(
-        OUTPUT "${agcSplitSelectShaderHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcSplitSelectShaderSpv}" "${agcSplitSelectShaderSource}"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcSplitSelectShaderSpv} -DOUTPUT=${agcSplitSelectShaderHeader}
-        -DSYMBOL=SPLIT_SELECT_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${agcSplitSelectShaderSource}" glslang-standalone
-        VERBATIM
-)
-
-set(agcStorePageGatherShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/StorePageGather.comp)
-set(agcStorePageGatherShaderSpv ${agcTextureDetileGeneratedDir}/StorePageGather.spv)
-set(agcStorePageGatherShaderHeader ${agcTextureDetileGeneratedDir}/StorePageGather_spv.h)
-add_custom_command(
-        OUTPUT "${agcStorePageGatherShaderHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcStorePageGatherShaderSpv}" "${agcStorePageGatherShaderSource}"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcStorePageGatherShaderSpv} -DOUTPUT=${agcStorePageGatherShaderHeader}
-        -DSYMBOL=STORE_PAGE_GATHER_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${agcStorePageGatherShaderSource}" glslang-standalone
-        VERBATIM
-)
-
-set(agcSampleCounterShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/SampleCounter.comp)
-set(agcSampleCounterShaderSpv ${agcTextureDetileGeneratedDir}/SampleCounter.spv)
-set(agcSampleCounterShaderHeader ${agcTextureDetileGeneratedDir}/SampleCounter_spv.h)
-add_custom_command(
-        OUTPUT "${agcSampleCounterShaderHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcSampleCounterShaderSpv}" "${agcSampleCounterShaderSource}"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcSampleCounterShaderSpv} -DOUTPUT=${agcSampleCounterShaderHeader}
-        -DSYMBOL=SAMPLE_COUNTER_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${agcSampleCounterShaderSource}" glslang-standalone
-        VERBATIM
-)
-
-set(agcSampleDumpsShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/SampleDumps.comp)
-set(agcSampleDumpsShaderSpv ${agcTextureDetileGeneratedDir}/SampleDumps.spv)
-set(agcSampleDumpsShaderHeader ${agcTextureDetileGeneratedDir}/SampleDumps_spv.h)
-add_custom_command(
-        OUTPUT "${agcSampleDumpsShaderHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcSampleDumpsShaderSpv}" "${agcSampleDumpsShaderSource}"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcSampleDumpsShaderSpv} -DOUTPUT=${agcSampleDumpsShaderHeader}
-        -DSYMBOL=SAMPLE_DUMPS_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${agcSampleDumpsShaderSource}" glslang-standalone
-        VERBATIM
-)
-# Frame generation's passes (FrameGeneration.cpp), sharing FrameGenCommon.glsl.
-foreach(agcFrameGenPass IN ITEMS Luma Coarse Fine Smooth Interpolate)
-    string(TOUPPER "${agcFrameGenPass}" agcFrameGenSymbol)
-    set(agcFrameGenSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/FrameGen${agcFrameGenPass}.comp)
-    set(agcFrameGenSpv ${agcTextureDetileGeneratedDir}/FrameGen${agcFrameGenPass}.spv)
-    set(agcFrameGenHeader ${agcTextureDetileGeneratedDir}/FrameGen${agcFrameGenPass}_spv.h)
-    add_custom_command(
-            OUTPUT "${agcFrameGenHeader}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-            COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcFrameGenSpv}" "${agcFrameGenSource}"
-            COMMAND ${CMAKE_COMMAND} -DINPUT=${agcFrameGenSpv} -DOUTPUT=${agcFrameGenHeader}
-            -DSYMBOL=FRAME_GEN_${agcFrameGenSymbol}_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-            DEPENDS "${agcFrameGenSource}" "${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/FrameGenCommon.glsl" glslang-standalone
-            VERBATIM
-    )
-    list(APPEND agcFrameGenHeaders ${agcFrameGenHeader})
-endforeach()
-set(agcFsrInclude ${CMAKE_SOURCE_DIR}/3rdparty/FidelityFX-FSR/ffx-fsr)
-foreach(agcFsrVariant IN ITEMS "Easu;;" "EasuWide;Easu;-DWIDE=1" "Rcas;;" "RcasWide;Rcas;-DWIDE=1")
-    list(GET agcFsrVariant 0 agcFsrName)
-    list(GET agcFsrVariant 1 agcFsrPass)
-    list(GET agcFsrVariant 2 agcFsrDefine)
-    if(agcFsrPass STREQUAL "")
-        set(agcFsrPass ${agcFsrName})
-    endif()
-    string(REGEX REPLACE "([a-z])([A-Z])" "\\1_\\2" agcFsrSymbol "${agcFsrName}")
-    string(TOUPPER "${agcFsrSymbol}" agcFsrSymbol)
-    set(agcFsrSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/Fsr1${agcFsrPass}.comp)
-    set(agcFsrSpv ${agcTextureDetileGeneratedDir}/Fsr1${agcFsrName}.spv)
-    set(agcFsrHeader ${agcTextureDetileGeneratedDir}/Fsr1${agcFsrName}_spv.h)
-    add_custom_command(
-            OUTPUT "${agcFsrHeader}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-            COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 ${agcFsrDefine} "-I${agcFsrInclude}" -o "${agcFsrSpv}" "${agcFsrSource}"
-            COMMAND ${CMAKE_COMMAND} -DINPUT=${agcFsrSpv} -DOUTPUT=${agcFsrHeader}
-            -DSYMBOL=FSR1_${agcFsrSymbol}_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-            DEPENDS "${agcFsrSource}" "${agcFsrInclude}/ffx_a.h" "${agcFsrInclude}/ffx_fsr1.h" glslang-standalone
-            VERBATIM
-    )
-    list(APPEND agcFsrHeaders ${agcFsrHeader})
-endforeach()
-function(agc_embedded_shader SOURCE STEM SYMBOL OUT_LIST)
-    set(source "${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/${SOURCE}")
-    set(spv "${agcTextureDetileGeneratedDir}/${STEM}.spv")
-    set(header "${agcTextureDetileGeneratedDir}/${STEM}_spv.h")
-    add_custom_command(
-            OUTPUT "${header}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-            COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${spv}" "${source}"
-            COMMAND ${CMAKE_COMMAND} -DINPUT=${spv} -DOUTPUT=${header}
-            -DSYMBOL=${SYMBOL} -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-            DEPENDS "${source}" glslang-standalone
-            VERBATIM
-    )
-    set(${OUT_LIST} ${${OUT_LIST}} "${header}" PARENT_SCOPE)
-endfunction()
-set(agcDepthTransferShaderHeaders)
-agc_embedded_shader(DepthToStorage.comp DepthToStorage DEPTH_TO_STORAGE_SPV agcDepthTransferShaderHeaders)
-agc_embedded_shader(DepthConvert.comp DepthConvert DEPTH_CONVERT_SPV agcDepthTransferShaderHeaders)
-set(agcStagingCopyBackBoundShaderHeaders)
-agc_embedded_shader(StagingCopyBackBound.comp StagingCopyBackBound STAGING_COPY_BACK_BOUND_SPV agcStagingCopyBackBoundShaderHeaders)
-foreach(agcPresentationStage IN ITEMS Vert Frag)
-    string(TOLOWER "${agcPresentationStage}" agcPresentationExtension)
-    string(TOUPPER "${agcPresentationStage}" agcPresentationSymbol)
-    set(agcPresentationShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/PresentationPass.${agcPresentationExtension})
-    set(agcPresentationShaderSpv ${agcTextureDetileGeneratedDir}/PresentationPass${agcPresentationStage}.spv)
-    set(agcPresentationShaderHeader ${agcTextureDetileGeneratedDir}/PresentationPass${agcPresentationStage}_spv.h)
-    add_custom_command(
-            OUTPUT "${agcPresentationShaderHeader}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-            COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcPresentationShaderSpv}" "${agcPresentationShaderSource}"
-            COMMAND ${CMAKE_COMMAND} -DINPUT=${agcPresentationShaderSpv} -DOUTPUT=${agcPresentationShaderHeader}
-            -DSYMBOL=PRESENTATION_PASS_${agcPresentationSymbol}_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-            DEPENDS "${agcPresentationShaderSource}" "${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/PqToSdr.glsl" glslang-standalone
-            VERBATIM
-    )
-    list(APPEND agcPresentationShaderHeaders ${agcPresentationShaderHeader})
-endforeach()
-foreach(agcFirstSampleClass IN ITEMS Float Uint Sint Packed)
-    string(TOUPPER "${agcFirstSampleClass}" agcFirstSampleSymbol)
-    set(agcFirstSampleShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/FirstSample.frag)
-    set(agcFirstSampleShaderSpv ${agcTextureDetileGeneratedDir}/FirstSample${agcFirstSampleClass}.spv)
-    set(agcFirstSampleShaderHeader ${agcTextureDetileGeneratedDir}/FirstSample${agcFirstSampleClass}_spv.h)
-    add_custom_command(
-            OUTPUT "${agcFirstSampleShaderHeader}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-            COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -D${agcFirstSampleSymbol}_SAMPLES=1 -o "${agcFirstSampleShaderSpv}" "${agcFirstSampleShaderSource}"
-            COMMAND ${CMAKE_COMMAND} -DINPUT=${agcFirstSampleShaderSpv} -DOUTPUT=${agcFirstSampleShaderHeader}
-            -DSYMBOL=FIRST_SAMPLE_${agcFirstSampleSymbol}_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-            DEPENDS "${agcFirstSampleShaderSource}" glslang-standalone
-            VERBATIM
-    )
-    list(APPEND agcPresentationShaderHeaders ${agcFirstSampleShaderHeader})
-endforeach()
-foreach(agcOverlayStage IN ITEMS Vert Frag)
-    string(TOLOWER "${agcOverlayStage}" agcOverlayExtension)
-    string(TOUPPER "${agcOverlayStage}" agcOverlaySymbol)
-    set(agcOverlayShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/PerformanceOverlay.${agcOverlayExtension})
-    set(agcOverlayShaderSpv ${agcTextureDetileGeneratedDir}/PerformanceOverlay${agcOverlayStage}.spv)
-    set(agcOverlayShaderHeader ${agcTextureDetileGeneratedDir}/PerformanceOverlay${agcOverlayStage}_spv.h)
-    add_custom_command(
-            OUTPUT "${agcOverlayShaderHeader}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-            COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcOverlayShaderSpv}" "${agcOverlayShaderSource}"
-            COMMAND ${CMAKE_COMMAND} -DINPUT=${agcOverlayShaderSpv} -DOUTPUT=${agcOverlayShaderHeader}
-            -DSYMBOL=PERFORMANCE_OVERLAY_${agcOverlaySymbol}_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-            DEPENDS "${agcOverlayShaderSource}" glslang-standalone
-            VERBATIM
-    )
-    list(APPEND agcPresentationShaderHeaders ${agcOverlayShaderHeader})
-endforeach()
-set(agcFsrIncludeDir ${CMAKE_SOURCE_DIR}/3rdparty/FidelityFX-FSR/ffx-fsr)
-foreach(agcFsrFilter IN ITEMS Easu Rcas)
-    string(TOUPPER "${agcFsrFilter}" agcFsrSymbol)
-    set(agcFsrShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/Fsr${agcFsrFilter}.frag)
-    set(agcFsrShaderSpv ${agcTextureDetileGeneratedDir}/Fsr${agcFsrFilter}Frag.spv)
-    set(agcFsrShaderHeader ${agcTextureDetileGeneratedDir}/Fsr${agcFsrFilter}Frag_spv.h)
-    add_custom_command(
-            OUTPUT "${agcFsrShaderHeader}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-            COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 "-I${agcFsrIncludeDir}" -o "${agcFsrShaderSpv}" "${agcFsrShaderSource}"
-            COMMAND ${CMAKE_COMMAND} -DINPUT=${agcFsrShaderSpv} -DOUTPUT=${agcFsrShaderHeader}
-            -DSYMBOL=FSR_${agcFsrSymbol}_FRAG_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-            DEPENDS "${agcFsrShaderSource}" "${agcFsrIncludeDir}/ffx_a.h" "${agcFsrIncludeDir}/ffx_fsr1.h" glslang-standalone
-            VERBATIM
-    )
-    list(APPEND agcPresentationShaderHeaders ${agcFsrShaderHeader})
-endforeach()
 
 set(agcDriverSources
         ${CMAKE_CURRENT_SOURCE_DIR}/Export.cpp
@@ -637,28 +289,6 @@ set(agcDriverSources
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/BarrierBatch.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/UnitShadow.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/Sampler.cpp
-        ${agcTextureDetileShaderHeader}
-        ${agcReadbackHeaders}
-        ${agcMultisampleUploadFragHeader}
-        ${agcCmaskClearShaderHeader}
-        ${agcHtileClearShaderHeaders}
-        ${agcFrameGenHeaders}
-        ${agcFsrHeaders}
-        ${agcMeshArgumentsShaderHeader}
-        ${agcStagingCopyBackShaderHeader}
-        ${agcTextureDetileImageShaderHeader}
-        ${agcTextureRepackShaderHeader}
-        ${agcDispatchArgumentsShaderHeader}
-        ${agcSplitSelectShaderHeader}
-        ${agcStorePageGatherShaderHeader}
-        ${agcTextureDetileWordsShaderHeader}
-        ${agcTextureDetileImageWordsShaderHeader}
-        ${agcSampleCounterShaderHeader}
-        ${agcSampleDumpsShaderHeader}
-        ${agcPresentationShaderHeaders}
-        ${agcDepthTransferShaderHeaders}
-        ${agcStagingCopyBackBoundShaderHeaders}
-        ${agcBc1DecodeShaderHeader}
         ${agcMslHeaders}
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/InternalShader.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Eq/src/Event.cpp
@@ -693,7 +323,7 @@ add_dependencies(libSceAgcDriver agc_trace_revision)
 target_include_directories(libSceAgcDriver PRIVATE
         ${LIBS_INCLUDE_DIR}
         ${agcTextureDetileGeneratedRoot}
-        ${agcFsrInclude}
+        ${CMAKE_SOURCE_DIR}/3rdparty/FidelityFX-FSR/ffx-fsr
         ${CMAKE_SOURCE_DIR}/core/shader/recompiler/RdnaDecoder/include
         ${ANYPS5_VULKAN_HEADERS_INCLUDE_DIR}
         ${ANYPS5_SPIRV_HEADERS_INCLUDE_DIR}
@@ -751,9 +381,10 @@ if(APPLE)
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanPipelines.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanCommands.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanImages.mm
+            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanLoopGuard.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanGraphics.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanPresent.mm)
-    target_sources(libSceAgcDriver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaders.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaderCache.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalMslModule.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MslDrawVerifier.cpp ${agcMetalSources})
+    target_sources(libSceAgcDriver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaders.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaderCache.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalMslModule.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MslDrawVerifier.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalLoopGuard.cpp ${agcMetalSources})
     file(GLOB agcMslTranslationInputs CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross/*.cpp ${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross/*.hpp ${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross/*.h)
     list(APPEND agcMslTranslationInputs
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaders.cpp
@@ -804,94 +435,26 @@ foreach(runtimeLinkFlag IN ITEMS -static-libgcc -static-libstdc++ -static)
     string(REPLACE "${runtimeLinkFlag}" "" CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS}")
 endforeach()
 
-set(agcSampleLodShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/SampleLod.comp)
 set(agcTestShaderGeneratedRoot ${CMAKE_CURRENT_BINARY_DIR}/generated-tests)
-set(agcSampleLodShaderSpv ${agcTestShaderGeneratedRoot}/SampleLod.spv)
-set(agcSampleLodShaderHeader ${agcTestShaderGeneratedRoot}/SampleLod_spv.h)
-add_custom_command(
-        OUTPUT "${agcSampleLodShaderHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTestShaderGeneratedRoot}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcSampleLodShaderSpv}" "${agcSampleLodShaderSource}"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcSampleLodShaderSpv} -DOUTPUT=${agcSampleLodShaderHeader}
-        -DSYMBOL=SAMPLE_LOD_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${agcSampleLodShaderSource}" glslang-standalone
-        VERBATIM
-)
-
-set(agcSampleArrayShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/SampleArray.comp)
-set(agcSampleArrayShaderSpv ${agcTestShaderGeneratedRoot}/SampleArray.spv)
-set(agcSampleArrayShaderHeader ${agcTestShaderGeneratedRoot}/SampleArray_spv.h)
-add_custom_command(
-        OUTPUT "${agcSampleArrayShaderHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTestShaderGeneratedRoot}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcSampleArrayShaderSpv}" "${agcSampleArrayShaderSource}"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcSampleArrayShaderSpv} -DOUTPUT=${agcSampleArrayShaderHeader}
-        -DSYMBOL=SAMPLE_ARRAY_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${agcSampleArrayShaderSource}" glslang-standalone
-        VERBATIM
-)
-
-foreach(agcTriangleStage IN ITEMS vert frag)
-    set(agcTriangleSource ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/Triangle.${agcTriangleStage})
-    set(agcTriangleSpv ${agcTestShaderGeneratedRoot}/Triangle_${agcTriangleStage}.spv)
-    set(agcTriangleHeader ${agcTestShaderGeneratedRoot}/Triangle_${agcTriangleStage}_spv.h)
-    add_custom_command(
-            OUTPUT "${agcTriangleHeader}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTestShaderGeneratedRoot}"
-            COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcTriangleSpv}" "${agcTriangleSource}"
-            COMMAND ${CMAKE_COMMAND} -DINPUT=${agcTriangleSpv} -DOUTPUT=${agcTriangleHeader}
-            -DSYMBOL=TRIANGLE_${agcTriangleStage}_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-            DEPENDS "${agcTriangleSource}" glslang-standalone
-            VERBATIM
-    )
-    list(APPEND agcTriangleHeaders "${agcTriangleHeader}")
-endforeach()
-
-foreach(agcCoverStage IN ITEMS vert frag)
-    string(TOUPPER "${agcCoverStage}" agcCoverSymbol)
-    set(agcCoverShaderSpv ${agcTestShaderGeneratedRoot}/Cover_${agcCoverStage}.spv)
-    set(agcCoverShaderHeader ${agcTestShaderGeneratedRoot}/Cover_${agcCoverStage}_spv.h)
-    add_custom_command(
-            OUTPUT "${agcCoverShaderHeader}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTestShaderGeneratedRoot}"
-            COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcCoverShaderSpv}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/Cover.${agcCoverStage}"
-            COMMAND ${CMAKE_COMMAND} -DINPUT=${agcCoverShaderSpv} -DOUTPUT=${agcCoverShaderHeader}
-            -DSYMBOL=COVER_${agcCoverSymbol}_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/Cover.${agcCoverStage}" glslang-standalone
-            VERBATIM
-    )
-    list(APPEND agcCoverShaderHeaders ${agcCoverShaderHeader})
-endforeach()
-
-set(agcBufferUpdateSource ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/BufferUpdate.comp)
-set(agcBufferUpdateSpv ${agcTestShaderGeneratedRoot}/BufferUpdate.spv)
-set(agcBufferUpdateHeader ${agcTestShaderGeneratedRoot}/BufferUpdate_spv.h)
-add_custom_command(
-        OUTPUT "${agcBufferUpdateHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTestShaderGeneratedRoot}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcBufferUpdateSpv}" "${agcBufferUpdateSource}"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcBufferUpdateSpv} -DOUTPUT=${agcBufferUpdateHeader}
-        -DSYMBOL=BUFFER_UPDATE_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${agcBufferUpdateSource}" glslang-standalone
-        VERBATIM
-)
-
-foreach(agcVertexRangeShader IN ITEMS VertexRange.vert VertexRangeProducer.frag)
-    string(REPLACE "." "_" agcVertexRangeName "${agcVertexRangeShader}")
-    string(TOUPPER "${agcVertexRangeName}_SPV" agcVertexRangeSymbol)
-    set(agcVertexRangeSpv ${agcTestShaderGeneratedRoot}/${agcVertexRangeName}.spv)
-    set(agcVertexRangeHeader ${agcTestShaderGeneratedRoot}/${agcVertexRangeName}_spv.h)
-    add_custom_command(
-            OUTPUT "${agcVertexRangeHeader}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTestShaderGeneratedRoot}"
-            COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcVertexRangeSpv}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/${agcVertexRangeShader}"
-            COMMAND ${CMAKE_COMMAND} -DINPUT=${agcVertexRangeSpv} -DOUTPUT=${agcVertexRangeHeader}
-            -DSYMBOL=${agcVertexRangeSymbol} -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/${agcVertexRangeShader}" glslang-standalone
-            VERBATIM
-    )
-    list(APPEND agcVertexRangeHeaders ${agcVertexRangeHeader})
-endforeach()
+agc_embed_msl(BufferUpdate BUFFER_UPDATE_MSL TEST)
+agc_embed_msl(CoverFrag COVER_FRAG_MSL TEST)
+agc_embed_msl(CoverVert COVER_VERT_MSL TEST)
+agc_embed_msl(DrawRecipeBuffers DRAW_RECIPE_BUFFERS_MSL TEST)
+agc_embed_msl(MultisampleReadbackFrag MULTISAMPLE_READBACK_DEPTH_FRAG_MSL TEST VARIANT Depth DEFINES READ_DEPTH)
+agc_embed_msl(MultisampleReadbackFrag MULTISAMPLE_READBACK_UINT_FRAG_MSL TEST VARIANT Uint)
+agc_embed_msl(MultisampleReadbackVert MULTISAMPLE_READBACK_VERT_MSL TEST)
+agc_embed_msl(PackedVertexProducer PACKED_VERTEX_PRODUCER_MSL TEST)
+agc_embed_msl(ProvokingVertexFrag PROVOKING_VERTEX_FRAG_MSL TEST)
+agc_embed_msl(ProvokingVertexVert PROVOKING_VERTEX_VERT_MSL TEST)
+agc_embed_msl(SampleArray SAMPLE_ARRAY_MSL TEST)
+agc_embed_msl(SampleImportOrigin SAMPLE_IMPORT_ORIGIN_MSL TEST)
+agc_embed_msl(SampleLod SAMPLE_LOD_MSL TEST)
+agc_embed_msl(SampleOrderRead SAMPLE_ORDER_READ_COLOR_MSL TEST VARIANT Color DEFINES COLOR)
+agc_embed_msl(SampleOrderRead SAMPLE_ORDER_READ_DEPTH_MSL TEST VARIANT Depth)
+agc_embed_msl(TriangleFrag TRIANGLE_FRAG_MSL TEST)
+agc_embed_msl(TriangleVert TRIANGLE_VERT_MSL TEST)
+agc_embed_msl(VertexRange VERTEX_RANGE_MSL TEST)
+agc_embed_msl(VertexRangeProducer VERTEX_RANGE_PRODUCER_MSL TEST)
 
 foreach(agcBufferSizesStage IN ITEMS tesc tese)
     string(TOUPPER "BUFFER_SIZES_${agcBufferSizesStage}_SPV" agcBufferSizesSymbol)
@@ -1147,59 +710,26 @@ if(BUILD_TESTING)
     set_property(TEST agc_driver_prepared_shaders APPEND PROPERTY ENVIRONMENT "APS5_NO_MASKED_RESULT_MEMO=1")
 endif()
 
-option(AGC_BUILD_VISUAL_TEST "Enable the standalone AGC SPIR-V visual test" OFF)
+option(AGC_BUILD_VISUAL_TEST "Enable the standalone AGC visual test" OFF)
 
 if(AGC_BUILD_VISUAL_TEST)
-    ensure_agc_glslang()
-
-    set(visualShaders)
-
-    foreach(stage IN ITEMS vert frag)
-        set(shaderOutput "${ANYPS5_TEST_OUTPUT_DIRECTORY}/Triangle.${stage}.spv")
-
-        add_custom_command(
-                OUTPUT "${shaderOutput}"
-                COMMAND ${CMAKE_COMMAND} -E make_directory "${ANYPS5_TEST_OUTPUT_DIRECTORY}"
-                COMMAND "$<TARGET_FILE:glslang-standalone>"
-                -V
-                --target-env vulkan1.1
-                -o "${shaderOutput}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/Triangle.${stage}"
-                DEPENDS
-                glslang-standalone
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/Triangle.${stage}"
-                VERBATIM
-        )
-
-        list(APPEND visualShaders "${shaderOutput}")
-    endforeach()
-
     add_test_executable(agc_driver_visual_test EXCLUDE_FROM_ALL
             tests/Visual.cpp
-            ${agcDriverSources}
-            ${visualShaders}
+            ${agcTestMslHeaders}
     )
 
     target_include_directories(agc_driver_visual_test PRIVATE
             ${LIBS_INCLUDE_DIR}
-            ${agcTextureDetileGeneratedRoot}
+            ${agcTestShaderGeneratedRoot}
             ${CMAKE_SOURCE_DIR}/core/shader/recompiler
-            ${CMAKE_SOURCE_DIR}/core/shader/recompiler/IntermediateRepresentation/include
-            ${CMAKE_SOURCE_DIR}/core/shader/recompiler/ControlFlow/include
-            ${CMAKE_SOURCE_DIR}/core/shader/recompiler/RdnaDecoder/include
             ${ANYPS5_VULKAN_HEADERS_INCLUDE_DIR}
-            ${ANYPS5_SPIRV_HEADERS_INCLUDE_DIR}
     )
 
     target_link_libraries(agc_driver_visual_test PRIVATE
-            shader_recompiler_agc_driver
-            decoder_png
+            libSceAgcDriver
             SDL2-static
             libc
-            libkernel
-            jpeg_turbo
     )
-    add_dependencies(agc_driver_visual_test agc_trace_revision)
 
     set_target_properties(agc_driver_visual_test PROPERTIES CXX_EXTENSIONS OFF)
 
@@ -1339,3 +869,37 @@ if(BUILD_TESTING)
 endif()
 
 target_sources(agc_driver_scattered_runs_tests PRIVATE tests/AllocationFailure.cpp)
+
+if(APPLE AND BUILD_TESTING)
+    function(agc_add_loop_guard_default agcName agcLimit)
+        add_library(${agcName} OBJECT tests/MetalLoopGuardDefault.cpp)
+        target_compile_definitions(${agcName} PRIVATE ANYPS5_TEST_LOOP_ROUNDS="${agcLimit}")
+    endfunction()
+
+    function(agc_test_loops_on_purpose agcTest agcRoundsNeeded)
+        math(EXPR agcLimit "${agcRoundsNeeded} * 4")
+        agc_add_loop_guard_default(${agcTest}_loop_guard ${agcLimit})
+        set_target_properties(${agcTest} PROPERTIES AGC_LOOP_GUARD ${agcTest}_loop_guard)
+    endfunction()
+
+    agc_add_loop_guard_default(agc_metal_loop_guard_default 65536)
+    agc_test_loops_on_purpose(agc_driver_scratch_pool_tests 100000)
+    agc_test_loops_on_purpose(agc_driver_dispatch_ahead_adopt_check_tests 1048576)
+    agc_test_loops_on_purpose(agc_driver_gated_dispatch_capture_tests 1048576)
+    agc_test_loops_on_purpose(agc_driver_indirect_arguments_pending_producer_tests 1048576)
+    agc_test_loops_on_purpose(agc_driver_same_queue_label_wait_tests 1048576)
+    agc_test_loops_on_purpose(agc_driver_submit_progress_tests 4194304)
+    agc_test_loops_on_purpose(agc_driver_cross_workgroup_buffer_flag_tests 128000000)
+
+    get_property(agcTargets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(agcTarget IN LISTS agcTargets)
+        get_target_property(agcTargetType ${agcTarget} TYPE)
+        if(agcTargetType STREQUAL "EXECUTABLE")
+            get_target_property(agcLoopGuard ${agcTarget} AGC_LOOP_GUARD)
+            if(NOT agcLoopGuard)
+                set(agcLoopGuard agc_metal_loop_guard_default)
+            endif()
+            target_sources(${agcTarget} PRIVATE $<TARGET_OBJECTS:${agcLoopGuard}>)
+        endif()
+    endforeach()
+endif()

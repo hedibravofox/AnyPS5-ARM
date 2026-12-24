@@ -68,7 +68,7 @@ bool usesGds(const IrProgram& program) {
 
 }
 
-BindingAllocationResult BindingAllocator::Allocate(IrProgram& program, const BindingLayout& layout, bool registrationModules, bool stencilReplay) const {
+BindingAllocationResult BindingAllocator::Allocate(IrProgram& program, const BindingLayout& layout, bool registrationModules) const {
     IrProgramMetadata& metadata = program.Metadata();
     if (!metadata.shaderInfoComplete || metadata.bindingLayoutComplete) {
         fail(metadata.shaderInfoComplete ? "shader binding layout failed: binding layout already allocated"
@@ -114,24 +114,17 @@ BindingAllocationResult BindingAllocator::Allocate(IrProgram& program, const Bin
         next.runtimeStateDwords = (attributes + RuntimeAbi::VertexSelectorsPerDword - 1u) / RuntimeAbi::VertexSelectorsPerDword;
     }
     const auto pushSize = layout.pushConstantSizeBytes / 4u;
-    const auto dataSize = stencilReplay && pushSize != 0u ? pushSize - 1u : pushSize;
     if (!registrationModules) {
         const auto fixedDwords = next.ShaderDataDwords();
         for (std::uint32_t i = 0; i < info.images.size(); ++i) {
             if (ResourceMaterializer::RuntimeImageKind(info.images[i], ResourceMaterializer::RuntimeImageModes(info.images[i]))) next.runtimeImageKinds.push_back(i);
         }
-        if (fixedDwords <= dataSize && next.ShaderDataDwords() > dataSize) {
+        if (fixedDwords <= pushSize && next.ShaderDataDwords() > pushSize) {
             next.constantImageKinds = static_cast<std::uint32_t>(next.runtimeImageKinds.size());
             next.runtimeImageKinds.clear();
         }
     }
-    next.pushDataStartDword = next.ShaderDataDwords() != 0u && next.ShaderDataDwords() <= dataSize ? layout.pushConstantOffsetBytes / 4u : PushData::NoStart;
-    if (stencilReplay) {
-        const auto offset = next.UsesPushData() ? next.ShaderDataDwords() : 0u;
-        if (offset >= pushSize) fail("stencil replay requires an unused push constant dword");
-        next.stencilReferenceDword = offset;
-    }
-
+    next.pushDataStartDword = next.ShaderDataDwords() != 0u && next.ShaderDataDwords() <= pushSize ? layout.pushConstantOffsetBytes / 4u : PushData::NoStart;
     if (!info.buffers.empty()) {
         std::vector<std::uint32_t> resources(info.buffers.size());
         for (std::uint32_t i = 0; i < resources.size(); i++) {
@@ -214,10 +207,6 @@ BindingAllocationResult BindingAllocator::Allocate(IrProgram& program, const Bin
     if (result.layout.UsesPushData()) {
         result.pushConstantOffsetBytes = result.layout.pushDataStartDword * static_cast<std::uint32_t>(sizeof(std::uint32_t));
         result.pushConstantSizeBytes = result.layout.ShaderDataDwords() * static_cast<std::uint32_t>(sizeof(std::uint32_t));
-    }
-    if (stencilReplay) {
-        result.pushConstantOffsetBytes = layout.pushConstantOffsetBytes;
-        result.pushConstantSizeBytes += sizeof(std::uint32_t);
     }
     return result;
 }

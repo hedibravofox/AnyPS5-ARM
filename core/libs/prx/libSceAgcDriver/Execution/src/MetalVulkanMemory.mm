@@ -168,11 +168,18 @@ VkResult VKAPI_CALL ResetFences(VkDevice, std::uint32_t count, const VkFence* fe
     return VK_SUCCESS;
 }
 
+VkResult Finished(VkDevice device) {
+    return As<Device>(device)->loopGuard.Stopped() ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
+}
+
 VkResult VKAPI_CALL GetFenceStatus(VkDevice device, VkFence fence) {
     As<Device>(device)->queue->RethrowFailure();
     auto* waited = As<Fence>(fence);
-    std::lock_guard lock(waited->mutex);
-    return waited->signaled ? VK_SUCCESS : VK_NOT_READY;
+    {
+        std::lock_guard lock(waited->mutex);
+        if (!waited->signaled) return VK_NOT_READY;
+    }
+    return Finished(device);
 }
 
 VkResult VKAPI_CALL WaitForFences(VkDevice device, std::uint32_t count, const VkFence* fences, VkBool32 all, std::uint64_t timeout) {
@@ -185,7 +192,7 @@ VkResult VKAPI_CALL WaitForFences(VkDevice device, std::uint32_t count, const Vk
             std::lock_guard lock(fence->mutex);
             signaled += fence->signaled ? 1u : 0u;
         }
-        if (signaled == count || (!all && signaled != 0)) return VK_SUCCESS;
+        if (signaled == count || (!all && signaled != 0)) return Finished(device);
         if (std::chrono::steady_clock::now() >= deadline) return VK_TIMEOUT;
         auto* first = As<Fence>(fences[0]);
         for (std::uint32_t i = 0; i < count; ++i) {
@@ -225,7 +232,7 @@ void VKAPI_CALL DestroySemaphore(VkDevice device, VkSemaphore semaphore, const V
 
 VkResult VKAPI_CALL GetSemaphoreCounterValue(VkDevice device, VkSemaphore semaphore, std::uint64_t* value) {
     *value = As<Semaphore>(semaphore)->event.signaledValue;
-    return VK_SUCCESS;
+    return Finished(device);
 }
 
 VkResult VKAPI_CALL SignalSemaphore(VkDevice device, const VkSemaphoreSignalInfo* info) {
@@ -246,7 +253,7 @@ VkResult VKAPI_CALL WaitSemaphores(VkDevice device, const VkSemaphoreWaitInfo* i
         for (std::uint32_t i = 0; i < info->semaphoreCount; ++i) {
             reached += As<Semaphore>(info->pSemaphores[i])->event.signaledValue >= info->pValues[i] ? 1u : 0u;
         }
-        if (reached == info->semaphoreCount || (any && reached != 0)) return VK_SUCCESS;
+        if (reached == info->semaphoreCount || (any && reached != 0)) return Finished(device);
         if (lost.load()) return VK_ERROR_DEVICE_LOST;
         if (timeout == 0 || std::chrono::steady_clock::now() >= deadline) return VK_TIMEOUT;
         for (std::uint32_t i = 0; i < info->semaphoreCount; ++i) {

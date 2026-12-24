@@ -3,6 +3,7 @@
 
 #include "RuntimeAbi.hpp"
 #include "ShaderModuleFacts.hpp"
+#include "MslSlotUses.hpp"
 #include "PipelineSpecialization.hpp"
 #include "ImageOverwrite.hpp"
 #include "prx/libc/include/general/AtomicSharedPtr.hpp"
@@ -1019,6 +1020,7 @@ struct CompiledShaderArtifact {
     std::uint32_t emittedSpirvWords = 0;
     std::string mslRefusal;
     ShaderModuleFacts facts;
+    MslSlotUses mslSlots;
     std::uint32_t memoryOffsetDword = 0;
     std::uint32_t shaderDataDwords = 0;
     std::uint32_t imageMetadataDword = 0;
@@ -1049,12 +1051,9 @@ struct CompiledShaderArtifact {
     BarycentricEmulation barycentricEmulation;
     MeshEmulationRole meshEmulation = MeshEmulationRole::None;
     std::optional<MeshBarycentricLayout> meshBarycentrics;
-    std::vector<std::uint32_t> stencilReferences;
-    bool stencilReplaySafe = false;
     bool bdaWrites = false;
     bool layerReplaySafe = false;
     bool atomicLockTable = false;
-    std::uint32_t stencilReferenceDword = 0xffffffffu;
     std::uint64_t variantId = 0;
 
     [[nodiscard]] bool HasModule() const { return !msl.empty() || (spirv.size() >= 5u && spirv[0] == SpirvModuleMagic); }

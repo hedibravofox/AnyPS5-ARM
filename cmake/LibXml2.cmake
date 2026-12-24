@@ -49,9 +49,6 @@ function(add_bundled_libxml2)
         C_VISIBILITY_PRESET hidden
     )
     target_compile_definitions(LibXml2 PUBLIC LIBXML_STATIC)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        target_link_options(LibXml2 INTERFACE LINKER:--exclude-libs,libxml2.a)
-    endif()
 endfunction()
 
 add_bundled_libxml2()

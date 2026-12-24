@@ -10,14 +10,14 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import build_mingw_host_only_tests as host_only
+import host_only_tests as host_only
 from check_test_registration import testfile_commands
 from select_tests import chunks, ctest_index_file, paths, real_path
 
 BROAD_CHANGES = {
     "CMakeLists.txt",
     ".github/workflows/anytogether-ci.yml",
-    "tools/build_mingw_host_only_tests.py",
+    "tools/host_only_tests.py",
     "tools/build_changed_guest_tests.py",
 }
 LIBRARY_LOAD_TEST = "patched_libraries_tests"

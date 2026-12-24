@@ -60,14 +60,10 @@ endforeach()
 if(CMAKE_TOOLCHAIN_FILE)
     list(APPEND curlBackendOptions -DCMAKE_TOOLCHAIN_FILE:FILEPATH=${CMAKE_TOOLCHAIN_FILE})
 endif()
-if(APPLE)
-    # The backend is a separate CMake build: on macOS it gets the engine's architecture (x86-64 for
-    # Rosetta on an arm64 host) and deployment target, or the prx finds none of its symbols.
-    string(REPLACE ";" "|" curlBackendArchitectures "${CMAKE_OSX_ARCHITECTURES}")
-    list(APPEND curlBackendOptions
-        -DCMAKE_OSX_ARCHITECTURES:STRING=${curlBackendArchitectures}
-        -DCMAKE_OSX_DEPLOYMENT_TARGET:STRING=${CMAKE_OSX_DEPLOYMENT_TARGET})
-endif()
+string(REPLACE ";" "|" curlBackendArchitectures "${CMAKE_OSX_ARCHITECTURES}")
+list(APPEND curlBackendOptions
+    -DCMAKE_OSX_ARCHITECTURES:STRING=${curlBackendArchitectures}
+    -DCMAKE_OSX_DEPLOYMENT_TARGET:STRING=${CMAKE_OSX_DEPLOYMENT_TARGET})
 
 ExternalProject_Add(anyps5_curl_build
     SOURCE_DIR ${curlSourceDir}
@@ -89,12 +85,7 @@ set_target_properties(anyps5_curl_backend PROPERTIES
     INTERFACE_LINK_LIBRARIES "mbedtls;mbedx509;mbedcrypto;nghttp2_static;${CMAKE_DL_LIBS}"
 )
 add_dependencies(anyps5_curl_backend anyps5_curl_build)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    set_property(TARGET anyps5_curl_backend APPEND PROPERTY INTERFACE_LINK_LIBRARIES pthread)
-elseif(APPLE)
-    # curl's own build links these on Darwin for its system proxy lookup (SCDynamicStoreCopyProxies).
-    set_property(TARGET anyps5_curl_backend APPEND PROPERTY INTERFACE_LINK_LIBRARIES "-framework CoreFoundation" "-framework SystemConfiguration")
-endif()
+set_property(TARGET anyps5_curl_backend APPEND PROPERTY INTERFACE_LINK_LIBRARIES "-framework CoreFoundation" "-framework SystemConfiguration")
 
 add_library(libcurl SHARED EXCLUDE_FROM_ALL
     Export.cpp
@@ -103,18 +94,11 @@ add_library(libcurl SHARED EXCLUDE_FROM_ALL
 )
 target_include_directories(libcurl PUBLIC ${curlSourceDir}/include PRIVATE ${LIBS_INCLUDE_DIR})
 target_link_libraries(libcurl PRIVATE libc libkernel anyps5_curl_backend)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_link_options(libcurl PRIVATE LINKER:--exclude-libs,ALL)
-elseif(APPLE)
-    # ld64 has no --exclude-libs: export only the prx's own symbols, not the backend's curl_*,
-    # whose names (and so NIDs) are those of the prx's exports (as libSceFreeTypeOt does). The
-    # prx's plain-named exports are the ones the backend is built to call host_curl_*.
-    target_link_options(libcurl PRIVATE "LINKER:-exported_symbol,*_nid_*")
-    foreach(plainExport curl_easy_escape curl_easy_unescape curl_escape curl_free curl_slist_append
-            curl_slist_free_all curl_strequal curl_strnequal curl_unescape)
-        target_link_options(libcurl PRIVATE "LINKER:-exported_symbol,_${plainExport}")
-    endforeach()
-endif()
+target_link_options(libcurl PRIVATE "LINKER:-exported_symbol,*_nid_*")
+foreach(plainExport curl_easy_escape curl_easy_unescape curl_escape curl_free curl_slist_append
+        curl_slist_free_all curl_strequal curl_strnequal curl_unescape)
+    target_link_options(libcurl PRIVATE "LINKER:-exported_symbol,_${plainExport}")
+endforeach()
 install(FILES ${curlSourceDir}/COPYING DESTINATION licenses/curl)
 
 if(BUILD_TESTING)

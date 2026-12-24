@@ -43,13 +43,8 @@ if(BUILD_TESTING)
         foreach(operation IN ITEMS inline run control split)
             add_test(NAME guest_ajmi_batch_${operation}_${variant} COMMAND guest_ajmi_batch_aliases_tests ${ajmiAliasModule} ${operation} ${variant})
             set_tests_properties(guest_ajmi_batch_${operation}_${variant} PROPERTIES TIMEOUT 20)
-            if(APPLE)
-                set_tests_properties(guest_ajmi_batch_${operation}_${variant} PROPERTIES ENVIRONMENT_MODIFICATION
-                    "DYLD_FALLBACK_LIBRARY_PATH=path_list_prepend:${ajmiAliasSearchDir}")
-            else()
-                set_tests_properties(guest_ajmi_batch_${operation}_${variant} PROPERTIES ENVIRONMENT_MODIFICATION
-                    "LD_LIBRARY_PATH=path_list_prepend:${ajmiAliasSearchDir}")
-            endif()
+            set_tests_properties(guest_ajmi_batch_${operation}_${variant} PROPERTIES ENVIRONMENT_MODIFICATION
+                "DYLD_FALLBACK_LIBRARY_PATH=path_list_prepend:${ajmiAliasSearchDir}")
         endforeach()
     endforeach()
 endif()

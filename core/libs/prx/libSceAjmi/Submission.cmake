@@ -13,13 +13,8 @@ if(BUILD_TESTING)
             add_test(NAME guest_ajmi_submission_${operation}_${variant}
                 COMMAND guest_ajmi_submission_tests ${ajmiSubmissionModuleDir} ${operation} ${variant})
             set_tests_properties(guest_ajmi_submission_${operation}_${variant} PROPERTIES TIMEOUT 20)
-            if(APPLE)
-                set_tests_properties(guest_ajmi_submission_${operation}_${variant} PROPERTIES ENVIRONMENT_MODIFICATION
-                    "DYLD_LIBRARY_PATH=path_list_prepend:${ajmiSubmissionModuleDir}")
-            else()
-                set_tests_properties(guest_ajmi_submission_${operation}_${variant} PROPERTIES ENVIRONMENT_MODIFICATION
-                    "LD_LIBRARY_PATH=path_list_prepend:${ajmiSubmissionModuleDir}")
-            endif()
+            set_tests_properties(guest_ajmi_submission_${operation}_${variant} PROPERTIES ENVIRONMENT_MODIFICATION
+                "DYLD_LIBRARY_PATH=path_list_prepend:${ajmiSubmissionModuleDir}")
         endforeach()
     endforeach()
 endif()

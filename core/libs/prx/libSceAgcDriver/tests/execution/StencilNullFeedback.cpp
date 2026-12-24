@@ -10,7 +10,6 @@
 #include <sys/mman.h>
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -29,46 +28,10 @@ extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
 }
 #endif
 
-namespace AgcDriver {
-
-struct VulkanDeviceTestAccess {
-    static Graphics::Context ContextOf(const VulkanDevice& device) { return device.graphicsContext(); }
-};
-
-}
-
 namespace {
 
 using AgcDriver::Graphics::Require;
 using ShaderRecompiler::ShaderStage;
-
-PFN_vkCmdBindPipeline NativeBind = nullptr;
-std::atomic<std::uint64_t> GraphicsBinds{0u};
-
-VKAPI_ATTR void VKAPI_CALL CountBind(VkCommandBuffer commands, VkPipelineBindPoint point, VkPipeline pipeline) {
-    if (point == VK_PIPELINE_BIND_POINT_GRAPHICS) ++GraphicsBinds;
-    NativeBind(commands, point, pipeline);
-}
-
-struct BindTrace {
-    AgcDriver::Graphics::DeviceFunctions* functions;
-    explicit BindTrace(const AgcDriver::VulkanDevice& device) {
-        const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(device);
-        functions = const_cast<AgcDriver::Graphics::DeviceFunctions*>(context.functions);
-        Require(functions != nullptr, "native pipeline bind table is unavailable");
-        NativeBind = reinterpret_cast<PFN_vkCmdBindPipeline>(context.deviceProc(context.device, "vkCmdBindPipeline"));
-        functions->cmdBindPipeline = CountBind;
-#ifdef __APPLE__
-        ObservedFunctions().store(functions);
-#endif
-    }
-    ~BindTrace() {
-#ifdef __APPLE__
-        ObservedFunctions().store(nullptr);
-#endif
-        functions->cmdBindPipeline = NativeBind;
-    }
-};
 
 constexpr std::uint32_t Width = 64;
 constexpr std::uint32_t Height = 16;
@@ -118,14 +81,6 @@ alignas(256) constexpr std::array<std::uint32_t, 6> VertexCode{
 
 alignas(256) constexpr std::array<std::uint32_t, 4> PlainPixelCode{
     0x7e0e02f2, 0xf800180f, 0x07070707, 0xbf810000,
-};
-
-alignas(256) constexpr std::array<std::uint32_t, 7> ColumnPixelCode{
-    0x7e040f00, 0x7e0e02f2, 0xf8000082, 0x00000200, 0xf800180f, 0x07070707, 0xbf810000,
-};
-
-alignas(256) constexpr std::array<std::uint32_t, 7> RowPixelCode{
-    0x7e040f01, 0x7e0e02f2, 0xf8000082, 0x00000200, 0xf800180f, 0x07070707, 0xbf810000,
 };
 
 alignas(256) constexpr std::array<std::array<float, 4>, 6> Vertices{{
@@ -202,10 +157,10 @@ void DeclareImageHeap(std::vector<std::uint32_t>& module, std::uint32_t set, std
     module[3] = id;
 }
 
-void AttachNullImages(ShaderRecompiler::RecompileResult& result, const ShaderRecompiler::SpirvTarget& target, bool depthAlias = false) {
+void AttachNullImages(ShaderRecompiler::RecompileResult& result, const ShaderRecompiler::SpirvTarget& target) {
     namespace Runtime = ShaderRecompiler::RuntimeAbi;
-    const auto address = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(depthAlias ? DepthMemory.data() : NullBindingTexture.data()));
-    const auto format = depthAlias ? 22u : 56u;
+    const auto address = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(NullBindingTexture.data()));
+    constexpr auto format = 56u;
     const std::array<std::uint32_t, 8> words{static_cast<std::uint32_t>(address >> 8u), static_cast<std::uint32_t>(address >> 40u) | (format << 20u) | (((Width - 1u) & 3u) << 30u), ((Width - 1u) >> 2u) | ((Height - 1u) << 14u), 0xfacu | (9u << 28u), 0u, 0u, 0u, 0u};
     const auto set = target.registrationModules ? Runtime::FragmentDescriptorSet : Runtime::DescriptorSet;
     const auto binding = Runtime::BindingNumber(Runtime::Stage::Fragment, static_cast<Runtime::Binding>(StorageFloat2DHeap));
@@ -234,12 +189,9 @@ void RequireValidModule(const ShaderRecompiler::RecompileResult& result, const S
 }
 #endif
 
-void Draw(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> pixelCode, std::uint32_t shaderControl, const VkStencilOpState& stencil, std::uint32_t vertices = 3u, std::uint32_t instances = 1u, bool depthFail = false, const std::function<void(AgcDriver::Graphics::State&)>& alter = {}, const std::function<void(AgcDriver::Pm4::DrawParameters&)>& alterDraw = {}, std::span<const std::array<float, 4>> vertexData = Vertices, std::span<const std::uint32_t> vertexCode = VertexCode, std::span<const std::uint32_t> pixelData = {}, std::span<const ShaderRecompiler::MemoryRegion> pixelSrt = {}, bool nullImages = false, bool depthAlias = false) {
+void Draw(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> pixelCode, std::uint32_t shaderControl, const VkStencilOpState& stencil, std::uint32_t vertices = 3u, std::uint32_t instances = 1u, bool depthFail = false, const std::function<void(AgcDriver::Graphics::State&)>& alter = {}, const std::function<void(AgcDriver::Pm4::DrawParameters&)>& alterDraw = {}, std::span<const std::array<float, 4>> vertexData = Vertices, std::span<const std::uint32_t> vertexCode = VertexCode, std::span<const std::uint32_t> pixelData = {}, std::span<const ShaderRecompiler::MemoryRegion> pixelSrt = {}, bool nullImages = false) {
     Pixels.fill(Kept);
-    auto target = device.Target();
-    std::vector<std::uint32_t> capabilities(target.supportedCapabilities.begin(), target.supportedCapabilities.end());
-    std::erase(capabilities, static_cast<std::uint32_t>(spv::CapabilityStencilExportEXT));
-    target.supportedCapabilities = capabilities;
+    const auto target = device.Target();
 
     std::vector<std::uint32_t> vertexUserData(4, 0u);
     const auto vertexBuffer = BufferDescriptor(vertexData.data(), 16u, static_cast<std::uint32_t>(vertexData.size()));
@@ -267,19 +219,10 @@ void Draw(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> pixelC
     fragment.useCache = false;
     auto pixelResult = ShaderRecompiler::Recompile(fragment);
     if (nullImages) {
-        AttachNullImages(pixelResult, target, depthAlias);
+        AttachNullImages(pixelResult, target);
 #if ANYPS5_ENABLE_SPIRV_TOOLS
         RequireValidModule(pixelResult, target);
 #endif
-    }
-    if (!pixelResult.stencilReferences.empty()) {
-        Require(pixelResult.stencilReferenceDword * sizeof(std::uint32_t) + sizeof(std::uint32_t) == pixelResult.pushConstants.size(), "dynamic reference is not reserved after the stage payload");
-        for (std::size_t cursor = 5; cursor < pixelResult.spirv.size();) {
-            const auto count = pixelResult.spirv[cursor] >> 16u;
-            Require(count != 0u && count <= pixelResult.spirv.size() - cursor, "invalid materialized replay module");
-            Require((pixelResult.spirv[cursor] & 0xffffu) != spv::OpSpecConstant, "expected reference remains a pipeline specialization");
-            cursor += count;
-        }
     }
     const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{
         {ShaderStage::Vertex, &vertexResult, 0},
@@ -310,10 +253,8 @@ void Draw(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> pixelC
     if (alter) alter(state);
     AgcDriver::Pm4::DrawParameters draw{0, vertices, 0, instances, 0, false};
     if (alterDraw) alterDraw(draw);
-    const auto bindsBefore = GraphicsBinds.load();
     device.Draw(state, draw, shaders);
     device.WaitIdle();
-    if (!pixelResult.stencilReferences.empty()) Require(GraphicsBinds.load() - bindsBefore == 1u, "stencil replay rebound its shader pipeline within an original draw");
 }
 
 void Check(const std::function<bool(std::uint32_t, std::uint32_t)>& drawn, std::string_view what) {
@@ -333,7 +274,10 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        const BindTrace binds(*device);
+        if (!TargetHasCapability(device->Target(), spv::CapabilityStencilExportEXT)) {
+            std::puts("skipped, the device lacks VK_EXT_shader_stencil_export");
+            return VulkanTestSkipped;
+        }
         constexpr std::uint32_t exported = 0x52u;
         constexpr std::uint32_t plain = 0x50u;
         constexpr std::array<std::uint32_t, 12> alternating{
@@ -350,9 +294,9 @@ int main() {
         const auto even = [](std::uint32_t x, std::uint32_t) { return x % 2u == 0u; };
         const auto odd = [](std::uint32_t x, std::uint32_t) { return x % 2u != 0u; };
         Draw(*device, PlainPixelCode, plain, replace(), 3u, 1u, false, {}, {}, Vertices, VertexCode, {}, {}, true);
-        Check(all, "an empty typed image element remains supported without stencil export");
+        Check(all, "an empty typed image element remains supported without a stencil export");
         Draw(*device, alternating, exported, replace(), 6u, 2u, false, {}, {}, Vertices, VertexCode, {}, {}, true);
-        Check(all, "an empty typed image element preserves stencil replay colors");
+        Check(all, "an empty typed image element preserves the colors of a stencil export");
         const StencilBlock stencilBlock;
         std::memcpy(stencilBlock.Following(), Vertices.data(), sizeof(Vertices));
         const std::span<const std::array<float, 4>> followingVertices(reinterpret_cast<const std::array<float, 4>*>(stencilBlock.Following()), Vertices.size());
@@ -360,21 +304,11 @@ int main() {
             state.depth = AgcDriver::Graphics::DepthTarget{reinterpret_cast<std::uintptr_t>(LargeDepthMemory.data()), reinterpret_cast<std::uintptr_t>(stencilBlock.Plane()), LargeDepthExtent, VK_FORMAT_D32_SFLOAT_S8_UINT, 1.0f, 0};
         };
         Draw(*device, alternating, exported, replace(), 6u, 2u, false, largeDepth, {}, followingVertices, VertexCode, {}, {}, true);
-        Check(all, "a vertex buffer right after the stencil plane of a 512x256 depth target is replayed as a plain read");
+        Check(all, "a vertex buffer right after the stencil plane of a 512x256 depth target is read by a stencil export");
         Draw(*device, PlainPixelCode, plain, equal(255u));
         Check(even, "an empty typed image element preserves the even stencil reference");
         Draw(*device, PlainPixelCode, plain, equal(0u));
         Check(odd, "an empty typed image element preserves the odd stencil reference");
-        bool refused = false;
-        try {
-            Draw(*device, alternating, exported, replace(), 3u, 1u, false, {}, {}, Vertices, VertexCode, {}, {}, true, true);
-        } catch (const std::exception& error) {
-            const std::string_view reason(error.what());
-            refused = reason.find("stencil replay refuses") != std::string_view::npos && reason.find("feedback") != std::string_view::npos;
-            if (!refused) throw;
-        }
-        Require(refused, "a non-null image aliasing the depth surface bypassed replay feedback checks");
-        Require(std::ranges::all_of(Pixels, [](std::byte value) { return value == Kept; }), "refused depth feedback published color results");
         std::puts("stencil null feedback tests passed");
         return 0;
     } catch (const std::exception& error) {

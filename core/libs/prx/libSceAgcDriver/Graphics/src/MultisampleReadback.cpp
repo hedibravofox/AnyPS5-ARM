@@ -5,8 +5,6 @@
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/shaders/MultisampleReadbackDepth_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/MultisampleReadbackUint_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/MultisampleReadbackUint_spv.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/MultisampleReadbackDepth_spv.h"
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -51,8 +49,8 @@ VkPipeline TextureDetiler::multisampleReadbackPipeline(std::uint32_t elementByte
     }
     auto& module = readbackModules[depth ? 1u : 0u];
     if (module == VK_NULL_HANDLE) {
-        module = depth ? CreateInternalShader(context, MULTISAMPLE_READBACK_DEPTH_MSL, {64, 1, 1}, MULTISAMPLE_READBACK_DEPTH_SPV, "vkCreateShaderModule multisample readback")
-                       : CreateInternalShader(context, MULTISAMPLE_READBACK_UINT_MSL, {64, 1, 1}, MULTISAMPLE_READBACK_UINT_SPV, "vkCreateShaderModule multisample readback");
+        module = depth ? CreateInternalShader(context, MULTISAMPLE_READBACK_DEPTH_MSL, {64, 1, 1}, "vkCreateShaderModule multisample readback")
+                       : CreateInternalShader(context, MULTISAMPLE_READBACK_UINT_MSL, {64, 1, 1}, "vkCreateShaderModule multisample readback");
     }
     const VkSpecializationMapEntry entry{0u, 0u, sizeof(elementBytes)};
     const VkSpecializationInfo specialization{1u, &entry, sizeof(elementBytes), &elementBytes};

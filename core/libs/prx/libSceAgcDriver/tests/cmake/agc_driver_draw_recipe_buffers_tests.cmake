@@ -1,27 +1,4 @@
-set(agcDrawRecipeBuffersSource ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/DrawRecipeBuffers.frag)
-set(agcDrawRecipeHeaders)
-foreach(agcDrawRecipeVariant IN ITEMS Buffers Data BorderColor)
-    set(agcDrawRecipeSpv ${agcTestShaderGeneratedRoot}/DrawRecipe${agcDrawRecipeVariant}.spv)
-    set(agcDrawRecipeHeader ${agcTestShaderGeneratedRoot}/DrawRecipe${agcDrawRecipeVariant}_spv.h)
-    string(TOUPPER "${agcDrawRecipeVariant}" agcDrawRecipeSymbol)
-    set(agcDrawRecipeDefines)
-    if(agcDrawRecipeVariant STREQUAL "Data")
-        set(agcDrawRecipeDefines -DDATA_WORDS=1)
-    elseif(agcDrawRecipeVariant STREQUAL "BorderColor")
-        set(agcDrawRecipeDefines -DBORDER_COLOR_SAMPLER=1)
-    endif()
-    add_custom_command(
-        OUTPUT "${agcDrawRecipeHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTestShaderGeneratedRoot}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 ${agcDrawRecipeDefines} -o "${agcDrawRecipeSpv}" "${agcDrawRecipeBuffersSource}"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcDrawRecipeSpv} -DOUTPUT=${agcDrawRecipeHeader}
-        -DSYMBOL=DRAW_RECIPE_${agcDrawRecipeSymbol}_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${agcDrawRecipeBuffersSource}" glslang-standalone
-        VERBATIM
-    )
-    list(APPEND agcDrawRecipeHeaders ${agcDrawRecipeHeader})
-endforeach()
-target_sources(agc_driver_draw_recipe_buffers_tests PRIVATE ${agcCoverShaderHeaders} ${agcDrawRecipeHeaders})
+target_sources(agc_driver_draw_recipe_buffers_tests PRIVATE ${agcTestMslHeaders})
 target_include_directories(agc_driver_draw_recipe_buffers_tests PRIVATE ${agcTestShaderGeneratedRoot})
 
 if(BUILD_TESTING)

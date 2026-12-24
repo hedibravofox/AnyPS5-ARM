@@ -1,4 +1,4 @@
-if(BUILD_TESTING AND APPLE)
+if(BUILD_TESTING)
     add_test_executable(host_region_queries_tests ${LIBS_INCLUDE_DIR}/tests/HostRegionQueries.cpp)
     target_include_directories(host_region_queries_tests PRIVATE ${LIBS_INCLUDE_DIR})
     target_link_libraries(host_region_queries_tests PRIVATE libc)

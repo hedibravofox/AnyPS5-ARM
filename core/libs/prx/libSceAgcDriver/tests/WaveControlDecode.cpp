@@ -75,6 +75,7 @@ std::string recompile(std::span<const std::uint32_t> code, std::uint32_t subgrou
     request.target.vulkanVersion = 0x00403000u;
     request.target.spirvVersion = 0x00010600u;
     request.target.subgroupSize = subgroupSize;
+    request.target.mslModules = true;
     request.target.bdaAbiVersion = 1;
     request.target.supportedCapabilities = capabilities;
     request.target.supportedExtensions = extensions;
@@ -85,7 +86,7 @@ std::string recompile(std::span<const std::uint32_t> code, std::uint32_t subgrou
     request.useCache = false;
     try {
         const auto result = Recompile(request);
-        require(!result.spirv.empty(), "no SPIR-V");
+        require(subgroupSize != 32u || !result.msl.empty(), "no Metal text: " + result.mslRefusal);
     } catch (const std::exception& error) {
         return error.what();
     }

@@ -1,5 +1,6 @@
 #include "IntermediateRepresentation/IrBuilder.hpp"
 #include "IntermediateRepresentation/IrProgram.hpp"
+#include "MslBackend/MslEmitter.hpp"
 #include "Optimization/ShaderStageInputInfo.hpp"
 #include "Optimization/TessellationLowering.hpp"
 #include "SpirvBackend/SpirvEmitter.hpp"
@@ -7,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -17,6 +19,8 @@
 #include <stdexcept>
 #include <iterator>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -325,6 +329,20 @@ void SkipHullProgram(Hull& hull, IrBlock& entry, std::uint32_t lanes, IrBlock& s
     info.condition = &outside;
 }
 
+std::uint32_t MetalControlPoint(const IrProgram& program, const ShaderStageInputInfo& inputs, const CompiledBindingLayout& bindings, ShaderTargetOptions target, IrShaderStage stage) {
+    target.subgroupSize = 32;
+    const auto source = EmitMsl(program, inputs, bindings, target).source;
+    const std::string record = stage == IrShaderStage::TessellationControl ? "aps5_outputs[" : "aps5_points[";
+    const auto at = source.find(" = " + record);
+    if (at == std::string::npos || source.find(" = " + record, at + 1u) != std::string::npos) throw std::runtime_error("the Metal text does not read one control point attribute");
+    const auto begin = at + 3u + record.size();
+    const auto end = source.find("]", begin);
+    std::uint32_t point = 0;
+    const auto [rest, error] = std::from_chars(source.data() + begin, source.data() + end, point);
+    if (error != std::errc{} || std::string_view(rest, source.data() + end) != "u") throw std::runtime_error("the Metal text reads a control point that is not constant: " + source.substr(begin, end - begin));
+    return point;
+}
+
 std::uint32_t EmittedControlPoint(IrShaderStage stage, TessellationAttribute kind, std::uint32_t address) {
     constexpr std::uint32_t ControlStride = 16u;
     IrProgram program;
@@ -359,6 +377,7 @@ std::uint32_t EmittedControlPoint(IrShaderStage stage, TessellationAttribute kin
     target.vulkanVersion = 0x00401000;
     target.spirvVersion = 0x00010300;
     target.subgroupSize = 64;
+    const auto metalPoint = MetalControlPoint(program, inputs, bindings, target, stage);
     const auto words = SpirvEmitter().Emit(program, inputs, bindings, target);
     std::unordered_map<std::uint32_t, std::uint32_t> constants;
     for (std::size_t at = 5; at < words.size(); at += words[at] >> 16u) {
@@ -366,7 +385,11 @@ std::uint32_t EmittedControlPoint(IrShaderStage stage, TessellationAttribute kin
         if (count == 0u || at + count > words.size()) throw std::runtime_error("the tessellation program compiled to a malformed SPIR-V instruction");
         const auto opcode = words[at] & 0xffffu;
         if (opcode == spv::OpConstant && count == 4u) constants[words[at + 2u]] = words[at + 3u];
-        if (opcode == spv::OpAccessChain && count == 7u) return constants.at(words[at + 4u]);
+        if (opcode == spv::OpAccessChain && count == 7u) {
+            const auto point = constants.at(words[at + 4u]);
+            if (metalPoint != point) throw std::runtime_error("the Metal text reads control point " + std::to_string(metalPoint) + ", the SPIR-V module " + std::to_string(point));
+            return metalPoint;
+        }
     }
     throw std::runtime_error("the tessellation program reads no control point attribute");
 }

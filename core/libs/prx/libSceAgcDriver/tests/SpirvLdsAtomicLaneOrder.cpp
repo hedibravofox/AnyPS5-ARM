@@ -571,6 +571,55 @@ void CheckWave64MetalText() {
     }
 }
 
+bool MetalRoundsEndWith(const std::string& source, const std::string& barrier, const std::string& atomic, std::size_t atomics) {
+    const auto text = MslMain(source, "LDS atomic");
+    std::size_t found = 0;
+    for (auto at = text.find("while (simd_any("); at != std::string::npos; at = text.find("while (simd_any(", at + 1u)) {
+        const auto line = text.rfind('\n', at) + 1u;
+        const std::string indent(at - line, ' ');
+        const auto end = text.find("\n" + indent + "}\n", at);
+        if (end == std::string::npos) return false;
+        const auto body = text.substr(at, end + 1u - at);
+        const auto count = CountText(body, atomic);
+        if (count == 0u) continue;
+        if (!body.ends_with("\n" + indent + "    " + barrier + "\n") || CountText(body, "_barrier(") != 1u) return false;
+        found += count;
+    }
+    return found == atomics && CountText(text, atomic) == atomics;
+}
+
+void RequireMetalRounds(const std::vector<std::uint32_t>& body, const Options& options, bool wholeGroup, const std::string& label) {
+    const auto usage = Compile(body, options);
+    Require(!usage.metal.empty(), label + ": no Metal text");
+    const auto barrier = std::string(wholeGroup ? "threadgroup" : "simdgroup") + "_barrier(mem_flags::" + (options.ldsDwords == DeviceMemoryLdsDwords ? "mem_device" : "mem_threadgroup") + ");";
+    const auto other = std::string(wholeGroup ? "simdgroup" : "threadgroup") + barrier.substr(barrier.find("_barrier("));
+    const auto accepts = [&](const std::string& text) { return MetalRoundsEndWith(text, barrier, "atomic_exchange_explicit(", options.waveSize == 64u ? 2u : 1u); };
+    const auto message = label + ": a lane round of the Metal text does not end with one " + barrier + " outside the leader's branch";
+    RequireMslText(usage.metal, ReplaceText(usage.metal, barrier, ""), message, accepts);
+    RequireMslText(usage.metal, ReplaceText(usage.metal, barrier, other), message, accepts);
+    RequireMslText(usage.metal, ReplaceText(usage.metal, barrier, "if (aps5_lane == 0u) " + barrier), message, accepts);
+}
+
+void CheckMetalRoundsAreOrdered() {
+    for (const std::uint32_t waveSize : {32u, 64u}) {
+        for (const std::uint32_t threads : {32u, 64u, 256u}) {
+            for (const std::uint32_t ldsDwords : {64u, DeviceMemoryLdsDwords}) {
+                Options options;
+                options.moltenVk = true;
+                options.waveSize = waveSize;
+                options.threads = threads;
+                options.ldsDwords = ldsDwords;
+                const auto shape = ", wave" + std::to_string(waveSize) + ", " + std::to_string(threads) + " threads, " + std::to_string(ldsDwords) + " LDS dwords";
+                std::vector<std::uint32_t> masked{MoveExecLo, EvenLanes};
+                if (waveSize == 64u) masked.insert(masked.end(), {MoveExecHi, HighPattern});
+                masked.insert(masked.end(), {DsWrxchgRtnB32, ReturnOperands, WaitLds, DsWriteB32, WriteReturn});
+                RequireMetalRounds(masked, options, threads <= waveSize, "masked ds_wrxchg_rtn_b32" + shape);
+                for (const std::string kind : {"s_cbranch_execz", "s_cbranch_scc0", "s_cbranch_vccz", "loop"}) RequireMetalRounds(DivergentBody(kind, waveSize), options, threads <= waveSize, "ds_wrxchg_rtn_b32 under " + kind + shape);
+            }
+        }
+    }
+}
+
 void CheckMetalTextWithoutArithmetic() {
     constexpr std::array<std::uint32_t, 16> opcodes{0x20u, 0x21u, 0x22u, 0x23u, 0x24u, 0x25u, 0x26u, 0x27u, 0x28u, 0x29u, 0x2au, 0x2bu, 0x2cu, 0x2du, 0x30u, 0x34u};
     for (const std::uint32_t opcode : opcodes) {
@@ -617,6 +666,7 @@ int main() {
         CheckWithoutArithmetic();
         CheckWave64MetalText();
         CheckMetalTextWithoutArithmetic();
+        CheckMetalRoundsAreOrdered();
         CheckSwapRoundsAreOrdered();
         CheckOtherRoundsAreOrdered();
         CheckUnscopedWavesTakeThePlainPath();

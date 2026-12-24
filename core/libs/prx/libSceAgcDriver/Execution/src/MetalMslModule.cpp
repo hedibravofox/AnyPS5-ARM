@@ -11,13 +11,64 @@ namespace AgcDriver::Metal {
 
 namespace {
 
-static_assert(sizeof(ShaderRequest) == 232, "ShaderRequest changed: decide whether MslModuleSettings passes the new field on");
+static_assert(sizeof(ShaderRequest) == 256, "ShaderRequest changed: decide whether MslModuleSettings passes the new field on");
 static_assert(sizeof(ShaderTranslation) == 64, "ShaderTranslation changed: add the new field to the MSL module");
 
 void Setting(std::string& text, const char* name, std::uint32_t value) {
     char line[96];
     std::snprintf(line, sizeof(line), "#define %s 0x%xu\n", name, static_cast<unsigned>(value));
     text += line;
+}
+
+const char* FetchOf(VkFormat format) {
+    switch (format) {
+    case VK_FORMAT_R8_UNORM: return "aps5_fetch_unorm8<1u>";
+    case VK_FORMAT_R8_SNORM: return "aps5_fetch_snorm8<1u>";
+    case VK_FORMAT_R8_UINT: return "aps5_fetch<uchar, uint, 1u>";
+    case VK_FORMAT_R8_SINT: return "aps5_fetch<char, int, 1u>";
+    case VK_FORMAT_R8G8_UNORM: return "aps5_fetch_unorm8<2u>";
+    case VK_FORMAT_R8G8_SNORM: return "aps5_fetch_snorm8<2u>";
+    case VK_FORMAT_R8G8_UINT: return "aps5_fetch<uchar, uint, 2u>";
+    case VK_FORMAT_R8G8_SINT: return "aps5_fetch<char, int, 2u>";
+    case VK_FORMAT_R8G8B8A8_UNORM: return "aps5_fetch_unorm8<4u>";
+    case VK_FORMAT_R8G8B8A8_SNORM: return "aps5_fetch_snorm8<4u>";
+    case VK_FORMAT_R8G8B8A8_UINT: return "aps5_fetch<uchar, uint, 4u>";
+    case VK_FORMAT_R8G8B8A8_SINT: return "aps5_fetch<char, int, 4u>";
+    case VK_FORMAT_R16_UNORM: return "aps5_fetch_unorm16<1u>";
+    case VK_FORMAT_R16_SNORM: return "aps5_fetch_snorm16<1u>";
+    case VK_FORMAT_R16_UINT: return "aps5_fetch<ushort, uint, 1u>";
+    case VK_FORMAT_R16_SINT: return "aps5_fetch<short, int, 1u>";
+    case VK_FORMAT_R16_SFLOAT: return "aps5_fetch<half, float, 1u>";
+    case VK_FORMAT_R16G16_UNORM: return "aps5_fetch_unorm16<2u>";
+    case VK_FORMAT_R16G16_SNORM: return "aps5_fetch_snorm16<2u>";
+    case VK_FORMAT_R16G16_UINT: return "aps5_fetch<ushort, uint, 2u>";
+    case VK_FORMAT_R16G16_SINT: return "aps5_fetch<short, int, 2u>";
+    case VK_FORMAT_R16G16_SFLOAT: return "aps5_fetch<half, float, 2u>";
+    case VK_FORMAT_R16G16B16A16_UNORM: return "aps5_fetch_unorm16<4u>";
+    case VK_FORMAT_R16G16B16A16_SNORM: return "aps5_fetch_snorm16<4u>";
+    case VK_FORMAT_R16G16B16A16_UINT: return "aps5_fetch<ushort, uint, 4u>";
+    case VK_FORMAT_R16G16B16A16_SINT: return "aps5_fetch<short, int, 4u>";
+    case VK_FORMAT_R16G16B16A16_SFLOAT: return "aps5_fetch<half, float, 4u>";
+    case VK_FORMAT_R32_UINT: return "aps5_fetch<uint, uint, 1u>";
+    case VK_FORMAT_R32_SINT: return "aps5_fetch<int, int, 1u>";
+    case VK_FORMAT_R32_SFLOAT: return "aps5_fetch_float32<1u>";
+    case VK_FORMAT_R32G32_UINT: return "aps5_fetch<uint, uint, 2u>";
+    case VK_FORMAT_R32G32_SINT: return "aps5_fetch<int, int, 2u>";
+    case VK_FORMAT_R32G32_SFLOAT: return "aps5_fetch_float32<2u>";
+    case VK_FORMAT_R32G32B32_UINT: return "aps5_fetch<uint, uint, 3u>";
+    case VK_FORMAT_R32G32B32_SINT: return "aps5_fetch<int, int, 3u>";
+    case VK_FORMAT_R32G32B32_SFLOAT: return "aps5_fetch_float32<3u>";
+    case VK_FORMAT_R32G32B32A32_UINT: return "aps5_fetch<uint, uint, 4u>";
+    case VK_FORMAT_R32G32B32A32_SINT: return "aps5_fetch<int, int, 4u>";
+    case VK_FORMAT_R32G32B32A32_SFLOAT: return "aps5_fetch_float32<4u>";
+    case VK_FORMAT_B8G8R8A8_UNORM: return "aps5_fetch_unorm8_bgra";
+    case VK_FORMAT_A2B10G10R10_UNORM_PACK32: return "aps5_fetch_unorm10a2";
+    case VK_FORMAT_A2B10G10R10_SNORM_PACK32: return "aps5_fetch_snorm10a2";
+    case VK_FORMAT_B10G11R11_UFLOAT_PACK32: return "aps5_fetch_float11_11_10";
+    case VK_FORMAT_E5B9G9R9_UFLOAT_PACK32: return "aps5_fetch_float9_9_9_5";
+    default:
+        throw MetalUnsupported("Metal backend: vertex format " + std::to_string(static_cast<int>(format)) + " is not implemented for a vertex function that fetches its own attributes");
+    }
 }
 
 }
@@ -74,6 +125,14 @@ std::string MslModuleSettings(const ShaderRequest& request) {
     Setting(text, "APS5_MSL_DEPTH_ATTACHMENT", request.depthAttachment);
     Setting(text, "APS5_MSL_STENCIL_ATTACHMENT", request.stencilAttachment);
     Setting(text, "APS5_MSL_POINTS", request.points);
+    for (const auto& attribute : request.pulledAttributes) {
+        const auto name = "APS5_MSL_ATTRIBUTE_" + std::to_string(attribute.location);
+        text += "#define " + name + "_FETCH " + FetchOf(attribute.format) + "\n";
+        text += "#define " + name + "_BUFFER " + std::to_string(attribute.buffer) + "\n";
+        Setting(text, (name + "_OFFSET").c_str(), attribute.offset);
+        Setting(text, (name + "_STRIDE").c_str(), attribute.stride);
+        Setting(text, (name + "_PER_INSTANCE").c_str(), attribute.perInstance);
+    }
     return text;
 }
 

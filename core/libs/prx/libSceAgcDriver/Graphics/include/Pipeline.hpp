@@ -5,6 +5,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/PipelineLibrary.hpp"
 #include <memory>
 #include <set>
+#include <string_view>
 
 namespace AgcDriver::Graphics {
 
@@ -199,6 +200,7 @@ bool BarycentricPatchStages(const ShaderRecompiler::SpirvTarget& target);
 bool ReadsFrontFacing(std::span<const CompiledShader> shaders);
 bool LastVertexPatches(const State& state, std::span<const CompiledShader> shaders, bool provokingVertexLast, bool tessellation, bool primitiveListRestart, bool indexed);
 bool RectListCorners(const State& state, std::span<const CompiledShader> shaders);
+std::string_view RectListRefusal(const State& state, const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, bool indexed, bool indirect, const ShaderRecompiler::SpirvTarget& target);
 bool ExpandsRectList(const State& state, const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, bool indexed, bool indirect, const ShaderRecompiler::SpirvTarget& target);
 std::uint64_t ExpandedRectListDraws();
 ShaderRecompiler::RecompileResult RectListVertex(const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, bool lastVertex);

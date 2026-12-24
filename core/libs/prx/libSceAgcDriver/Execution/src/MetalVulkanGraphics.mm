@@ -222,6 +222,22 @@ MTLStageInputOutputDescriptor* StageInputOf(const VkPipelineVertexInputStateCrea
     return descriptor;
 }
 
+std::vector<PulledAttribute> PulledAttributesOf(const VkPipelineVertexInputStateCreateInfo* input) {
+    std::vector<PulledAttribute> result;
+    if (input == nullptr) return result;
+    if (FindIn<VkPipelineVertexInputDivisorStateCreateInfoKHR>(input->pNext, VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_KHR) != nullptr) throw MetalUnsupported("Metal backend: vertex attribute divisors are not implemented");
+    const std::span bindings(input->pVertexBindingDescriptions, input->vertexBindingDescriptionCount);
+    for (const auto& attribute : std::span(input->pVertexAttributeDescriptions, input->vertexAttributeDescriptionCount)) {
+        const auto binding = std::ranges::find(bindings, attribute.binding, &VkVertexInputBindingDescription::binding);
+        if (binding == bindings.end()) throw std::runtime_error("Metal backend: vertex attribute " + std::to_string(attribute.location) + " names a binding the pipeline does not describe");
+        if (binding->binding >= MaxVertexBindings) throw MetalUnsupported("Metal backend: vertex binding " + std::to_string(binding->binding) + " is out of range");
+        const auto buffer = VertexBufferBase + binding->binding;
+        if (std::ranges::find(result, buffer, &PulledAttribute::buffer) != result.end()) throw MetalUnsupported("Metal backend: a vertex function that fetches its own attributes with two attributes in one binding is not implemented");
+        result.push_back({attribute.location, buffer, attribute.offset, binding->stride, binding->inputRate == VK_VERTEX_INPUT_RATE_INSTANCE, attribute.format});
+    }
+    return result;
+}
+
 NSUInteger BufferBytes(NSArray<id<MTLBinding>>* bindings, NSUInteger index) {
     for (id<MTLBinding> binding in bindings) {
         if (binding.type == MTLBindingTypeBuffer && binding.index == index) return static_cast<id<MTLBufferBinding>>(binding).bufferDataSize;
@@ -445,11 +461,17 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
         descriptor.tessellationControlPointIndexType = MTLTessellationControlPointIndexTypeNone;
         descriptor.maxTessellationFactor = 64;
     }
+    bool pullsAttributes = false;
     for (std::uint32_t i = 0; i < info.stageCount; ++i) {
         const auto& stage = info.pStages[i];
         if (tessellated && stage.stage != VK_SHADER_STAGE_FRAGMENT_BIT) continue;
         auto request = prepare(stage);
         if (stage.stage == VK_SHADER_STAGE_FRAGMENT_BIT && rasterizationDisabled) continue;
+        const auto& words = As<ShaderModule>(stage.module)->words;
+        if (stage.stage == VK_SHADER_STAGE_VERTEX_BIT && IsMslModule(words) && ShaderRecompiler::MslModulePullsVertexAttributes(words)) {
+            request.pulledAttributes = PulledAttributesOf(info.pVertexInputState);
+            pullsAttributes = true;
+        }
         id<MTLFunction> function = TranslatedFunction(device, request, nullptr);
         if (stage.stage == VK_SHADER_STAGE_VERTEX_BIT) {
             descriptor.vertexFunction = function;
@@ -461,7 +483,7 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
             throw MetalUnsupported("Metal backend: graphics stage " + std::to_string(static_cast<unsigned>(stage.stage)) + " is not implemented");
         }
     }
-    if (!tessellated && info.pVertexInputState != nullptr && info.pVertexInputState->vertexAttributeDescriptionCount != 0) {
+    if (!tessellated && !pullsAttributes && info.pVertexInputState != nullptr && info.pVertexInputState->vertexAttributeDescriptionCount != 0) {
         const auto& input = *info.pVertexInputState;
         if (FindIn<VkPipelineVertexInputDivisorStateCreateInfoKHR>(input.pNext, VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_KHR) != nullptr) throw MetalUnsupported("Metal backend: vertex attribute divisors are not implemented");
         MTLVertexDescriptor* vertex = [MTLVertexDescriptor vertexDescriptor];

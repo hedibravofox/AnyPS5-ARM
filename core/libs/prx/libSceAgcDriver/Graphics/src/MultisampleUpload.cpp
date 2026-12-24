@@ -21,8 +21,6 @@ struct ColorUpload {
         if (pipeline) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, pipeline, nullptr);
         if (fragment) NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, fragment, nullptr);
         if (vertex) NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, vertex, nullptr);
-        if (framebuffer) NativeFunction<PFN_vkDestroyFramebuffer>(context, "vkDestroyFramebuffer")(context.device, framebuffer, nullptr);
-        if (renderPass) NativeFunction<PFN_vkDestroyRenderPass>(context, "vkDestroyRenderPass")(context.device, renderPass, nullptr);
         if (view) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, view, nullptr);
         if (layout) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, layout, nullptr);
         if (pool) NativeFunction<PFN_vkDestroyDescriptorPool>(context, "vkDestroyDescriptorPool")(context.device, pool, nullptr);
@@ -31,8 +29,6 @@ struct ColorUpload {
 
     Context context;
     VkImageView view = VK_NULL_HANDLE;
-    VkRenderPass renderPass = VK_NULL_HANDLE;
-    VkFramebuffer framebuffer = VK_NULL_HANDLE;
     VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
     VkDescriptorPool pool = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
@@ -41,10 +37,7 @@ struct ColorUpload {
     VkPipeline pipeline = VK_NULL_HANDLE;
 };
 
-constexpr VkAccessFlags colorUploadConsumers = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-    VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-
-void createColorUploadTarget(ColorUpload& upload, VkImage image, VkFormat format, VkExtent2D extent, VkSampleCountFlagBits samples) {
+void createColorUploadView(ColorUpload& upload, VkImage image, VkFormat format) {
     const auto& context = upload.context;
     VkImageViewUsageCreateInfo usage{VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
     usage.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
@@ -55,40 +48,6 @@ void createColorUploadTarget(ColorUpload& upload, VkImage image, VkFormat format
     view.format = format;
     view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &view, nullptr, &upload.view), "vkCreateImageView multisample color upload");
-
-    VkAttachmentDescription attachment{};
-    attachment.format = format;
-    attachment.samples = samples;
-    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    attachment.finalLayout = VK_IMAGE_LAYOUT_GENERAL;
-    const VkAttachmentReference reference{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-    VkSubpassDescription subpass{};
-    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-    subpass.colorAttachmentCount = 1;
-    subpass.pColorAttachments = &reference;
-    const VkSubpassDependency dependency{0, VK_SUBPASS_EXTERNAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, colorUploadConsumers, 0};
-    VkRenderPassCreateInfo renderPass{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-    renderPass.attachmentCount = 1;
-    renderPass.pAttachments = &attachment;
-    renderPass.subpassCount = 1;
-    renderPass.pSubpasses = &subpass;
-    renderPass.dependencyCount = 1;
-    renderPass.pDependencies = &dependency;
-    Check(NativeFunction<PFN_vkCreateRenderPass>(context, "vkCreateRenderPass")(context.device, &renderPass, nullptr, &upload.renderPass), "vkCreateRenderPass multisample color upload");
-
-    VkFramebufferCreateInfo framebuffer{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-    framebuffer.renderPass = upload.renderPass;
-    framebuffer.attachmentCount = 1;
-    framebuffer.pAttachments = &upload.view;
-    framebuffer.width = extent.width;
-    framebuffer.height = extent.height;
-    framebuffer.layers = 1;
-    Check(NativeFunction<PFN_vkCreateFramebuffer>(context, "vkCreateFramebuffer")(context.device, &framebuffer, nullptr, &upload.framebuffer), "vkCreateFramebuffer multisample color upload");
 }
 
 std::vector<VkDescriptorSet> createColorUploadSets(ColorUpload& upload, const Buffer& source, VkDeviceSize bytes, VkDeviceSize stride) {
@@ -122,7 +81,7 @@ std::vector<VkDescriptorSet> createColorUploadSets(ColorUpload& upload, const Bu
     return sets;
 }
 
-void createColorUploadPipeline(ColorUpload& upload, VkExtent2D extent, VkSampleCountFlagBits samples, std::uint32_t elementBytes) {
+void createColorUploadPipeline(ColorUpload& upload, VkFormat format, VkExtent2D extent, VkSampleCountFlagBits samples, std::uint32_t elementBytes) {
     const auto& context = upload.context;
     const VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4 * sizeof(std::uint32_t)};
     VkPipelineLayoutCreateInfo layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -162,7 +121,11 @@ void createColorUploadPipeline(ColorUpload& upload, VkExtent2D extent, VkSampleC
     VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     blend.attachmentCount = 1;
     blend.pAttachments = &color;
+    VkPipelineRenderingCreateInfoKHR targets{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR};
+    targets.colorAttachmentCount = 1;
+    targets.pColorAttachmentFormats = &format;
     VkGraphicsPipelineCreateInfo pipeline{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    pipeline.pNext = &targets;
     pipeline.stageCount = static_cast<std::uint32_t>(stages.size());
     pipeline.pStages = stages.data();
     pipeline.pVertexInputState = &input;
@@ -173,7 +136,6 @@ void createColorUploadPipeline(ColorUpload& upload, VkExtent2D extent, VkSampleC
     pipeline.pColorBlendState = &blend;
     pipeline.pDynamicState = &dynamic;
     pipeline.layout = upload.layout;
-    pipeline.renderPass = upload.renderPass;
     auto cache = context.LockPipelineCacheForUse();
     Check(NativeFunction<PFN_vkCreateGraphicsPipelines>(context, "vkCreateGraphicsPipelines")(context.device, context.pipelineCache, 1, &pipeline, nullptr, &upload.pipeline), "vkCreateGraphicsPipelines multisample color upload");
 }
@@ -187,17 +149,14 @@ std::shared_ptr<void> RecordMultisampleColorUpload(const Context& context, VkCom
     Require(elements <= std::numeric_limits<std::uint32_t>::max(), "multisample color upload exceeds the element limit");
     const auto bytes = elements * elementBytes;
     auto upload = std::make_shared<ColorUpload>(context);
-    createColorUploadTarget(*upload, image, format, extent, sampleCount);
+    createColorUploadView(*upload, image, format);
     const auto sets = createColorUploadSets(*upload, source, bytes, stride);
-    createColorUploadPipeline(*upload, extent, sampleCount, elementBytes);
+    createColorUploadPipeline(*upload, format, extent, sampleCount, elementBytes);
     const auto record = [&](CommandState& recording) {
         const auto commands = recording.Commands();
         RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_HOST_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-        VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-        begin.renderPass = upload->renderPass;
-        begin.framebuffer = upload->framebuffer;
-        begin.renderArea = {{0, 0}, extent};
-        RecordBeginRenderPass(context, commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
+        const Metal::PassTarget color{upload->view, format, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE};
+        RecordBeginPass(context, commands, {.width = extent.width, .height = extent.height, .samples = samples, .colors = std::span(&color, 1)});
         recording.BindPipeline(context, upload->pipeline, CommandState::Mask(CommandState::Scissor));
         for (std::size_t i = 0; i < sets.size(); ++i) {
             const auto first = i * stride / elementBytes;

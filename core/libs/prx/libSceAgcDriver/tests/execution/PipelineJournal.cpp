@@ -244,6 +244,8 @@ constexpr std::uint32_t ReplayedPrograms = 16;
 
 constexpr std::uint32_t DestroyedFirstSalt = 40;
 constexpr std::uint32_t DestroyedPrograms = 4;
+constexpr std::uint32_t ExitReplayPrograms = 4;
+constexpr unsigned ExitReplayThreads = 2;
 
 std::vector<std::vector<std::uint32_t>> ReplayedCodes() {
     std::vector<std::vector<std::uint32_t>> codes;
@@ -950,6 +952,88 @@ void UndecodableModuleIsNotExpanded() {
     Require(grown < ClaimedBytes / 2u, "loading a module record whose 64-byte frame claims a 1 GiB module raised the peak resident memory by " + std::to_string(grown >> 20u) + " MiB");
 }
 
+struct ExitDuringReplay {
+    std::mutex mutex;
+    std::condition_variable changed;
+    unsigned waiting = 0;
+    bool firstTaken = false;
+    bool leaving = false;
+    bool ready = false;
+    std::unique_ptr<AgcDriver::VulkanDevice> device;
+    std::filesystem::path directory;
+    Totals before{};
+
+    ExitDuringReplay() {
+        static_cast<void>(AgcDriver::GuestMemory::TrackerGeneration());
+        static_cast<void>(AgcDriver::GuestMemory::GpuMutex());
+    }
+
+    ~ExitDuringReplay() {
+        {
+            std::lock_guard lock(mutex);
+            leaving = true;
+        }
+        changed.notify_all();
+        device.reset();
+        std::error_code error;
+        std::filesystem::remove_all(directory, error);
+        if (!ready) return;
+        const auto after = Snapshot();
+        const auto built = after.journal.replayedCompute - before.journal.replayedCompute;
+        const auto failed = after.journal.replayFailed - before.journal.replayFailed;
+        std::fprintf(stderr, "pipeline journal replay during the process exit: %llu built, %llu failed\n", static_cast<unsigned long long>(built), static_cast<unsigned long long>(failed));
+        if (built < 1u + ExitReplayThreads || failed != 0) std::_Exit(1);
+    }
+
+    void Gate() {
+        std::unique_lock lock(mutex);
+        if (!firstTaken) {
+            firstTaken = true;
+            return;
+        }
+        ++waiting;
+        changed.notify_all();
+        changed.wait(lock, [&] { return leaving; });
+    }
+};
+
+ExitDuringReplay& ExitReplay() {
+    static ExitDuringReplay value;
+    return value;
+}
+
+int ExitDuringReplayTest(const std::filesystem::path& directory) {
+    using namespace NarrowConstantStoreFixture;
+    auto& exiting = ExitReplay();
+    exiting.directory = directory;
+    static auto& compute = *new Block(BlockBytes);
+    const auto words = AddressWords(compute);
+    static auto& codes = *new std::vector<std::vector<std::uint32_t>>;
+    for (std::uint32_t salt = 0; salt <= ExitReplayPrograms; ++salt) codes.push_back(ComputeCode(salt));
+    {
+        const auto device = OpenVulkanTestDevice();
+        if (!device) return VulkanTestSkipped;
+        device->WaitForPipelineJournalReplay();
+        for (std::uint32_t index = 0; index < ExitReplayPrograms; ++index) {
+            device->Dispatch(CompileCompute(*device, codes[index], words, 32), 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(codes[index].data()));
+        }
+        device->WaitIdle();
+        AgcDriver::Graphics::FlushPipelineJournal();
+    }
+    exiting.before = Snapshot();
+    AgcDriver::Graphics::SetPipelineJournalReplayGate([&exiting] { exiting.Gate(); });
+    exiting.device = OpenVulkanTestDevice();
+    Require(exiting.device != nullptr, "the device whose replay runs into the process exit could not be opened");
+    const auto& trigger = codes[ExitReplayPrograms];
+    exiting.device->Dispatch(CompileCompute(*exiting.device, trigger, words, 32), 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(trigger.data()));
+    exiting.device->WaitIdle();
+    std::unique_lock lock(exiting.mutex);
+    Require(exiting.changed.wait_for(lock, std::chrono::seconds(20), [&] { return exiting.waiting == ExitReplayThreads; }), "the replay did not hold " + std::to_string(ExitReplayThreads) + " builds within 20 s of the dispatch that starts it");
+    Require(Snapshot().journal.replayedCompute - exiting.before.journal.replayedCompute == 1u, "the replay did not build one pipeline before the process exit");
+    exiting.ready = true;
+    return 0;
+}
+
 }
 
 int main(int argc, char** argv) {
@@ -962,6 +1046,7 @@ int main(int argc, char** argv) {
         SetEnvironment("APS5_VERIFY_SET_LAYOUTS", "1");
         SetEnvironment("APS5_PIPELINE_JOURNAL_THREADS", "2");
         SetEnvironment("APS5_PIPELINE_JOURNAL_MAX_MIB", "1");
+        if (argc >= 2 && std::string(argv[1]) == "--exit-during-replay") return ExitDuringReplayTest(directory);
         struct Cleanup {
             std::filesystem::path directory;
             ~Cleanup() {

@@ -372,7 +372,7 @@ bool RewritesLastVertex(const State& state, std::span<const CompiledShader> shad
 std::optional<ShaderRecompiler::RecompileResult> LastVertexFirstPixel(const State& state, const ShaderRecompiler::RecompileResult& pixel) {
     if (pixel.msl.empty() || !ShaderRecompiler::MslModuleReadsBarycentrics(pixel.msl.Words())) return std::nullopt;
     Require(state.topology != VK_PRIMITIVE_TOPOLOGY_LINE_LIST && state.topology != VK_PRIMITIVE_TOPOLOGY_LINE_STRIP, "last provoking vertex is unsupported for lines whose pixel shader reads barycentrics");
-    static std::mutex mutex;
+    static auto& mutex = *new std::mutex;
     static auto& built = *new std::map<std::pair<std::uint64_t, std::uint64_t>, ShaderRecompiler::SharedSpirv>;
     const auto hash = pixel.msl.ContentHash();
     auto result = pixel;
@@ -433,7 +433,7 @@ ShaderRecompiler::RecompileResult RectListVertex(const ShaderRecompiler::Recompi
     const std::uint32_t flatVertex = lastVertex && flat != 0u ? 2u : 0u;
     const bool pulls = !vertex.vertexAttributes.empty();
     using Key = std::tuple<std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, bool>;
-    static std::mutex mutex;
+    static auto& mutex = *new std::mutex;
     static auto& built = *new std::map<Key, ShaderRecompiler::SharedSpirv>;
     const auto hash = vertex.msl.ContentHash();
     const Key key{hash.low, hash.high, flat, flatVertex, pulls};
@@ -593,7 +593,7 @@ bool ShadersWriteMemory(std::span<const CompiledShader> shaders) {
 
 ShaderRecompiler::SharedSpirv PixelMslWithSettings(const ShaderRecompiler::SharedSpirv& msl, bool earlyTests, bool depth16) {
     using Key = std::tuple<std::uint64_t, std::uint64_t, bool, bool>;
-    static std::mutex mutex;
+    static auto& mutex = *new std::mutex;
     static auto& built = *new std::map<Key, ShaderRecompiler::SharedSpirv>;
     const auto hash = msl.ContentHash();
     const Key key{hash.low, hash.high, earlyTests, depth16};

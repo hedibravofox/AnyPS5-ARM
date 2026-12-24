@@ -1,6 +1,7 @@
 #include "IntermediateRepresentation/IrProgram.hpp"
 #include "Optimization/DeadCodeEliminator.hpp"
 #include "Optimization/RedundantValueEliminator.hpp"
+#include "MslText.hpp"
 #include "Recompiler.hpp"
 #include <array>
 #include <cstddef>
@@ -169,6 +170,21 @@ bool PureSpirv(std::uint32_t opcode) {
     }
 }
 
+std::size_t MslRepeatedInBlock(const std::string& text) {
+    std::size_t repeated = 0;
+    std::set<std::string> seen;
+    for (std::size_t begin = 0; begin < text.size();) {
+        const auto end = std::min(text.find('\n', begin), text.size());
+        const auto line = text.substr(begin, end - begin);
+        begin = end + 1u;
+        if (line.ends_with('{') || line.ends_with('}')) seen.clear();
+        for (const auto& [name, value] : MslAssignments(line)) {
+            if ((value.starts_with('(') || value.starts_with("spv") || value.starts_with("as_type<")) && !seen.insert(value).second) ++repeated;
+        }
+    }
+    return repeated;
+}
+
 std::size_t RepeatedInBlock(std::span<const std::uint32_t> words) {
     if (words.size() < 5 || words[0] != spv::MagicNumber) throw std::runtime_error("the recompiler returned no SPIR-V module");
     std::size_t repeated = 0;
@@ -188,7 +204,7 @@ std::size_t RepeatedInBlock(std::span<const std::uint32_t> words) {
     return repeated;
 }
 
-std::vector<std::uint32_t> Recompiled(std::span<const std::uint32_t> code) {
+RecompileResult Recompiled(std::span<const std::uint32_t> code) {
     const std::array<std::uint32_t, 4> userData{0x10000000u, 0x00100000u, 0x40u, 0x00027facu};
     const std::array<std::uint32_t, 2> capabilities{1u, 61u};
     const std::array<std::string_view, 1> extensions{"SPV_KHR_storage_buffer_storage_class"};
@@ -209,9 +225,8 @@ std::vector<std::uint32_t> Recompiled(std::span<const std::uint32_t> code) {
     request.target.maxWorkgroupSharedMemoryBytes = 49152;
     request.layout = {0, 0, 0, 128};
     request.useCache = false;
-    const auto result = Recompile(request);
-    const auto& words = result.spirv.Words();
-    return {words.begin(), words.end()};
+    request.target.mslModules = true;
+    return Recompile(request);
 }
 
 }
@@ -681,9 +696,17 @@ int main() {
             0xe0700000u, 0x80000100u,
             0xbf810000u,
         };
-        const auto module = Recompiled(code);
+        const auto result = Recompiled(code);
+        const auto module = result.spirv.Words();
         const auto repeated = RepeatedInBlock(module);
         if (repeated != 0u) std::fprintf(stderr, "  %zu pure instructions repeat an earlier one in their block of the %zu-word module\n", repeated, module.size());
+        const std::string name = "redundant value elimination";
+        const auto text = MslMain(MslSource(result, name), name);
+        const auto at = text.find(" = spvFMul(");
+        if (at == std::string::npos) throw std::runtime_error("the Metal text has no f32 product");
+        const auto product = text.substr(at, text.find('\n', at) + 1u - at);
+        const auto accepts = [](const std::string& candidate) { return MslRepeatedInBlock(candidate) == 0u; };
+        RequireMslText(text, ReplaceText(text, product, product + "    v999" + product), "the Metal text repeats " + std::to_string(MslRepeatedInBlock(text)) + " pure instructions in their block", accepts);
         return repeated == 0u;
     });
 

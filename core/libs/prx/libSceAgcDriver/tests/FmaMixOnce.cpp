@@ -1,4 +1,5 @@
 #include "BdaAbi.hpp"
+#include "MslText.hpp"
 #include "Recompiler.hpp"
 #include <array>
 #include <cstdio>
@@ -32,6 +33,7 @@ SpirvTarget Target() {
 struct Counts {
     std::size_t words = 0;
     std::size_t functions = 0;
+    std::size_t mslBytes = 0;
 };
 
 Counts Count(std::span<const std::uint32_t> words) {
@@ -44,6 +46,16 @@ Counts Count(std::span<const std::uint32_t> words) {
         offset += count;
     }
     return counts;
+}
+
+std::size_t CheckMslCalls(const RecompileResult& result, std::uint32_t uses) {
+    const std::string name = "fma mix once";
+    const auto source = MslSource(result, name);
+    const auto accepts = [&](const std::string& candidate) {
+        return CountText(candidate, "static inline float aps5_interpolate(") == 1u && CountText(MslMain(candidate, name), "aps5_interpolate(") == uses;
+    };
+    RequireMslText(source, source + "aps5_interpolate(", name + ": the Metal text does not call one shared function once for each of " + std::to_string(uses) + " v_fma_mix", accepts);
+    return source.size();
 }
 
 Counts Compile(std::uint32_t uses, std::optional<ShaderFloatMode> floatMode = std::nullopt, bool float32DenormPreserve = false, bool float32FlushToZero = false, std::uint32_t waveSize = 32u) {
@@ -74,7 +86,11 @@ Counts Compile(std::uint32_t uses, std::optional<ShaderFloatMode> floatMode = st
     request.context.floatMode = floatMode;
     request.context.memory = memory;
     request.useCache = false;
-    return Count(Recompile(request).spirv.Words());
+    request.target.mslModules = true;
+    const auto compiled = Recompile(request);
+    auto counts = Count(compiled.spirv.Words());
+    if (uses != 0u) counts.mslBytes = CheckMslCalls(compiled, uses);
+    return counts;
 }
 
 }
@@ -87,6 +103,7 @@ int main() {
         Check(three.words - one.words < one.words - none.words, "fma mix once: 2 more v_fma_mixlo/mixhi_f16 added " + std::to_string(three.words - one.words) + " SPIR-V words, as many as the first one with its shared emulation (" + std::to_string(one.words - none.words) + ")");
         Check(one.functions == none.functions + 2u, "fma mix once: one v_fma_mixlo_f16 emitted " + std::to_string(one.functions - none.functions) + " functions more than none, expected one shared f32 path and its shared exact emulation");
         Check(three.functions == one.functions, "fma mix once: two more v_fma_mixlo/mixhi_f16 in the same float mode emitted " + std::to_string(three.functions - one.functions) + " more functions, expected calls to the shared one");
+        Check(three.mslBytes - one.mslBytes < 1024u, "fma mix once: two more v_fma_mixlo/mixhi_f16 added " + std::to_string(three.mslBytes - one.mslBytes) + " bytes to the Metal text");
         const auto mode1Preserve = Compile(1, ShaderFloatMode{0xd0u, true, true, false}, true, false, 32u);
         Check(mode1Preserve.words > 0, "fma mix once: mode 1 with DenormPreserve 32 should compile");
         const auto mode1PreserveWave64 = Compile(1, ShaderFloatMode{0xd0u, true, true, false}, true, false, 64u);

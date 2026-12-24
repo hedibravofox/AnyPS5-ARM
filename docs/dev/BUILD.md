@@ -34,7 +34,7 @@ cmake --build build-arm64
 cmake --build build-arm64 --target libs
 ```
 
-CI builds and tests it in the `Engine (macOS arm64, native)` job of `.github/workflows/anytogether-ci.yml`. Tests that fail only in the arm64 build are the `arm64` lines of [ctest-known-failures.txt](../../.github/anytogether-ci/ctest-known-failures.txt). The configuration still reports `CMAKE_SYSTEM_PROCESSOR` as x86_64, so CMake conditions test `CMAKE_OSX_ARCHITECTURES`.
+CI builds and tests it in the `Engine (macOS arm64, native)` job of `.github/workflows/mac-ci.yml`. Tests that fail only in the arm64 build are the `arm64` lines of [ctest-known-failures.txt](../../.github/mac-ci/ctest-known-failures.txt). The configuration still reports `CMAKE_SYSTEM_PROCESSOR` as x86_64, so CMake conditions test `CMAKE_OSX_ARCHITECTURES`.
 
 ## Selective test builds
 
@@ -99,7 +99,7 @@ Project switches accept `ON` or `OFF`:
 |----------------------------------|---------|--------------------------------------------------|
 | `-DBUILD_TESTING=ON`             | `OFF`   | Build and register tests.                        |
 | `-DANYPS5_RELINKER_ONLY=ON`      | `OFF`   | Build only the relinker and its tests, without third-party dependencies. |
-| `-DANYPS5_USE_SYSTEM_DEPS=ON`    | `OFF`   | Resolve SDL2, freetype, Vulkan-Headers, SPIRV-Headers and glslang from the system instead of the submodules. |
+| `-DANYPS5_USE_SYSTEM_DEPS=ON`    | `OFF`   | Resolve SDL2, freetype, Vulkan-Headers and SPIRV-Headers from the system instead of the submodules. |
 | `-DANYPS5_RELINKER_CLI=OFF`     | `ON`    | Skip the native relinker command line. |
 | `-DAPS5_ENABLE_TIMING_LOG=ON`    | `OFF`   | Compile frame timing logging: each flip appends a `[FrameTiming]` line to `frame-timing.log` in the game's working directory. `python3 tools/frame_timing_report.py frame-timing.log --from S --to S` ranks its stages by milliseconds per frame, with inclusive bounds in seconds after the first logged flip. |
 | `-DAPS5_ENABLE_TRACY=ON`         | `OFF`   | Build the [Tracy](#tracy) profiler client into the agc driver. |
@@ -224,7 +224,7 @@ On macOS 27 some errors end the process even with `nslog`, for example a texture
 
 The tool compares the errors per test across all baseline and candidate iterations. An error is its title with one line of its text, and each line counts, with memory addresses replaced. Metal does not mark where the text ends: the next Metal message, an empty line or a line that starts with `[` ends it, so program output printed right after an error can be counted too. A new error in the candidate fails; a higher count of a known one is only reported. Errors that the baseline already has stay visible in the report. Failed, missing, disabled or skipped tests fail the gate, and so does a test whose output lacks the line `Metal API Validation Enabled`, even if CTest returns zero. Source identity and selected artifact hashes are checked again after testing.
 
-The tool refuses tests that `.github/anytogether-ci/ctest-known-failures.txt` leaves out of the Mac's GPU run, because some of them hang the GPU and restart the Mac.
+The tool refuses tests that `.github/mac-ci/ctest-known-failures.txt` leaves out of the Mac's GPU run, because some of them hang the GPU and restart the Mac.
 
 Shader validation (`MTL_SHADER_VALIDATION=1`) is not used. It rewrites every shader and changes the timing and the load on the GPU.
 
@@ -318,10 +318,6 @@ Set `APS5_PIPELINE_STATS=1` to capture and print driver statistics for each newl
 Set `APS5_TRACE_MEMORY_BUDGET=1` to track Vulkan allocations by device, heap and allocation category. Dynamic storage-cache budget queries print `[gpu-memory]` reports at most once every 10 seconds. Reports contain byte counts for active and retained memory, the driver's heap budget and usage, and the storage budget's sampled, cached, reserved, available and cap terms. Image reuse changes the category without counting another allocation; slab free slots and pooled buffers count as retained memory. Host fallback allocations count against the heap actually used.
 
 `unattributed_usage` is reported heap usage above tracked allocations; `tracked_above_usage` is the reverse difference. Vulkan heap usage is an estimate and includes driver allocations, so neither difference identifies a specific allocation class. `complete=0` means accounting metadata could not be recorded consistently. The switch records allocation lifetimes and leaves cache limits and eviction unchanged. A forced `APS5_TEXTURE_CACHE_MIB` bypasses dynamic budget queries and their reports.
-
-## Device loss reports
-
-On a device that supports `VK_EXT_device_fault`, the first `VK_ERROR_DEVICE_LOST` prints the driver's fault description, the faulting addresses and the vendor fault codes as `[device-fault]` lines. Set `APS5_GPU_CHECKPOINTS=1` to also record a `VK_NV_device_diagnostic_checkpoints` marker with the program address before each compute dispatch and guest draw, and, before every other command the driver records and after each command buffer begins, a marker naming the command kind (draw, dispatch, copy, blit, clear, fill, update, barrier, render pass begin or end, query, execute commands, event, wait events, command buffer begin or end) and the last guest dispatch or draw of its command buffer (or its batch-begin token with `APS5_GPU_CHECKPOINT_BATCHES`); the report then lists the last markers the GPU reached, with the kind and the guest program of each. On a device without that extension but with `VK_AMD_buffer_marker` (RADV and AMD's own drivers), each compute dispatch instead writes a numbered marker into a host-visible buffer when the GPU reaches it and another when it finishes; the report then names the programs of the last dispatch reached, of the last one finished and of up to eight dispatches between them. Checkpoints are disabled by default and ignored on devices without the extension.
 
 ## Worker sampler
 

@@ -67,67 +67,11 @@
 
 namespace AgcDriver::Graphics {
 
-void WriteCheckpointMarker(const Context& context, VkCommandBuffer commands, std::uint64_t serial, std::uint32_t queue);
-void WriteNvCheckpointToken(const Context& context, VkCommandBuffer commands, std::uint64_t token, std::uint32_t queue);
-
 namespace {
 enum class VkDrawKind : std::size_t { Direct, Indexed, Indirect, Mesh, Count };
 std::array<std::atomic<std::uint64_t>, static_cast<std::size_t>(VkDrawKind::Count)> vkDrawCounts{};
 void CountVkDraw(VkDrawKind kind) {
     vkDrawCounts[static_cast<std::size_t>(kind)].fetch_add(1, std::memory_order_relaxed);
-}
-
-
-bool DrawFaultTokens() {
-    static const bool enabled = std::getenv("APS5_GPU_CHECKPOINTS") != nullptr;
-    return enabled;
-}
-
-void noteDrawFaultToken(const Context& context, Recorder& recorder, VkCommandBuffer commands, std::span<const CompiledShader> shaders, const Pm4::DrawParameters& draw, std::uint32_t stage, const Pm4::DrawParameters::IndirectDraw* args) {
-    try {
-        if (!DrawFaultTokens()) return;
-        const auto queue = GuestMemory::GpuLockThreadTag();
-        if (queue != 0) return;
-        const auto faultToken = AgcDriver::FaultTokenRing::Instance().Claim();
-        if (faultToken == 0) return;
-        if (auto* entry = AgcDriver::FaultTokenRing::Instance().Mutable(faultToken)) {
-            entry->submitSerial = recorder.OpenSerial();
-            entry->programAddress = 0;
-            std::uint64_t variant = 0;
-            for (const auto& shader : shaders) {
-                if (shader.program != nullptr && (variant == 0 || shader.stage == ShaderRecompiler::ShaderStage::Fragment)) variant = shader.program->variantId;
-            }
-            entry->variantId = variant;
-            entry->stage = stage;
-            entry->argBuffer = 0;
-            entry->argOffset = 0;
-            entry->argStride = 0;
-            entry->argCount = 0;
-            for (auto& word : entry->argWords) word = 0;
-            if (args != nullptr) {
-                entry->argBuffer = args->arguments;
-                entry->argOffset = 0;
-                entry->argStride = args->stride;
-                try {
-                    constexpr std::uint32_t argWordLimit = 4;
-                    const auto first = Pm4::ReadDrawArgumentsUnsynced(*args, 0);
-                    entry->argWords[0] = first.count;
-                    entry->argWords[1] = first.instances;
-                    entry->argWords[2] = first.firstVertexOrIndex;
-                    entry->argWords[3] = draw.indexed ? first.vertexOffset : first.firstInstance;
-                    entry->argCount = argWordLimit;
-                } catch (...) {
-                    entry->argCount = 0;
-                }
-            }
-            std::snprintf(entry->desc, sizeof(entry->desc), "draw%s%s c=%u i=%u", draw.indexed ? " indexed" : "", args != nullptr ? " indirect" : "", draw.indexCount, draw.instanceCount);
-            recorder.NoteFaultToken(faultToken);
-            std::atomic_ref<AgcDriver::FaultToken>(entry->token).store(faultToken, std::memory_order_release);
-        }
-        WriteCheckpointMarker(context, commands, faultToken, queue);
-        WriteNvCheckpointToken(context, commands, faultToken, queue);
-    } catch (...) {
-    }
 }
 
 struct PixelFunctionLdsPool {
@@ -3160,7 +3104,7 @@ const char* DrawVerifySkip(const State& state, std::span<const CompiledShader> s
     if (state.renderLayers != 1u) return "multiview";
     if (resolves) return "pass with resolve";
     if (setup || PixelFunctionLdsSubgroup(shaders) != 0u) return "pass setup";
-    if (DrawFaultTokens() || (drawTimes && Recorder::GpuTimingEnabled())) return "per-draw records";
+    if (drawTimes && Recorder::GpuTimingEnabled()) return "per-draw records";
     return nullptr;
 }
 
@@ -3508,7 +3452,7 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
     timer.phase(PhaseRecPassAccess);
     resources.RequireGuestBuffers();
     if (UsesMeshWindow(shaders)) PrepareMeshWindow(context);
-    const bool parallelThis = ParallelAtlasEnabled() && !DrawFaultTokens() && state.depth.has_value() && !state.hasColorTarget && state.samples == 1u && !state.rasterizerDiscard && context.graphicsPipelineLibrary && !record.pipeline->BindsColor() && !recorder->CountingSamples() && !gpuIndirect && !meshIndirect && !captured && inputs.emulatedMesh == nullptr;
+    const bool parallelThis = ParallelAtlasEnabled() && state.depth.has_value() && !state.hasColorTarget && state.samples == 1u && !state.rasterizerDiscard && context.graphicsPipelineLibrary && !record.pipeline->BindsColor() && !recorder->CountingSamples() && !gpuIndirect && !meshIndirect && !captured && inputs.emulatedMesh == nullptr;
     const auto* drawVerifier = InstalledDrawVerifier();
     const char* verifySkip = nullptr;
     if (drawVerifier != nullptr) {
@@ -3639,7 +3583,6 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
             eachDrawTiming = recorder->BeginInPassGpuTiming(Recorder::DrawTimingKey(key));
         }
     }
-    noteDrawFaultToken(context, *recorder, cb, shaders, draw, static_cast<std::uint32_t>(state.stages.mesh.has_value() ? AgcDriver::FaultStage::mesh : AgcDriver::FaultStage::graphics), record.indirect != nullptr ? record.indirect->args : nullptr);
     recordDrawCommands(context, cb, state, draw, inputs, record.indirect, argumentBuffer, argumentOffset, trace, subdraw);
     if (record.pipeline->SplitsFaces()) {
         record.pipeline->ContinueBackFaces(rec, state, record.masked);
@@ -5145,7 +5088,6 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
     pushDrawConstants(*pipeline, commands, state, draw, shaders, *resources, nullptr, 0, meshArguments != nullptr ? meshArguments->DeviceAddress() : 0, !inputs.restartTable.empty(), inputs.meshLayerStride);
     APS5_LOG_CHARS_OUT_DEBUG("Push constants recorded");
     std::uint32_t subdraw = 0;
-    if (recorded) noteDrawFaultToken(context, *recorder, commands, shaders, draw, static_cast<std::uint32_t>(state.stages.mesh.has_value() ? AgcDriver::FaultStage::mesh : AgcDriver::FaultStage::graphics), args);
     recordDrawCommands(context, commands, state, draw, inputs, args != nullptr ? &indirect : nullptr, argumentBuffer, argumentOffset, prepared.trace, subdraw);
     if (pipeline->SplitsFaces()) {
         pipeline->ContinueBackFaces(recording, state, masked.has_value() ? &*masked : nullptr);

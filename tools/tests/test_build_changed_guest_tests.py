@@ -845,7 +845,7 @@ class ArtifactOwnerNames(unittest.TestCase):
 
 class ChangeClassification(unittest.TestCase):
     def test_reaches_libs_only_for_library_and_build_inputs(self):
-        for path in ("CMakeLists.txt", "core/libs/a.cpp", ".github/workflows/anytogether-ci.yml", "tools/x.py"):
+        for path in ("CMakeLists.txt", "core/libs/a.cpp", ".github/workflows/mac-ci.yml", "tools/x.py"):
             self.assertTrue(build_changed_guest_tests.reaches_libs([path]), path)
         self.assertFalse(build_changed_guest_tests.reaches_libs(["docs/readme.md", "core/other/a.cpp"]))
         self.assertFalse(build_changed_guest_tests.reaches_libs([]))

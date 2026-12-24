@@ -111,9 +111,8 @@ void FillTexture() {
     }
 }
 
-void Draw(AgcDriver::VulkanDevice& device, const Program& program, std::uint32_t wave, std::uint32_t level, bool emulate) {
-    auto target = device.Target();
-    if (emulate) target.fragmentShaderBarycentricEnabled = false;
+void Draw(AgcDriver::VulkanDevice& device, const Program& program, std::uint32_t wave, std::uint32_t level) {
+    const auto target = device.Target();
     static const auto triangles = Triangles();
     Pixels.fill(std::byte{0});
     const auto vertexDescriptor = BufferDescriptor(triangles.data(), static_cast<std::uint32_t>(triangles.size()));
@@ -150,7 +149,6 @@ void Draw(AgcDriver::VulkanDevice& device, const Program& program, std::uint32_t
     fragment.useCache = false;
     const auto pixelResult = ShaderRecompiler::Recompile(fragment);
     std::vector<AgcDriver::Graphics::CompiledShader> shaders{{ShaderStage::Vertex, &vertexResult, 0}};
-    Require(!pixelResult.barycentricEmulation.active, "the pixel program emulates barycentrics, which Metal cannot draw");
     shaders.push_back({ShaderStage::Fragment, &pixelResult, PixelPushOffset(vertexPush, target)});
     AgcDriver::Graphics::State state{};
     state.stages = {AgcDriver::Graphics::ShaderPath::Vertex, 0u, wave, wave, std::nullopt, std::nullopt};
@@ -183,7 +181,7 @@ void Draw(AgcDriver::VulkanDevice& device, const Program& program, std::uint32_t
         bad += wrong;
         badEdge += wrong && partial;
     }
-    const auto what = std::string(program.name) + ", emulate" + std::to_string(emulate) + " wave" + std::to_string(wave) + " mip" + std::to_string(level);
+    const auto what = std::string(program.name) + ", wave" + std::to_string(wave) + " mip" + std::to_string(level);
     std::printf("%s: inside=%u edge=%u incorrect=%u incorrect_edge=%u\n", what.c_str(), inside, edge, bad, badEdge);
     Require(inside > 1000 && edge > 100, what + ": the triangles covered too few pixels");
     Require(bad == 0, what + ": implicit derivatives selected the wrong mip at " + std::to_string(bad) + " pixels, " + std::to_string(badEdge) + " of them in partly covered quads");
@@ -195,12 +193,8 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!TargetHasCapability(device->Target(), spv::CapabilityGeometry)) {
-            std::puts("skipped, the device lacks geometryShader");
-            return VulkanTestSkipped;
-        }
         FillTexture();
-        for (const auto& program : Programs) for (const auto emulate : {false, true}) for (const auto wave : {64u, 32u}) for (const auto level : {0u, 1u, 2u}) Draw(*device, program, wave, level, emulate);
+        for (const auto& program : Programs) for (const auto wave : {64u, 32u}) for (const auto level : {0u, 1u, 2u}) Draw(*device, program, wave, level);
         std::puts("pixel helper lane mask tests passed");
         return 0;
     } catch (const std::exception& error) {

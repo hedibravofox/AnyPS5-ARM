@@ -14,7 +14,7 @@ A game's x86-64 code is translated once, when its app is made. Design: [NATIVE_A
 | ✅ | The translator and the packaging steps are on main ([native mode](user/NATIVE.md)). |
 | ✅ | Exceptions, context switches, V8's built-in routines and MMX. |
 | 🔧 | The instructions and system functions that further games need. |
-| 🔧 | The tests that fail only in the arm64 build, listed in [ctest-known-failures.txt](../.github/anytogether-ci/ctest-known-failures.txt). |
+| 🔧 | The tests that fail only in the arm64 build, listed in [ctest-known-failures.txt](../.github/mac-ci/ctest-known-failures.txt). |
 
 ## 1. Remove SPIR-V 🔧
 

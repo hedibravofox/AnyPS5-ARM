@@ -17,8 +17,8 @@ OTHER = "core/libs/prx/libSceAgcDriver/Graphics/src/Other.cpp"
 METAL = "core/libs/prx/libSceAgcDriver/Execution/src/MetalDraw.mm"
 MSL = "core/shader/recompiler/MslBackend/src/MslEmitter.cpp"
 RECOMPILER = "core/shader/recompiler/Recompiler.cpp"
-WORKFLOW = ".github/workflows/anytogether-ci.yml"
-KNOWN = ".github/anytogether-ci/ctest-known-failures.txt"
+WORKFLOW = ".github/workflows/mac-ci.yml"
+KNOWN = ".github/mac-ci/ctest-known-failures.txt"
 GATE = 'const auto writeText = [&] {\n const char* kind = request.shader.stage == ShaderStage::Compute ? "compute" : nullptr;\n}\n'
 
 

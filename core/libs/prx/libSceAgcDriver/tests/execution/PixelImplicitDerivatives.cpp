@@ -75,9 +75,8 @@ void FillTexture() {
     }
 }
 
-void Draw(AgcDriver::VulkanDevice& device, std::uint32_t wave, std::uint32_t level, bool emulate, std::uint32_t flag) {
-    auto target = device.Target();
-    if (emulate) target.fragmentShaderBarycentricEnabled = false;
+void Draw(AgcDriver::VulkanDevice& device, std::uint32_t wave, std::uint32_t level, std::uint32_t flag) {
+    const auto target = device.Target();
     static const auto triangles = Triangles();
     Pixels.fill(std::byte{0});
     const auto vertexDescriptor = BufferDescriptor(triangles.data(), static_cast<std::uint32_t>(triangles.size()));
@@ -116,7 +115,6 @@ void Draw(AgcDriver::VulkanDevice& device, std::uint32_t wave, std::uint32_t lev
     fragment.useCache = false;
     const auto pixelResult = ShaderRecompiler::Recompile(fragment);
     std::vector<AgcDriver::Graphics::CompiledShader> shaders{{ShaderStage::Vertex, &vertexResult, 0}};
-    Require(!pixelResult.barycentricEmulation.active, "the pixel program emulates barycentrics, which Metal cannot draw");
     shaders.push_back({ShaderStage::Fragment, &pixelResult, PixelPushOffset(vertexPush, target)});
     AgcDriver::Graphics::State state{};
     state.stages = {AgcDriver::Graphics::ShaderPath::Vertex, 0u, wave, wave, std::nullopt, std::nullopt};
@@ -142,7 +140,7 @@ void Draw(AgcDriver::VulkanDevice& device, std::uint32_t wave, std::uint32_t lev
         ++covered;
         bad += std::to_integer<unsigned>(Pixels[index * 4]) != 10u + 40u * expectedLevel;
     }
-    std::printf("emulate%u wave%u mip%u flag%08x covered=%u incorrect=%u\n", emulate, wave, expectedLevel, flag, covered, bad);
+    std::printf("wave%u mip%u flag%08x covered=%u incorrect=%u\n", wave, expectedLevel, flag, covered, bad);
     Require(covered > 1000, "implicit derivative triangles covered too few pixels");
     Require(bad == 0, "implicit derivatives selected the wrong mip at " + std::to_string(bad) + " pixels");
 }
@@ -153,13 +151,9 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!TargetHasCapability(device->Target(), spv::CapabilityGeometry)) {
-            std::puts("skipped, the device lacks geometryShader");
-            return VulkanTestSkipped;
-        }
         FillTexture();
-        for (const auto emulate : {false, true}) for (const auto wave : {64u, 32u}) for (const auto level : {0u, 1u, 2u}) for (const auto flag : {0u, 0x3f800000u}) Draw(*device, wave, level, emulate, flag);
-        for (const auto flag : {0x80000000u, 0x00000001u, 0x7fc00001u}) Draw(*device, 64u, 1u, false, flag);
+        for (const auto wave : {64u, 32u}) for (const auto level : {0u, 1u, 2u}) for (const auto flag : {0u, 0x3f800000u}) Draw(*device, wave, level, flag);
+        for (const auto flag : {0x80000000u, 0x00000001u, 0x7fc00001u}) Draw(*device, 64u, 1u, flag);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

@@ -2652,7 +2652,7 @@ private:
                 const auto lane = *selector & (program.WaveSize() - 1u);
                 if (program.WaveSize() == 64u && (lane & 31u) == 31u) throw MslNotYet("v_readlane_b32 of a half-wave reduction lane in a one-lane wave");
                 if (target.subgroupSize < program.WaveSize() && lane >= target.subgroupSize) outside("v_readlane_b32 of lane " + Decimal(lane));
-            } else if (OneLaneWave()) {
+            } else if (OneLaneWave() && !LaneReductions::SelectsOwnLane(instruction.Argument(1)->Resolve(), instruction.Parent(), program)) {
                 outside("v_readlane_b32 of a register-selected lane");
             }
             return;
@@ -2680,7 +2680,7 @@ private:
                 if (const auto lane = (*address >> 2u) & 31u; lane != 0u) outside("ds_bpermute_b32 of lane " + Decimal(lane));
                 return;
             }
-            outside("ds_bpermute_b32 of a register-selected lane");
+            if (!LaneReductions::AddressesOwnLane(instruction.Argument(1)->Resolve(), program)) outside("ds_bpermute_b32 of a register-selected lane");
             return;
         default: return;
         }
@@ -3003,7 +3003,7 @@ private:
     }
 
     std::string BufferAccessMode(const MemoryInfo& memory) const {
-        if (!memory.coherent) return "0u";
+        if (!memory.coherent) return requirements.coherentBuffers && program.Metadata().invalidatesCaches ? "1u" : "0u";
         return target.coherentBufferAtomics ? "2u" : "1u";
     }
 
@@ -8902,6 +8902,10 @@ std::uint32_t WordsFor(std::size_t bytes) {
 
 MslProgram EmitMsl(const IrProgram& program, const ShaderStageInputInfo& inputInfo, const CompiledBindingLayout& bindings, const ShaderTargetOptions& target) {
     return Emitter(program, inputInfo, bindings, target).Emit();
+}
+
+std::string_view MslInterpolationText() {
+    return InterpolatePrelude;
 }
 
 bool WritesNoMslText(IrOpcode opcode) {

@@ -28,6 +28,10 @@ constexpr std::array<std::uint32_t, 13> AcquireBetweenLoads{
     0x34040082u, 0xe0305000u, 0x80000302u, 0xbf8c3f70u, 0xe1c40000u, 0x00000000u,
     0xe0305004u, 0x80000402u, 0xbf8c3f70u, 0x4a060903u, 0xe0705400u, 0x80000302u, 0xbf810000u,
 };
+constexpr std::array<std::uint32_t, 13> PlainAfterInvalidation{
+    0x34040082u, 0xe0305000u, 0x80000302u, 0xbf8c3f70u, 0xe1c40000u, 0x00000000u,
+    0xe0301004u, 0x80000402u, 0xbf8c3f70u, 0x4a060903u, 0xe0701400u, 0x80000302u, 0xbf810000u,
+};
 constexpr std::array<std::uint32_t, 17> LdsLoads{
     0x34040082u, 0xd8d80040u, 0x03000002u, 0xd8e80001u, 0x04000002u, 0xd8f00002u, 0x05000002u, 0xdbfc0080u, 0x08000002u,
     0xbf8cc07fu, 0x4a060903u, 0x4a060b03u, 0x4a061103u, 0x4a061703u, 0xe0701000u, 0x80000302u, 0xbf810000u,
@@ -108,6 +112,63 @@ void CheckFences() {
     RequireMslText(acquire, ReplaceText(acquire, DeviceFence, ""), "buffer_gl0_inv does not keep two neighbouring coherent loads apart: " + AccessOrder(acquire), ordered("LFLS"));
 }
 
+void CheckGlobalLoadFences() {
+    constexpr std::uint32_t Wait = 0xbf8c3f70u;
+    constexpr std::array<std::uint32_t, 4> userData{0x10000u, 0u, 0u, 0u};
+    const auto text = [&](std::initializer_list<std::uint32_t> between, bool flag, const std::string& name) {
+        std::vector<std::uint32_t> code{0x7e040280u, 0xdc308000u, 0x00000002u};
+        code.insert(code.end(), between);
+        code.insert(code.end(), {0xdc308004u, 0x01000002u, Wait, 0x4a000300u, 0xdc708010u, 0x00000002u, 0xbf810000u});
+        return MslMain(MslSource(Compile(code, flag, userData), name), name);
+    };
+    const auto order = [](const std::string& body) {
+        std::string found;
+        for (std::size_t at = 0; at < body.size(); ++at) {
+            if (body.compare(at, 14u, "aps5_bda_read(") == 0) found += 'R';
+            if (body.compare(at, 20u, "atomic_thread_fence(") == 0) found += body.compare(at, DeviceFence.size(), DeviceFence) == 0 ? 'F' : 'x';
+        }
+        return found;
+    };
+    const auto ordered = [&](std::string_view expected) { return [&order, expected](const std::string& body) { return order(body) == expected; }; };
+    struct Between {
+        const char* name;
+        std::initializer_list<std::uint32_t> words;
+        bool fences;
+    };
+    const std::array<Between, 6> cases{{
+        {"nothing", {}, false},
+        {"s_waitcnt", {Wait}, false},
+        {"s_dcache_inv", {0xf4800000u, 0u}, false},
+        {"s_waitcnt_vscnt", {0xbbfd0000u}, true},
+        {"buffer_gl0_inv", {0xe1c40000u, 0u}, true},
+        {"buffer_gl1_inv", {0xe1c80000u, 0u}, true},
+    }};
+    const auto fenced = text({0xbbfd0000u}, true, "s_waitcnt_vscnt");
+    const auto joined = text({}, true, "nothing");
+    for (const auto& entry : cases) {
+        const std::string name = entry.name;
+        const auto flagged = text(entry.words, true, name);
+        if (entry.fences) {
+            const auto message = name + " between two neighbouring global loads is not one device fence between two reads in the Metal text: " + order(flagged);
+            RequireMslText(flagged, joined, message, ordered("RFR"));
+            RequireMslText(flagged, ReplaceText(flagged, DeviceFence, ""), message, ordered("RFR"));
+        } else {
+            RequireMslText(flagged, fenced, name + " between two neighbouring global loads added a fence in the Metal text: " + order(flagged), ordered("RR"));
+        }
+        RequireMslText(text(entry.words, false, name), fenced, name + " added a fence on a target without coherent buffer atomics", ordered("RR"));
+    }
+}
+
+void CheckCoherentPairs() {
+    constexpr std::array<std::uint32_t, 7> pair{0x34040082u, 0xe0345000u, 0x80000302u, 0xbf8c3f70u, 0xe0745100u, 0x80000302u, 0xbf810000u};
+    const auto source = MslSource(Compile(pair, true), "coherent dword pair");
+    const auto text = MslMain(source, "coherent dword pair");
+    const auto dwords = [](const std::string& body) {
+        return CountText(body, "b.access = 2u;") == CountText(body, "b.access = ") && CountText(body, "b.access = ") != 0u && CountText(body, "aps5_read_dword(") == 2u && CountText(body, "aps5_write_dword(") == 2u && body.find("ulong") == std::string::npos;
+    };
+    RequireMslText(text, ReplaceText(text, "b.access = 2u;", "b.access = 0u;"), "a coherent dword pair does not use the dword atomics of the coherent accesses in the Metal text", dwords);
+}
+
 void CheckAccessModes() {
     const auto modes = [](std::string_view mode, std::size_t count) {
         return [=](const std::string& text) { return CountText(text, "b.access = " + std::string(mode)) == count && CountText(text, "b.access = ") == count; };
@@ -118,6 +179,20 @@ void CheckAccessModes() {
     RequireMslText(ordered, ReplaceText(ordered, "b.access = 1u;", "b.access = 0u;"), "glc buffer accesses are not coherent on a target without coherent buffer atomics", modes("1u;", 5));
     const auto plain = MainText(PlainCopy, true, "plain accesses");
     RequireMslText(plain, ReplaceText(plain, "b.access = 0u;", "b.access = 2u;"), "buffer accesses without glc or dlc became coherent", modes("0u;", 2));
+    const auto counts = [](std::size_t none, std::size_t shared, std::size_t atomic) {
+        return [=](const std::string& text) { return CountText(text, "b.access = 0u;") == none && CountText(text, "b.access = 1u;") == shared && CountText(text, "b.access = 2u;") == atomic; };
+    };
+    auto code = PlainAfterInvalidation;
+    const auto invalidated = MainText(code, true, "invalidated accesses");
+    RequireMslText(invalidated, ReplaceText(invalidated, "b.access = 1u;", "b.access = 0u;"), "plain buffer accesses beside buffer_gl0_inv and a glc access are not coherent", counts(0, 2, 1));
+    code[4] = 0xf4800000u;
+    code[5] = 0xfa000000u;
+    const auto scalar = MainText(code, true, "scalar invalidation");
+    RequireMslText(scalar, ReplaceText(scalar, "b.access = 1u;", "b.access = 0u;"), "plain buffer accesses beside s_dcache_inv and a glc access are not coherent", counts(0, 2, 1));
+    code[4] = 0xbf800000u;
+    code[5] = 0xbf800000u;
+    const auto kept = MainText(code, true, "no invalidation");
+    RequireMslText(kept, ReplaceText(kept, "b.access = 0u;", "b.access = 1u;"), "plain buffer accesses became coherent without a cache invalidation", counts(2, 0, 1));
 
     const auto source = MslSource(Compile(Publication, true), "coherent accesses");
     const auto function = [&](const std::string& name) {
@@ -207,6 +282,9 @@ void CheckReportedStores() {
         (void)MslSource(result, program.name);
         const auto module = UnpackMslModuleWords(result.msl.Words());
         if (program.stores) Check(module.storesMemory, std::string(program.name) + " is not reported as storing memory");
+        Check(result.facts.storesThroughAddresses == program.addresses, std::string(program.name) + (program.addresses ? " is not reported as storing through an address" : " is reported as storing through an address"));
+        const bool faults = std::ranges::any_of(result.bindings, [](const DescriptorBinding& binding) { return binding.role == DescriptorRole::FaultBuffer; });
+        Check(result.facts.faultReportOnly == (faults && !program.addresses), std::string(program.name) + " does not report whether it writes only faults to the fault buffer");
     }
 }
 
@@ -235,6 +313,8 @@ void CheckStops() {
 int main() {
     try {
         CheckFences();
+        CheckGlobalLoadFences();
+        CheckCoherentPairs();
         CheckAccessModes();
         CheckLdsBounds();
         CheckVectorSpans();

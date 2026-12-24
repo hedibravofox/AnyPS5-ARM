@@ -1,8 +1,10 @@
 #include "../PortabilitySubset.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "VulkanTestDevice.hpp"
+#include "CopyWords_msl.h"
 #include "FixtureDeviceSelection.hpp"
 #include "FixtureVulkanLoader.hpp"
 #include <SDL_loadso.h>
@@ -13,7 +15,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <initializer_list>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -152,52 +153,6 @@ private:
     std::byte* memory = nullptr;
 };
 
-void Emit(std::vector<std::uint32_t>& words, spv::Op opcode, std::initializer_list<std::uint32_t> operands) {
-    words.push_back(static_cast<std::uint32_t>((operands.size() + 1u) << 16u) | opcode);
-    words.insert(words.end(), operands);
-}
-
-std::vector<std::uint32_t> CopyModule() {
-    enum : std::uint32_t { Void = 1, FunctionType, Uint, Uint3, Words, Block, BlockPointer, Source, Destination, UintPointer, InputPointer, Invocation, Zero, Main, Label, InvocationValue, Index, SourcePointer, Value, DestinationPointer, Bound };
-    std::vector<std::uint32_t> words{spv::MagicNumber, 0x00010300u, 0u, Bound, 0u};
-    Emit(words, spv::OpCapability, {spv::CapabilityShader});
-    Emit(words, spv::OpMemoryModel, {spv::AddressingModelLogical, spv::MemoryModelGLSL450});
-    Emit(words, spv::OpEntryPoint, {spv::ExecutionModelGLCompute, Main, 0x6e69616du, 0u, Invocation});
-    Emit(words, spv::OpExecutionMode, {Main, spv::ExecutionModeLocalSize, WorkgroupSize, 1, 1});
-    Emit(words, spv::OpDecorate, {Invocation, spv::DecorationBuiltIn, spv::BuiltInGlobalInvocationId});
-    Emit(words, spv::OpDecorate, {Words, spv::DecorationArrayStride, 4});
-    Emit(words, spv::OpDecorate, {Block, spv::DecorationBlock});
-    Emit(words, spv::OpMemberDecorate, {Block, 0, spv::DecorationOffset, 0});
-    Emit(words, spv::OpDecorate, {Source, spv::DecorationDescriptorSet, 0});
-    Emit(words, spv::OpDecorate, {Source, spv::DecorationBinding, 0});
-    Emit(words, spv::OpDecorate, {Destination, spv::DecorationDescriptorSet, 0});
-    Emit(words, spv::OpDecorate, {Destination, spv::DecorationBinding, 1});
-    Emit(words, spv::OpTypeVoid, {Void});
-    Emit(words, spv::OpTypeFunction, {FunctionType, Void});
-    Emit(words, spv::OpTypeInt, {Uint, 32, 0});
-    Emit(words, spv::OpTypeVector, {Uint3, Uint, 3});
-    Emit(words, spv::OpTypeRuntimeArray, {Words, Uint});
-    Emit(words, spv::OpTypeStruct, {Block, Words});
-    Emit(words, spv::OpTypePointer, {BlockPointer, spv::StorageClassStorageBuffer, Block});
-    Emit(words, spv::OpVariable, {BlockPointer, Source, spv::StorageClassStorageBuffer});
-    Emit(words, spv::OpVariable, {BlockPointer, Destination, spv::StorageClassStorageBuffer});
-    Emit(words, spv::OpTypePointer, {UintPointer, spv::StorageClassStorageBuffer, Uint});
-    Emit(words, spv::OpTypePointer, {InputPointer, spv::StorageClassInput, Uint3});
-    Emit(words, spv::OpVariable, {InputPointer, Invocation, spv::StorageClassInput});
-    Emit(words, spv::OpConstant, {Uint, Zero, 0});
-    Emit(words, spv::OpFunction, {Void, Main, 0, FunctionType});
-    Emit(words, spv::OpLabel, {Label});
-    Emit(words, spv::OpLoad, {Uint3, InvocationValue, Invocation});
-    Emit(words, spv::OpCompositeExtract, {Uint, Index, InvocationValue, 0});
-    Emit(words, spv::OpAccessChain, {UintPointer, SourcePointer, Source, Zero, Index});
-    Emit(words, spv::OpLoad, {Uint, Value, SourcePointer});
-    Emit(words, spv::OpAccessChain, {UintPointer, DestinationPointer, Destination, Zero, Index});
-    Emit(words, spv::OpStore, {DestinationPointer, Value});
-    Emit(words, spv::OpReturn, {});
-    Emit(words, spv::OpFunctionEnd, {});
-    return words;
-}
-
 class CopyPipeline {
 public:
     explicit CopyPipeline(const Context& context) : context(context) {
@@ -218,11 +173,7 @@ public:
             allocateInfo.descriptorSetCount = 1;
             allocateInfo.pSetLayouts = &setLayout;
             Check(context.Function<PFN_vkAllocateDescriptorSets>("vkAllocateDescriptorSets")(context.device, &allocateInfo, &set), "vkAllocateDescriptorSets");
-            const auto module = CopyModule();
-            VkShaderModuleCreateInfo moduleInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-            moduleInfo.codeSize = module.size() * sizeof(std::uint32_t);
-            moduleInfo.pCode = module.data();
-            Check(context.Function<PFN_vkCreateShaderModule>("vkCreateShaderModule")(context.device, &moduleInfo, nullptr, &shader), "vkCreateShaderModule");
+            shader = CreateInternalShader(context, COPY_WORDS_MSL, {WorkgroupSize, 1u, 1u}, "sparse buffer holes copy");
             VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
             layoutInfo.setLayoutCount = 1;
             layoutInfo.pSetLayouts = &setLayout;

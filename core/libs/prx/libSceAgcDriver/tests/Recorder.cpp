@@ -1,5 +1,17 @@
 #include "MetalBufferDouble.hpp"
 #include "PortabilitySubset.hpp"
+#include "BufferUpdate_msl.h"
+#include "CoverFrag_msl.h"
+#include "CoverVert_msl.h"
+#include "SampleArray_msl.h"
+#include "SampleImportOrigin_msl.h"
+#include "SampleLod_msl.h"
+#include "TriangleFrag_msl.h"
+#include "TriangleVert_msl.h"
+#include "VertexRange_msl.h"
+#include "VertexRangeProducer_msl.h"
+#include "prx/libSceAgcDriver/tests/TestShader.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
 #include "prx/libkernel/include/Api.hpp"
 #include "prx/libSceAgc/Command/include/Packet.hpp"
@@ -7,8 +19,6 @@
 #include "prx/libSceAgcDriver/Execution/include/PipelineLinkOptimization.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ReadTrapsOverHostPointerImports.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Draw/DrawPipeline.hpp"
-#include "Triangle_frag_spv.h"
-#include "Triangle_vert_spv.h"
 #include "prx/libSceAgcDriver/Graphics/include/VertexInput.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PipelineCache.hpp"
@@ -51,14 +61,6 @@
 #include "HostImportLifetime.hpp"
 #include "CommandStateLog.hpp"
 #include "ShaderCacheDirectory.hpp"
-#include "SampleLod_spv.h"
-#include "BufferUpdate_spv.h"
-#include "SampleArray_spv.h"
-#include "SampleImportOrigin_spv.h"
-#include "Cover_vert_spv.h"
-#include "Cover_frag_spv.h"
-#include "VertexRange_vert_spv.h"
-#include "VertexRangeProducer_frag_spv.h"
 #include "prx/libSceAgcDriver/Graphics/include/ColorTargetTransfer.hpp"
 #include "BdaAbi.hpp"
 #include "ShaderCacheSourceVersion.hpp"
@@ -615,7 +617,7 @@ void copiedDirectOrderingTests(const Device& device, Recorder& recorder) {
     layoutInfo.pushConstantRangeCount = 1;
     layoutInfo.pPushConstantRanges = &push;
     Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &release.layout), "ordering pipeline layout");
-    release.module = CreateShaderModule(context, BUFFER_UPDATE_SPV, sizeof(BUFFER_UPDATE_SPV), "ordering shader module");
+    release.module = CreateInternalShader(context, BUFFER_UPDATE_MSL, {1, 1, 1}, "ordering shader module");
     VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     pipelineInfo.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, release.module, "main", nullptr};
     pipelineInfo.layout = release.layout;
@@ -985,7 +987,7 @@ void copiedWriteBackTests(const Device& device, Recorder& recorder) {
     layoutInfo.pushConstantRangeCount = 1;
     layoutInfo.pPushConstantRanges = &push;
     Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &release.layout), "copied write-back pipeline layout");
-    release.module = CreateShaderModule(context, BUFFER_UPDATE_SPV, sizeof(BUFFER_UPDATE_SPV), "copied write-back shader module");
+    release.module = CreateInternalShader(context, BUFFER_UPDATE_MSL, {1, 1, 1}, "copied write-back shader module");
     VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     pipelineInfo.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, release.module, "main", nullptr};
     pipelineInfo.layout = release.layout;
@@ -12473,16 +12475,8 @@ public:
             }
             VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
             Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &layout), "vkCreatePipelineLayout cover");
-            const auto module = [&](const std::uint32_t* code, std::size_t bytes) {
-                VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-                info.codeSize = bytes;
-                info.pCode = code;
-                VkShaderModule result = VK_NULL_HANDLE;
-                Check(context.Function<PFN_vkCreateShaderModule>("vkCreateShaderModule")(context.device, &info, nullptr, &result), "vkCreateShaderModule cover");
-                return result;
-            };
-            vertex = module(COVER_VERT_SPV, sizeof(COVER_VERT_SPV));
-            fragment = module(COVER_FRAG_SPV, sizeof(COVER_FRAG_SPV));
+            vertex = CreateInternalShader(context, COVER_VERT_MSL, {1, 1, 1}, "vkCreateShaderModule cover", false);
+            fragment = CreateInternalShader(context, COVER_FRAG_MSL, {1, 1, 1}, "vkCreateShaderModule cover", false);
             std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
             stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vertex, "main", nullptr};
             stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fragment, "main", nullptr};
@@ -14744,7 +14738,7 @@ void depthSurfaceProofTests(const Device& device, Recorder& recorder) {
 
 class SampleProgram {
 public:
-    SampleProgram(const Context& context, Recorder& recorder, std::span<const std::uint32_t> code = SAMPLE_LOD_SPV) : context(context), recorder(recorder), result(context, sizeof(float) * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) {
+    SampleProgram(const Context& context, Recorder& recorder, std::string_view code = SAMPLE_LOD_MSL) : context(context), recorder(recorder), result(context, sizeof(float) * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) {
         VkDescriptorSetLayoutBinding bindings[2]{};
         bindings[0] = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
         bindings[1] = {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
@@ -14759,7 +14753,7 @@ public:
         pipelineLayoutInfo.pushConstantRangeCount = 1;
         pipelineLayoutInfo.pPushConstantRanges = &push;
         Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &pipelineLayoutInfo, nullptr, &pipelineLayout), "vkCreatePipelineLayout");
-        module = CreateShaderModule(context, code.data(), code.size_bytes(), "vkCreateShaderModule");
+        module = CreateInternalShader(context, code, {1, 1, 1}, "vkCreateShaderModule");
         VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         pipelineInfo.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main", nullptr};
         pipelineInfo.layout = pipelineLayout;
@@ -14988,8 +14982,8 @@ bool sampledImportPiecesTests(const Device& device, Recorder& recorder) {
     TextureCache cache(context);
     context.textureCache = &cache;
     SampledFromStorageForTest(false);
-    SampleProgram center(context, recorder, SAMPLE_ARRAY_SPV);
-    SampleProgram origin(context, recorder, SAMPLE_IMPORT_ORIGIN_SPV);
+    SampleProgram center(context, recorder, SAMPLE_ARRAY_MSL);
+    SampleProgram origin(context, recorder, SAMPLE_IMPORT_ORIGIN_MSL);
     struct Drain { Recorder& recorder; ~Drain() { recorder.Sync(); } } drain{recorder};
     constexpr std::uint32_t width = 128;
     const auto height = static_cast<std::uint32_t>(unit / (width * 4u));
@@ -15224,7 +15218,7 @@ void singleCubeTests(const Device& device, Recorder& recorder) {
     auto context = device.GetContext();
     TextureDetiler detiler(context);
     context.detiler = &detiler;
-    SampleProgram program(context, recorder, SAMPLE_ARRAY_SPV);
+    SampleProgram program(context, recorder, SAMPLE_ARRAY_MSL);
     const VkComponentMapping identity{};
     for (const auto [first, last] : {std::pair{0u, 0u}, std::pair{5u, 5u}, std::pair{6u, 6u}, std::pair{0u, 4u}, std::pair{2u, 5u}}) {
         std::array<std::uint32_t, 8> words{0x1000u, (56u << 20u) | (3u << 30u), 15u | (63u << 14u), 0xb0000facu, last | (first << 16u), 0, 0, 0};
@@ -15529,7 +15523,7 @@ void cubeExtraSliceTests(const Device& device, Recorder& recorder) {
     auto context = device.GetContext();
     TextureDetiler detiler(context);
     context.detiler = &detiler;
-    SampleProgram program(context, recorder, SAMPLE_ARRAY_SPV);
+    SampleProgram program(context, recorder, SAMPLE_ARRAY_MSL);
     const VkComponentMapping identity{};
     std::array<std::uint32_t, 8> words{0x1000u, (56u << 20u) | (3u << 30u), 15u | (63u << 14u), 0xb0000facu, 6u, 0, 0, 0};
     auto resource = DecodeTextureResource(words);
@@ -16006,16 +16000,10 @@ bool vertexTargetRangeTests(const Device& device, Recorder& recorder, bool impor
         }
     } cleanup{context, recorder, block};
     if (imported && HostImportFor(context, address, bytes) == nullptr) return false;
-    const auto shader = [](auto& words, std::uint64_t variant) {
-        ShaderRecompiler::RecompileResult program;
-        program.spirv = std::vector<std::uint32_t>(std::begin(words), std::end(words));
-        program.variantId = variant;
-        return program;
-    };
-    auto producerVertex = shader(COVER_VERT_SPV, 101);
-    auto producerPixel = shader(VERTEXRANGEPRODUCER_FRAG_SPV, 102);
-    auto vertex = shader(VERTEXRANGE_VERT_SPV, 103);
-    auto pixel = shader(COVER_FRAG_SPV, 104);
+    auto producerVertex = TestShader(COVER_VERT_MSL, 101, TestVertexFacts({}, {}));
+    auto producerPixel = TestShader(VERTEX_RANGE_PRODUCER_MSL, 102, TestFragmentFacts({}));
+    auto vertex = TestShader(VERTEX_RANGE_MSL, 103, TestVertexFacts({0u}, {}));
+    auto pixel = TestShader(COVER_FRAG_MSL, 104, TestFragmentFacts({}));
     const std::array producerShaders{CompiledShader{ShaderRecompiler::ShaderStage::Vertex, &producerVertex, 0}, CompiledShader{ShaderRecompiler::ShaderStage::Fragment, &producerPixel, 0}};
     const std::array shaders{CompiledShader{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, CompiledShader{ShaderRecompiler::ShaderStage::Fragment, &pixel, 0}};
     const auto stateFor = [](std::uint64_t base, VkFormat format, std::uint32_t elementBytes) {
@@ -16064,7 +16052,7 @@ bool vertexTargetRangeTests(const Device& device, Recorder& recorder, bool impor
         throw std::runtime_error("an actual render-target alias was accepted");
     };
     for (const std::uint32_t fetchIndex : {0u, 1u}) {
-        producerPixel = shader(VERTEXRANGEPRODUCER_FRAG_SPV, 102);
+        producerPixel = TestShader(VERTEX_RANGE_PRODUCER_MSL, 102, TestFragmentFacts({}));
         vertex.vertexAttributes = {attributeFor(address, 16, fetchIndex)};
         auto draw = triangle;
         if (fetchIndex == 0) draw.firstVertex = unit / 16;
@@ -16079,13 +16067,11 @@ bool vertexTargetRangeTests(const Device& device, Recorder& recorder, bool impor
         Require(recipe != nullptr, "the range regression did not create a draw recipe");
         std::vector<std::byte> cleared(unit);
         AgcDriver::GuestMemory::Write(address, cleared);
-        for (std::size_t offset = 5; offset < producerPixel.spirv.size();) {
-            const auto count = producerPixel.spirv[offset] >> 16u;
-            Require(count != 0, "invalid producer SPIR-V");
-            if ((producerPixel.spirv[offset] & 0xffffu) == 43u && count == 4 && producerPixel.spirv[offset + 3] == 0x3f000000u) producerPixel.spirv[offset + 3] = 0x3f400000u;
-            offset += count;
-        }
-        producerPixel.variantId = 105;
+        std::string brighter(VERTEX_RANGE_PRODUCER_MSL);
+        const auto half = brighter.rfind("0.5f");
+        Require(half != std::string::npos, "the producer shader does not write 0.5");
+        brighter.replace(half, 4, "0.75f");
+        producerPixel = TestShader(brighter, 105, TestFragmentFacts({}));
         produce();
         const auto hit = DrawWithRecipe(context, consumer, draw, shaders, {}, *recipe);
         WaitForOptimizedPipelines(context.device);
@@ -16196,12 +16182,13 @@ int pipelineStoreMemoryBench(const Device& device, std::uint32_t count) {
     ClearCachedPipelines(context.device);
     ShaderRecompiler::RecompileResult vertex;
     vertex.variantId = 21;
-    vertex.spirv = std::vector<std::uint32_t>(std::begin(TRIANGLE_vert_SPV), std::end(TRIANGLE_vert_SPV));
+    vertex.msl = TestShaderText(TRIANGLE_VERT_MSL);
+    vertex.facts = TestVertexFacts({}, {0u});
     std::vector<ShaderRecompiler::RecompileResult> fragments(count + 1u);
     for (std::uint32_t index = 0; index <= count; ++index) {
         fragments[index].variantId = 1000u + index;
-        fragments[index].spirv = std::vector<std::uint32_t>(std::begin(TRIANGLE_frag_SPV), std::end(TRIANGLE_frag_SPV));
-        fragments[index].spirv[2] = 0x50535430u + index;
+        fragments[index].msl = TestShaderText(TRIANGLE_FRAG_MSL, index + 1u);
+        fragments[index].facts = TestFragmentFacts({0u});
     }
     State state{};
     state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -16266,8 +16253,10 @@ void pipelineCacheTests(const Device& device, bool benchmark) {
     ShaderRecompiler::RecompileResult vertex, fragment;
     vertex.variantId = 1;
     fragment.variantId = 2;
-    vertex.spirv = std::vector<std::uint32_t>(std::begin(TRIANGLE_vert_SPV), std::end(TRIANGLE_vert_SPV));
-    fragment.spirv = std::vector<std::uint32_t>(std::begin(TRIANGLE_frag_SPV), std::end(TRIANGLE_frag_SPV));
+    vertex.msl = TestShaderText(TRIANGLE_VERT_MSL);
+    vertex.facts = TestVertexFacts({}, {0u});
+    fragment.msl = TestShaderText(TRIANGLE_FRAG_MSL);
+    fragment.facts = TestFragmentFacts({0u});
     const std::array shaders{CompiledShader{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, CompiledShader{ShaderRecompiler::ShaderStage::Fragment, &fragment, 0}};
     State state{};
     state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -16311,10 +16300,10 @@ void pipelineCacheTests(const Device& device, bool benchmark) {
     Require(lookup(input) == first, "pipeline cache retained bytes from a larger key");
     vertex.variantId = 0;
     Require(lookup(input) == first, "pipeline cache keyed on the variant id instead of the module");
-    vertex.spirv[2] ^= 1u;
+    vertex.msl = TestShaderText(TRIANGLE_VERT_MSL, 1);
     const auto other = lookup(input);
     Require(other != first && lookup(input) == other, "pipeline cache ignored another module");
-    vertex.spirv[2] ^= 1u;
+    vertex.msl = TestShaderText(TRIANGLE_VERT_MSL);
     vertex.variantId = 1;
     Require(lookup(input) == first, "another module disturbed the retained pipeline");
     ClearCachedPipelines(context.device);
@@ -16360,13 +16349,8 @@ int pipelineCacheFileTests(const Device& device) {
     layoutInfo.pushConstantRangeCount = 1;
     layoutInfo.pPushConstantRanges = &push;
     Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &objects.layout), "vkCreatePipelineLayout");
-    const std::array<std::span<const std::uint32_t>, 2> codes{std::span<const std::uint32_t>(SAMPLE_LOD_SPV), std::span<const std::uint32_t>(SAMPLE_ARRAY_SPV)};
-    for (std::size_t index = 0; index < codes.size(); ++index) {
-        VkShaderModuleCreateInfo moduleInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        moduleInfo.codeSize = codes[index].size_bytes();
-        moduleInfo.pCode = codes[index].data();
-        Check(context.Function<PFN_vkCreateShaderModule>("vkCreateShaderModule")(context.device, &moduleInfo, nullptr, &objects.modules[index]), "vkCreateShaderModule");
-    }
+    const std::array<std::string_view, 2> codes{SAMPLE_LOD_MSL, SAMPLE_ARRAY_MSL};
+    for (std::size_t index = 0; index < codes.size(); ++index) objects.modules[index] = CreateInternalShader(context, codes[index], {1, 1, 1}, "vkCreateShaderModule");
     const auto build = [&](VkPipelineCache cache, std::size_t index) {
         VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         info.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, objects.modules[index], "main", nullptr};
@@ -17359,8 +17343,10 @@ void pipelineLibraryLtoInfoTests(const Device& device) {
     ShaderRecompiler::RecompileResult vertex, fragment;
     vertex.variantId = 41;
     fragment.variantId = 42;
-    vertex.spirv = std::vector<std::uint32_t>(std::begin(TRIANGLE_vert_SPV), std::end(TRIANGLE_vert_SPV));
-    fragment.spirv = std::vector<std::uint32_t>(std::begin(TRIANGLE_frag_SPV), std::end(TRIANGLE_frag_SPV));
+    vertex.msl = TestShaderText(TRIANGLE_VERT_MSL);
+    vertex.facts = TestVertexFacts({}, {0u});
+    fragment.msl = TestShaderText(TRIANGLE_FRAG_MSL);
+    fragment.facts = TestFragmentFacts({0u});
     const std::array shaders{CompiledShader{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, CompiledShader{ShaderRecompiler::ShaderStage::Fragment, &fragment, 0}};
     State state{};
     state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -17408,8 +17394,10 @@ void pipelineLibraryTests(const Device& device) {
     ShaderRecompiler::RecompileResult vertex, fragment;
     vertex.variantId = 11;
     fragment.variantId = 12;
-    vertex.spirv = std::vector<std::uint32_t>(std::begin(TRIANGLE_vert_SPV), std::end(TRIANGLE_vert_SPV));
-    fragment.spirv = std::vector<std::uint32_t>(std::begin(TRIANGLE_frag_SPV), std::end(TRIANGLE_frag_SPV));
+    vertex.msl = TestShaderText(TRIANGLE_VERT_MSL);
+    vertex.facts = TestVertexFacts({}, {0u});
+    fragment.msl = TestShaderText(TRIANGLE_FRAG_MSL);
+    fragment.facts = TestFragmentFacts({0u});
     const std::array shaders{CompiledShader{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, CompiledShader{ShaderRecompiler::ShaderStage::Fragment, &fragment, 0}};
     State state{};
     state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -17446,9 +17434,9 @@ void pipelineLibraryTests(const Device& device) {
     Require(StagePushOffset(88, ShaderRecompiler::ShaderStage::Fragment, true) == PipelinePushSlotBytes && StagePushOffset(88, ShaderRecompiler::ShaderStage::Fragment, false) == 88 && StagePushOffset(40, ShaderRecompiler::ShaderStage::TessellationEvaluation, true) == 40, "a stage got the wrong push offset");
     const auto beforeSlots = counters().built;
     ShaderRecompiler::RecompileResult otherVertex = vertex;
-    otherVertex.spirv[2] ^= 1u;
+    otherVertex.msl = TestShaderText(TRIANGLE_VERT_MSL, 1);
     ShaderRecompiler::RecompileResult slottedFragment = fragment;
-    slottedFragment.spirv[2] ^= 2u;
+    slottedFragment.msl = TestShaderText(TRIANGLE_FRAG_MSL, 2);
     std::array slotted{CompiledShader{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, CompiledShader{ShaderRecompiler::ShaderStage::Fragment, &slottedFragment, PipelinePushSlotBytes}};
     static_cast<void>(CachedPipeline(context, state, input, resources, slotted, VK_IMAGE_LAYOUT_GENERAL));
     slotted.front().program = &otherVertex;
@@ -17458,7 +17446,7 @@ void pipelineLibraryTests(const Device& device) {
     slotted.back().program = &fragment;
     static_cast<void>(CachedPipeline(context, state, input, resources, slotted, VK_IMAGE_LAYOUT_GENERAL));
     Require(counters().built == afterSlots, "a pixel shader without push constants built its libraries again at its fixed slot");
-    fragment.spirv[2] ^= 1u;
+    fragment.msl = TestShaderText(TRIANGLE_FRAG_MSL, 1);
     static_cast<void>(lookup());
     Require(counters().built == std::array<std::uint64_t, 4>{2, 2, 3, 2}, "a new pixel shader rebuilt more than the fragment shader library");
     state.colors.front().format = VK_FORMAT_R16G16B16A16_SFLOAT;

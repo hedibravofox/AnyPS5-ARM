@@ -1,28 +1,12 @@
-foreach(agcTarget IN ITEMS libSceAgcDriver agc_driver_visual_test)
-    if(TARGET ${agcTarget})
-        target_sources(${agcTarget} PRIVATE Graphics/src/BufferPool.cpp)
-    endif()
-endforeach()
-
-foreach(agcTarget IN ITEMS libSceAgcDriver agc_driver_visual_test)
-    if(TARGET ${agcTarget})
-        target_sources(${agcTarget} PRIVATE Graphics/src/TextureDetilerDescriptors.cpp Graphics/src/TextureCache.cpp)
-    endif()
-endforeach()
-
-foreach(agcTarget IN ITEMS libSceAgcDriver agc_driver_visual_test)
-    if(TARGET ${agcTarget})
-        target_sources(${agcTarget} PRIVATE Graphics/src/GpuColorTransfer.cpp)
-    endif()
-endforeach()
+target_sources(libSceAgcDriver PRIVATE
+        Graphics/src/BufferPool.cpp
+        Graphics/src/TextureDetilerDescriptors.cpp
+        Graphics/src/TextureCache.cpp
+        Graphics/src/GpuColorTransfer.cpp)
 
 if(TARGET agc_driver_bda_device_tests)
     target_sources(agc_driver_bda_device_tests PRIVATE tests/ColorTransferTests.cpp)
     target_include_directories(agc_driver_bda_device_tests PRIVATE ${agcTextureDetileGeneratedRoot})
-endif()
-
-if(TARGET agc_driver_visual_test)
-    target_sources(agc_driver_visual_test PRIVATE Execution/src/DisplayBuffer.cpp)
 endif()
 
 # Upstream's GPU-resident draw path (RenderCache, DrawQueue, RenderTexture, PresentationImage,

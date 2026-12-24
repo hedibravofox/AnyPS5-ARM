@@ -143,6 +143,7 @@ function(add_shader_recompiler target runtimeTarget)
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/src/MslDataCounters.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/src/MslFloat64.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/src/MslImageAtomics.cpp
+            ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/src/MslTargetMerge.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/src/MslWordAtomics.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/src/MslAtomics64.cpp
 

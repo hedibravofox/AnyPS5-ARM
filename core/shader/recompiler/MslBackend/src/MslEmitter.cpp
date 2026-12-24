@@ -2,6 +2,7 @@
 #include "MslBackend/MslDataCounters.hpp"
 #include "MslBackend/MslFloat64.hpp"
 #include "MslBackend/MslImageAtomics.hpp"
+#include "MslBackend/MslTargetMerge.hpp"
 #include "MslBackend/MslWordAtomics.hpp"
 #include "MslBackend/MslAtomics64.hpp"
 #include "IntermediateRepresentation/IrBlock.hpp"
@@ -1580,6 +1581,7 @@ public:
         if (flatLds && ldsDwords != 0u) result.source += FlatLdsPrelude;
         if (scratch) result.source += PrivatePrelude;
         result.source += Definitions();
+        if (!mergeTextures.empty()) result.source += MslTargetMergePrelude();
         if (vertexStage) {
             result.source += VertexInterface();
             result.expandsRectLists = ExpandsRectLists();
@@ -1598,6 +1600,7 @@ public:
             result.source += Parameters();
             if (!usesPosition) result.source += std::string("\n#if APS5_MSL_DEPTH16\n") + (Parameters().empty() ? "" : ", ") + "float4 aps5_position [[position]]\n#endif\n";
             result.source += ")\n{\n    aps5_pixel_out aps5_out = {};\n";
+            if (!mergeTextures.empty()) result.source += "    constant aps5_set0_slots& aps5_set0 = reinterpret_cast<constant aps5_set0_slots&>(aps5_merges);\n" + MslMergeDeclarations(*inputInfo.pixel);
             result.source += SampleInputs();
             if (!writesDepth) result.source += "#if APS5_MSL_DEPTH16\n    aps5_out.depth = aps5_position.z;\n#endif\n";
             if (readsHelper || writesFromPixels) result.source += "    const bool aps5_helper = simd_is_helper_thread();\n";
@@ -1718,6 +1721,7 @@ private:
     bool usesFrontFacing = false;
     bool usesBarycentric = false;
     bool usesLayerInput = false;
+    std::vector<MslMergeTexture> mergeTextures;
     bool writesDepth = false;
     bool writesStencil = false;
     bool usesLinearBarycentric = false;
@@ -5671,6 +5675,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
         if (pixelStage) {
             facts.earlyFragmentTests = DeclaresEarlyTests();
+            facts.fragmentInterlock = !mergeTextures.empty();
             facts.perSampleShading = std::ranges::any_of(program.Info().inputs, [](const StageInput& input) { return input.kind == StageInputKind::SampleId; });
             facts.readsFrontFacing = usesFrontFacing;
             facts.readsProvokingVertex = usesLayerInput || std::ranges::any_of(pixelInputs, [](const auto& input) { return input.second == "flat"; });
@@ -5689,10 +5694,10 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return faultBuffer || WritesResources();
     }
 
-    bool WritesResources() const {
+    bool WritesResources(bool countsMerges = true) const {
         const auto& info = program.Info();
         const auto stored = [](const auto& resource) { return resource.written || resource.atomic; };
-        if (info.bdaWrites || std::ranges::any_of(info.buffers, stored) || std::ranges::any_of(info.images, stored)) return true;
+        if (info.bdaWrites || std::ranges::any_of(info.buffers, stored) || std::ranges::any_of(info.images, [&](const auto& image) { return (countsMerges || !image.targetMerge) && stored(image); })) return true;
         return std::ranges::any_of(program.BlockOrder(), [&](const auto* block) {
             return std::ranges::any_of(block->Instructions(), [&](const auto* instruction) { return WritesGuestMemory(instruction->Opcode()); });
         });
@@ -7354,6 +7359,15 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
         Line(vector + " " + name + " = " + vector + "(" + mapped[0] + ", " + mapped[1] + ", " + mapped[2] + ", " + mapped[3] + ");");
         if (exp.index == 0u && !uintOutput && inputInfo.pixel->psAlphaToCoverage) AlphaCoverage(name);
+        const auto& merges = inputInfo.pixel->merges;
+        if (const auto merge = std::ranges::find(merges, exp.index, &TargetMerge::target); merge != merges.end()) {
+            if (uintOutput || mode == 5u || mode == 6u) throw std::runtime_error("MSL emitter: a color target merge cannot take an integer or 16-bit normalized export");
+            const auto entry = static_cast<std::size_t>(merge - merges.begin());
+            storesImages = true;
+            if (!merge->blend.enabled && merge->packing != ColorExportPacking::Float11_11_10 && merge->packing != ColorExportPacking::Unorm4_4_4_4) throw std::runtime_error("MSL emitter: a color target merge into an unsupported packing");
+            const auto packed = merge->blend.enabled ? std::string() : PackExport(merge->packing == ColorExportPacking::Float11_11_10 ? IrBufferFormat::Format10_11_11Float : IrBufferFormat::Format4_4_4_4UNorm, "aps5_merge" + std::to_string(entry) + "_color");
+            Line("{ " + MslMergeExport(*merge, entry, name, packed) + " }");
+        }
         if (!uintOutput && mode != 5u && mode != 6u) ExportPacking(name, exp.index, mode);
         const auto location = Decimal(output->second);
         if (output->second == 0u && !uintOutput) {
@@ -7416,13 +7430,35 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return text;
     }
 
-    bool DeclaresEarlyTests() const { return inputInfo.pixel->psEarlyZ && !inputInfo.pixel->psAlphaToCoverage && !inputInfo.pixel->QuadMasked(); }
+    bool DeclaresEarlyTests() const { return !inputInfo.pixel->merges.empty() || (inputInfo.pixel->psEarlyZ && !inputInfo.pixel->psAlphaToCoverage && !inputInfo.pixel->QuadMasked()); }
+
+    void PrepareMerges() {
+        const auto& images = program.Info().images;
+        const auto first = static_cast<std::size_t>(std::ranges::find_if(images, &ImageResource::targetMerge) - images.begin());
+        const auto& descriptors = program.Metadata().bindings.descriptors;
+        for (std::size_t entry = 0; entry < inputInfo.pixel->merges.size(); ++entry) {
+            const auto resource = static_cast<std::uint32_t>(first + entry);
+            const auto& image = images.at(resource);
+            if (!image.targetMerge) throw std::runtime_error("MSL emitter: a color target merge image was not collected");
+            (void)Texture(image, resource);
+            const auto kind = DescriptorBindingForImage(image);
+            const auto group = std::ranges::find(descriptors, kind, [](const auto& descriptor) { return descriptor.kind; });
+            const auto element = static_cast<std::uint32_t>(std::ranges::find(group->resources, resource) - group->resources.begin());
+            mergeTextures.push_back({"APS5_SLOT_0_" + Decimal(BindingNumber(kind)) + " + " + Spec(PipelineSpecialization::DescriptorIndex(static_cast<std::uint32_t>(kind), element)), TextureType(image)});
+        }
+        usesPosition = true;
+    }
 
     void PreparePixel() {
         if (inputInfo.pixel == nullptr) throw std::runtime_error("MSL emitter: pixel input info is missing");
         const auto& pixel = *inputInfo.pixel;
         const auto& metadata = program.Metadata();
-        if (!pixel.merges.empty()) throw MslNotYet("color target merge");
+        if (!pixel.merges.empty()) {
+            if (pixel.mergeSamples > 1u) throw MslNotYet("multisampled color target merge");
+            const auto exports = [&](StageOutputKind kind) { return std::ranges::any_of(program.Info().outputs, [&](const auto& output) { return output.kind == kind; }); };
+            CheckMslTargetMerges(pixel, exports(StageOutputKind::Depth), exports(StageOutputKind::StencilRef), WritesResources(false));
+            PrepareMerges();
+        }
         if (pixel.psOrderedPixelShader) throw MslNotYet("ordered pixel shader");
         readsSampleId = pixel.psIteratesSamples;
         if (pixel.QuadMasked() || (pixel.psAlphaToCoverage && pixel.psDitheredAlphaToCoverage)) usesPosition = true;
@@ -7566,7 +7602,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (readsHelper) keep += " || aps5_helper";
         const std::string kill = pixelValidMask ? "if (!(" + keep + ")) discard_fragment(); " : std::string();
         const std::string stop = masksWrites ? "if (" + Faulted(0u) + ") { discard_fragment(); return aps5_out; } " : std::string();
-        text += "#define APS5_PIXEL_RETURN { " + stop + kill + "APS5_DEPTH_FINISH APS5_COVERAGE_FINISH return aps5_out; }\n";
+        if (!mergeTextures.empty()) text += MslMergeArguments(mergeTextures);
+        text += "#define APS5_PIXEL_RETURN { " + stop + MslMergeFlush(*inputInfo.pixel, pixelValidMask) + kill + "APS5_DEPTH_FINISH APS5_COVERAGE_FINISH return aps5_out; }\n";
         return text;
     }
 
@@ -7762,7 +7799,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (usesInstanceId || (use == ParameterUse::RectListEntry && !vertexAttributes.empty())) parameters.push_back("uint aps5_instance_id [[instance_id]]");
         if (usesBaseInstance) parameters.push_back("uint aps5_base_instance [[base_instance]]");
         if (!usesSet && use == ParameterUse::RectListEntry) parameters.push_back("constant aps5_rect_slots& aps5_set0 [[buffer(" + Decimal(RuntimeAbi::DescriptorSet) + ")]]");
-        if (usesSet) parameters.push_back("constant aps5_set0_slots& aps5_set0 [[buffer(" + Decimal(RuntimeAbi::DescriptorSet) + ")]]");
+        if (usesSet) parameters.push_back(std::string(mergeTextures.empty() ? "constant aps5_set0_slots& aps5_set0" : "constant aps5_merge_slots& aps5_merges") + " [[buffer(" + Decimal(RuntimeAbi::DescriptorSet) + ")]]");
         if (usesPush) parameters.push_back("constant uint* aps5_push [[buffer(8)]]");
         if (usesGroup) parameters.push_back("uint3 aps5_group [[threadgroup_position_in_grid]]");
         if (usesLocal) parameters.push_back("uint3 aps5_local [[thread_position_in_threadgroup]]");

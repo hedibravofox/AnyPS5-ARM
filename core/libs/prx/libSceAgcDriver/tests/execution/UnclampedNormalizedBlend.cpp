@@ -272,6 +272,7 @@ void Draw(AgcDriver::VulkanDevice& device, std::span<const Target> targets, std:
     const ShaderRecompiler::SrtRuntime runtime{};
     const auto invocation = AgcDriver::DriverDetail::InvocationFor(snapshot, 0, fragment);
     const auto pixelResult = invocation.Materialize(*invocation.Capture(runtime));
+    Require(!target.mslModules || !pixelResult->msl.empty(), "the pixel program has no Metal text: " + pixelResult->mslRefusal);
     const bool registered = pixelResult->variantId == ShaderRecompiler::GetPreparedArtifact(*handle).variantId;
     Require(!registered, "the blending draw reused the registered pixel shader");
     const auto words = pixelResult->spirv.Copy();

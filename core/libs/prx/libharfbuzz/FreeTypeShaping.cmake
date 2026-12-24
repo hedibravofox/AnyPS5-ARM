@@ -31,12 +31,6 @@ add_custom_command(TARGET guest_harfbuzz_freetype_shaping_tests POST_BUILD
 add_test(NAME guest_harfbuzz_freetype_shaping COMMAND guest_harfbuzz_freetype_shaping_tests $<TARGET_FILE:libharfbuzz> $<TARGET_FILE:libSceFreeType> unpatched)
 add_test(NAME guest_harfbuzz_freetype_shaping_nid COMMAND ${harfbuzzFreeTypeShapingExecutable} ${harfbuzzFreeTypeShapingModule} ${harfbuzzFreeTypeShapingFreeType} patched)
 set_tests_properties(guest_harfbuzz_freetype_shaping guest_harfbuzz_freetype_shaping_nid PROPERTIES TIMEOUT 20)
-if(APPLE)
-    set_tests_properties(guest_harfbuzz_freetype_shaping PROPERTIES ENVIRONMENT_MODIFICATION "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR}")
-    set_tests_properties(guest_harfbuzz_freetype_shaping_nid PROPERTIES ENVIRONMENT_MODIFICATION
-        "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR};DYLD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:guest_harfbuzz_freetype_shaping_tests>;DYLD_LIBRARY_PATH=path_list_prepend:${harfbuzzFreeTypeShapingModuleDir}")
-else()
-    set_tests_properties(guest_harfbuzz_freetype_shaping PROPERTIES ENVIRONMENT_MODIFICATION "LD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR}")
-    set_tests_properties(guest_harfbuzz_freetype_shaping_nid PROPERTIES ENVIRONMENT_MODIFICATION
-        "LD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR};LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:guest_harfbuzz_freetype_shaping_tests>;LD_LIBRARY_PATH=path_list_prepend:${harfbuzzFreeTypeShapingModuleDir}")
-endif()
+set_tests_properties(guest_harfbuzz_freetype_shaping PROPERTIES ENVIRONMENT_MODIFICATION "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR}")
+set_tests_properties(guest_harfbuzz_freetype_shaping_nid PROPERTIES ENVIRONMENT_MODIFICATION
+    "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR};DYLD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:guest_harfbuzz_freetype_shaping_tests>;DYLD_LIBRARY_PATH=path_list_prepend:${harfbuzzFreeTypeShapingModuleDir}")

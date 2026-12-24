@@ -66,15 +66,9 @@ if(BUILD_TESTING)
     add_test(NAME guest_harfbuzz_font COMMAND guest_harfbuzz_font_tests $<TARGET_FILE:libharfbuzz> unpatched)
     add_test(NAME guest_harfbuzz_font_nid COMMAND ${harfbuzzFontExecutable} ${harfbuzzFontModule} patched)
     set_tests_properties(guest_harfbuzz_font guest_harfbuzz_font_nid PROPERTIES TIMEOUT 20)
-    if(APPLE)
-        set_tests_properties(guest_harfbuzz_font PROPERTIES ENVIRONMENT_MODIFICATION "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR}")
-        set_tests_properties(guest_harfbuzz_font_nid PROPERTIES ENVIRONMENT_MODIFICATION
-            "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR};DYLD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:guest_harfbuzz_font_tests>;DYLD_LIBRARY_PATH=path_list_prepend:${harfbuzzFontModuleDir}")
-    else()
-        set_tests_properties(guest_harfbuzz_font PROPERTIES ENVIRONMENT_MODIFICATION "LD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR}")
-        set_tests_properties(guest_harfbuzz_font_nid PROPERTIES ENVIRONMENT_MODIFICATION
-            "LD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR};LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:guest_harfbuzz_font_tests>;LD_LIBRARY_PATH=path_list_prepend:${harfbuzzFontModuleDir}")
-    endif()
+    set_tests_properties(guest_harfbuzz_font PROPERTIES ENVIRONMENT_MODIFICATION "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR}")
+    set_tests_properties(guest_harfbuzz_font_nid PROPERTIES ENVIRONMENT_MODIFICATION
+        "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR};DYLD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:guest_harfbuzz_font_tests>;DYLD_LIBRARY_PATH=path_list_prepend:${harfbuzzFontModuleDir}")
     include(GposShaping.cmake)
     include(ContextualGsubShaping.cmake)
 endif()

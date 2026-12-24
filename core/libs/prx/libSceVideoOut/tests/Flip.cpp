@@ -13,9 +13,7 @@
 #include "prx/libSceAgcDriver/Execution/include/Presentation.hpp"
 #include "prx/libSceVideoOut/include/DisplayWindow.hpp"
 #include "prx/libSceVideoOut/include/MainThread.hpp"
-#ifdef __APPLE__
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
-#endif
 #include "prx/libSceIme/include/ImeKeyboardView.hpp"
 #include "prx/libSceAgcDriver/Submit/include/Dcb.hpp"
 #include "prx/libc/include/Shutdown.hpp"
@@ -36,9 +34,7 @@
 #include <thread>
 #include <utility>
 #include <vector>
-#ifdef __APPLE__
 #include <crt_externs.h>
-#endif
 
 #undef main
 
@@ -974,16 +970,11 @@ void testWindow() {
         });
     };
     const auto onLayer = [&](const char* what, const std::array<int, 4>& size) {
-#ifdef __APPLE__
         if (!AgcDriverMetalBackend_nid_postfix()) return;
         const auto frames = AgcDriver::Metal::VulkanOnMetalPresentedFrames();
         std::printf("window, %s: %llu frames on the Metal layer, the last %ux%u\n", what, static_cast<unsigned long long>(frames.count), frames.width, frames.height);
         check(frames.count != 0, "no frame reached the window's Metal layer");
         check(static_cast<int>(frames.width) == size[0] && static_cast<int>(frames.height) == size[1], "the last frame on the Metal layer does not have the window's size in pixels");
-#else
-        static_cast<void>(what);
-        static_cast<void>(size);
-#endif
     };
     flips(60);
     const auto first = drawable();
@@ -1750,9 +1741,7 @@ void testOutputResolutionOverride() {
 
 }
 
-#ifdef __APPLE__
 extern "C" [[noreturn]] void Aps5StartGuest_nid_no_patch(void (*entry)(void*, void*), void* block);
-#endif
 
 int runTests(int argc, char** argv) {
     VideoOutTestEnvironment environment(argc == 2 && std::string_view(argv[1]) == "ps4_initial_status");
@@ -1805,11 +1794,7 @@ int runTests(int argc, char** argv) {
 }
 
 int main(int argc, char** argv) {
-#ifdef __APPLE__
     static_cast<void>(argc);
     static_cast<void>(argv);
     Aps5StartGuest_nid_no_patch([](void*, void*) { std::exit(runTests(*_NSGetArgc(), *_NSGetArgv())); }, nullptr);
-#else
-    return runTests(argc, argv);
-#endif
 }

@@ -10,7 +10,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DIRECTORIES = ("tools", "core/libs/nid/tests")
 NEED_A_BUILD = {
-    "core/libs/nid/tests/test_dynamic_strings.py",
     "core/libs/nid/tests/test_patch_dependencies.py",
     "core/libs/nid/tests/test_pe_references.py",
 }

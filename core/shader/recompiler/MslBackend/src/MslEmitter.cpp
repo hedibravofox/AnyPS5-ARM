@@ -4805,7 +4805,6 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (!dref && image.depthCompare) throw MslNotYet("plain sample of a comparison image view");
         if (dref && image.numericClass != IrTextureNumericClass::Float) throw std::runtime_error("MSL emitter: a depth compare samples an integer image");
         const bool emulatedCompare = dref && (image.emulatedCompare & EmulatedCompare::Enabled) != 0u;
-        if (dref && gather && !emulatedCompare) throw MslNotYet("depth-compare gather");
         if (dref && gather && has(RdnaImageSampleFlagGatherHorizontal)) throw std::runtime_error("MSL emitter: a horizontal comparison gather of a color texture, which is not implemented");
         if (dref && !emulatedCompare && !image.depthCompare) throw MslNotYet("depth-compare sample of an image view without comparison");
         if (dref && image.conversionFormat != IrBufferFormat::Invalid) throw std::runtime_error("MSL emitter: a depth compare reads a packed integer image");
@@ -4923,7 +4922,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
                 if (!packed || !kind) throw MslNotYet("gather of a converted image that is not a packed 16-bit or 32-bit format");
             }
             if (layout.clamp != NoImageComponent) throw std::runtime_error("MSL emitter: a gather has an LOD clamp");
-            if (image.remappedDepth1D) throw MslNotYet("gather of a remapped 1D depth image");
+            if (image.remappedDepth1D) throw std::runtime_error("MSL emitter: an unsupported 1D gather variant");
+            if (dref && image.dimension != RdnaImageDimension::Dim2D && image.dimension != RdnaImageDimension::Dim2DArray) throw std::runtime_error("MSL emitter: a comparison gather of an image that is not 2D");
             if (image.dimension == RdnaImageDimension::Dim1D || image.dimension == RdnaImageDimension::Dim1DArray) {
                 if (!has(RdnaImageSampleFlagLevelZero) || has(RdnaImageSampleFlagGatherHorizontal)) throw MslNotYet("1D gather variant");
                 LineGather(instruction, memory, image, texture, samplerExpression, name, offset, scalar);
@@ -4937,7 +4937,13 @@ static inline float aps5_quantize(float texel, uint4 words) {
             if (image.dimension != RdnaImageDimension::Dim2D && image.dimension != RdnaImageDimension::Dim2DArray) throw MslNotYet("gather of this image dimension");
             if (has(RdnaImageSampleFlagGatherHorizontal)) throw MslNotYet("horizontal gather");
             static constexpr const char* components[] = {"component::x", "component::y", "component::z", "component::w"};
-            Line(sampled + " = " + texture + ".gather(" + samplerExpression + ", " + coordinates(name + "_c") + ", " + (hasOffset ? offset : std::string("int2(0)")) + ", " + components[converted ? 0u : GatherComponent(memory)] + ");");
+            const auto gatherOffset = hasOffset ? offset : std::string("int2(0)");
+            if (dref) {
+                Line(sampled + " = " + texture + ".gather_compare(" + samplerExpression + ", " + coordinates(name + "_c") + ", " + reference + ", " + gatherOffset + ");");
+                Line(Name(instruction) + " = " + Sampled(memory, image, sampled, true) + ";");
+                return;
+            }
+            Line(sampled + " = " + texture + ".gather(" + samplerExpression + ", " + coordinates(name + "_c") + ", " + gatherOffset + ", " + components[converted ? 0u : GatherComponent(memory)] + ");");
             static const char* gatherConstText = std::getenv("APS5_GATHER_CONST");
             if (gatherConstText != nullptr) {
                 const auto value = static_cast<std::uint32_t>(std::strtoul(gatherConstText, nullptr, 0));

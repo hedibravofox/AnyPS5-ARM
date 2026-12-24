@@ -1,6 +1,6 @@
 # shader
 
-## change [Unaligned 32-bit buffer atomics](../../../core/shader/recompiler/SpirvBackend/src/SpirvRuntimeBuffer.cpp)
+## change [Unaligned 32-bit buffer atomics]
 
 - [Unaligned 32-bit buffer atomics](../../../core/shader/recompiler/MslBackend/src/MslEmitter.cpp) act on the containing dword per [RDNA2 ISA](https://gpuopen.com/download/rdna2-shader-instruction-set-architecture.pdf) §8.1.7 alignment mode DWORD (`SH_MEM_CONFIG.alignment_mode`): on PS5 13.40 (measured 2026-10-19 by a gfx1013 kernel in a retail title), `buffer_atomic_add` of 1 at byte offset 0x0D incremented the 0x0C dword and left neighbours unchanged. Unaligned 64-bit buffer atomics (off an 8-byte boundary) still record an unaligned BDA fault, as DWORD aligns only to 4 bytes, which host 64-bit atomics cannot address. When an unaligned V# base puts the containing dword before the first aligned bound dword, the atomic is OOB and returns 0 without writing. Covered by [BufferAtomicUnaligned.cpp](../../../core/libs/prx/libSceAgcDriver/tests/execution/BufferAtomicUnaligned.cpp).
 
@@ -20,7 +20,7 @@
 
 - The scalar aperture sources [src_shared_base, src_shared_limit, src_private_base, src_private_limit](../../../core/shader/recompiler/RdnaDecoder/src/RdnaInstructionDecoder.cpp) (codes 235–238) read as 64-bit flat apertures: base = `SharedApertureHigh`/`PrivateApertureHigh` over 0, limit = same high dword over 0xffffffff, matching PS5 13.40 (measured 2026-10-19 by a gfx1013 kernel in a retail title: 0x80000000_00000000 / 0x80000000_FFFFFFFF shared, 0x70000000_00000000 / 0x70000000_FFFFFFFF private). A 64-bit read (`s_mov_b64`, 64-bit VALU source, wave64 lane mask) gets the full value and a 32-bit read gets the low dword, per LLVM `SIRegisterInfo.td`/`getSegmentAperture` and gfx1030/gfx1035 readouts ([#1190](https://github.com/boykopovar/AnyPS5/pull/1190), [#3803](https://github.com/boykopovar/AnyPS5/issues/3803)). The 32-bit read and wave address mode (assumed 64-bit, PTR32 clear) were not measured on console.
 
-## change [EmitSetAttribute](../../../core/shader/recompiler/SpirvBackend/src/SpirvModuleEmitter.cpp)
+## change [EmitSetAttribute]
 
 - [Vertices at (0,0,0,0)](../../../core/shader/recompiler/MslBackend/src/MslEmitter.cpp) (shader recompiler) - a vertex program clips a primitive that has a (0,0,0,0) position through one more clip distance, as measured on a Radeon 610M (RDNA2, RADV) for triangle strips, triangle lists and points; lines are clipped the same way and not measured. A program that already writes all 8 clip distances omits it. The PS5 rasterizer is not measured.
 
@@ -32,9 +32,9 @@
 
 - [Pixel positions](../../../core/shader/recompiler/Translation/src/InstructionTranslator.cpp) — POS_X/Y_FLOAT follow `SPI_BARYC_CNTL.POS_FLOAT_LOCATION` (17:16) & `POS_FLOAT_ULC` (20) per [PAL GFX9+ header](https://github.com/GPUOpen-Drivers/pal/blob/c5e800072a32f68b6ccc4422936d96167c6e0728/src/core/hw/gfxip/gfx9/chip/gfx9_plus_merged_registers.h) & [LLPC](https://github.com/GPUOpen-Drivers/llpc/blob/40cb8d95ad8d6f7f1652e3fd47d39667594cce08/lgc/lowering/RegisterMetadataBuilder.cpp#L767-L779): centre (0), iterated sample (2), or ULC. Under sample shading, centre=`floor(FragCoord)+0.5`, centroid (1)=`FragCoord` (not covered centroid); non-iterated sample=centre + sample 0 offset. Missing `SPI_BARYC_CNTL` -> centre; reserved 3 throws. POS_Z/W_FLOAT keep `FragCoord` depth & 1/w. `PERSP_CENTER_CNTL`, `PERSP_CENTROID_CNTL`, `LINEAR_CENTER_CNTL`, `LINEAR_CENTROID_CNTL` (0,4,8,12) unread (PAL/LLPC never set).
 
-## remove [Mesh vector windows on NVIDIA](../../../core/shader/recompiler/SpirvBackend/src/SpirvAlu/SpirvAluEmitterRegisters.cpp)
+## remove [Mesh vector windows on NVIDIA]
 
-## remove [BDA span reads](../../../core/shader/recompiler/SpirvBackend/src/SpirvBdaRead.cpp)
+## remove [BDA span reads]
 
 ## change [SDWA f32 rounding and frexp destinations](../../../core/shader/recompiler/RdnaDecoder/src/RdnaVectorOpDecoder.cpp)
 
@@ -48,6 +48,6 @@
 
 - [Hull lane masks](../../../core/shader/recompiler/Optimization/src/TessellationLowering.cpp) throw (`the hull program uses a lane mask other than its own lane's bit`) if reading non-self lane bits (1 invocation = 1 output control point of 1 patch). Own bit of `s_wqm_b64` over `ballot(p)` reads as p only if [QuadHelperProof](../../../core/shader/recompiler/Optimization/src/QuadHelperProof.cpp) proves quad-helper lanes (p false, neighbour p true) give identical outcome, else throws `reads its own bit of a whole-quad lane mask`. PPSA26344 02.002.000's 8 hull programs (3 OCP, NUM_PATCHES 85 -> quad spans 2 patches) lower this way (matches CPU wave model, not HW). A ballot==0 feeding only a branch whose predicate a loop phi carries reads own predicate (`v_readfirstlane_b32`/`v_cmpx_eq` waterfall runs once per invocation; loop scalar holds own pick vs console's last lane). Closes when: measured on a PS5.
 
-## change [Explicit-LOD gathers](../../../core/shader/recompiler/SpirvBackend/src/SpirvImageEmitter.cpp)
+## change [Explicit-LOD gathers]
 
 - [Explicit-LOD gathers](../../../core/shader/recompiler/MslBackend/src/MslEmitter.cpp) (`image_gather4_l`, 2D, no offset/depth-compare) fetch 4 texels at: `LOD + LOD_BIAS` clamped to S# `MIN_LOD`..`MAX_LOD` and >= T# `MIN_LOD` above base, rounded nearest ties down (`ceil(lod + 0.5) - 1`); `MIP_FILTER` none -> `floor(T# MIN_LOD)`, linear -> nearest; `LOD_BIAS_SEC` ignored; mirror-once -> mirror-clamp-to-edge; coords clamped +-2^24 texels. Measured on RDNA2 gfx1036 (AMD Win 31.0.22044.1, wave32, base 0): matches HW except ties (exact n+0.5, and 1/4096..1/512 below 0.5, 1/1024 below 1.5 select n+1, differing on 351/2,560 lanes); `LOD_BIAS_SEC` checked for 3 raw values; mirror-once, +-2^24, wave64, PS5 gfx1013 unmeasured. Tables, border clamp (4, 6), offsets, depth compares, 2D arrays, 3D/cube, `image_gather4_b` gather base level; 1D `image_gather4_l` throws.

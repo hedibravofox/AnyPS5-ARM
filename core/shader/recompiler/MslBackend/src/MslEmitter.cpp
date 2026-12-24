@@ -2652,7 +2652,7 @@ private:
                 const auto lane = *selector & (program.WaveSize() - 1u);
                 if (program.WaveSize() == 64u && (lane & 31u) == 31u) throw MslNotYet("v_readlane_b32 of a half-wave reduction lane in a one-lane wave");
                 if (target.subgroupSize < program.WaveSize() && lane >= target.subgroupSize) outside("v_readlane_b32 of lane " + Decimal(lane));
-            } else if (OneLaneWave()) {
+            } else if (OneLaneWave() && !LaneReductions::SelectsOwnLane(instruction.Argument(1)->Resolve(), instruction.Parent(), program)) {
                 outside("v_readlane_b32 of a register-selected lane");
             }
             return;
@@ -2680,7 +2680,7 @@ private:
                 if (const auto lane = (*address >> 2u) & 31u; lane != 0u) outside("ds_bpermute_b32 of lane " + Decimal(lane));
                 return;
             }
-            outside("ds_bpermute_b32 of a register-selected lane");
+            if (!LaneReductions::AddressesOwnLane(instruction.Argument(1)->Resolve(), program)) outside("ds_bpermute_b32 of a register-selected lane");
             return;
         default: return;
         }

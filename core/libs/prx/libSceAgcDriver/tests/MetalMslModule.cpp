@@ -71,10 +71,6 @@ void ModulesPackAndUnpack() {
     Expect(!IsMslModule({}), "no words are taken for an MSL module");
     const auto unpacked = UnpackMslModule(words);
     Expect(unpacked.source == shader.source && unpacked.entryPoint == shader.entryPoint && unpacked.workgroup == shader.workgroup, "a module does not unpack as it was packed");
-    auto keyed = words;
-    keyed[2] ^= 0x8000u;
-    const auto unkeyed = UnpackMslModule(keyed);
-    Expect(unkeyed.source == shader.source && unkeyed.entryPoint == shader.entryPoint && unkeyed.workgroup == shader.workgroup, "a module whose word 2 carries the driver's module key does not unpack as it was packed");
     for (const std::size_t length : {std::size_t{1}, std::size_t{2}, std::size_t{3}, std::size_t{4}, std::size_t{5}}) {
         auto odd = shader;
         odd.source.assign(length, 'x');

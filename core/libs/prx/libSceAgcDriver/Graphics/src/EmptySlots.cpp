@@ -14,7 +14,7 @@ namespace AgcDriver::Graphics {
 
 namespace {
 
-using SlotKey = std::tuple<EmptySlotKind, std::string, std::string, std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t>;
+using SlotKey = std::tuple<EmptySlotKind, std::string, std::string, std::uint64_t, std::uint32_t, std::uint32_t>;
 
 struct SlotCounts {
     std::mutex mutex;
@@ -55,7 +55,7 @@ void NoteEmptySlot(const EmptySlot& slot, std::span<const std::uint32_t> words) 
     std::uint64_t count = 0;
     {
         std::lock_guard lock(counts.mutex);
-        count = ++counts.seen[{slot.kind, slot.stage, slot.resource, slot.spirv, slot.msl, slot.binding, slot.element}];
+        count = ++counts.seen[{slot.kind, slot.stage, slot.resource, slot.msl, slot.binding, slot.element}];
     }
     if (!std::has_single_bit(count)) return;
     std::string text;
@@ -64,7 +64,7 @@ void NoteEmptySlot(const EmptySlot& slot, std::span<const std::uint32_t> words) 
         std::snprintf(part.data(), part.size(), " %08x", static_cast<unsigned>(word));
         text += part.data();
     }
-    std::fprintf(stderr, "[empty-slot] %s: %s program spirv %016llx msl %016llx, %s binding %u element %u, count %llu, words%s\n", KindName(slot.kind), slot.stage, static_cast<unsigned long long>(slot.spirv), static_cast<unsigned long long>(slot.msl), slot.resource,
+    std::fprintf(stderr, "[empty-slot] %s: %s program %016llx, %s binding %u element %u, count %llu, words%s\n", KindName(slot.kind), slot.stage, static_cast<unsigned long long>(slot.msl), slot.resource,
                  static_cast<unsigned>(slot.binding), static_cast<unsigned>(slot.element), static_cast<unsigned long long>(count), text.empty() ? " none" : text.c_str());
 }
 

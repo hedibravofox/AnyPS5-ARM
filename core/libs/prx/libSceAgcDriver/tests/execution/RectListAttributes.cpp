@@ -167,7 +167,7 @@ void Draw(AgcDriver::VulkanDevice& device, const Case& value, bool rectangles, I
     }
     ShaderRecompiler::RecompileResult expanded;
     if (rectangles) {
-        const auto refusal = RectListRefusal(state, vertex, pixel, device.Target());
+        const auto refusal = RectListRefusal(state, vertex, pixel);
         Require(refusal.empty(), value.name + ": the rect list is not drawn from Metal text: " + std::string(refusal));
         expanded = RectListVertex(vertex, pixel, false);
         Require(ShaderRecompiler::MslModulePullsVertexAttributes(expanded.msl.Words()) && !ShaderRecompiler::MslModulePullsVertexAttributes(vertex.msl.Words()), value.name + ": the expanded vertex function is not the one that fetches its own attributes");

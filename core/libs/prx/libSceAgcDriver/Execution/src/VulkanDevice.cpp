@@ -93,7 +93,6 @@
 #include <cstdlib>
 #include <ctime>
 #include <mutex>
-#include <spirv/unified1/spirv.hpp>
 #include <array>
 #include <optional>
 #include <algorithm>
@@ -130,32 +129,10 @@ std::string SoftwareFallbackWarning(VkPhysicalDeviceType selectedType, std::stri
     return "Vulkan warning: selected software device " + std::string(selectedName) + " because hardware GPU " + std::string(hardwareName) + " " + reason + "; performance may be poor";
 }
 
-SpirvShape DescribeSpirvShape(std::span<const std::uint32_t> words) {
-    SpirvShape shape;
-    std::size_t functionStart = 0;
-    for (std::size_t cursor = 5; cursor < words.size() && (words[cursor] >> 16u) != 0u; cursor += words[cursor] >> 16u) {
-        switch (words[cursor] & 0xffffu) {
-            case spv::OpFunction:
-                ++shape.functions;
-                functionStart = cursor;
-                break;
-            case spv::OpFunctionEnd:
-                shape.largestFunctionWords = std::max(shape.largestFunctionWords, cursor + (words[cursor] >> 16u) - functionStart);
-                break;
-            case spv::OpLoopMerge: ++shape.loops; break;
-            case spv::OpSwitch: ++shape.switches; break;
-            case spv::OpSelectionMerge: ++shape.selections; break;
-            case spv::OpFunctionCall: ++shape.calls; break;
-            default: break;
-        }
-    }
-    return shape;
-}
-
-std::string ComputePipelineBuildDetails(std::uint64_t program, ComputeBuildOrigin origin, const SpirvShape& shape) {
+std::string ComputePipelineBuildDetails(std::uint64_t program, ComputeBuildOrigin origin) {
     const char* built = origin == ComputeBuildOrigin::Ahead ? "ahead" : origin == ComputeBuildOrigin::JournalReplay ? "journal replay" : "at use";
-    char text[256];
-    std::snprintf(text, sizeof(text), "program 0x%llx, %s; %zu functions, largest %zu words, %zu loops, %zu switches, %zu selections, %zu calls", static_cast<unsigned long long>(program), built, shape.functions, shape.largestFunctionWords, shape.loops, shape.switches, shape.selections, shape.calls);
+    char text[64];
+    std::snprintf(text, sizeof(text), "program 0x%llx, %s", static_cast<unsigned long long>(program), built);
     return text;
 }
 
@@ -331,18 +308,6 @@ void CreateComputePipeline(VkDevice device, PFN_vkCreateComputePipelines create,
     auto cacheLock = synchronization != nullptr ? synchronization->LockForPipelineUse() : Graphics::PipelineCacheSynchronization::PipelineUseLock{};
     check(create(device, cache, 1, &info, nullptr, pipeline), "vkCreateComputePipelines");
     PerformanceCounters::CountPipeline();
-}
-
-const char* ComputePipelineDumpDirectory() { return std::getenv("APS5_DUMP_COMPUTE_PIPELINES"); }
-
-bool CaptureComputePipeline(std::size_t words) {
-    const char* minimum = std::getenv("APS5_DUMP_COMPUTE_MIN_WORDS");
-    if (minimum == nullptr) return true;
-    std::uint32_t threshold = 0;
-    const auto end = minimum + std::strlen(minimum);
-    const auto parsed = std::from_chars(minimum, end, threshold);
-    require(parsed.ec == std::errc{} && parsed.ptr == end && threshold <= ComputePipelineCapture::MaxSpirvWords, "APS5_DUMP_COMPUTE_MIN_WORDS must be an integer from 0 through 8388608");
-    return words >= threshold;
 }
 
 // The ShaderResources content cache dispatches share with recorded draws: Graphics::ResourceCache,
@@ -5041,7 +5006,7 @@ ShaderRecompiler::SpirvTarget VulkanDevice::buildTarget() const {
     target.ldsLockFences = true;
     target.coherentBufferAtomics = true;
     target.mslModules = true;
-    static const bool spirvWanted = ComputePipelineDumpDirectory() != nullptr || std::ranges::any_of(std::array{"APS5_VERIFY_MSL_BINDINGS", "APS5_VERIFY_EXECUTION_VALUES", "APS5_DUMP_SPIRV"}, [](const char* name) { return std::getenv(name) != nullptr; });
+    static const bool spirvWanted = std::ranges::any_of(std::array{"APS5_VERIFY_MSL_BINDINGS", "APS5_VERIFY_EXECUTION_VALUES", "APS5_DUMP_SPIRV"}, [](const char* name) { return std::getenv(name) != nullptr; });
     target.omitSpirv = !spirvWanted;
     target.laneOrderedLdsAtomics = true;
     target.spannedUnreachableStays = std::getenv("APS5_SPANNED_UNREACHABLE_STAYS") != nullptr;
@@ -5307,11 +5272,12 @@ bool VulkanDevice::PrebuildGraphicsLibraries(const Graphics::ShaderStages& stage
         const bool vertex = group.front().stage == ShaderRecompiler::ShaderStage::Fragment;
         static const auto stub = [](bool vertexStub) {
             auto result = std::make_shared<ShaderRecompiler::RecompileResult>();
-            const std::uint32_t model = vertexStub ? 0u : 4u;
-            std::vector<std::uint32_t> words{0x07230203u, 0x00010000u, 0u, 6u, 0u, 0x00020011u, 1u, 0x0003000eu, 0u, 1u, 0x0005000fu, model, 4u, 0x6e69616du, 0u};
-            if (!vertexStub) words.insert(words.end(), {0x00030010u, 4u, 7u});
-            words.insert(words.end(), {0x00020013u, 2u, 0x00030021u, 3u, 2u, 0x00050036u, 2u, 4u, 0u, 3u, 0x000200f8u, 5u, 0x000100fdu, 0x00010038u});
-            result->spirv = std::move(words);
+            ShaderRecompiler::MslProgram program;
+            program.source = vertexStub ? "#include <metal_stdlib>\nusing namespace metal;\nstruct Corner { float4 position [[position]]; };\nvertex Corner main0() { return {float4(0.0, 0.0, 0.0, 1.0)}; }\n" : "fragment void main0() {}\n";
+            program.entryPoint = "main0";
+            program.storesMemory = false;
+            result->msl = ShaderRecompiler::PackMslModuleWords(program);
+            result->facts.exportsPosition = vertexStub;
             result->variantId = vertexStub ? ~std::uint64_t{0} - 1u : ~std::uint64_t{0} - 2u;
             result->runtimeAbiVersion = ShaderRecompiler::RuntimeAbi::Version;
             return result;
@@ -6830,12 +6796,13 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
     objects->destroyModule = state->DeviceFunction<PFN_vkDestroyShaderModule>("vkDestroyShaderModule");
     objects->destroyLayout = state->DeviceFunction<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout");
     objects->destroyPipeline = state->DeviceFunction<PFN_vkDestroyPipeline>("vkDestroyPipeline");
-    const auto& moduleWords = shader.msl.empty() ? shader.spirv : shader.msl;
-    if (!shader.msl.empty() || !shader.mslRefusal.empty()) ShaderRecompiler::NoteShaderRoute(ShaderRecompiler::IrShaderStage::Compute, shader.ModuleHash().low, shader.mslRefusal);
-    ShaderRecompiler::RequireMetalText(ShaderRecompiler::IrShaderStage::Compute, shader.ModuleHash().low, programAddress, shader.mslRefusal);
-    objects->module = Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, moduleWords.data(), moduleWords.size() * sizeof(std::uint32_t), "vkCreateShaderModule");
+    const auto& moduleWords = shader.msl;
+    const std::string_view refusal = !shader.msl.empty() ? std::string_view() : shader.mslRefusal.empty() ? "stage not written as MSL" : std::string_view(shader.mslRefusal);
+    ShaderRecompiler::NoteShaderRoute(ShaderRecompiler::IrShaderStage::Compute, shader.ModuleHash().low, refusal);
+    ShaderRecompiler::RequireMetalText(ShaderRecompiler::IrShaderStage::Compute, shader.ModuleHash().low, programAddress, refusal);
+    objects->module = Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, moduleWords.data(), moduleWords.size() * sizeof(std::uint32_t), "vkCreateShaderModule");
     objects->resourcesLayout = setLayout;
-    objects->storePages = shader.msl.empty() ? Graphics::DeclaresSpecialization(shader.spirv.Words(), ShaderRecompiler::PipelineSpecialization::StorePages) : shader.facts.declaresStorePages;
+    objects->storePages = shader.facts.declaresStorePages;
     const bool scratchPool = shader.scratchPoolSlotDwords != 0;
     const bool split = shader.splitStateLanes != 0;
     const auto extraSet = [&](bool used) { return used || split ? state->workgroupMemoryLayout : VK_NULL_HANDLE; };
@@ -6851,33 +6818,6 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
     const Graphics::PipelineSpecialization specialization(shader, context.atomicLockTable);
     const auto subgroupSize = computeSubgroupSize(shader);
     const auto stageFlags = computeStageFlags(shader);
-    if (const auto* directory = ComputePipelineDumpDirectory(); directory != nullptr && *directory != 0 && !state->probingFloatControls && ComputePipelineCapture::OptionalEnabled() && !shader.spirv.empty() && CaptureComputePipeline(shader.spirv.size())) {
-        ComputePipelineCapture capture;
-        capture.spirv = shader.spirv.Copy();
-        ComputeDescriptorSetLayout resourcesLayout;
-        const bool updateAfterBind = layoutKey.size() % 4u == 1u;
-        resourcesLayout.flags = updateAfterBind ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT : 0;
-        for (std::size_t index = 0; index + 4u <= layoutKey.size(); index += 4u) {
-            const auto type = static_cast<VkDescriptorType>(layoutKey[index + 1u]);
-            resourcesLayout.bindings.push_back({layoutKey[index], type, layoutKey[index + 2u], layoutKey[index + 3u], updateAfterBind && type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ? VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT : 0u});
-        }
-        capture.sets.push_back(std::move(resourcesLayout));
-        if (shader.workgroupMemoryDwords != 0 || scratchPool) capture.sets.push_back({0, {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0}}});
-        if (scratchPool) capture.sets.push_back({0, {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0}}});
-        if (pushStages != 0) capture.pushConstants.push_back(push);
-        for (const auto& value : shader.specialization) capture.specialization.push_back({value.id, value.value});
-        capture.requiredSubgroupSize = subgroupSize;
-        capture.stageFlags = stageFlags;
-        capture.flags = pipelineFlags;
-        capture.deviceName = state->properties.deviceName;
-        capture.vendorId = state->properties.vendorID;
-        capture.deviceId = state->properties.deviceID;
-        capture.driverVersion = state->properties.driverVersion;
-        capture.apiVersion = state->properties.apiVersion;
-        std::copy_n(state->properties.pipelineCacheUUID, VK_UUID_SIZE, capture.pipelineCacheUuid.begin());
-        const auto path = capture.WriteOptional(directory);
-        if (!path.empty()) std::fprintf(stderr, "[compute-capture] %s\n", path.string().c_str());
-    }
     if (profile && shader.ModuleWords().size() > LargeModuleWords) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] creating a pipeline for %zu module words (program 0x%llx)\n", shader.ModuleWords().size(), static_cast<unsigned long long>(programAddress));
     if (Graphics::PipelineBuildStartLogging()) Graphics::LogComputePipelineBuildStart(shader);
     CreateComputePipeline(state->device, state->DeviceFunction<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"), context.pipelineCache, objects->module, objects->layout, pipelineFlags, stageFlags, specialization.Info(), subgroupSize, &objects->pipeline, context.pipelineCacheSynchronization);
@@ -6890,7 +6830,7 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
         if (buildingAhead) computePipelinesCreatedAhead.fetch_add(1, std::memory_order_relaxed);
     }
     Graphics::LogPipelineStatistics_nid_no_patch(context, objects->pipeline);
-    if (profile && shader.ModuleWords().size() > LargeModuleWords) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] created a pipeline for %zu module words in %.0f ms (%s)\n", shader.ModuleWords().size(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(), ComputePipelineBuildDetails(programAddress, origin, DescribeSpirvShape(shader.spirv.Words())).c_str());
+    if (profile && shader.ModuleWords().size() > LargeModuleWords) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] created a pipeline for %zu module words in %.0f ms (%s)\n", shader.ModuleWords().size(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(), ComputePipelineBuildDetails(programAddress, origin).c_str());
     return objects;
 }
 
@@ -6907,8 +6847,8 @@ VkPipeline VulkanDevice::specializedComputePipeline(const Graphics::Context& con
     const bool reported = profile && shader.ModuleWords().size() > LargeModuleWords;
     const auto start = std::chrono::steady_clock::now();
     if (reported) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] creating a pipeline variant for %zu module words (program 0x%llx, workgroup base %u %u %u%s)\n", shader.ModuleWords().size(), static_cast<unsigned long long>(programAddress), base[0], base[1], base[2], storePages ? ", store pages" : "");
-    const auto& moduleWords = shader.msl.empty() ? shader.spirv : shader.msl;
-    VkShaderModule module = Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, moduleWords.data(), moduleWords.size() * sizeof(std::uint32_t), "vkCreateShaderModule");
+    const auto& moduleWords = shader.msl;
+    VkShaderModule module = Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, moduleWords.data(), moduleWords.size() * sizeof(std::uint32_t), "vkCreateShaderModule");
     VkPipeline pipeline = VK_NULL_HANDLE;
     try {
         if (Graphics::PipelineBuildStartLogging()) Graphics::LogComputePipelineBuildStart(shader);
@@ -6921,7 +6861,7 @@ VkPipeline VulkanDevice::specializedComputePipeline(const Graphics::Context& con
     computePipelinesCreated.fetch_add(1, std::memory_order_relaxed);
     state->computePipelinesCreated.fetch_add(1, std::memory_order_relaxed);
     if (GuestMemory::GpuMutex().HeldByThisThread()) computePipelinesCreatedLocked.fetch_add(1, std::memory_order_relaxed);
-    if (reported) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] created a pipeline variant for %zu module words in %.0f ms (workgroup base %u %u %u%s, %s)\n", shader.ModuleWords().size(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(), base[0], base[1], base[2], storePages ? ", store pages" : "", ComputePipelineBuildDetails(programAddress, buildingAhead ? ComputeBuildOrigin::Ahead : ComputeBuildOrigin::AtUse, DescribeSpirvShape(shader.spirv.Words())).c_str());
+    if (reported) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] created a pipeline variant for %zu module words in %.0f ms (workgroup base %u %u %u%s, %s)\n", shader.ModuleWords().size(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(), base[0], base[1], base[2], storePages ? ", store pages" : "", ComputePipelineBuildDetails(programAddress, buildingAhead ? ComputeBuildOrigin::Ahead : ComputeBuildOrigin::AtUse).c_str());
     objects.splitPipelines.emplace(key, pipeline);
     return pipeline;
 }

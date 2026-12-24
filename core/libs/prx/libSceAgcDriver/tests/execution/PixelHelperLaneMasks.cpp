@@ -150,11 +150,7 @@ void Draw(AgcDriver::VulkanDevice& device, const Program& program, std::uint32_t
     fragment.useCache = false;
     const auto pixelResult = ShaderRecompiler::Recompile(fragment);
     std::vector<AgcDriver::Graphics::CompiledShader> shaders{{ShaderStage::Vertex, &vertexResult, 0}};
-    ShaderRecompiler::RecompileResult geometry;
-    if (pixelResult.barycentricEmulation.active) {
-        geometry = ShaderRecompiler::BuildBarycentricGeometryShader(vertexResult, pixelResult, target, device.GeometryLimits());
-        shaders.push_back({ShaderStage::Geometry, &geometry, 0});
-    }
+    Require(!pixelResult.barycentricEmulation.active, "the pixel program emulates barycentrics, which Metal cannot draw");
     shaders.push_back({ShaderStage::Fragment, &pixelResult, PixelPushOffset(vertexPush, target)});
     AgcDriver::Graphics::State state{};
     state.stages = {AgcDriver::Graphics::ShaderPath::Vertex, 0u, wave, wave, std::nullopt, std::nullopt};

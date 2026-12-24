@@ -210,7 +210,7 @@ id<MTLFunction> TranslatedFunction(Device& device, const ShaderRequest& request,
             throw std::runtime_error(text);
         }
         const auto program = ShaderRecompiler::SharedSpirv(std::vector<std::uint32_t>(request.words.begin(), request.words.end())).ContentHash().low;
-        for (const auto binding : missing) Graphics::NoteEmptySlot({Graphics::EmptySlotKind::Missing, StageText(request.stage), "slot", 0u, program, binding, 0u}, {});
+        for (const auto binding : missing) Graphics::NoteEmptySlot({Graphics::EmptySlotKind::Missing, StageText(request.stage), "slot", program, binding, 0u}, {});
         translation = MslModuleTranslation(request);
         function = FunctionOf(device, request, translation);
     }

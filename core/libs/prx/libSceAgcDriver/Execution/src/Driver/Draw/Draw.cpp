@@ -1089,7 +1089,6 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
     std::size_t completedSubdraws = 0;
     std::vector<std::uint32_t> pushOffsets(programs.size(), 0);
     std::optional<ShaderRecompiler::MeshBarycentricLayout> meshBarycentrics;
-    bool forcedBarycentrics = false;
     std::vector<std::size_t> resultIndex(programs.size(), 0);
     const bool fixedSlots = localDevice->GraphicsPipelineLibraries();
     const bool hasFragment = std::ranges::any_of(programs, [](const DrawProgram& program) { return program.binary.stage == ShaderRecompiler::ShaderStage::Fragment; });
@@ -1193,70 +1192,25 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
     if (tail.queue != nullptr && pipelined && !deferredLabels().labels.empty()) DrawPipeline::Queue0().Drain(DrawPipeline::DrainReason::Labels, 0x100, "draw_capture");
     if (recordQueuedLabelsAfterCapture(submission.queue, memory)) return draw(*tail.queue, packet, submission, packetOffset, rejected, *tail.split);
 
-    bool rectListBuilt = false;
-
     std::size_t rectIndex = 0;
-    const auto buildRectList = [&] {
+    if (graphics.rectList) {
         try {
             phaseTiming.Phase(DrawRowVectors);
-            require(programs.size() == 2 && programResults[0] != nullptr && programResults[1] != nullptr, "rect-list requires vertex and fragment programs");
-            Graphics::RequireRectListText(graphics, *programResults[0], *programResults[1], localDevice->Target(), programs[0].binary.codeAddress, programs[1].binary.codeAddress);
-            auto rectangle = DrawRectangle(*programs[0].snapshot, programs[1].snapshot, programResults[0]->variantId, programResults[1]->variantId, localDevice->Target());
-            auto& control = graphics.provokingVertexMode == VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT ? rectangle.lastVertexControl : rectangle.control;
-            if (rectListBuilt) {
-                results[rectIndex] = std::move(control);
-                results[rectIndex + 1] = std::move(rectangle.evaluation);
-                phaseTiming.Phase(DrawRowRectList);
-                return;
-            }
-            require(stages.size() == 2, "rect-list requires vertex and fragment programs");
+            require(programs.size() == 2 && stages.size() == 2 && programResults[0] != nullptr && programResults[1] != nullptr, "rect-list requires vertex and fragment programs");
+            Graphics::RequireRectListText(graphics, *programResults[0], *programResults[1], programs[0].binary.codeAddress, programs[1].binary.codeAddress);
             results.reserve(programs.size() + 2u);
             rectIndex = results.size();
-            results.push_back(std::move(control));
-            results.push_back(std::move(rectangle.evaluation));
-            stages.insert(stages.begin() + 1, {{Stage::TessellationControl, &results[rectIndex], 0}, {Stage::TessellationEvaluation, &results[rectIndex + 1], 0}});
-            rectListBuilt = true;
+            results.push_back(Graphics::RectListVertex(*programResults[0], *programResults[1], graphics.provokingVertexMode == VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT));
+            stages[0].program = &results.back();
             phaseTiming.Phase(DrawRowRectList);
         } catch (...) {
             TraceMaterializationFailure(trace.token, submission, packetOffset, "rect-list", completedSubdraws, std::current_exception());
             throw;
         }
-    };
-    const bool rectCorners = graphics.rectList && programs.size() == 2 && stages.size() == 2 && programResults[0] != nullptr && programResults[1] != nullptr && Graphics::ExpandsRectList(graphics, *programResults[0], *programResults[1], localDevice->Target());
-    if (rectCorners) {
-        results.reserve(programs.size() + 2u);
-        rectIndex = results.size();
-        results.push_back(Graphics::RectListVertex(*programResults[0], *programResults[1], graphics.provokingVertexMode == VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT));
-        stages[0].program = &results.back();
-    } else if (graphics.rectList) buildRectList();
-    if (graphics.stages.tessellationGeometry) {
-        static std::mutex captureMutex;
-        static auto& captureShaders = *new std::map<std::pair<std::uint32_t, std::uint32_t>, ShaderRecompiler::RecompileResult>;
-        const auto& geometry = *graphics.stages.tessellationGeometry;
-        results.reserve(programs.size() + 2u);
-        {
-            std::lock_guard captureLock(captureMutex);
-            auto found = captureShaders.find({geometry.esgsItemSize, geometry.primitivesPerGroup});
-            if (found == captureShaders.end()) found = captureShaders.emplace(std::pair{geometry.esgsItemSize, geometry.primitivesPerGroup}, ShaderRecompiler::BuildTessellationCaptureGeometryShader(geometry, localDevice->Target(), localDevice->GeometryLimits())).first;
-            results.push_back(found->second);
-        }
-        const auto evaluation = std::ranges::find_if(stages, [](const Graphics::CompiledShader& stage) { return stage.stage == Stage::TessellationEvaluation; });
-        require(evaluation != stages.end(), "tessellation followed by a geometry stage has no domain program");
-        stages.insert(std::next(evaluation), Graphics::CompiledShader{Stage::Geometry, &results.back(), 0});
     }
+    require(!graphics.stages.tessellationGeometry, "tessellation followed by a geometry stage needs geometry shaders, which Metal does not have");
     const bool lastVertexPatches = programs.size() == 2u && programResults[0] != nullptr && programResults[1] != nullptr && Graphics::LastVertexPatches(graphics, stages, localDevice->ProvokingVertexLast(), Graphics::BarycentricPatchStages(localDevice->Target()), localDevice->PrimitiveListRestart(), drawParameters.indexed);
-    if (lastVertexPatches) Graphics::RequireBarycentricText(*programResults[0], *programResults[1], localDevice->Target(), programs[0].binary.codeAddress, programs[1].binary.codeAddress);
-    if (lastVertexPatches && !programResults[1]->barycentricEmulation.active) {
-        forcedBarycentrics = true;
-        const auto pushBytes = programResults[1]->pushConstants.size();
-        pixel = Graphics::DefaultUnexportedInputs(decode->pixel, programResults[0]->parameterExports);
-        compiledStages.push_back(materializeDrawStage(1, pushOffsets[1], queue, submission, packetOffset, traceToken, programs, graphics, pixel, vertexInfos, memory, linked, drawParameters, localDevice, *shaderMemory, stageCaptures, recompiled, drawHit, matched, matchedRegions, profile, dumpTarget, dumpSlot1, captures, phaseTiming, phaseMs, rejected, meshBarycentrics, true));
-        if (!rejected.empty()) return DrawVerdict::Rejected;
-        programResults[1] = compiledStages.back().get();
-        stages[1].program = programResults[1];
-        stages[1].registeredImageViews = stageCaptures[1].registeredViews.get();
-        require(programResults[1]->barycentricEmulation.active && programResults[1]->pushConstants.size() == pushBytes, "emulating barycentrics for a last provoking vertex changed the pixel shader's push constants or left it without emulated barycentrics");
-    }
+    if (lastVertexPatches) Graphics::RequireBarycentricText(*programResults[0], *programResults[1], programs[0].binary.codeAddress, programs[1].binary.codeAddress);
     if (!programs.empty() && programResults.back() != nullptr && programResults.back()->barycentricEmulation.active && graphics.stages.path == Graphics::ShaderPath::Geometry) {
         require(localDevice->Target().mesh.has_value(), "a pixel shader on the mesh path reads barycentrics, and this device has neither VK_KHR_fragment_shader_barycentric nor mesh shaders (VK_EXT_mesh_shader), so they cannot be provided or emulated");
         require(!graphics.rectList && graphics.stages.mesh && programs.size() == 2 && programResults[0] != nullptr && programResults[1] != nullptr && stages.size() == 2, "a pixel shader that reads barycentrics needs exactly one mesh program before it to emulate them");
@@ -1273,21 +1227,8 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
         }
         require(programResults[0]->meshBarycentrics == meshBarycentrics, "the mesh program was compiled for a different barycentric layout than its pixel shader");
     } else if (!graphics.rectList && !programs.empty() && programResults.back() != nullptr && programResults.back()->barycentricEmulation.active) {
-        require(graphics.stages.path == Graphics::ShaderPath::Vertex && programs.size() == 2 && programResults[0] != nullptr && stages.size() == 2, "a pixel shader that reads barycentrics without VK_KHR_fragment_shader_barycentric needs a vertex shader before it");
-        Graphics::RequireBarycentricText(*programResults[0], *programResults[1], localDevice->Target(), programs[0].binary.codeAddress, programs[1].binary.codeAddress);
-        const auto geometryLimits = localDevice->GeometryLimits();
-        results.reserve(programs.size() + 2u);
-        if (!lastVertexPatches && (geometryLimits || !localDevice->Target().tessellation)) {
-            results.push_back(ShaderRecompiler::BuildBarycentricGeometryShader(*programResults[0], *programResults[1], localDevice->Target(), geometryLimits));
-            stages.insert(stages.begin() + 1, Graphics::CompiledShader{Stage::Geometry, &results.back(), 0});
-        } else {
-            require((graphics.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && (!graphics.primitiveRestart || !localDevice->PrimitiveListRestart())) || (graphics.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP && (!graphics.primitiveRestart || !drawParameters.indexed)), "a pixel shader that reads barycentrics without VK_KHR_fragment_shader_barycentric or geometry shaders needs a triangle list, with primitive restart only on a device without VK_EXT_primitive_topology_list_restart, or a triangle strip, with primitive restart only in a non-indexed draw");
-            auto patches = ShaderRecompiler::BuildBarycentricTessellationShaders(*programResults[0], *programResults[1], localDevice->Target(), localDevice->MaxFragmentInputComponents(), graphics.provokingVertexMode == VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT ? 2u : 0u);
-            const auto first = results.size();
-            results.push_back(std::move(patches.control));
-            results.push_back(std::move(patches.evaluation));
-            stages.insert(stages.begin() + 1, {{Stage::TessellationControl, &results[first], 0}, {Stage::TessellationEvaluation, &results[first + 1], 0}});
-        }
+        require(graphics.stages.path == Graphics::ShaderPath::Vertex && programs.size() == 2 && programResults[0] != nullptr && stages.size() == 2, "a pixel shader that reads emulated barycentrics needs a vertex shader before it");
+        Graphics::RequireBarycentricText(*programResults[0], *programResults[1], programs[0].binary.codeAddress, programs[1].binary.codeAddress);
     }
     if (!programs.empty() && programResults.front() != nullptr && programResults.front()->meshEmulation == ShaderRecompiler::MeshEmulationRole::Compute) {
         static const ShaderRecompiler::RecompileResult noFragment;
@@ -1499,14 +1440,14 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
                 if (pushWord && forwardRecordWords(programIndex, result, previousInfo)) {
                     wordsForwarded += static_cast<std::uint64_t>(std::count_if(recordWords.begin(), recordWords.end(), [&](const RecordWord& word) { return word.program == programIndex; }));
                     if (!verifyPushWord) continue;
-                    const auto fresh = materializeDrawStage(programIndex, pushOffsets[programIndex], queue, submission, packetOffset, trace.token, programs, graphics, pixel, vertexInfos, memory, linked, drawParameters, localDevice, *shaderMemory, stageCaptures, recompiled, drawHit, matched, matchedRegions, profile, dumpTarget, dumpSlot1, captures, phaseTiming, phaseMs, rejected, meshBarycentrics, forcedBarycentrics);
+                    const auto fresh = materializeDrawStage(programIndex, pushOffsets[programIndex], queue, submission, packetOffset, trace.token, programs, graphics, pixel, vertexInfos, memory, linked, drawParameters, localDevice, *shaderMemory, stageCaptures, recompiled, drawHit, matched, matchedRegions, profile, dumpTarget, dumpSlot1, captures, phaseTiming, phaseMs, rejected, meshBarycentrics);
                     for (auto& stage : stages) if (stage.program == &result) stage.registeredImageViews = stageCaptures[programIndex].registeredViews.get();
                     if (!rejected.empty()) return DrawVerdict::Rejected;
                     verifyForwardedWords(programIndex, result, *fresh);
                     continue;
                 }
                 if (pushWord) wordsRefused += static_cast<std::uint64_t>(std::count_if(recordWords.begin(), recordWords.end(), [&](const RecordWord& word) { return word.program == programIndex; }));
-                result = *materializeDrawStage(programIndex, pushOffsets[programIndex], queue, submission, packetOffset, trace.token, programs, graphics, pixel, vertexInfos, memory, linked, programs[programIndex].binary.stage == Stage::TessellationControl || programs[programIndex].binary.stage == Stage::TessellationEvaluation ? direct : drawParameters, localDevice, *shaderMemory, stageCaptures, recompiled, drawHit, matched, matchedRegions, profile, dumpTarget, dumpSlot1, captures, phaseTiming, phaseMs, rejected, meshBarycentrics, forcedBarycentrics);
+                result = *materializeDrawStage(programIndex, pushOffsets[programIndex], queue, submission, packetOffset, trace.token, programs, graphics, pixel, vertexInfos, memory, linked, programs[programIndex].binary.stage == Stage::TessellationControl || programs[programIndex].binary.stage == Stage::TessellationEvaluation ? direct : drawParameters, localDevice, *shaderMemory, stageCaptures, recompiled, drawHit, matched, matchedRegions, profile, dumpTarget, dumpSlot1, captures, phaseTiming, phaseMs, rejected, meshBarycentrics);
                 for (auto& stage : stages) if (stage.program == &result) stage.registeredImageViews = stageCaptures[programIndex].registeredViews.get();
                 if (!rejected.empty()) return DrawVerdict::Rejected;
                 require(result.pushConstants.size() == pushBytes, "patched program changed its push constant layout");
@@ -1514,12 +1455,8 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
             }
             fold(*programResults[0], direct);
             if (graphics.rectList && patched.contains(0)) {
-                if (rectCorners) {
-                    results[rectIndex] = Graphics::RectListVertex(*programResults[0], *programResults[1], graphics.provokingVertexMode == VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT);
-                    stages[0].registeredImageViews = stageCaptures[0].registeredViews.get();
-                } else {
-                    buildRectList();
-                }
+                results[rectIndex] = Graphics::RectListVertex(*programResults[0], *programResults[1], graphics.provokingVertexMode == VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT);
+                stages[0].registeredImageViews = stageCaptures[0].registeredViews.get();
             }
             snapshot();
             if (auto known = localDevice->KnownDrawRejection(graphics, stages)) {

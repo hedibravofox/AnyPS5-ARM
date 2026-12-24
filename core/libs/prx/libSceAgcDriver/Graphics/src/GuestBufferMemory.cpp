@@ -31,32 +31,9 @@
 #include "prx/libc/include/HostThreadLocal.hpp"
 #include "prx/libc/include/general/AtomicSharedPtr.hpp"
 #include <fcntl.h>
-struct udmabuf_create {
-    std::uint32_t memfd;
-    std::uint32_t flags;
-    std::uint64_t offset;
-    std::uint64_t size;
-};
-struct udmabuf_create_item {
-    std::uint32_t memfd;
-    std::uint32_t pad;
-    std::uint64_t offset;
-    std::uint64_t size;
-};
-// No udmabuf on macOS (udmabufDevice() is -1): the list is never sent, one item keeps it standard C++.
-struct udmabuf_create_list {
-    std::uint32_t flags;
-    std::uint32_t count;
-    udmabuf_create_item list[1];
-};
-constexpr std::uint32_t UDMABUF_FLAGS_CLOEXEC = 0x01;
-constexpr unsigned long UDMABUF_CREATE = 0;
-constexpr unsigned long UDMABUF_CREATE_LIST = 0;
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
-#include <sys/ioctl.h>
 #include <sys/mman.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #include <array>
 #include <vector>
@@ -261,10 +238,6 @@ bool addressSpaceCacheEnabled() {
     return !disabled;
 }
 
-struct DmaBufImportFailure : std::runtime_error {
-    using std::runtime_error::runtime_error;
-};
-
 struct ImportFailure {
     std::uint64_t base;
     std::uint64_t bytes;
@@ -311,17 +284,6 @@ struct EvictingRefusal {
     std::uint64_t readyHeld;
     bool joined;
     bool immediate;
-};
-
-
-struct ImportSettle {
-    VkBuffer settleTarget = VK_NULL_HANDLE;
-    VkDeviceMemory settleMemory = VK_NULL_HANDLE;
-    VkCommandBuffer settleCommands = VK_NULL_HANDLE;
-    VkFence settleFence = VK_NULL_HANDLE;
-    FenceDestroyer destroyFence;
-    PFN_vkDestroyBuffer settleDestroyBuffer = nullptr;
-    PFN_vkFreeMemory settleFreeMemory = nullptr;
 };
 
 const bool importsLockOrderChecked = MapImportGate::LockOrderChecked();
@@ -419,12 +381,7 @@ struct HostImports {
     std::uint64_t inserted = 0;
     VkDevice watchDevice = VK_NULL_HANDLE;
     bool unwatchImports = false;
-    bool unwatchDmaBufImports = false;
-    // dma-buf imports are assumed CPU-coherent until the probe measures otherwise, so the
-    // fallback keeps main's pre-probe behaviour and only an incoherent measurement skips it.
-    bool dmaBufImportsCoherent = true;
     bool watchPrivateImports = false;
-    std::map<VkDevice, ImportSettle> settles;
     std::uint64_t useCounter = 0;
     std::uint64_t buildFloor = 0;
     std::uint64_t frameFloor = 0;
@@ -443,7 +400,6 @@ struct HostImports {
     bool allocationFailed = false;
     std::uint8_t reportNoted = 0;
     std::map<std::uint64_t, std::uint64_t> spaceUses;
-    bool dmaBufSelected = false;
     std::uint64_t budgetRefusals = 0;
     std::array<const HostImport*, 16> recentImports{};
     std::uint64_t recentEpoch = std::numeric_limits<std::uint64_t>::max();
@@ -491,7 +447,6 @@ void bumpEpoch(HostImports& state) {
     importSetChanged();
 }
 
-
 void countImportFreed(const HostImport& entry) noexcept {
     if (entry.memory != VK_NULL_HANDLE) AgcDriver::PerformanceTrace::Freed(AgcDriver::AllocationPool::HostImport, entry.bytes);
 }
@@ -507,9 +462,6 @@ void discardFailedImport(const Context& context, HostImport& entry) {
     entry.buffer = VK_NULL_HANDLE;
     entry.memory = VK_NULL_HANDLE;
     entry.address = 0;
-    entry.lead = 0;
-    entry.chunk.reset();
-    entry.dmaBuf = false;
 }
 
 using ImportNode = std::map<std::uint64_t, HostImport>::node_type;
@@ -630,36 +582,6 @@ bool releaseParkedImports(HostImports& state, std::uint64_t begin, std::uint64_t
     return !released.empty();
 }
 
-
-struct ImportFamilies {
-    std::array<std::uint32_t, 3> indices{};
-    std::uint32_t count = 0;
-};
-
-// A dma-buf import's buffer is used on the main queue, on the settle queue (settleImport) and, when
-// sparse, on the sparse queue.
-void shareDmaBufImport(const Context& context, VkBufferCreateInfo& info, ImportFamilies& families, bool sparse) {
-    const auto add = [&](std::uint32_t family) {
-        if (std::find(families.indices.begin(), families.indices.begin() + families.count, family) == families.indices.begin() + families.count) families.indices[families.count++] = family;
-    };
-    add(context.queueFamily);
-    if (context.settleQueue != VK_NULL_HANDLE) add(context.settleFamily);
-    if (sparse && context.sparseQueue != VK_NULL_HANDLE) add(context.sparseFamily);
-    const bool concurrent = families.count > 1;
-    info.sharingMode = concurrent ? VK_SHARING_MODE_CONCURRENT : VK_SHARING_MODE_EXCLUSIVE;
-    info.queueFamilyIndexCount = concurrent ? families.count : 0u;
-    info.pQueueFamilyIndices = concurrent ? families.indices.data() : nullptr;
-}
-
-VkResult createImportBuffer(const Context& context, VkExternalMemoryHandleTypeFlagBits handleType, VkDeviceSize size, VkBuffer* buffer) {
-    const VkExternalMemoryBufferCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, nullptr, static_cast<VkExternalMemoryHandleTypeFlags>(handleType)};
-    VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &external};
-    info.size = size;
-    info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
-    info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    return context.Function<PFN_vkCreateBuffer>("vkCreateBuffer")(context.device, &info, nullptr, buffer);
-}
-
 std::optional<std::uint32_t> coherentImportType(const Context& context, std::uint32_t types) {
     constexpr VkMemoryPropertyFlags coherent = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     std::optional<std::uint32_t> plain;
@@ -675,55 +597,6 @@ std::optional<std::uint32_t> coherentImportType(const Context& context, std::uin
 
 constexpr VkBufferUsageFlags HostImportUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
 constexpr const char* NativeImportStep = "the Metal host import";
-
-const char* bindImport(const Context& context, HostImport& entry, VkExternalMemoryHandleTypeFlagBits handleType, const void* import, std::uint32_t importTypes, bool& allocated, VkResult& failure, bool hostCoherent = false) {
-    const auto failed = [&](const char* step, VkResult result) -> const char* {
-        if (entry.buffer) DestroyBuffer(context, entry.buffer);
-        if (allocated && entry.memory) {
-            countImportFreed(entry);
-            MemoryAccounting::Free(context, entry.memory);
-        }
-        entry.buffer = VK_NULL_HANDLE;
-        entry.memory = VK_NULL_HANDLE;
-        failure = result;
-        return step;
-    };
-    allocated = false;
-    const VkExternalMemoryBufferCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, nullptr, static_cast<VkExternalMemoryHandleTypeFlags>(handleType)};
-    VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &external};
-    info.size = entry.bytes;
-    // INDIRECT_BUFFER: DISPATCH_INDIRECT group counts are read in place (VulkanDevice::DispatchIndirect).
-    info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
-    info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    ImportFamilies families;
-    if (handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) shareDmaBufImport(context, info, families, false);
-    VkBuffer buffer = VK_NULL_HANDLE;
-    if (const auto result = context.Function<PFN_vkCreateBuffer>("vkCreateBuffer")(context.device, &info, nullptr, &buffer); result != VK_SUCCESS) return failed("vkCreateBuffer", result);
-    entry.buffer = buffer;
-    VkMemoryRequirements requirements{};
-    context.Function<PFN_vkGetBufferMemoryRequirements>("vkGetBufferMemoryRequirements")(context.device, entry.buffer, &requirements);
-    const auto types = requirements.memoryTypeBits & importTypes;
-    if (types == 0) return failed("memory type selection", VK_ERROR_FORMAT_NOT_SUPPORTED);
-    std::uint32_t type = static_cast<std::uint32_t>(std::countr_zero(types));
-    if (hostCoherent && context.memory.memoryTypeCount != 0) {
-        const auto coherent = coherentImportType(context, types);
-        if (!coherent.has_value()) return failed("memory type selection without host coherency", VK_ERROR_FORMAT_NOT_SUPPORTED);
-        type = *coherent;
-    }
-    const VkMemoryAllocateFlagsInfo flags{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, import, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0};
-    VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &flags};
-    allocation.allocationSize = entry.bytes;
-    allocation.memoryTypeIndex = type;
-    if (const auto result = MemoryAccounting::Allocate(context, allocation, "guest memory import", &entry.memory); result != VK_SUCCESS) return failed("vkAllocateMemory", result);
-    allocated = true;
-    AgcDriver::PerformanceTrace::Allocated(AgcDriver::AllocationPool::HostImport, allocation.allocationSize);
-    entry.memoryType = allocation.memoryTypeIndex;
-    if (const auto result = context.Function<PFN_vkBindBufferMemory>("vkBindBufferMemory")(context.device, entry.buffer, entry.memory, 0); result != VK_SUCCESS) return failed("vkBindBufferMemory", result);
-    const VkBufferDeviceAddressInfo addressInfo{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, nullptr, entry.buffer};
-    entry.address = context.Function<PFN_vkGetBufferDeviceAddressKHR>("vkGetBufferDeviceAddressKHR")(context.device, &addressInfo);
-    if (entry.address == 0) return failed("vkGetBufferDeviceAddressKHR", VK_ERROR_UNKNOWN);
-    return nullptr;
-}
 
 const char* createHostPointerImport(const Context& context, HostImport& entry, VkResult& failure) {
     if (!context.hostPointerImport) {
@@ -764,381 +637,6 @@ const char* createHostPointerImport(const Context& context, HostImport& entry, V
     return nullptr;
 }
 
-int udmabufDevice() {
-    return -1;
-    static const int device = [] {
-        const int result = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
-        if (result < 0) {
-            const int error = errno;
-            std::fprintf(stderr, "[gpu] open /dev/udmabuf: %s; shared direct memory is copied instead of imported, and GPU stores through FLAT/GLOBAL addresses do not reach it%s\n",
-                std::strerror(error), error == EACCES ? " (give the user read-write access to /dev/udmabuf, for example through the kvm group)" : "");
-        }
-        return result;
-    }();
-    return device;
-}
-
-struct OwnedDescriptor {
-    explicit OwnedDescriptor(int descriptor) : file(descriptor) {}
-    OwnedDescriptor(const OwnedDescriptor&) = delete;
-    OwnedDescriptor& operator=(const OwnedDescriptor&) = delete;
-    ~OwnedDescriptor() {
-        if (file >= 0) close(file);
-    }
-    int Release() { return std::exchange(file, -1); }
-    int file;
-};
-
-constexpr std::size_t DmaBufRunLimit = 1024;
-
-const char* createDmaBufImport(const Context& context, HostImport& entry, int file, std::span<const GuestArena::SharedBackingRun> runs, VkResult& failure) {
-    OwnedDescriptor owned(file);
-    const int device = udmabufDevice();
-    int buffer = -1;
-    if (device >= 0 && runs.size() == 1) {
-        udmabuf_create request{};
-        request.memfd = static_cast<std::uint32_t>(file);
-        request.flags = UDMABUF_FLAGS_CLOEXEC;
-        request.offset = runs[0].offset;
-        request.size = runs[0].bytes;
-        buffer = ioctl(device, UDMABUF_CREATE, &request);
-    } else if (device >= 0) {
-        std::vector<std::byte> storage(sizeof(udmabuf_create_list) + runs.size() * sizeof(udmabuf_create_item));
-        auto* request = reinterpret_cast<udmabuf_create_list*>(storage.data());
-        request->flags = UDMABUF_FLAGS_CLOEXEC;
-        request->count = static_cast<std::uint32_t>(runs.size());
-        for (std::size_t index = 0; index < runs.size(); ++index) request->list[index] = udmabuf_create_item{static_cast<std::uint32_t>(file), 0, runs[index].offset, runs[index].bytes};
-        buffer = ioctl(device, UDMABUF_CREATE_LIST, request);
-    }
-    close(owned.Release());
-    if (buffer < 0) {
-        failure = VK_ERROR_INVALID_EXTERNAL_HANDLE;
-        return device < 0 ? "open /dev/udmabuf" : runs.size() == 1 ? "UDMABUF_CREATE" : "UDMABUF_CREATE_LIST";
-    }
-    VkMemoryFdPropertiesKHR properties{VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
-    if (const auto result = context.Function<PFN_vkGetMemoryFdPropertiesKHR>("vkGetMemoryFdPropertiesKHR")(context.device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, buffer, &properties); result != VK_SUCCESS) {
-        close(buffer);
-        failure = result;
-        return "vkGetMemoryFdPropertiesKHR";
-    }
-    const VkImportMemoryFdInfoKHR import{VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR, nullptr, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, buffer};
-    bool allocated = false;
-    const char* step = bindImport(context, entry, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, &import, properties.memoryTypeBits, allocated, failure);
-    if (!allocated) close(buffer);
-    entry.dmaBuf = step == nullptr;
-    return step;
-}
-
-constexpr std::uint64_t ImportChunkBytes = std::uint64_t{64} << 20u;
-constexpr VkBufferUsageFlags ChunkImportUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
-constexpr std::uint64_t SparseBlockBytes = 65536;
-
-struct ImportChunk {
-    VkDevice device = VK_NULL_HANDLE;
-    PFN_vkFreeMemory freeMemory = nullptr;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
-    std::uint32_t memoryType = 0;
-    ImportChunk() = default;
-    ImportChunk(const ImportChunk&) = delete;
-    ImportChunk& operator=(const ImportChunk&) = delete;
-    ~ImportChunk() {
-        if (memory != VK_NULL_HANDLE) MemoryAccounting::Free(freeMemory, device, memory);
-    }
-};
-
-struct ImportChunks {
-    AgcDriver::Mutex mutex;
-    VkDevice device = VK_NULL_HANDLE;
-    std::map<std::tuple<dev_t, ino_t, std::uint64_t>, std::weak_ptr<ImportChunk>> chunks;
-};
-
-ImportChunks& Chunks() {
-    static ImportChunks chunks;
-    return chunks;
-}
-
-std::shared_ptr<ImportChunk> importChunk(const Context& context, int file, std::uint64_t start, std::uint32_t bufferTypes, const char*& step, VkResult& failure) {
-    struct stat info {};
-    if (fstat(file, &info) != 0) {
-        failure = VK_ERROR_INVALID_EXTERNAL_HANDLE;
-        step = "fstat of the shared backing";
-        return nullptr;
-    }
-    auto& chunks = Chunks();
-    std::lock_guard lock(chunks.mutex);
-    if (chunks.device != context.device) {
-        chunks.chunks.clear();
-        chunks.device = context.device;
-    }
-    const auto key = std::make_tuple(info.st_dev, info.st_ino, start);
-    if (const auto found = chunks.chunks.find(key); found != chunks.chunks.end()) {
-        if (auto chunk = found->second.lock()) return chunk;
-        chunks.chunks.erase(found);
-    }
-    if (static_cast<std::uint64_t>(info.st_size) < start + ImportChunkBytes) {
-        failure = VK_ERROR_INVALID_EXTERNAL_HANDLE;
-        step = "a chunk past the end of the shared backing";
-        return nullptr;
-    }
-    udmabuf_create request{};
-    request.memfd = static_cast<std::uint32_t>(file);
-    request.flags = UDMABUF_FLAGS_CLOEXEC;
-    request.offset = start;
-    request.size = ImportChunkBytes;
-    const int device = udmabufDevice();
-    const int buffer = device < 0 ? -1 : ioctl(device, UDMABUF_CREATE, &request);
-    if (buffer < 0) {
-        failure = VK_ERROR_INVALID_EXTERNAL_HANDLE;
-        step = device < 0 ? "open /dev/udmabuf" : "UDMABUF_CREATE";
-        return nullptr;
-    }
-    VkMemoryFdPropertiesKHR properties{VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
-    if (const auto result = context.Function<PFN_vkGetMemoryFdPropertiesKHR>("vkGetMemoryFdPropertiesKHR")(context.device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, buffer, &properties); result != VK_SUCCESS) {
-        close(buffer);
-        failure = result;
-        step = "vkGetMemoryFdPropertiesKHR";
-        return nullptr;
-    }
-    const auto types = properties.memoryTypeBits & bufferTypes;
-    if (types == 0) {
-        close(buffer);
-        failure = VK_ERROR_FORMAT_NOT_SUPPORTED;
-        step = "memory type selection";
-        return nullptr;
-    }
-    const VkImportMemoryFdInfoKHR import{VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR, nullptr, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, buffer};
-    const VkMemoryAllocateFlagsInfo flags{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, &import, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0};
-    VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &flags};
-    allocation.allocationSize = ImportChunkBytes;
-    allocation.memoryTypeIndex = static_cast<std::uint32_t>(std::countr_zero(types));
-    auto chunk = std::make_shared<ImportChunk>();
-    if (const auto result = MemoryAccounting::Allocate(context, allocation, "dma-buf import", &chunk->memory); result != VK_SUCCESS) {
-        close(buffer);
-        failure = result;
-        step = "vkAllocateMemory";
-        return nullptr;
-    }
-    chunk->device = context.device;
-    chunk->freeMemory = NativeFunction<PFN_vkFreeMemory>(context, "vkFreeMemory");
-    chunk->memoryType = allocation.memoryTypeIndex;
-    for (auto it = chunks.chunks.begin(); it != chunks.chunks.end();) it = it->second.expired() ? chunks.chunks.erase(it) : std::next(it);
-    chunks.chunks[key] = chunk;
-    return chunk;
-}
-
-const char* createChunkedDmaBufImport(const Context& context, HostImport& entry, int file, std::uint64_t offset, bool& fits, VkResult& failure) {
-    auto start = offset / ImportChunkBytes * ImportChunkBytes;
-    if (offset - start + entry.bytes > ImportChunkBytes && offset >= ImportChunkBytes / 2) start = (offset - ImportChunkBytes / 2) / ImportChunkBytes * ImportChunkBytes + ImportChunkBytes / 2;
-    const auto within = offset - start;
-    fits = entry.bytes != 0 && within + entry.bytes <= ImportChunkBytes;
-    if (!fits) return nullptr;
-    const VkExternalMemoryBufferCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, nullptr, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
-    VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &external};
-    info.size = entry.bytes;
-    info.usage = ChunkImportUsage;
-    ImportFamilies families;
-    shareDmaBufImport(context, info, families, false);
-    VkBuffer buffer = VK_NULL_HANDLE;
-    if (const auto result = context.Function<PFN_vkCreateBuffer>("vkCreateBuffer")(context.device, &info, nullptr, &buffer); result != VK_SUCCESS) {
-        failure = result;
-        return "vkCreateBuffer";
-    }
-    const auto destroy = [&] { DestroyBuffer(context, buffer); };
-    VkMemoryRequirements requirements{};
-    context.Function<PFN_vkGetBufferMemoryRequirements>("vkGetBufferMemoryRequirements")(context.device, buffer, &requirements);
-    if (requirements.alignment == 0 || within % requirements.alignment != 0 || within + requirements.size > ImportChunkBytes) {
-        destroy();
-        fits = false;
-        return nullptr;
-    }
-    const char* step = nullptr;
-    auto chunk = importChunk(context, file, start, requirements.memoryTypeBits, step, failure);
-    if (chunk == nullptr) {
-        destroy();
-        return step;
-    }
-    if (((requirements.memoryTypeBits >> chunk->memoryType) & 1u) == 0) {
-        destroy();
-        fits = false;
-        return nullptr;
-    }
-    if (const auto result = context.Function<PFN_vkBindBufferMemory>("vkBindBufferMemory")(context.device, buffer, chunk->memory, within); result != VK_SUCCESS) {
-        destroy();
-        failure = result;
-        return "vkBindBufferMemory";
-    }
-    const VkBufferDeviceAddressInfo addressInfo{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, nullptr, buffer};
-    entry.buffer = buffer;
-    entry.memory = VK_NULL_HANDLE;
-    entry.address = context.Function<PFN_vkGetBufferDeviceAddressKHR>("vkGetBufferDeviceAddressKHR")(context.device, &addressInfo);
-    entry.chunk = std::move(chunk);
-    entry.dmaBuf = true;
-    return nullptr;
-}
-
-constexpr VkBufferUsageFlags SparseImportUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
-
-[[noreturn]] void throwSparseImport(const HostImport& entry, const char* step, VkResult result) {
-    char text[256];
-    std::snprintf(text, sizeof(text), "AGC graphics: sparse dma-buf import of 0x%llx+0x%llx failed at %s (%d)", static_cast<unsigned long long>(entry.base), static_cast<unsigned long long>(entry.bytes), step, static_cast<int>(result));
-    throw std::runtime_error(text);
-}
-
-VkMemoryRequirements dmaBufBufferRequirements(const Context& context, const HostImport& entry, VkBufferCreateFlags flags, VkBufferUsageFlags usage, VkDeviceSize size, VkBuffer* kept) {
-    const VkExternalMemoryBufferCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, nullptr, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
-    VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &external};
-    info.flags = flags;
-    info.size = size;
-    info.usage = usage;
-    ImportFamilies families;
-    shareDmaBufImport(context, info, families, (flags & VK_BUFFER_CREATE_SPARSE_BINDING_BIT) != 0);
-    VkBuffer buffer = VK_NULL_HANDLE;
-    if (const auto result = context.Function<PFN_vkCreateBuffer>("vkCreateBuffer")(context.device, &info, nullptr, &buffer); result != VK_SUCCESS) throwSparseImport(entry, "vkCreateBuffer", result);
-    VkMemoryRequirements requirements{};
-    context.Function<PFN_vkGetBufferMemoryRequirements>("vkGetBufferMemoryRequirements")(context.device, buffer, &requirements);
-    if (kept != nullptr) {
-        *kept = buffer;
-    } else {
-        DestroyBuffer(context, buffer);
-    }
-    return requirements;
-}
-
-bool createSparseDmaBufImport(const Context& context, HostImport& entry, int file, std::span<const GuestArena::SharedBackingRun> runs) {
-    if (runs.empty()) return false;
-    const auto lead = runs[0].offset % SparseBlockBytes;
-    const bool ownQueue = context.sparseQueue != VK_NULL_HANDLE && context.sparseQueueMutex != nullptr;
-    if (!context.sparseBinding || (runs.size() == 1 && entry.bytes <= ImportChunkBytes / 2) || (!ownQueue && !GuestMemory::GpuMutex().HeldByThisThread()) || udmabufDevice() < 0) return false;
-    struct stat backing {};
-    if (fstat(file, &backing) != 0) throwSparseImport(entry, "fstat of the shared backing", VK_ERROR_INVALID_EXTERNAL_HANDLE);
-    const auto chunkTypes = dmaBufBufferRequirements(context, entry, 0, ChunkImportUsage, ImportChunkBytes, nullptr).memoryTypeBits;
-    VkBuffer buffer = VK_NULL_HANDLE;
-    const auto requirements = dmaBufBufferRequirements(context, entry, VK_BUFFER_CREATE_SPARSE_BINDING_BIT, SparseImportUsage, lead + entry.bytes, &buffer);
-    const auto alignment = requirements.alignment;
-    struct Piece {
-        std::uint64_t fileOffset;
-        VkDeviceSize resource;
-        VkDeviceSize bytes;
-    };
-    std::vector<Piece> pieces;
-    bool chosen = alignment != 0 && ImportChunkBytes % alignment == 0 && (chunkTypes & ~requirements.memoryTypeBits) == 0 && (requirements.memoryTypeBits & chunkTypes) != 0;
-    VkDeviceSize resource = 0;
-    for (std::size_t index = 0; chosen && index < runs.size(); ++index) {
-        const auto fileOffset = index == 0 ? runs[0].offset - lead : runs[index].offset;
-        const VkDeviceSize bytes = index == 0 ? lead + runs[0].bytes : runs[index].bytes;
-        const auto length = index + 1 == runs.size() ? requirements.size - resource : bytes;
-        chosen = fileOffset % alignment == 0 && resource % alignment == 0 && (index + 1 == runs.size() || bytes % alignment == 0) && resource + bytes <= requirements.size &&
-            (fileOffset + length + ImportChunkBytes - 1) / ImportChunkBytes * ImportChunkBytes <= static_cast<std::uint64_t>(backing.st_size);
-        pieces.push_back({fileOffset, resource, length});
-        resource += bytes;
-    }
-    const auto fail = [&](const char* step, VkResult result) {
-        DestroyBuffer(context, buffer);
-        throwSparseImport(entry, step, result);
-    };
-    if (!chosen) {
-        DestroyBuffer(context, buffer);
-        return false;
-    }
-    auto chunks = std::make_shared<std::vector<std::shared_ptr<ImportChunk>>>();
-    std::vector<VkSparseMemoryBind> binds;
-    for (const auto& piece : pieces) {
-        for (VkDeviceSize done = 0; done < piece.bytes;) {
-            const auto position = piece.fileOffset + done;
-            const auto index = position / ImportChunkBytes;
-            const auto within = position - index * ImportChunkBytes;
-            const auto size = std::min<VkDeviceSize>(ImportChunkBytes - within, piece.bytes - done);
-            const char* step = nullptr;
-            VkResult failure = VK_SUCCESS;
-            auto chunk = importChunk(context, file, index * ImportChunkBytes, requirements.memoryTypeBits, step, failure);
-            if (chunk == nullptr) fail(step, failure);
-            if (((requirements.memoryTypeBits >> chunk->memoryType) & 1u) == 0) fail("the memory type of a chunk import", VK_ERROR_FORMAT_NOT_SUPPORTED);
-            binds.push_back({piece.resource + done, size, chunk->memory, within, 0});
-            chunks->push_back(std::move(chunk));
-            done += size;
-        }
-    }
-    const VkSparseBufferMemoryBindInfo bufferBinds{buffer, static_cast<std::uint32_t>(binds.size()), binds.data()};
-    VkBindSparseInfo bind{VK_STRUCTURE_TYPE_BIND_SPARSE_INFO};
-    bind.bufferBindCount = 1;
-    bind.pBufferBinds = &bufferBinds;
-    VkFence fence = VK_NULL_HANDLE;
-    if (const auto result = CreateFence(context, false, fence); result != VK_SUCCESS) fail("vkCreateFence", result);
-    VkResult bound = VK_SUCCESS;
-    VkResult waited = VK_SUCCESS;
-    {
-        std::unique_lock<std::mutex> queueLock;
-        if (ownQueue) queueLock = std::unique_lock(*context.sparseQueueMutex);
-        bound = context.Function<PFN_vkQueueBindSparse>("vkQueueBindSparse")(ownQueue ? context.sparseQueue : context.queue, 1, &bind, fence);
-        if (bound == VK_SUCCESS) waited = WaitForFence(context, fence, UINT64_MAX);
-    }
-    DestroyFence(context, fence);
-    if (bound != VK_SUCCESS) fail("vkQueueBindSparse", bound);
-    if (waited != VK_SUCCESS) fail("vkWaitForFences", waited);
-    const VkBufferDeviceAddressInfo addressInfo{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, nullptr, buffer};
-    const auto address = context.Function<PFN_vkGetBufferDeviceAddressKHR>("vkGetBufferDeviceAddressKHR")(context.device, &addressInfo);
-    if (address == 0) fail("vkGetBufferDeviceAddressKHR", VK_ERROR_UNKNOWN);
-    entry.buffer = buffer;
-    entry.memory = VK_NULL_HANDLE;
-    entry.address = address + lead;
-    entry.chunk = std::move(chunks);
-    entry.dmaBuf = true;
-    entry.lead = lead;
-    return true;
-}
-
-// The shared-backing resolver hands out a duplicated descriptor, so this function owns it on every
-// exit. Neither import path below consumes it: a udmabuf holds its own reference to the memfd, so
-// without closing the duplicate here every imported buffer leaks one descriptor.
-const char* createBackingImport(const Context& context, HostImport& entry, int file, const GuestArena::SharedBackingRun* runs, std::size_t count, VkResult& failure) {
-    bool fits = false;
-    VkResult chunkFailure = VK_SUCCESS;
-    OwnedDescriptor owned(file);
-    if (count == 1 && createChunkedDmaBufImport(context, entry, owned.file, runs[0].offset, fits, chunkFailure) == nullptr && fits) return nullptr;
-    if ((count > 1 || !fits) && createSparseDmaBufImport(context, entry, owned.file, std::span<const GuestArena::SharedBackingRun>(runs, count))) return nullptr;
-    return createDmaBufImport(context, entry, owned.Release(), std::span<const GuestArena::SharedBackingRun>(runs, count), failure);
-}
-
-bool resolveBackingRuns(std::uint64_t rangeBase, std::uint64_t rangeBytes, int& file, std::array<GuestArena::SharedBackingRun, DmaBufRunLimit>& runs, std::size_t& count) {
-    const auto base = static_cast<std::uintptr_t>(rangeBase);
-    const auto bytes = static_cast<std::size_t>(rangeBytes);
-    if (GuestArena::GuestArenaSharedBackingRuns_nid_postfix(base, bytes, &file, runs.data(), runs.size(), &count)) return true;
-    std::uint64_t offset = 0;
-    if (!GuestArena::GuestArenaSharedBacking_nid_postfix(base, bytes, &file, &offset)) return false;
-    runs[0] = GuestArena::SharedBackingRun{offset, bytes};
-    count = 1;
-    return true;
-}
-
-bool resolveBackingRuns(const HostImport& entry, int& file, std::array<GuestArena::SharedBackingRun, DmaBufRunLimit>& runs, std::size_t& count) {
-    return resolveBackingRuns(entry.base, entry.bytes, file, runs, count);
-}
-
-bool sharedBacked(const Context& context, std::uint64_t base, std::uint64_t bytes) {
-    if (!context.dmaBufImport) return false;
-    int file = -1;
-    std::array<GuestArena::SharedBackingRun, DmaBufRunLimit> runs{};
-    std::size_t count = 0;
-    if (!resolveBackingRuns(base, bytes, file, runs, count)) return false;
-    OwnedDescriptor owned(file);
-    return true;
-}
-
-const char* createSharedBackingImport(const Context& context, HostImport& entry, VkResult& failure) {
-    int file = -1;
-    std::array<GuestArena::SharedBackingRun, DmaBufRunLimit> runs{};
-    std::size_t count = 0;
-    if (resolveBackingRuns(entry, file, runs, count)) return createBackingImport(context, entry, file, runs.data(), count, failure);
-    failure = VK_ERROR_INVALID_EXTERNAL_HANDLE;
-    return "shared backing runs";
-}
-
-const char* createImport(const Context& context, HostImport& entry, VkResult& failure, bool dmaBufFallback) {
-    const char* step = createHostPointerImport(context, entry, failure);
-    if (step != nullptr && dmaBufFallback && context.dmaBufImport) step = createSharedBackingImport(context, entry, failure);
-    return step;
-}
-
 enum class ImportWatchRequest : std::uint8_t { Probe, Watch, Unwatch };
 
 ImportWatchRequest importWatchRequest() {
@@ -1154,71 +652,7 @@ ImportWatchRequest importWatchRequest() {
 
 bool importsStale(const Context& context, const HostImports& state);
 
-constexpr std::uint64_t settleFloorBytes = 0x100000;
 constexpr std::uint64_t writeWatchBlockBytes = 0x10000;
-
-ImportSettle& settleFor(const Context& context, HostImports& state) {
-    auto& settle = state.settles[context.device];
-    settle.destroyFence = DestroyerOf(context);
-    settle.settleDestroyBuffer = context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer");
-    settle.settleFreeMemory = NativeFunction<PFN_vkFreeMemory>(context, "vkFreeMemory");
-    return settle;
-}
-
-std::atomic<std::uint64_t> settledImports{0};
-
-const char* settleImport(const Context& context, HostImports& state, const HostImport& entry, VkResult& result) {
-    std::unique_lock queueLock(*context.settleQueueMutex);
-    auto& settle = settleFor(context, state);
-    if (settle.settleTarget == VK_NULL_HANDLE) {
-        const auto requirements = MetalBufferRequirements(context, 256);
-        VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        allocation.allocationSize = requirements.size;
-        allocation.memoryTypeIndex = static_cast<std::uint32_t>(std::countr_zero(requirements.memoryTypeBits));
-        if ((result = AllocateBuffer(context, allocation, 256, VK_BUFFER_USAGE_TRANSFER_DST_BIT, "host import settle", &settle.settleTarget, &settle.settleMemory)) != VK_SUCCESS) {
-            settle.settleTarget = VK_NULL_HANDLE;
-            settle.settleMemory = VK_NULL_HANDLE;
-            return "the settle target";
-        }
-        VkCommandBufferAllocateInfo allocate{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        allocate.commandPool = context.settlePool;
-        allocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        allocate.commandBufferCount = 1;
-        if ((result = NativeFunction<PFN_vkAllocateCommandBuffers>(context, "vkAllocateCommandBuffers")(context.device, &allocate, &settle.settleCommands)) != VK_SUCCESS) {
-            settle.settleCommands = VK_NULL_HANDLE;
-            return "vkAllocateCommandBuffers (settle)";
-        }
-        if ((result = CreateFence(context, false, settle.settleFence)) != VK_SUCCESS) {
-            settle.settleFence = VK_NULL_HANDLE;
-            return "vkCreateFence (settle)";
-        }
-    }
-    if (settle.settleCommands == VK_NULL_HANDLE || settle.settleFence == VK_NULL_HANDLE) return "the settle commands";
-    VkBuffer source = entry.buffer;
-    VkBuffer alias = VK_NULL_HANDLE;
-    const auto run = [&]() -> const char* {
-        if ((result = ResetFence(context, settle.settleFence)) != VK_SUCCESS) return "vkResetFences (settle)";
-        if ((result = NativeFunction<PFN_vkResetCommandBuffer>(context, "vkResetCommandBuffer")(settle.settleCommands, 0)) != VK_SUCCESS) return "vkResetCommandBuffer (settle)";
-        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        if ((result = NativeFunction<PFN_vkBeginCommandBuffer>(context, "vkBeginCommandBuffer")(settle.settleCommands, &begin)) != VK_SUCCESS) return "vkBeginCommandBuffer (settle)";
-        const VkBufferCopy region{0, 0, 4};
-        CopyBuffer(context, settle.settleCommands, source, settle.settleTarget, 1, &region);
-        if ((result = NativeFunction<PFN_vkEndCommandBuffer>(context, "vkEndCommandBuffer")(settle.settleCommands)) != VK_SUCCESS) return "vkEndCommandBuffer (settle)";
-        VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-        submit.commandBufferCount = 1;
-        submit.pCommandBuffers = &settle.settleCommands;
-        if ((result = NativeFunction<PFN_vkQueueSubmit>(context, "vkQueueSubmit")(context.settleQueue, 1, &submit, settle.settleFence)) != VK_SUCCESS) return "vkQueueSubmit (settle)";
-        if ((result = WaitForFence(context, settle.settleFence, 10'000'000'000ull)) != VK_SUCCESS) return "vkWaitForFences (settle)";
-        return nullptr;
-    };
-    const char* step = run();
-    if (step != nullptr) NativeFunction<PFN_vkQueueWaitIdle>(context, "vkQueueWaitIdle")(context.settleQueue);
-    if (alias != VK_NULL_HANDLE) DestroyBuffer(context, alias);
-    if (step == nullptr) settledImports.fetch_add(1, std::memory_order_relaxed);
-    return step;
-}
-
 
 void decideImportWatch(const Context& context, HostImports& state) {
     if (state.watchDevice == context.device) return;
@@ -1230,80 +664,7 @@ void decideImportWatch(const Context& context, HostImports& state) {
     // Not probed, as for APS5_WRITE_WATCH_IMPORTS=watch.
     state.watchDevice = context.device;
     state.unwatchImports = importWatchRequest() == ImportWatchRequest::Unwatch;
-    state.unwatchDmaBufImports = false;
-    return;
-    const auto request = importWatchRequest();
-    state.watchDevice = context.device;
-    state.unwatchImports = false;
-    state.unwatchDmaBufImports = false;
-    state.dmaBufSelected = false;
-    if (context.hostImportAlignment == 0) return;
-    if (!GuestMemory::WriteWatched()) {
-        // Without a write watch the write-protection probes cannot measure, but the dma-buf
-        // coherence probe still runs: its stale measurement is a plain CPU read after a GPU
-        // fill. Leaving it unmeasured kept dmaBufImportsCoherent at its default and skipped
-        // the dma-buf fallback, which forced the copy path on these devices.
-        if (context.dmaBufImport) {
-            const auto dmaBuf = ProbeDmaBufImportWriteProtection(context);
-            if (dmaBuf.failure != nullptr) {
-                std::fprintf(stderr, "[write-watch] no write watch: host imports are compared; dma-buf coherence not measured (probe failed at %s, %d), dma-buf imports %s used\n", dmaBuf.failure, static_cast<int>(dmaBuf.result), state.dmaBufImportsCoherent ? "are" : "are not");
-            } else {
-                state.dmaBufImportsCoherent = dmaBuf.staleAfterFill == 0;
-                std::fprintf(stderr, "[write-watch] no write watch: host imports are compared; dma-buf imports %s CPU-coherent (%u of %u pages stale after a GPU store over CPU writes)\n", state.dmaBufImportsCoherent ? "are" : "are not", dmaBuf.staleAfterFill, dmaBuf.pages);
-            }
-        }
-        return;
-    }
-    if (request == ImportWatchRequest::Watch) {
-        std::fprintf(stderr, "[write-watch] host imports stay watched (APS5_WRITE_WATCH_IMPORTS=watch)\n");
-        return;
-    }
-    if (request == ImportWatchRequest::Unwatch) {
-        state.unwatchImports = true;
-        state.unwatchDmaBufImports = true;
-        std::fprintf(stderr, "[write-watch] host imports are compared, not watched (APS5_WRITE_WATCH_IMPORTS=unwatch)\n");
-        return;
-    }
-    const auto probe = context.hostPointerImport ? ProbeImportWriteProtection(context) : ImportProbe{};
-    if (!context.hostPointerImport) {
-        state.unwatchImports = true;
-        std::fprintf(stderr, "[write-watch] no host pointer imports (the device has no VK_EXT_external_memory_host); only dma-buf imports are probed\n");
-    } else if (probe.failure != nullptr) {
-        state.unwatchImports = true;
-        std::fprintf(stderr, "[write-watch] host imports resolve write protection: unknown (probe failed at %s, %d); imported ranges are compared\n", probe.failure, static_cast<int>(probe.result));
-    } else {
-        state.unwatchImports = probe.writtenAfterSubmit != 0 || probe.writtenAfterFill != 0;
-        std::fprintf(stderr, "[write-watch] host imports resolve write protection: %s (%u of %u scratch pages written after a GPU read, %u after a GPU write, %u after the import); imported ranges %s\n", state.unwatchImports ? "yes" : "no", probe.writtenAfterSubmit, probe.pages, probe.writtenAfterFill, probe.writtenAtImport, state.unwatchImports ? "are compared" : "stay watched");
-    }
-    state.unwatchDmaBufImports = state.unwatchImports;
-    if (!context.dmaBufImport) return;
-    const auto dmaBuf = ProbeDmaBufImportWriteProtection(context);
-    if (dmaBuf.failure != nullptr) {
-        state.unwatchDmaBufImports = true;
-        std::fprintf(stderr, "[write-watch] dma-buf imports keep write protection: unknown (probe failed at %s, %d); imported ranges are compared\n", dmaBuf.failure, static_cast<int>(dmaBuf.result));
-        return;
-    }
-    state.unwatchDmaBufImports = dmaBuf.writtenAfterSubmit != 0 || dmaBuf.writtenAfterFill != 0 || dmaBuf.writtenByCpu == 0;
-    state.dmaBufImportsCoherent = dmaBuf.staleAfterFill == 0;
-    std::fprintf(stderr, "[write-watch] dma-buf imports keep write protection: %s (%u of %u scratch pages written after a GPU read, %u after a GPU write, %u after the import, %u seen after a CPU store, %u stale after a GPU store over CPU writes); imported ranges %s%s\n", state.unwatchDmaBufImports ? "no" : "yes", dmaBuf.writtenAfterSubmit, dmaBuf.pages, dmaBuf.writtenAfterFill, dmaBuf.writtenAtImport, dmaBuf.writtenByCpu, dmaBuf.staleAfterFill, state.unwatchDmaBufImports ? "are compared" : "stay watched", state.dmaBufImportsCoherent ? "" : "; dma-buf imports are not CPU-coherent and are not used");
-    state.dmaBufSelected = state.unwatchImports && !state.unwatchDmaBufImports && state.dmaBufImportsCoherent;
 }
-
-
-struct ImportWatching {
-    bool settled = false;
-    bool hostPointer = false;
-    bool dmaBuf = false;
-};
-
-ImportWatching importWatching(const Context& context, HostImports& state, bool alias, bool writable, std::uint64_t bytes) {
-    decideImportWatch(context, state);
-    static_cast<void>(alias);
-    static_cast<void>(writable);
-    static_cast<void>(bytes);
-    return {false, !state.unwatchImports, !state.unwatchDmaBufImports};
-}
-
 
 std::shared_ptr<const GuestAllocations::Range> leasedRangeOwner(const GuestAllocations::Lease& lease, std::uint64_t base) {
     const auto found = std::lower_bound(lease.begin(), lease.end(), base, [](const auto& range, std::uint64_t value) { return range->address < value; });
@@ -1326,8 +687,8 @@ struct ImportRun {
 bool importStaysWatched(const Context& context, HostImports& state, const ImportRun& run) {
     if (std::any_of(run.ranges.begin(), run.ranges.end(), [](const auto& range) { return !range->HostWritable(); })) return false;
     if (!GuestMemory::Watched(run.base, static_cast<std::size_t>(run.bytes))) return false;
-    const auto watching = importWatching(context, state, false, true, run.bytes);
-    return sharedBacked(context, run.base, run.bytes) ? watching.dmaBuf && (watching.hostPointer || state.dmaBufSelected) : watching.hostPointer;
+    decideImportWatch(context, state);
+    return !state.unwatchImports;
 }
 
 bool continuesRun(const GuestAllocations::Range& before, const GuestAllocations::Range& after) {
@@ -2199,84 +1560,26 @@ const HostImport* importRunAt(const Context& context, HostImports& state, Import
         return failedImport();
     }
     VkResult result = VK_SUCCESS;
-    const char* step = nullptr;
-    const auto watching = importWatching(context, state, false, true, bytes);
-    const bool watchedHostPointer = watching.hostPointer;
-    const bool watchedDmaBuf = watching.dmaBuf;
-    const bool dmaBufOnly = state.dmaBufSelected && sharedBacked(context, base, bytes);
+    decideImportWatch(context, state);
+    const bool watched = !state.unwatchImports;
     static constexpr const char* readTrapped = "read-trapped pages";
+    const char* step = readTrapped;
     bool unreadable = false;
-    if (!dmaBufOnly) step = readTrapped;
-    if (!dmaBufOnly) GuestMemory::ImportWatched(base, bytes, [&] {
+    GuestMemory::ImportWatched(base, bytes, [&] {
         // MoltenVK drops GPU stores into a range imported while the write watch protects it
         // (agc_driver_srgb8_color_target): the import runs on open pages, which are re-armed right after it
         // without counting as CPU stores, so GPU results already in the range stay valid.
         GuestWriteWatch::GuestWriteWatchOpenImport_nid_postfix(reinterpret_cast<const void*>(base), static_cast<std::size_t>(bytes));
-        step = watchedDmaBuf == watchedHostPointer ? createImport(context, entry, result, state.dmaBufImportsCoherent) : createHostPointerImport(context, entry, result);
+        step = createHostPointerImport(context, entry, result);
         GuestWriteWatch::GuestWriteWatchCloseImport_nid_postfix(reinterpret_cast<const void*>(base), static_cast<std::size_t>(bytes));
         return step == nullptr;
-    }, watchedHostPointer, &unreadable);
+    }, watched, &unreadable);
     if (unreadable) {
         noteUnreadable();
         return failedImport();
     }
     if (step == readTrapped) return nullptr;
-    if (dmaBufOnly) {
-        const bool hostFallback = GuestArena::GuestArenaSharedBackingHostFallback_nid_no_patch(static_cast<std::uintptr_t>(base), static_cast<std::size_t>(bytes));
-        GuestMemory::ImportWatched(base, bytes, [&] {
-            try {
-                step = createSharedBackingImport(context, entry, result);
-            } catch (const std::exception& error) {
-                if (!hostFallback) throw DmaBufImportFailure(error.what());
-                std::fprintf(stderr, "[gpu] dma-buf import of 0x%llx+0x%llx failed (%s)\n", static_cast<unsigned long long>(base), static_cast<unsigned long long>(bytes), error.what());
-                step = "dma-buf import";
-            }
-            return step == nullptr;
-        }, watchedDmaBuf);
-        const bool refused = step != nullptr && (std::strcmp(step, "UDMABUF_CREATE") == 0 || std::strcmp(step, "UDMABUF_CREATE_LIST") == 0);
-        if (step != nullptr && (refused || hostFallback)) {
-            if (requester == ImportRequester::ColorTarget && !watchedHostPointer) return failedImport();
-            std::fprintf(stderr, "[gpu] dma-buf import of 0x%llx+0x%llx %s at %s; host-pointer import\n", static_cast<unsigned long long>(base), static_cast<unsigned long long>(bytes), refused ? "refused by udmabuf" : "of flexible memory failed", step);
-            discardFailedImport(context, entry);
-            GuestMemory::ImportWatched(base, bytes, [&] {
-                step = createHostPointerImport(context, entry, result);
-                return step == nullptr;
-            }, watchedHostPointer);
-        } else if (step != nullptr) {
-            char message[160];
-            std::snprintf(message, sizeof(message), "AGC graphics: dma-buf import of 0x%llx+0x%llx failed at %s (%d)", static_cast<unsigned long long>(base), static_cast<unsigned long long>(bytes), step, static_cast<int>(result));
-            throw DmaBufImportFailure(message);
-        }
-    } else if (step != nullptr && watchedDmaBuf != watchedHostPointer && state.dmaBufImportsCoherent && context.dmaBufImport) {
-        int runsFile = -1;
-        std::array<GuestArena::SharedBackingRun, DmaBufRunLimit> runs{};
-        std::size_t count = 0;
-        if (resolveBackingRuns(entry, runsFile, runs, count)) {
-            OwnedDescriptor owned(runsFile);
-            GuestMemory::ImportWatched(base, bytes, [&] {
-                step = createBackingImport(context, entry, owned.Release(), runs.data(), count, result);
-                return step == nullptr;
-            }, watchedDmaBuf, false);
-        }
-    }
-    if (step == nullptr && entry.dmaBuf && bytes >= settleFloorBytes && context.settleQueue != VK_NULL_HANDLE && context.settleQueueMutex != nullptr) {
-        static const bool traceSettle = std::getenv("APS5_TRACE_HOST_IMPORT") != nullptr;
-        const auto start = std::chrono::steady_clock::now();
-        if ((step = settleImport(context, state, entry, result)) != nullptr) {
-            destroyImport(context, entry);
-            entry.buffer = VK_NULL_HANDLE;
-            entry.memory = VK_NULL_HANDLE;
-            entry.chunk.reset();
-            if (dmaBufOnly) {
-                char message[160];
-                std::snprintf(message, sizeof(message), "AGC graphics: dma-buf import of 0x%llx+0x%llx failed at %s (%d)", static_cast<unsigned long long>(base), static_cast<unsigned long long>(bytes), step, static_cast<int>(result));
-                throw DmaBufImportFailure(message);
-            }
-        } else if (traceSettle) {
-            std::fprintf(stderr, "[gpu] settled the dma-buf import of 0x%llx+0x%llx on the settle queue in %.2f ms\n", static_cast<unsigned long long>(base), static_cast<unsigned long long>(bytes), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
-        }
-    }
-    entry.unwatched = step == nullptr && !(entry.dmaBuf ? watchedDmaBuf : watchedHostPointer);
+    entry.unwatched = step == nullptr && !watched;
     if (step != nullptr) {
         std::fprintf(stderr, "[gpu] host import of 0x%llx+0x%llx failed at %s (%d); falling back to copies, requested by %s\n", static_cast<unsigned long long>(base), static_cast<unsigned long long>(bytes), step, static_cast<int>(result), ImportRequesterName(requester));
         const bool exhausted = result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY;
@@ -2287,17 +1590,6 @@ const HostImport* importRunAt(const Context& context, HostImports& state, Import
                 state.ceiling = std::max<std::uint64_t>(pinnedTotal(state), 1);
                 std::fprintf(stderr, "[gpu] host import budget lowered to the %.1f MiB pinned after vkAllocateMemory failed %s\n", pinnedTotal(state) / 1048576.0, state.allocationFailures >= 3 ? "3 times in a row" : "within an eighth of the budget");
             }
-        }
-        static const bool trace = std::getenv("APS5_TRACE_HOST_IMPORT") != nullptr;
-        if (std::FILE* maps = trace ? std::fopen("/proc/self/maps", "r") : nullptr) {
-            char line[512];
-            while (std::fgets(line, sizeof(line), maps) != nullptr) {
-                unsigned long long first = 0;
-                unsigned long long last = 0;
-                if (std::sscanf(line, "%llx-%llx", &first, &last) != 2 || last <= base || first >= base + bytes) continue;
-                std::fprintf(stderr, "[gpu]   %s", line);
-            }
-            std::fclose(maps);
         }
         return failedImport();
     }
@@ -2560,9 +1852,7 @@ std::vector<GuestCopySpan> importSpans(const Context& context, HostImports& stat
         if (entry == nullptr && containingRange(lease, cursor, cursor + 1) != nullptr) entry = importAllocation(context, state, cursor, lease, ImportRequester::Access);
         if (entry == nullptr) return {};
         const auto last = std::min(end, entry->base + entry->bytes);
-        // The span's base is the guest address of the import buffer's offset 0 (HostImportOffset):
-        // an import whose backing offset is not 64 KiB aligned starts `lead` bytes before its base.
-        spans.push_back({entry->buffer, entry->base - entry->lead, cursor, last});
+        spans.push_back({entry->buffer, entry->base, cursor, last});
         cursor = last;
     }
     if (state.epoch != epoch) return {};
@@ -4358,13 +3648,6 @@ void ClearHostImports(VkDevice device) {
     std::lock_guard lock(state.mutex);
     state.parked.erase(device);
     state.importedAtMap.clear();
-    if (const auto found = state.settles.find(device); found != state.settles.end()) {
-        const auto& settle = found->second;
-        if (settle.settleFence != VK_NULL_HANDLE) settle.destroyFence(settle.settleFence);
-        if (settle.settleTarget != VK_NULL_HANDLE) ReleaseBuffer(device, settle.settleDestroyBuffer, settle.settleTarget);
-        if (settle.settleMemory != VK_NULL_HANDLE) ReleaseMemory(device, settle.settleFreeMemory, settle.settleMemory);
-        state.settles.erase(found);
-    }
     if (state.device != device) return;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> unwatched;
     GuestAllocations::Lease lease;
@@ -4402,7 +3685,7 @@ void ClearHostImports(VkDevice device) {
 
 namespace {
 
-void runImportProbe(const Context& context, std::uint64_t base, std::uint64_t bytes, const std::function<const char*(HostImport&, VkResult&)>& importStep, const std::function<bool(std::uint32_t&)>& collect, ImportProbe& probe, const std::function<const char*(HostImport&, VkResult&)>& settleStep = {}) {
+void runImportProbe(const Context& context, std::uint64_t base, std::uint64_t bytes, const std::function<const char*(HostImport&, VkResult&)>& importStep, const std::function<bool(std::uint32_t&)>& collect, ImportProbe& probe) {
     HostImport import{base, bytes, VK_NULL_HANDLE, VK_NULL_HANDLE, 0};
     VkBuffer destination = VK_NULL_HANDLE;
     VkDeviceMemory destinationMemory = VK_NULL_HANDLE;
@@ -4416,11 +3699,6 @@ void runImportProbe(const Context& context, std::uint64_t base, std::uint64_t by
         if (quiet != 0) return "an unwritten scratch range";
         if (const char* step = importStep(import, probe.result)) return step;
         if (!collect(probe.writtenAtImport)) return "the collect after the import";
-        if (settleStep) {
-            if (const char* step = settleStep(import, probe.result)) return step;
-            if (!collect(probe.writtenDuringSettle)) return "the collect after the settle";
-            if (!collect(probe.writtenAfterSettle)) return "the collect after a settled import";
-        }
         const auto requirements = MetalBufferRequirements(context, bytes);
         VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         allocation.allocationSize = requirements.size;
@@ -4507,16 +3785,9 @@ ImportProbe ProbeImportWriteProtection(const Context& context) {
     auto* scratch = reinterpret_cast<volatile std::uint8_t*>(base);
     for (std::uint64_t offset = 0; offset < bytes; offset += page) scratch[offset] = 1;
     if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(reinterpret_cast<const void*>(base), bytes);
-    runImportProbe(context, base, bytes, [&](HostImport& import, VkResult& result) { return createImport(context, import, result, false); }, [&](std::uint32_t& pages) { return collectWriteWatch(base, bytes, pages); }, probe);
+    runImportProbe(context, base, bytes, [&](HostImport& import, VkResult& result) { return createHostPointerImport(context, import, result); }, [&](std::uint32_t& pages) { return collectWriteWatch(base, bytes, pages); }, probe);
     if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(reinterpret_cast<const void*>(base), bytes);
     munmap(raw, bytes + alignment);
-    return probe;
-}
-
-ImportProbe ProbeDmaBufImportWriteProtection(const Context& context) {
-    ImportProbe probe;
-    static_cast<void>(context);
-    probe.failure = "dma-buf import support";
     return probe;
 }
 
@@ -4527,20 +3798,11 @@ ImportWatch PrepareImportWatch(const Context& context) {
     return state.unwatchImports ? ImportWatch::Unwatch : ImportWatch::Watch;
 }
 
-bool DmaBufImportSelected(const Context& context) {
-    auto& state = Imports();
-    std::lock_guard lock(state.mutex);
-    decideImportWatch(context, state);
-    return state.dmaBufSelected;
-}
-
 void SetImportWatch(const Context& context, ImportWatch watch) {
     auto& state = Imports();
     std::lock_guard lock(state.mutex);
     state.watchDevice = context.device;
     state.unwatchImports = watch == ImportWatch::Unwatch;
-    state.unwatchDmaBufImports = state.unwatchImports;
-    state.dmaBufSelected = false;
     state.gateRefusals.clear();
 }
 
@@ -4653,10 +3915,6 @@ std::uint64_t AddressCopyCounters::Limit() {
     return addressCopyLimit();
 }
 
-void SetHostImportDeferredSettles(bool enabled) {
-    static_cast<void>(enabled);
-}
-
 std::uint64_t HostImportBudget(const VkPhysicalDeviceMemoryProperties& memory, const std::uint64_t physicalBytes) {
     std::uint64_t hostHeap = 0;
     for (std::uint32_t index = 0; index < std::min<std::uint32_t>(memory.memoryHeapCount, VK_MAX_MEMORY_HEAPS); ++index) {
@@ -4746,14 +4004,6 @@ void ReportHostImports() {
     std::fprintf(stderr, "[gpu] host imports at shutdown: %s\n", FormatHostImportCounts(counts).c_str());
 }
 
-HostImportSettleCounts HostImportSettles() {
-    return {};
-}
-
-std::uint64_t HostImportsSettled() {
-    return settledImports.load(std::memory_order_relaxed);
-}
-
 const HostImport* HostImportFor(const Context& context, std::uint64_t address, std::size_t bytes, ImportRequester requester) {
     if (context.hostImportAlignment == 0 || bytes == 0 || bytes > std::numeric_limits<std::uint64_t>::max() - address) return nullptr;
     ensurePinWaiter();
@@ -4776,15 +4026,6 @@ void RequireGpuLockBeforeImports(const char* where) {
 
 bool ImportsHeldByThisThread() {
     return importsHeld != 0;
-}
-
-bool HostImportUsesDmaBuf(const Context& context, std::uint64_t address, std::size_t bytes) {
-    if (context.hostImportAlignment == 0 || bytes == 0 || bytes > std::numeric_limits<std::uint64_t>::max() - address) return false;
-    auto& state = Imports();
-    std::lock_guard lock(state.mutex);
-    if (importsStale(context, state)) return false;
-    const auto* entry = peekImport(state, address, address + bytes);
-    return entry != nullptr && entry->dmaBuf;
 }
 
 const HostImport* HostImportJoinedFor(const Context& context, std::uint64_t address, std::size_t bytes) {
@@ -4832,16 +4073,6 @@ std::vector<HostImportCopy> ExistingHostImportCopies(const Context& context, std
         cursor += copy.bytes;
     }
     return copies;
-}
-
-bool WatchedAfterSettle(const Context& context, std::uint64_t address, std::size_t bytes) {
-    return GuestMemory::Watched(address, bytes);
-}
-
-void SettleOwnImports(const Context& context, std::uint64_t address, std::size_t bytes) {
-    static_cast<void>(context);
-    static_cast<void>(address);
-    static_cast<void>(bytes);
 }
 
 namespace {
@@ -4932,8 +4163,6 @@ bool ImportMappedRanges(const Context& context, const GuestAllocations::Mapped& 
             }
             if (!state.importedAtMap.emplace(range->address, range->bytes).second && findImport(state, range->address, range->address + range->bytes) == nullptr) continue;
             importAllocation(context, state, range->address, current, ImportRequester::Map, 0, false);
-        } catch (const DmaBufImportFailure&) {
-            throw;
         } catch (const std::exception& error) {
             std::fprintf(stderr, "[gpu] import of GPU memory mapped at 0x%llx+0x%zx failed: %s\n", static_cast<unsigned long long>(range->address), range->bytes, error.what());
         }
@@ -4987,7 +4216,7 @@ bool ReadTrappableHostImportCovers(const Context& context, std::uint64_t address
     for (; it != state.imports.end() && it->first < last; ++it) {
         const auto& entry = it->second;
         if (entry.base + entry.bytes <= first) continue;
-        if (!entry.dmaBuf && !context.readTrapsOverHostPointerImports) return false;
+        if (!context.readTrapsOverHostPointerImports) return false;
     }
     return true;
 }
@@ -7792,7 +7021,7 @@ VkDescriptorBufferInfo GuestBufferMemory::Descriptor(std::uint64_t address, std:
         return std::string(text);
     };
     if (!(address >= region.begin && address + bytes <= region.end && (region.buffer != nullptr || region.direct != nullptr || region.mirror != nullptr))) Require(false, describe("exceeds"));
-    const auto base = region.direct != nullptr ? region.direct->base - region.direct->lead : region.mirror != nullptr ? mirrorStart(*region.mirror) : region.begin;
+    const auto base = region.direct != nullptr ? region.direct->base : region.mirror != nullptr ? mirrorStart(*region.mirror) : region.begin;
     const auto offset = address - base;
     Require(context.limits.minStorageBufferOffsetAlignment != 0, "no storage buffer offset alignment");
     Require(base % 4 == 0, "a guest buffer view in a GPU owner that does not start at a DWORD boundary is not implemented");
@@ -8183,7 +7412,6 @@ std::vector<std::pair<std::uint64_t, std::uint64_t>> mergeWrites(std::vector<std
     }
     return merged;
 }
-
 
 }
 
@@ -8752,7 +7980,7 @@ bool HostImportView(const Context& context, std::uint64_t address, std::size_t b
     --found;
     auto& entry = found->second;
     if (entry.buffer == VK_NULL_HANDLE || address < entry.base || address + bytes > entry.base + entry.bytes) return false;
-    const auto offset = address - (entry.base - entry.lead);
+    const auto offset = address - entry.base;
     const auto alignment = std::max<VkDeviceSize>(context.limits.minStorageBufferOffsetAlignment, 4);
     if (offset % alignment != 0) return false;
     if (entry.serial == 0) entry.serial = NextHostImportSerial();

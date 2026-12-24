@@ -1058,7 +1058,6 @@ struct CompiledShaderArtifact {
     std::uint64_t variantId = 0;
 
     [[nodiscard]] bool HasModule() const { return !msl.empty() || (spirv.size() >= 5u && spirv[0] == SpirvModuleMagic); }
-    [[nodiscard]] std::size_t SpirvWords() const { return spirv.empty() ? emittedSpirvWords : spirv.size(); }
     [[nodiscard]] std::span<const std::uint32_t> ModuleWords() const { return msl.empty() ? spirv.Words() : msl.Words(); }
     [[nodiscard]] SpirvContentHash ModuleHash() const { return msl.empty() ? spirv.ContentHash() : msl.ContentHash(); }
 };

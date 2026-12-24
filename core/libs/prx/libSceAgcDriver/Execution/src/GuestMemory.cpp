@@ -2972,7 +2972,6 @@ std::uint64_t StoreOwnBytes(std::uint64_t address, std::size_t bytes, const std:
 }
 
 static void copyOwnBytes(std::uint64_t address, std::span<const std::byte> source) {
-    if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix() && GuestArena::GuestArenaWriteSharedBacking_nid_no_patch(address, source.data(), source.size())) return;
     // Opened for the store instead of faulting: under Rosetta a host store into a watched page can fault
     // without the signal ever reaching the watch (Stray's queue stalled on a label for good).
     GuestWriteWatch::GuestWriteWatchBeginHostWrite_nid_postfix(reinterpret_cast<const void*>(address), source.size());

@@ -42,6 +42,7 @@
 #include "prx/libSceAgcDriver/Execution/include/BdaFeatures.hpp"
 #include "prx/libSceAgcDriver/Execution/include/DisplayFormat.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
+#include "prx/libSceAgcDriver/Execution/include/PerformanceOverlay.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceTrace.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Pm4.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Synchronization/WaitMemory.hpp"
@@ -296,16 +297,10 @@ public:
             while (family < count && (families[family].queueFlags & VK_QUEUE_COMPUTE_BIT) == 0) ++family;
             Require(family < count, "no Vulkan compute queue");
             const float priority = 1;
-            const float priorities[2]{1, 1};
             VkDeviceQueueCreateInfo queue{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
             queue.queueFamilyIndex = family;
             queue.queueCount = 1;
             queue.pQueuePriorities = &priority;
-            VkDeviceQueueCreateInfo settle{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
-            settle.queueCount = 1;
-            settle.pQueuePriorities = &priority;
-            constexpr std::uint32_t noSettleFamily = UINT32_MAX;
-            std::uint32_t settleFamily = noSettleFamily;
             VkPhysicalDeviceFeatures enabled{};
             enabled.shaderInt64 = VK_TRUE;
             graphics = (families[family].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
@@ -339,11 +334,6 @@ public:
                     if (alignment != 0 && alignment % hostProperties.minImportedHostPointerAlignment != 0) throw TestConfigurationError("ANYPS5_TEST_HOST_IMPORT_ALIGNMENT is not a multiple of the device's host import alignment");
                     context.hostImportAlignment = alignment;
                 }
-            }
-            if (hasExtension(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) && hasExtension(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME)) {
-                extensionsEnabled.push_back(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
-                extensionsEnabled.push_back(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
-                context.dmaBufImport = true;
             }
             VkPhysicalDeviceImageViewMinLodFeaturesEXT minLod{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_VIEW_MIN_LOD_FEATURES_EXT};
             if (hasExtension(VK_EXT_IMAGE_VIEW_MIN_LOD_EXTENSION_NAME)) {
@@ -427,9 +417,8 @@ public:
             }
             if (pushDescriptors) extensionsEnabled.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
             VkDeviceCreateInfo device{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &address};
-            const std::array<VkDeviceQueueCreateInfo, 2> queueInfos{queue, settle};
-            device.queueCreateInfoCount = settleFamily != noSettleFamily && settleFamily != family ? 2 : 1;
-            device.pQueueCreateInfos = queueInfos.data();
+            device.queueCreateInfoCount = 1;
+            device.pQueueCreateInfos = &queue;
             AgcDriver::Tests::PortabilitySubset subset;
             subset.Enable(context.physical, function<PFN_vkEnumerateDeviceExtensionProperties>("vkEnumerateDeviceExtensionProperties"),
                 function<PFN_vkGetPhysicalDeviceFeatures2>("vkGetPhysicalDeviceFeatures2"), extensionsEnabled, device);
@@ -503,7 +492,6 @@ private:
 
     void release() noexcept {
         if (context.device != VK_NULL_HANDLE) ClearHostImports(context.device);
-        if (context.settlePool != VK_NULL_HANDLE) context.Function<PFN_vkDestroyCommandPool>("vkDestroyCommandPool")(context.device, context.settlePool, nullptr);
         if (context.pool != VK_NULL_HANDLE) context.Function<PFN_vkDestroyCommandPool>("vkDestroyCommandPool")(context.device, context.pool, nullptr);
         context.bufferPool.reset();
         if (context.device != VK_NULL_HANDLE) {
@@ -624,7 +612,6 @@ void copiedDirectOrderingTests(const Device& device, Recorder& recorder) {
         *block = 10;
         auto copiedContext = context;
         copiedContext.hostImportAlignment = 0;
-        copiedContext.dmaBufImport = false;
         auto copied = std::make_shared<ShaderResources>(copiedContext, compute);
         Require(copied->HasCopiedWrites(), "ordering producer did not take the copied path");
         auto& pending = mode == 2 ? *DrawCopiedWriters() : writers;
@@ -645,7 +632,6 @@ void copiedDirectOrderingTests(const Device& device, Recorder& recorder) {
     block[1024] = 30;
     auto copiedContext = context;
     copiedContext.hostImportAlignment = 0;
-    copiedContext.dmaBufImport = false;
     auto copied = std::make_shared<ShaderResources>(copiedContext, compute);
     writers.push_back(copied);
     update(copied, 1);
@@ -934,7 +920,6 @@ void copiedDirectOrderingTests(const Device& device, Recorder& recorder) {
 void copiedWriteBackTests(const Device& device, Recorder& recorder) {
     auto context = device.GetContext();
     context.hostImportAlignment = 0;
-    context.dmaBufImport = false;
     recorder.Sync();
     alignas(4096) static std::uint32_t block[1024];
     std::memset(block, 0, sizeof(block));
@@ -1071,19 +1056,12 @@ void changedCopyTests(const Device& device, Recorder& recorder) {
     auto imported = std::make_shared<Buffer>(device.GetContext(), lead + words * 4u, usage);
     std::memset(imported->Bytes().data(), 0xa5, lead);
     std::memcpy(imported->Bytes().data() + lead, held.data(), words * 4u);
-    HostImport import{};
-    import.base = 0x7f0000011000ull;
-    import.bytes = words * 4u;
-    import.address = imported->DeviceAddress() + lead;
-    import.lead = lead;
-    const auto start = HostImportBufferStart(import);
-    Require(start.guest == import.base - lead && start.device == imported->DeviceAddress() && HostImportOffset(import, import.base) == lead, "the copy source of an import with a lead does not start at the import's buffer");
-    Require(recorder.RecordChangedCopy(recorder.Commands(), result->DeviceAddress(), snapshot->DeviceAddress(), start.device + (import.base - start.guest), words), "the changed copy kernel is unavailable");
+    Require(recorder.RecordChangedCopy(recorder.Commands(), result->DeviceAddress(), snapshot->DeviceAddress(), imported->DeviceAddress() + lead, words), "the changed copy kernel is unavailable");
     recorder.Keep(imported);
     recorder.Submit();
     device.WaitQueue();
     recorder.Sync();
-    for (std::uint64_t i = 0; i < lead; ++i) Require(imported->Bytes()[i] == std::byte{0xa5}, "the changed copy into an import with a lead wrote byte " + std::to_string(i) + " of the lead");
+    for (std::uint64_t i = 0; i < lead; ++i) Require(imported->Bytes()[i] == std::byte{0xa5}, "the changed copy into the middle of a buffer wrote byte " + std::to_string(i) + " of the lead");
     std::memcpy(stored.data(), imported->Bytes().data() + lead, words * 4u);
     for (std::uint32_t i = 0; i < words; ++i) {
         Require(stored[i] == expected[i], "changed copy word " + std::to_string(i) + " after a lead: " + std::to_string(stored[i]) + ", expected " + std::to_string(expected[i]));
@@ -5364,13 +5342,6 @@ bool drawInputHolds(const Context& context, Recorder& recorder, const std::share
     return std::memcmp(deviceBufferBytes(context, recorder, buffer, bytes).data(), reinterpret_cast<const void*>(address), bytes) == 0;
 }
 
-bool DmaBufDeviceOpens() {
-    const int fd = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
-    if (fd < 0) return false;
-    close(fd);
-    return true;
-}
-
 void vertexWindowMirrorTests(const Device& device) {
     using namespace AgcDriver::GuestMemory;
     using Use = Recorder::SnapshotUse;
@@ -5417,10 +5388,6 @@ VKAPI_ATTR void VKAPI_CALL tightMemoryBudget(VkPhysicalDevice, VkPhysicalDeviceM
 
 void drawInputMirrorTests(const Device& device) {
     if (Recorder::DrawInputMirrors() && SkipOnCpuVulkan(device, "a reused draw input came back without its device-local mirror")) return;
-    if (!DmaBufDeviceOpens()) {
-        std::cout << "skipped, host imports are unavailable: /dev/udmabuf cannot be opened; draw input mirrors not tested\n";
-        return;
-    }
     using namespace AgcDriver::GuestMemory;
     using Use = Recorder::SnapshotUse;
     static_assert(Recorder::DrawInputBudget >= 2 * Recorder::DrawInputMirrorBudget, "the mirror budget test needs room for the mirrors inside the draw input budget");
@@ -5516,13 +5483,9 @@ void drawInputMirrorTests(const Device& device) {
 
 void drawInputReuseTests(const Device& device, Recorder& recorder) {
     if (SkipOnCpuVulkan(device, "an unchanged draw input was copied again (draw input reuse)")) return;
-    if (!DmaBufDeviceOpens()) {
-        std::cout << "skipped, host imports are unavailable: /dev/udmabuf cannot be opened; draw input reuse not tested\n";
-        return;
-    }
     using namespace AgcDriver::GuestMemory;
     using Use = Recorder::SnapshotUse;
-    constexpr std::size_t bytes = 65536;
+    constexpr std::size_t bytes = 262144;
     void* block = WriteWatched() ? AllocateWatched(bytes, 65536) : nullptr;
     if (block == nullptr) {
         std::cout << "write watching unavailable: draw input reuse not tested\n";
@@ -5601,30 +5564,31 @@ void drawInputReuseTests(const Device& device, Recorder& recorder) {
     KeepDrawInput(&recorder, pool, after, Use::Vertex, 0);
     const auto small = CopyDrawInput(context, &recorder, pool, 4096, 1, Use::Vertex);
     Require(servedFrom(small, after.buffer, pool, 4096) && small.buffer != prefix.buffer, "the new vertex snapshot does not serve shorter reads");
-    const auto window = address + 32768;
+    Require(CollectWrites(address, bytes) != 0, "the draw input block has no generation");
+    const auto window = address + 131072;
     const auto sameAsGuest = [&](const DrawInputCopy& copy, std::size_t from, std::size_t to) { return copy.buffer->Bytes().size() >= to && std::memcmp(copy.buffer->Bytes().data() + from, reinterpret_cast<const void*>(window + from), to - from) == 0; };
-    const auto tail = CopyDrawInput(context, &recorder, window, 16384, 1, Use::Vertex, 8192, true);
-    Require(!tail.reused && tail.from == 8192 && tail.buffer->Bytes().size() == 16384 && sameAsGuest(tail, 8192, 16384), "a vertex window copy is wrong");
+    const auto tail = CopyDrawInput(context, &recorder, window, 65536, 1, Use::Vertex, 32768, true);
+    Require(!tail.reused && tail.from == 32768 && tail.buffer->Bytes().size() == 65536 && sameAsGuest(tail, 32768, 65536), "a vertex window copy is wrong");
     KeepDrawInput(&recorder, window, tail, Use::Vertex, 0);
-    Require(CopyDrawInput(context, &recorder, window, 16384, 1, Use::Vertex, 8192, true).buffer == tail.buffer, "the same vertex window was copied again");
-    Require(CopyDrawInput(context, &recorder, window, 12288, 1, Use::Vertex, 9216, true).buffer == tail.buffer, "a vertex window inside the kept one was copied again");
-    words[(32768 + 1024) / 4] = 0x1234;
-    Require(CopyDrawInput(context, &recorder, window, 16384, 1, Use::Vertex, 8192, true).reused, "a store below a vertex window made its snapshot stale");
-    words[(32768 + 13312) / 4] = 0x5678;
-    const auto lower = CopyDrawInput(context, &recorder, window, 12288, 1, Use::Vertex, 4096, true);
-    Require(lower.reused && lower.buffer == tail.buffer && sameAsGuest(lower, 4096, 12288), "a vertex window below the kept one was not filled in from the guest");
-    const auto past = CopyDrawInput(context, &recorder, window, 16384, 1, Use::Vertex, 8192, true);
-    Require(!past.reused && sameAsGuest(past, 8192, 16384), "filling in a vertex window hid a store past the read that filled it");
+    Require(CopyDrawInput(context, &recorder, window, 65536, 1, Use::Vertex, 32768, true).buffer == tail.buffer, "the same vertex window was copied again");
+    Require(CopyDrawInput(context, &recorder, window, 49152, 1, Use::Vertex, 36864, true).buffer == tail.buffer, "a vertex window inside the kept one was copied again");
+    words[(131072 + 4096) / 4] = 0x1234;
+    Require(CopyDrawInput(context, &recorder, window, 65536, 1, Use::Vertex, 32768, true).reused, "a store below a vertex window made its snapshot stale");
+    words[(131072 + 53248) / 4] = 0x5678;
+    const auto lower = CopyDrawInput(context, &recorder, window, 49152, 1, Use::Vertex, 16384, true);
+    Require(lower.reused && lower.buffer == tail.buffer && sameAsGuest(lower, 16384, 49152), "a vertex window below the kept one was not filled in from the guest");
+    const auto past = CopyDrawInput(context, &recorder, window, 65536, 1, Use::Vertex, 32768, true);
+    Require(!past.reused && sameAsGuest(past, 32768, 65536), "filling in a vertex window hid a store past the read that filled it");
     KeepDrawInput(&recorder, window, past, Use::Vertex, 0);
-    const auto below = CopyDrawInput(context, &recorder, window, 4096, 1, Use::Vertex, 1024, true);
-    Require(below.reused && below.buffer == past.buffer && sameAsGuest(below, 1024, 4096), "a read below a vertex window was not filled in from the guest into its snapshot");
-    Require(CopyDrawInput(context, &recorder, window, 16384, 1, Use::Vertex, 8192, true).buffer == past.buffer, "a read below a vertex window dropped its snapshot");
-    const auto filled = CopyDrawInput(context, &recorder, window, 16384, 1, Use::Vertex, 0, true);
-    Require(filled.reused && filled.buffer == past.buffer && sameAsGuest(filled, 0, 16384), "a whole read did not fill in the kept vertex window from the guest");
-    Require(CopyDrawInput(context, &recorder, window, 16384, 1, Use::Vertex, 4096, true).buffer == past.buffer, "a filled-in vertex window was copied again");
-    words[(32768 + 5120) / 4] = 0x9abc;
-    const auto refilled = CopyDrawInput(context, &recorder, window, 16384, 1, Use::Vertex, 4096, true);
-    Require(!refilled.reused && sameAsGuest(refilled, 4096, 16384), "a store in a filled-in vertex window was not seen");
+    const auto below = CopyDrawInput(context, &recorder, window, 16384, 1, Use::Vertex, 4096, true);
+    Require(below.reused && below.buffer == past.buffer && sameAsGuest(below, 4096, 16384), "a read below a vertex window was not filled in from the guest into its snapshot");
+    Require(CopyDrawInput(context, &recorder, window, 65536, 1, Use::Vertex, 32768, true).buffer == past.buffer, "a read below a vertex window dropped its snapshot");
+    const auto filled = CopyDrawInput(context, &recorder, window, 65536, 1, Use::Vertex, 0, true);
+    Require(filled.reused && filled.buffer == past.buffer && sameAsGuest(filled, 0, 65536), "a whole read did not fill in the kept vertex window from the guest");
+    Require(CopyDrawInput(context, &recorder, window, 65536, 1, Use::Vertex, 16384, true).buffer == past.buffer, "a filled-in vertex window was copied again");
+    words[(131072 + 20480) / 4] = 0x9abc;
+    const auto refilled = CopyDrawInput(context, &recorder, window, 65536, 1, Use::Vertex, 16384, true);
+    Require(!refilled.reused && sameAsGuest(refilled, 16384, 65536), "a store in a filled-in vertex window was not seen");
     bool refused = false;
     try {
         CopyDrawInput(context, &recorder, window, 256, 4, Use::Index32, 4);
@@ -5641,16 +5605,16 @@ void drawInputReuseTests(const Device& device, Recorder& recorder) {
         if (!refused) throw;
     }
     Require(refused, "a vertex window started at its end");
-    const auto indices = CopyDrawInput(context, &recorder, window + 24576, 256, 4, Use::Index32);
-    KeepDrawInput(&recorder, window + 24576, indices, Use::Index32, 9, 7);
-    const auto keptIndices = CopyDrawInput(context, &recorder, window + 24576, 256, 4, Use::Index32);
+    const auto indices = CopyDrawInput(context, &recorder, window + 98304, 256, 4, Use::Index32);
+    KeepDrawInput(&recorder, window + 98304, indices, Use::Index32, 9, 7);
+    const auto keptIndices = CopyDrawInput(context, &recorder, window + 98304, 256, 4, Use::Index32);
     Require(keptIndices.reused && keptIndices.derived == 9 && keptIndices.lowest == 7, "a kept index copy lost its lowest index");
-    const auto rangeAddress = window + 28672;
-    const auto rangeGeneration = CollectWrites(rangeAddress, 4096);
-    recorder.KeepHighestIndex(rangeAddress, 4096, Use::Index16, rangeGeneration, GuestAllocations::GuestAllocationsGeneration_nid_postfix(), 9u, 4u);
+    const auto rangeAddress = window + 114688;
+    const auto rangeGeneration = CollectWrites(rangeAddress, 16384);
+    recorder.KeepHighestIndex(rangeAddress, 16384, Use::Index16, rangeGeneration, GuestAllocations::GuestAllocationsGeneration_nid_postfix(), 9u, 4u);
     std::optional<std::uint32_t> rangeHighest;
     std::uint32_t rangeLowest = 0;
-    Require(recorder.KnownHighestIndex(rangeAddress, 4096, Use::Index16, rangeHighest, &rangeLowest) && rangeHighest == 9u && rangeLowest == 4u, "a kept index range lost its lowest index");
+    Require(recorder.KnownHighestIndex(rangeAddress, 16384, Use::Index16, rangeHighest, &rangeLowest) && rangeHighest == 9u && rangeLowest == 4u, "a kept index range lost its lowest index");
     recorder.Sync();
 }
 
@@ -7639,18 +7603,6 @@ void importWatchTests(const Device& device) {
     Require(probe.failure == nullptr, std::string("(u) the import probe failed at ") + (probe.failure != nullptr ? probe.failure : "") + " (" + std::to_string(static_cast<int>(probe.result)) + ")");
     std::cout << "import probe: " << probe.writtenAfterSubmit << " of " << probe.pages << " scratch pages written after a GPU read, " << probe.writtenAfterFill << " after a GPU write, " << probe.writtenAtImport << " after the import\n";
     Require(probe.writtenByCpu != 0, "(u) a CPU store after the import probe's GPU read was not collected");
-    const int udmabuf = context.dmaBufImport ? open("/dev/udmabuf", O_RDWR | O_CLOEXEC) : -1;
-    if (udmabuf >= 0) close(udmabuf);
-    if (context.dmaBufImport && udmabuf < 0) {
-        std::cout << "/dev/udmabuf is not accessible: the dma-buf import probe not tested\n";
-    } else if (context.dmaBufImport) {
-        const auto dmaBuf = ProbeDmaBufImportWriteProtection(context);
-        Require(dmaBuf.failure == nullptr, std::string("(u) the dma-buf import probe failed at ") + (dmaBuf.failure != nullptr ? dmaBuf.failure : "") + " (" + std::to_string(static_cast<int>(dmaBuf.result)) + ")");
-        Require(dmaBuf.writtenByCpu != 0, "(u) a CPU store into a dma-buf imported scratch range was not collected");
-        std::cout << "dma-buf import probe: " << dmaBuf.writtenAfterSubmit << " of " << dmaBuf.pages << " scratch pages written after a GPU read, " << dmaBuf.writtenAtImport << " after the import, " << dmaBuf.writtenByCpu << " after a CPU store\n";
-    } else {
-        std::cout << "dma-buf imports unavailable: the dma-buf import probe not tested\n";
-    }
     const auto decided = PrepareImportWatch(context);
     struct Restore {
         const Context& context;
@@ -9314,7 +9266,7 @@ void writeBackPaddingTests(const Device& device, Recorder& recorder, bool watche
         const bool importWatched = [&] {
             if (!watched) return false;
             std::lock_guard gpu(GpuMutex());
-            return WatchedAfterSettle(base, address, surfaceBytes);
+            return AgcDriver::GuestMemory::Watched(address, surfaceBytes);
         }();
         TextureDetiler detiler(base);
         auto context = base;
@@ -15810,7 +15762,6 @@ bool vertexTargetRangeTests(const Device& device, Recorder& recorder, bool impor
     context.recorder = &recorder;
     if (!imported) {
         context.hostImportAlignment = 0;
-        context.dmaBufImport = false;
     }
     TextureDetiler detiler(context);
     context.detiler = &detiler;
@@ -15992,15 +15943,6 @@ bool vertexTargetRangeTests(const Device& device, Recorder& recorder, bool impor
     return true;
 }
 
-std::uint64_t processPrivateBytes() {
-    std::ifstream status("/proc/self/status");
-    std::string line;
-    while (std::getline(status, line)) {
-        if (line.rfind("RssAnon:", 0) == 0) return std::stoull(line.substr(8)) * 1024u;
-    }
-    return 0;
-}
-
 // What one graphics pipeline the store keeps costs: `count` pipelines, each with its own fragment
 // module (so its own fragment shader library), built through CachedPipeline and held, after their
 // optimized relinks; process private bytes and VK_EXT_memory_budget heap usage before and after,
@@ -16049,7 +15991,7 @@ int pipelineStoreMemoryBench(const Device& device, std::uint32_t count) {
     };
     const auto sample = [&] {
         WaitForOptimizedPipelines(context.device);
-        return Sample{processPrivateBytes(), device.MemoryUsage()};
+        return Sample{AgcDriver::ReadProcessPrivateBytes().value_or(0), device.MemoryUsage()};
     };
     build(count);
     const auto before = sample();
@@ -17927,18 +17869,6 @@ int main(int argc, char** argv) {
             importWatchTests(device);
             return 0;
         }
-        if (argc == 2 && std::string_view(argv[1]) == "--import-watch-other-family-only") {
-            if (device.GetContext().settleQueue == VK_NULL_HANDLE) {
-                std::cout << "skipped, no other queue family to settle imports on\n";
-                return 77;
-            }
-            importWatchTests(device);
-            return 0;
-        }
-        if (argc == 2 && (std::string_view(argv[1]) == "--settle-initial-dcc-only" || std::string_view(argv[1]) == "--settle-initial-dcc-committer-only")) {
-            std::cout << "skipped, the device has no deferred settle of host imports: imports under 1 MiB wait for one only on Windows\n";
-            return 77;
-        }
         if (argc == 2 && std::string_view(argv[1]) == "--windowed-import-refresh-only") return windowedImportRefreshTests(device) ? 0 : 77;
         if (argc == 2 && std::string_view(argv[1]) == "--host-import-retirement-only") {
             const auto alignment = device.GetContext().hostImportAlignment;
@@ -18438,8 +18368,8 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--draw-input-reuse-only") {
-            if (!AgcDriver::GuestMemory::WriteWatched() || !DmaBufDeviceOpens()) {
-                if (!DmaBufDeviceOpens()) std::cout << "skipped, host imports are unavailable: /dev/udmabuf cannot be opened\n";
+            if (!AgcDriver::GuestMemory::WriteWatched()) {
+                std::cout << "skipped, write tracking is unavailable\n";
                 return 77;
             }
             drawInputReuseTests(device, recorder);
@@ -18505,10 +18435,6 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--draw-input-mirrors-only") {
-            if (!DmaBufDeviceOpens()) {
-                std::cout << "skipped, host imports are unavailable: /dev/udmabuf cannot be opened\n";
-                return 77;
-            }
             if (Recorder::DrawInputMirrors() && !device.GetContext().HostMemoryType(~0u)) {
                 std::cout << "skipped, the device has no memory type outside its device-local heaps, so draw inputs get no device-local mirror\n";
                 return 77;

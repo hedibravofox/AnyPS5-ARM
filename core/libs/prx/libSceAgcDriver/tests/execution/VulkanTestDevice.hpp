@@ -9,8 +9,6 @@
 #include <cstdlib>
 #include <exception>
 #include <memory>
-#include <fcntl.h>
-#include <unistd.h>
 
 constexpr int VulkanTestSkipped = 77;
 
@@ -31,19 +29,6 @@ inline std::unique_ptr<AgcDriver::VulkanDevice> OpenVulkanTestDevice() {
         std::printf("skipped, no usable Vulkan device: %s\n", error.what());
         return nullptr;
     }
-}
-
-inline bool SharedMemoryReachableByGpuStores() {
-    const int fd = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
-    if (fd < 0) return false;
-    close(fd);
-    return true;
-}
-
-inline bool SkipWithoutSharedMemoryStores() {
-    if (SharedMemoryReachableByGpuStores()) return false;
-    std::puts("skipped, host imports are unavailable: /dev/udmabuf cannot be opened");
-    return true;
 }
 
 inline std::uint32_t PixelPushOffset(std::uint32_t vertexPush, const ShaderRecompiler::SpirvTarget& target) {

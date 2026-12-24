@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <optional>
 #include <vector>
 
 namespace ShaderRecompiler {
@@ -57,7 +58,17 @@ struct MslProgram {
     bool readsBarycentrics = false;
     bool pullsVertexAttributes = false;
     bool drawsRectLists = false;
+    std::uint32_t tessellationModes = 0;
     ShaderModuleFacts facts;
+};
+
+struct MslTessellationModes {
+    std::uint32_t domain = 0;
+    std::uint32_t partitioning = 0;
+    std::uint32_t outputTopology = 0;
+    std::uint32_t outputControlPoints = 0;
+    std::uint32_t inputControlPoints = 0;
+    bool operator==(const MslTessellationModes&) const = default;
 };
 
 inline constexpr std::uint32_t MslModuleMagic = 0x314c534du;
@@ -69,6 +80,8 @@ inline constexpr std::uint32_t MslModuleReadsBarycentricsFlag = 4u;
 inline constexpr std::uint32_t MslModulePullsVertexAttributesFlag = 8u;
 inline constexpr std::uint32_t MslModuleDrawsRectListsFlag = 16u;
 inline constexpr std::uint32_t MslModuleRectListRefusalShift = 8u;
+inline constexpr std::uint32_t MslModuleTessellationFlag = 0x80000000u;
+inline constexpr std::uint32_t MslModuleMaxControlPoints = 32u;
 
 MslProgram EmitMsl(const IrProgram& program, const ShaderStageInputInfo& inputInfo, const CompiledBindingLayout& bindings, const ShaderTargetOptions& target);
 bool IsMslModuleWords(std::span<const std::uint32_t> words);
@@ -81,6 +94,7 @@ std::string_view MslModuleRectListRefusal(std::span<const std::uint32_t> words);
 bool MslModuleReadsBarycentrics(std::span<const std::uint32_t> words);
 bool MslModulePullsVertexAttributes(std::span<const std::uint32_t> words);
 bool MslModuleDrawsRectLists(std::span<const std::uint32_t> words);
+std::optional<MslTessellationModes> MslModuleTessellationModes(std::span<const std::uint32_t> words);
 std::uint32_t MslBufferFormatBytes(std::uint32_t format);
 std::vector<std::uint32_t> MslPipelineConstants(std::string_view source);
 std::vector<std::uint32_t> SpecializeMslModule(std::span<const std::uint32_t> words, std::span<const PipelineSpecializationConstant> constants);

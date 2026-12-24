@@ -1,3 +1,5 @@
+#include "prx/libkernel/include/Api.hpp"
+#include "prx/libSceAgcDriver/Eq/include/Event.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
@@ -5,6 +7,8 @@
 #include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureTiling.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
+#include "prx/libc/include/GuestWriteWatch.hpp"
+#include "prx/libkernel/Equeue/Equeue.hpp"
 #include "VulkanTestDevice.hpp"
 #include <algorithm>
 #include <array>
@@ -15,10 +19,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <memory>
 #include <span>
 #include <string>
 #include <thread>
 #include <vector>
+#include <sys/mman.h>
 
 namespace {
 
@@ -39,6 +45,11 @@ constexpr std::uint32_t TiledSide = 16;
 constexpr std::uint32_t OccasionalSide = 256;
 constexpr std::size_t OccasionalOffset = 0x100000;
 constexpr std::size_t OccasionalLabelOffset = 0x8200;
+constexpr std::uint32_t LargeSide = 1024;
+constexpr std::size_t LargeBytes = 0x400000;
+constexpr std::size_t KeptBytes = 0x10000;
+constexpr std::size_t LabelWords = 8;
+constexpr std::size_t LargeLabelOffset = 0x8300;
 constexpr std::uint32_t Format32Uint = 20;
 constexpr std::uint32_t TileR64KBX = 0x1b;
 constexpr std::size_t TiledOffset = 0x10000;
@@ -47,6 +58,7 @@ constexpr std::uint32_t Untouched = 0xdeadbeefu;
 constexpr std::uint32_t Written = 0x12345678u;
 constexpr std::uint32_t Rewritten = 0x0badcafeu;
 constexpr std::uint32_t WrittenAgain = 0x600dd00du;
+constexpr std::uint32_t Overwritten = 0x0c0ffee0u;
 
 alignas(256) constexpr std::array<std::uint32_t, 24> StoreCode{
     0x4a500081, 0xd5690014, 0x0201ff28, 0x9e3779b1, 0x4a2a28ff, 0x7f4a7c15, 0x4a2c28ff, 0xfe94f82a,
@@ -60,6 +72,10 @@ alignas(256) constexpr std::array<std::uint32_t, 7> TiledStoreCode{
 
 alignas(256) constexpr std::array<std::uint32_t, 7> RewriteStoreCode{
     0x7e040300, 0x7e060280, 0x7e0202ff, Rewritten, 0xf0200108, 0x00020102, 0xbf810000,
+};
+
+alignas(256) constexpr std::array<std::uint32_t, 8> TiledCopyCode{
+    0x7e040300, 0x7e060280, 0xf0000108, 0x00000102, 0xbf8c0000, 0xf0200108, 0x00020102, 0xbf810000,
 };
 
 alignas(256) constexpr std::array<std::uint32_t, 7> AgainStoreCode{
@@ -244,6 +260,150 @@ void ReadOccasionalAfterLabel(std::uint8_t* block) {
     Require(StorageTexture::OccasionalLabelStores() == stored + 2u, "occasional readback label: a write after a long gap was not chosen for its label");
 }
 
+class LargeBlock {
+public:
+    explicit LargeBlock(bool watched) : watched(watched) {
+        mapped = static_cast<std::uint8_t*>(mmap(nullptr, 2 * LargeBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        Require(mapped != MAP_FAILED, "large readback label: cannot map the guest block");
+        block = reinterpret_cast<std::uint8_t*>((reinterpret_cast<std::uintptr_t>(mapped) + LargeBytes - 1) & ~(LargeBytes - 1));
+        if (watched) GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, LargeBytes);
+        GuestAllocations::Mutation().Add(block, LargeBytes, true, true, true);
+    }
+
+    ~LargeBlock() {
+        GuestAllocations::Mutation().Remove(block);
+        if (watched) GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block, LargeBytes);
+        munmap(mapped, 2 * LargeBytes);
+    }
+
+    LargeBlock(const LargeBlock&) = delete;
+    LargeBlock& operator=(const LargeBlock&) = delete;
+
+    std::uint8_t* Data() { return block; }
+
+    bool Watched() const { return watched; }
+
+private:
+    bool watched = false;
+    std::uint8_t* mapped = nullptr;
+    std::uint8_t* block = nullptr;
+};
+
+void ReadLargeAfterLabel(LargeBlock& image, std::uint8_t* block) {
+    using AgcDriver::Graphics::StorageTexture;
+    auto* texels = reinterpret_cast<std::uint32_t*>(image.Data());
+    auto* label = reinterpret_cast<std::uint32_t*>(block + LargeLabelOffset);
+    const auto bytes = AgcDriver::Graphics::DescribeSurface(AgcDriver::Graphics::DecodeTextureResource(TiledDescriptor(texels, LargeSide))).guestBytes;
+    Require(bytes > StorageTexture::OccasionalStoreBytes && bytes <= LargeBytes, "large readback label: the test image is not larger than an occasional store");
+    std::fill(texels, texels + bytes / 4u, Untouched);
+    const auto userData = TiledUserData(texels, LargeSide);
+    const bool traps = image.Watched() && std::getenv("APS5_NO_LABEL_READ_TRAP") == nullptr;
+    const auto trapped = StorageTexture::OccasionalLabelTraps();
+    const auto stored = StorageTexture::OccasionalLabelStores();
+    const auto chosen = [&](std::uint64_t count) { return StorageTexture::OccasionalLabelTraps() == trapped + (traps ? count : 0u) && StorageTexture::OccasionalLabelStores() == stored + (traps ? 0u : count); };
+    SubmitAndWait(Commands(TiledStoreCode, TiledThreads, userData, label), label, "large readback label");
+    Require(CountHolding(texels, bytes, Written) == TiledThreads, "large readback label: the first write of an image is not in the bytes read after the label");
+    Require(chosen(1u), "large readback label: the first write of an image was not chosen for its label");
+    SubmitAndWait(Commands(RewriteStoreCode, TiledThreads, userData, label), label, "large readback label");
+    StorageTexture::NoteFlip();
+    SubmitAndWait(Commands(RewriteStoreCode, TiledThreads, userData, label), label, "large readback label");
+    Require(chosen(1u), "large readback label: an image written on consecutive flips was chosen for its label");
+    for (std::uint64_t flip = 0; flip <= StorageTexture::OccasionalWriteFlips; ++flip) StorageTexture::NoteFlip();
+    SubmitAndWait(Commands(AgainStoreCode, TiledThreads, userData, label), label, "large readback label");
+    Require(CountHolding(texels, bytes, WrittenAgain) == TiledThreads, "large readback label: a write after a long gap is not in the bytes read after the label");
+    Require(chosen(2u), "large readback label: a write after a long gap was not chosen for its label");
+}
+
+void StorePending() {
+    AgcDriverWaitIdle_nid_postfix();
+    std::lock_guard lock(AgcDriver::GuestMemory::GpuMutex());
+    static_cast<void>(AgcDriver::Graphics::StorageTexture::FlushAllPendingUntil("test", [] { return false; }));
+}
+
+void ReadCopyAfterLabel(LargeBlock& source, LargeBlock& destination, std::uint8_t* block) {
+    auto* from = reinterpret_cast<std::uint32_t*>(source.Data());
+    auto* to = reinterpret_cast<std::uint32_t*>(destination.Data());
+    auto* label = reinterpret_cast<std::uint32_t*>(block + LargeLabelOffset);
+    std::fill(from, from + LargeBytes / 4u, Untouched);
+    std::fill(to, to + LargeBytes / 4u, Untouched);
+    auto userData = TiledUserData(to, LargeSide);
+    const auto read = TiledDescriptor(from, LargeSide);
+    std::copy(read.begin(), read.end(), userData.begin());
+    auto words = Commands(TiledStoreCode, TiledThreads, TiledUserData(from, LargeSide), label);
+    words.resize(words.size() - LabelWords);
+    const auto copy = Commands(TiledCopyCode, TiledThreads, userData, label);
+    words.insert(words.end(), copy.begin(), copy.end());
+    SubmitAndWait(std::move(words), label, "copy readback label");
+    Require(CountHolding(to, LargeBytes, Written) == TiledThreads, "copy readback label: an image a shader copied from another is not in the bytes read after the label");
+}
+
+void OverwriteAfterLabel(LargeBlock& image, std::uint8_t* block, std::size_t kept) {
+    auto* texels = reinterpret_cast<std::uint32_t*>(image.Data());
+    auto* label = reinterpret_cast<std::uint32_t*>(block + LargeLabelOffset);
+    std::fill(texels, texels + LargeBytes / 4u, Untouched);
+    SubmitAndWait(Commands(TiledStoreCode, TiledThreads, TiledUserData(texels, LargeSide), label), label, "overwrite after label");
+    auto* rest = texels + kept / 4u;
+    const auto restBytes = LargeBytes - kept;
+    std::fill(rest, rest + restBytes / 4u, Overwritten);
+    Require(CountHolding(rest, restBytes, Overwritten) == restBytes / 4u, "overwrite after label: the bytes the CPU wrote are not there right after");
+    StorePending();
+    Require(CountHolding(rest, restBytes, Overwritten) == restBytes / 4u, "overwrite after label: a store of the image replaced bytes the CPU wrote after the label");
+    if (kept != 0) Require(CountHolding(texels, kept, Written) == TiledThreads, "overwrite after label: the image is not in the bytes the CPU left alone");
+}
+
+class InterruptEvents {
+public:
+    InterruptEvents() {
+        Require(sceKernelCreateEqueue(&queue, "AGC image readback") == 0, "interrupt readback: event queue creation failed");
+        owner = EqueuePin_nid_postfix(queue);
+        Require(sceAgcDriverAddEqEvent(queue, 0, &tag) == 0, "interrupt readback: graphics event registration failed");
+    }
+
+    ~InterruptEvents() {
+        static_cast<void>(sceAgcDriverDeleteEqEvent(queue, 0));
+        owner.reset();
+        static_cast<void>(sceKernelDeleteEqueue(queue));
+    }
+
+    InterruptEvents(const InterruptEvents&) = delete;
+    InterruptEvents& operator=(const InterruptEvents&) = delete;
+
+    void Clear() {
+        std::array<KernelEvent, 4> stale{};
+        while (owner->GetTriggeredEvents(stale.data(), static_cast<int>(stale.size())) > 0) {}
+    }
+
+    bool Wait() {
+        std::array<KernelEvent, 1> delivered{};
+        const auto start = std::chrono::steady_clock::now();
+        while (owner->GetTriggeredEvents(delivered.data(), 1) != 1) {
+            if (std::chrono::steady_clock::now() - start > std::chrono::seconds(5)) return false;
+            std::this_thread::yield();
+        }
+        return delivered[0].udata == &tag;
+    }
+
+private:
+    KernelEqueue queue = 0;
+    KernelEqueueRef owner;
+    int tag = 0;
+};
+
+void ReadAfterInterrupt(InterruptEvents& events, LargeBlock& image, std::uint32_t side) {
+    auto* texels = reinterpret_cast<std::uint32_t*>(image.Data());
+    const auto bytes = AgcDriver::Graphics::DescribeSurface(AgcDriver::Graphics::DecodeTextureResource(TiledDescriptor(texels, side))).guestBytes;
+    Require(bytes <= LargeBytes, "interrupt readback: the test image does not fit its block");
+    std::fill(texels, texels + bytes / 4u, Untouched);
+    auto words = Commands(TiledStoreCode, TiledThreads, TiledUserData(texels, side), nullptr);
+    words.resize(words.size() - LabelWords);
+    words.insert(words.end(), {0xc0064900u, 0x514u, 2u << 24u, 0u, 0u, 0u, 0u, 0u});
+    events.Clear();
+    Packet packet{words.data(), static_cast<std::uint32_t>(words.size()), 0, {}};
+    AgcDriver::Submit(&packet, 0);
+    Require(events.Wait(), "interrupt readback: the interrupt after the dispatch was not delivered");
+    Require(CountHolding(texels, bytes, Written) == TiledThreads, "interrupt readback: an image of " + std::to_string(bytes) + " bytes is not in the bytes read after an interrupt without a label");
+}
+
 }
 
 int main() {
@@ -256,6 +416,24 @@ int main() {
         ReadAfterLabel(block.Data());
         ReadTiledAfterLabel(block.Data());
         ReadOccasionalAfterLabel(block.Data());
+        std::array<LargeBlock, 5> trapped{LargeBlock(true), LargeBlock(true), LargeBlock(true), LargeBlock(true), LargeBlock(true)};
+        std::array<LargeBlock, 5> stored{LargeBlock(false), LargeBlock(false), LargeBlock(false), LargeBlock(false), LargeBlock(false)};
+        for (auto* blocks : {&stored, &trapped}) {
+            ReadLargeAfterLabel((*blocks)[0], block.Data());
+            ReadCopyAfterLabel((*blocks)[1], (*blocks)[2], block.Data());
+            OverwriteAfterLabel((*blocks)[3], block.Data(), 0);
+            OverwriteAfterLabel((*blocks)[4], block.Data(), KeptBytes);
+        }
+        std::vector<std::unique_ptr<LargeBlock>> interrupted;
+        {
+            InterruptEvents events;
+            for (const bool watched : {false, true}) {
+                for (const auto side : {TiledSide, OccasionalSide, LargeSide}) {
+                    interrupted.push_back(std::make_unique<LargeBlock>(watched));
+                    ReadAfterInterrupt(events, *interrupted.back(), side);
+                }
+            }
+        }
         AgcDriverWaitIdle_nid_postfix();
         AgcDriverShutdown_nid_postfix();
         std::puts("linear readback label tests passed");

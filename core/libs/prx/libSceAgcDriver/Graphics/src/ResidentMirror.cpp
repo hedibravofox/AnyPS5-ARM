@@ -210,89 +210,12 @@ bool allZero(std::uint64_t begin, std::uint64_t end) {
     return true;
 }
 
-struct Mapping {
-    std::uint64_t begin = 0;
-    std::uint64_t end = 0;
-    bool readable = false;
-    bool privateAnonymous = false;
-};
-
-std::vector<Mapping> mappings(std::uint64_t begin, std::uint64_t end) {
-    std::vector<Mapping> found;
+std::vector<Candidate> possiblyNonzero(std::uint64_t begin, std::uint64_t end) {
+    std::vector<Candidate> found;
     HostMapping::Walk(begin, end, "heap mirror pages", [&](const HostMapping::Mapping& mapping) {
-        found.push_back({std::max(mapping.start, begin), std::min(mapping.end, end), mapping.readable, mapping.inode == 0 && !mapping.shared});
+        found.push_back({std::max(mapping.start, begin), std::min(mapping.end, end), mapping.readable});
     });
     return found;
-}
-
-void fileData(std::vector<Candidate>& maybe, const Mapping& mapping, int file, std::uint64_t offset) {
-    const auto end = offset + (mapping.end - mapping.begin);
-    auto at = static_cast<off_t>(offset);
-    while (static_cast<std::uint64_t>(at) < end) {
-        const auto data = lseek(file, at, SEEK_DATA);
-        if (data < 0) {
-            Require(errno == ENXIO, "SEEK_DATA on a heap mirror's shared backing failed");
-            return;
-        }
-        if (static_cast<std::uint64_t>(data) >= end) return;
-        const auto hole = lseek(file, data, SEEK_HOLE);
-        Require(hole >= 0, "SEEK_HOLE on a heap mirror's shared backing failed");
-        const auto stop = std::min<std::uint64_t>(static_cast<std::uint64_t>(hole), end);
-        maybe.push_back({mapping.begin + (static_cast<std::uint64_t>(data) - offset), mapping.begin + (stop - offset), mapping.readable});
-        at = static_cast<off_t>(stop);
-    }
-}
-
-void populatedPages(std::vector<Candidate>& maybe, const Mapping& mapping) {
-    static const auto page = static_cast<std::uint64_t>(sysconf(_SC_PAGESIZE));
-    const int file = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
-    Require(file >= 0, "cannot open /proc/self/pagemap for a heap mirror's pages");
-    constexpr std::size_t Entries = 4096;
-    std::array<std::uint64_t, Entries> entries{};
-    const auto first = mapping.begin / page;
-    const auto last = (mapping.end + page - 1) / page;
-    for (auto at = first; at < last;) {
-        const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(Entries, last - at));
-        const auto read = pread(file, entries.data(), count * sizeof(std::uint64_t), static_cast<off_t>(at * sizeof(std::uint64_t)));
-        if (read != static_cast<ssize_t>(count * sizeof(std::uint64_t))) {
-            close(file);
-            throw std::runtime_error("reading /proc/self/pagemap for a heap mirror's pages failed");
-        }
-        for (std::size_t index = 0; index < count; ++index) {
-            constexpr std::uint64_t present = std::uint64_t{1} << 63u;
-            constexpr std::uint64_t swapped = std::uint64_t{1} << 62u;
-            if ((entries[index] & (present | swapped)) == 0) continue;
-            const auto address = (at + index) * page;
-            const auto from = std::max(address, mapping.begin);
-            const auto to = std::min(address + page, mapping.end);
-            if (!maybe.empty() && maybe.back().end == from && maybe.back().readable == mapping.readable) maybe.back().end = to;
-            else maybe.push_back({from, to, mapping.readable});
-        }
-        at += count;
-    }
-    close(file);
-}
-
-std::vector<Candidate> possiblyNonzero(std::uint64_t begin, std::uint64_t end) {
-    std::vector<Candidate> maybe;
-    for (const auto& mapping : mappings(begin, end)) {
-        int file = -1;
-        std::uint64_t offset = 0;
-        if (GuestArena::GuestArenaSharedBacking_nid_postfix(static_cast<std::uintptr_t>(mapping.begin), static_cast<std::size_t>(mapping.end - mapping.begin), &file, &offset)) {
-            try {
-                fileData(maybe, mapping, file, offset);
-            } catch (...) {
-                close(file);
-                throw;
-            }
-            close(file);
-        } else if (mapping.privateAnonymous) {
-            populatedPages(maybe, mapping);
-        } else {
-            maybe.push_back({mapping.begin, mapping.end, mapping.readable});
-        }
-    }
-    return maybe;
 }
 
 }

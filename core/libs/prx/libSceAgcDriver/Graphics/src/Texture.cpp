@@ -5310,6 +5310,7 @@ std::optional<StorageTexture::WriteRecord> StorageTexture::LastWrite(std::uint64
 namespace {
 std::atomic<std::uint64_t> flipSerial{0};
 std::atomic<std::uint64_t> occasionalLabelStores{0};
+std::atomic<std::uint64_t> occasionalLabelTraps{0};
 }
 
 void StorageTexture::NoteFlip() {
@@ -5322,6 +5323,10 @@ std::uint64_t StorageTexture::FlipSerial() {
 
 std::uint64_t StorageTexture::OccasionalLabelStores() {
     return occasionalLabelStores.load(std::memory_order_relaxed);
+}
+
+std::uint64_t StorageTexture::OccasionalLabelTraps() {
+    return occasionalLabelTraps.load(std::memory_order_relaxed);
 }
 
 void StorageTexture::noteGpuWrite(std::uint32_t first, std::uint32_t count) {
@@ -6750,10 +6755,15 @@ void StorageTexture::StoreReadbackBeforeLabel(const char* reason, VkDevice devic
         const bool occasionalDue = occasionalWrites.exchange(false);
         for (auto* texture : pending.textures) {
             if (!occasionalDue) break;
-            if (texture->descriptor.tileMode == TextureTileMode::kLinear || texture->guestBytes <= SmallStoreBytes || texture->guestBytes > OccasionalStoreBytes) continue;
+            if (texture->descriptor.tileMode == TextureTileMode::kLinear || texture->guestBytes <= SmallStoreBytes) continue;
             if (!texture->writtenOccasionally.load(std::memory_order_relaxed)) continue;
             if (device != VK_NULL_HANDLE && texture->context.device != device) {
                 occasionalWrites.store(true);
+                continue;
+            }
+            if (trap && texture->guestBytes > OccasionalStoreBytes && trapReadsAtLabel(texture)) {
+                texture->writtenOccasionally.store(false, std::memory_order_relaxed);
+                occasionalLabelTraps.fetch_add(1, std::memory_order_relaxed);
                 continue;
             }
             const auto coversTrapped = [&](const StorageTexture* other) { return other != texture && other->readTrapped.load(std::memory_order_acquire) && other->overlaps(texture->descriptor.baseAddress, static_cast<std::size_t>(texture->guestBytes)); };

@@ -1686,8 +1686,7 @@ const HostImport* InPlaceDrawInput(const Context& context, std::uint64_t address
     if (import == nullptr) return nullptr;
     const auto offset = HostImportOffset(*import, address);
     bindingBytes = std::max(bindingBytes, bytes);
-    Require(import->lead <= std::numeric_limits<std::uint64_t>::max() - import->bytes, "host import buffer size overflow");
-    const auto importBytes = import->bytes + import->lead;
+    const auto importBytes = import->bytes;
     if (offset % alignment != 0 || offset > importBytes || bindingBytes > importBytes - offset) return nullptr;
     recorder->NotePendingRead(address, bytes, Recorder::ReadKind::DrawInput);
     if (behindGpuWrite != nullptr && behind) *behindGpuWrite = true;

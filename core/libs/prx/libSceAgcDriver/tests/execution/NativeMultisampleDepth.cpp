@@ -50,6 +50,7 @@
 #include <tuple>
 #include <utility>
 #include <vector>
+#include <unistd.h>
 #include <sys/mman.h>
 
 namespace AgcDriver {
@@ -193,14 +194,6 @@ public:
             address.bufferDeviceAddressMultiDevice = VK_FALSE;
             std::vector<const char*> enabledExtensions;
             if (externalHost) enabledExtensions.insert(enabledExtensions.end(), externalHostNames.begin(), externalHostNames.end());
-            bool dmaBufImport = false;
-            if (externalHost) {
-                dmaBufImport = supported(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) && supported(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
-                if (dmaBufImport) {
-                    enabledExtensions.push_back(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
-                    enabledExtensions.push_back(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
-                }
-            }
             VkPhysicalDeviceMaintenance8FeaturesKHR maintenance8{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_8_FEATURES_KHR};
             if (sampleImport && supported(VK_KHR_MAINTENANCE_8_EXTENSION_NAME)) {
                 VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &maintenance8};
@@ -226,7 +219,6 @@ public:
                 context.hostImportAlignment = host.minImportedHostPointerAlignment;
                 context.bufferDeviceAddress = true;
             }
-            context.dmaBufImport = dmaBufImport;
             context.deviceProc = function<PFN_vkGetDeviceProcAddr>("vkGetDeviceProcAddr");
             context.formatProperties = function<PFN_vkGetPhysicalDeviceFormatProperties>("vkGetPhysicalDeviceFormatProperties");
             context.imageFormatProperties = function<PFN_vkGetPhysicalDeviceImageFormatProperties>("vkGetPhysicalDeviceImageFormatProperties");
@@ -2336,7 +2328,6 @@ void CheckUnwrittenGuestAccess(Context context, VkFormat format, std::uint32_t f
 enum class BufferWrite { DepthPlane, Htile };
 
 bool FixtureImportsInPlace() {
-    if (SharedMemoryReachableByGpuStores()) return true;
     const Device importing(true);
     const auto context = importing.GetContext();
     TargetMemory probe(65536u, true);
@@ -2393,7 +2384,7 @@ void CheckBufferWrites(Context context, VkFormat format, std::uint32_t fragments
         return;
     }
     if (!FixtureImportsInPlace()) {
-        std::printf("skipped native depth buffer writes: /dev/udmabuf cannot be opened and the fixture is not imported in place without it\n");
+        std::printf("skipped native depth buffer writes: the fixture is not imported in place\n");
         return;
     }
     for (const auto write : {BufferWrite::DepthPlane, BufferWrite::Htile}) CheckBufferWrite(context, format, fragments, write);
@@ -4237,124 +4228,6 @@ void CheckBarePlanePublication(Context context, std::uint32_t samples, BarePubli
     std::printf("Native D32 without stencil or HTILE publication samples=%u mode=%u checked\n", samples, static_cast<std::uint32_t>(mode));
 }
 
-bool CheckFillOverPendingImport(Context context, Recorder& recorder, std::uint32_t fragments) {
-    const VkExtent2D extent{5u, 3u};
-    const auto bytes = static_cast<std::size_t>(MultisampledDepthBytes_nid_no_patch(extent, 4u, fragments));
-    TargetMemory memory(bytes), metadata(65536u, true);
-    const auto metadataBytes = static_cast<std::size_t>(HtileMetadataBytes(extent));
-    std::memset(metadata.Data(), 0, 65536u);
-    DepthTarget target{memory.Address(), 0u, extent, VK_FORMAT_D32_SFLOAT, 0.0f, 0u, metadata.Address(), false, fragments};
-    target.depthSwizzle = 24u;
-    target.iterate256 = target.htilePipeAligned = true;
-    target.htileDepthOnly = true;
-    struct Cleanup {
-        Recorder& recorder;
-        Context context;
-        std::uint64_t htile;
-        ImportWatch decided;
-        ~Cleanup() {
-            recorder.Sync();
-            ClearCachedTextures(context.device);
-            ClearDepthSurfaces(context.device);
-            {
-                std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
-                static_cast<void>(WatchedAfterSettle(context, htile, 65536u));
-            }
-            SetImportWatch(context, decided);
-            ClearHostImports(context.device);
-        }
-    } cleanup{recorder, context, metadata.Address(), PrepareImportWatch(context)};
-    DepthSurfaceView(context, target);
-    const auto words = DepthSampleWords(target);
-    Require(CachedSampledTexture(context, words) != nullptr, "native depth for the fill over a pending import was not imported");
-    SetImportWatch(context, ImportWatch::Unwatch);
-    const auto* import = HostImportFor(context, metadata.Address(), 65536u);
-    SetImportWatch(context, cleanup.decided);
-    if (import == nullptr || !import->unwatched || AgcDriver::GuestMemory::Watched(metadata.Address(), metadataBytes)) return false;
-    NoteDepthMetadataFill(target.htileAddress, metadataBytes, 0u);
-    AgcDriver::GuestMemory::StoreOwnBytes(target.htileAddress, metadataBytes, [&] { std::memset(metadata.Data(), 0, metadataBytes); });
-    std::string error;
-    std::shared_ptr<Texture> sampled;
-    try {
-        sampled = CachedSampledTexture(context, words);
-    } catch (const std::runtime_error& refusal) {
-        error = refusal.what();
-    }
-    Require(error.empty(), "native depth sampled after a whole HTILE fill over a pending import refused: " + error);
-    Require(sampled != nullptr, "native depth sampled after a whole HTILE fill over a pending import gave no texture");
-    std::printf("Native depth HTILE fill over a pending import samples=%u: the import is settled before the fill's watch check and sampling continues\n", fragments);
-    return true;
-}
-
-bool CheckSettleKeepsImportOwner(Context owner, Context other) {
-    TargetMemory metadata(65536u, true);
-    std::memset(metadata.Data(), 0, 65536u);
-    struct Cleanup {
-        Context owner;
-        Context other;
-        std::uint64_t htile;
-        ImportWatch decided;
-        ~Cleanup() {
-            {
-                std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
-                static_cast<void>(WatchedAfterSettle(owner, htile, 65536u));
-            }
-            SetImportWatch(owner, decided);
-            ClearHostImports(owner.device);
-            ClearHostImports(other.device);
-        }
-    } cleanup{owner, other, metadata.Address(), PrepareImportWatch(owner)};
-    SetImportWatch(owner, ImportWatch::Unwatch);
-    const auto* import = HostImportFor(owner, metadata.Address(), 65536u);
-    SetImportWatch(owner, cleanup.decided);
-    if (import == nullptr || !import->unwatched || AgcDriver::GuestMemory::Watched(metadata.Address(), 65536u)) return false;
-    {
-        std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
-        SettleOwnImports(other, metadata.Address(), 65536u);
-        SettleOwnImports(owner, metadata.Address(), 65536u);
-    }
-    Require(AgcDriver::GuestMemory::Watched(metadata.Address(), 65536u), "a pending host import did not settle when another device settled the same range first");
-    std::printf("A settle for a device that does not own the host imports leaves the owner's pending import, which then settles\n");
-    return true;
-}
-
-int CheckFillOverPendingImports() {
-    std::shared_ptr<AgcDriver::VulkanDevice> device = OpenVulkanTestDevice();
-    if (device == nullptr) return VulkanTestSkipped;
-    AgcDriver::DriverDetail::DriverTestAccess::UseDevice(device);
-    const int result = [&] {
-        const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(*device);
-        auto* recorder = Recorder::Active();
-        Require(recorder != nullptr && recorder->Device() == context.device, "the driver's device did not activate its recorder");
-        if (context.settleQueue == VK_NULL_HANDLE || context.settleQueueMutex == nullptr) {
-            std::printf("skipped, the device has no queue to settle host imports on, so they are compared and never wait for a settle: an HTILE fill over a pending import not tested\n");
-            return VulkanTestSkipped;
-        }
-        std::uint32_t checked = 0u, unavailable = 0u;
-        for (const auto samples : {2u, 4u, 8u}) {
-            if (!DepthSupported(context, VK_FORMAT_D32_SFLOAT, samples)) { ++unavailable; continue; }
-            if (CheckFillOverPendingImport(context, *recorder, samples)) ++checked;
-            else ++unavailable;
-        }
-        if (const auto otherDevice = OpenVulkanTestDevice()) {
-            recorder->Activate();
-            if (CheckSettleKeepsImportOwner(context, AgcDriver::VulkanDeviceTestAccess::ContextOf(*otherDevice))) ++checked;
-            else ++unavailable;
-        }
-        recorder->Activate();
-        AgcDriverWaitIdle_nid_postfix();
-        if (checked == 0u) {
-            std::printf("skipped, the device does not defer the settle of a small host import: an HTILE fill over a pending import not tested\n");
-            return VulkanTestSkipped;
-        }
-        std::printf("Native depth HTILE fill over a pending import cases checked=%u unavailable=%u\n", checked, unavailable);
-        return 0;
-    }();
-    device.reset();
-    AgcDriver::DriverDetail::DriverTestAccess::Stop();
-    return result;
-}
-
 void CheckSmallerExtent(Context context, std::uint32_t samples) {
     constexpr VkExtent2D extent{104u, 67u}, smaller{97u, 66u};
     const auto depthBytes = static_cast<std::size_t>(MultisampledDepthBytes_nid_no_patch(extent, 4u, samples));
@@ -6118,7 +5991,6 @@ void CheckReusePublication(Context context, ReuseCase use) {
 int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--driver-path") return CheckDriverPath(false);
-        if (argc == 2 && std::string_view(argv[1]) == "--fill-over-pending-import") return CheckFillOverPendingImports();
         if (argc == 2 && std::string_view(argv[1]) == "--driver-queued-fill") return CheckDriverPath(true);
         if (argc == 2 && std::string_view(argv[1]) == "--d32-clear-publication") return CheckD32ClearPublication();
         std::unique_ptr<Device> device;
@@ -6471,7 +6343,7 @@ int main(int argc, char** argv) {
                 if (driverClearUnavailable) ++unavailable;
                 else ++checked;
             } else {
-                std::puts("skipped native depth clear through the driver: /dev/udmabuf cannot be opened and the fixture is not imported in place without it");
+                std::puts("skipped native depth clear through the driver: the fixture is not imported in place");
             }
             for (const bool one : {false, true}) {
                 for (const auto fault : {ClearFault::OverlapRecorded, ClearFault::OverlapUnarmed, ClearFault::OverlapInFlight}) {
@@ -6720,7 +6592,7 @@ int main(int argc, char** argv) {
         }
         if (argc == 2 && std::string_view(argv[1]) == "--buffer-clear") {
             if (!FixtureImportsInPlace()) {
-                std::puts("skipped, /dev/udmabuf cannot be opened and the fixture is not imported in place without it");
+                std::puts("skipped, the fixture is not imported in place");
                 return VulkanTestSkipped;
             }
             CheckDepthTarget(context, VK_FORMAT_D32_SFLOAT, 4u, false, true, false, ClearFault::DriverBufferDispatch, ClearSource::HtileDispatch, lock);

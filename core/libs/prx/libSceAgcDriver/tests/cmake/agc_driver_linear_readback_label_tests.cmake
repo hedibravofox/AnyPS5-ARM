@@ -1,5 +1,11 @@
+target_link_libraries(agc_driver_linear_readback_label_tests PRIVATE libkernel)
+
 if(BUILD_TESTING)
     set_property(TEST agc_driver_linear_readback_label APPEND PROPERTY ENVIRONMENT "APS5_DEFER_UNWATCHED_WRITEBACK=1")
     add_test(NAME agc_driver_linear_readback_label_off COMMAND agc_driver_linear_readback_label_tests)
     set_tests_properties(agc_driver_linear_readback_label_off PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_NO_LABEL_READBACK_STORE=1" SKIP_RETURN_CODE 77 PASS_REGULAR_EXPRESSION "read after the label;not stored before its label;was not chosen for its label" TIMEOUT 60)
+    add_test(NAME agc_driver_linear_readback_label_no_trap COMMAND agc_driver_linear_readback_label_tests)
+    set_tests_properties(agc_driver_linear_readback_label_no_trap PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_DEFER_UNWATCHED_WRITEBACK=1;APS5_NO_LABEL_READ_TRAP=1" SKIP_RETURN_CODE 77 TIMEOUT 60)
+    add_test(NAME agc_driver_linear_readback_label_unpipelined COMMAND agc_driver_linear_readback_label_tests)
+    set_tests_properties(agc_driver_linear_readback_label_unpipelined PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_DEFER_UNWATCHED_WRITEBACK=1;APS5_PIPELINED_DRAWS=0" SKIP_RETURN_CODE 77 TIMEOUT 60)
 endif()

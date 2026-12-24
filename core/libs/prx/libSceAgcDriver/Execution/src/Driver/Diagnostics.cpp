@@ -121,7 +121,7 @@ SynchronousDrawCompileScope::~SynchronousDrawCompileScope() {
 std::size_t AsyncComputePipelineWords() {
     static const std::size_t words = [] {
         const char* text = std::getenv("APS5_ASYNC_COMPUTE_WORDS");
-        return text != nullptr ? static_cast<std::size_t>(std::strtoull(text, nullptr, 10)) : std::size_t{32768};
+        return text != nullptr ? static_cast<std::size_t>(std::strtoull(text, nullptr, 10)) : std::size_t{98304};
     }();
     return words;
 }
@@ -323,9 +323,9 @@ bool RefusedDispatch(std::uint64_t address) {
     return shaders.reported.contains(address);
 }
 
-std::size_t MaxComputeSpirvWords() {
+std::size_t MaxComputeWords() {
     static const std::size_t words = [] {
-        const char* text = std::getenv("APS5_MAX_COMPUTE_SPIRV_WORDS");
+        const char* text = std::getenv("APS5_MAX_COMPUTE_WORDS");
         return text != nullptr ? static_cast<std::size_t>(std::strtoull(text, nullptr, 10)) : std::size_t{0};
     }();
     return words;

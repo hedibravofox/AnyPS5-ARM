@@ -19,7 +19,6 @@ HDR_OUTPUT_STATUS = re.compile(
 CTEST_SKIP_STATUS = re.compile(r"SKIP_RETURN_CODE=\d+|SKIP_REGULAR_EXPRESSION_MATCHED", re.IGNORECASE)
 SKIP_REASON = re.compile(r"\b(?:skipped,|skip:)\s*(.*)", re.IGNORECASE)
 
-NO_RESERVED_CORE = "this host reserves no committer core"
 
 ENVIRONMENT_LOADER_RETENTION = "environment binding: skipped unload checks because the platform loader retained libkernel; fallback detachment was not verified"
 
@@ -53,13 +52,6 @@ def high_refresh_limitation(output):
 def environment_loader_retention(output):
     reasons = [line.strip() for line in output.splitlines() if re.search(r"\bskipp(?:ed|ing)\b", line, re.IGNORECASE)]
     return reasons == [ENVIRONMENT_LOADER_RETENTION]
-
-
-def no_reserved_core(name, output):
-    if not name.startswith("agc_worker_affinity"):
-        return False
-    lines = [line.strip() for line in output.splitlines() if line.strip() and not emulator_log_line(line.strip())]
-    return lines == [NO_RESERVED_CORE]
 
 
 def skip_summary(output):
@@ -127,7 +119,7 @@ def main(argv=None):
             print(f"{name}: {reason}")
         return 0
     unexpected = [name for name, output in found if not device_limitations(output, (DEVICE_LIMITATION,)) and not high_refresh_limitation(output)
-                  and not (name == "guest_environment_binding_unload" and environment_loader_retention(output)) and not no_reserved_core(name, output)]
+                  and not (name == "guest_environment_binding_unload" and environment_loader_retention(output))]
     expected = "any test that reports the device limitation it needs, such as narrow subgroups, a missing extension, no display for a Vulkan window, a display without a 120 Hz mode or no permission to create a raw socket, or guest_environment_binding_unload reporting loader retention"
     if args.json:
         grouped = {}

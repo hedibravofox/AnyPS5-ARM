@@ -232,7 +232,6 @@ void readTrappableImportTests(const Context& context) {
         leased.AcquireRegistered();
         const auto* import = HostImportFor(importing, first, 2 * half);
         Require(import != nullptr, "the registered range was not imported");
-        Require(!import->dmaBuf, "plain host memory was imported as a dma-buf");
         auto hostPointerTraps = importing;
         hostPointerTraps.readTrapsOverHostPointerImports = true;
         auto noHostPointerTraps = importing;

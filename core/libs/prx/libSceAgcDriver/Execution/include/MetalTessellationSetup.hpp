@@ -51,7 +51,7 @@ kernel void setup(const device uint* draw [[buffer(0)]], constant Limits& limits
     out[3] = vertices; out[4] = copies; out[5] = 1;
     out[6] = (vertices + limits.vertexWidth - 1) / limits.vertexWidth; out[7] = copies; out[8] = 1;
     out[9] = (patches * limits.outputPoints + limits.controlGroup - 1) / limits.controlGroup; out[10] = 1; out[11] = 1;
-    out[12] = limits.inputPoints; out[13] = patches; out[14] = 0; out[15] = 0;
+    out[12] = limits.inputPoints; out[13] = patches; out[14] = vertices / limits.inputPoints; out[15] = 0;
     out[16] = patches; out[17] = 1; out[18] = 0; out[19] = 0;
 }
 )";

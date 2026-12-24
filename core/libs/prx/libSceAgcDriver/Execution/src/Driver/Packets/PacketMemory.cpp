@@ -54,6 +54,13 @@ std::optional<Pm4::MemoryCopy> decodeCopy(std::span<const std::uint32_t> packet)
     return std::nullopt;
 }
 
+bool storeBeforeInterrupt(std::uint32_t queue) {
+    if (queue == 0) static_cast<void>(Graphics::StorageTexture::StoreDrawnLinear("interrupt"));
+    Graphics::StorageTexture::StoreReadbackBeforeLabel("readback before interrupt");
+    auto* recorder = Graphics::Recorder::Active();
+    return recorder != nullptr && recorder->OpenBatchSerial() != 0;
+}
+
 }
 
 bool Driver::preparePacketMemory(const Submission& submission, QueueState& queue, std::span<const std::uint32_t> packet, std::uint32_t header, std::uint32_t opcode, std::optional<std::uint32_t> interrupt, bool& wroteOnGpu, bool& endOfPipeInterrupt, bool& interruptDeferred, bool& drawPacket, bool& sampleDump) {
@@ -90,8 +97,7 @@ bool Driver::preparePacketMemory(const Submission& submission, QueueState& queue
                 countLabelOutcome(reason);
                 ++immediateLabels;
             } else {
-                if (localDevice != nullptr && submission.queue == 0 && Graphics::StorageTexture::StoreDrawnLinear("interrupt") != 0) workOpen = true;
-                if (localDevice != nullptr) Graphics::StorageTexture::StoreReadbackBeforeLabel("readback before interrupt");
+                if (localDevice != nullptr && storeBeforeInterrupt(submission.queue)) workOpen = true;
                 ++noOpLabels;
             }
             if (reason == 0 || reason == 5) {
@@ -589,7 +595,7 @@ void Driver::commitLabel(std::uint32_t queue, std::uint64_t address, std::span<c
     if (interrupt.has_value()) {
         const auto context = *interrupt;
         bool deferred = false;
-        if (bytes.empty() && localDevice != nullptr && queue == 0 && Graphics::StorageTexture::StoreDrawnLinear("interrupt") != 0) workOpen = true;
+        if (bytes.empty() && localDevice != nullptr && storeBeforeInterrupt(queue)) workOpen = true;
         if (localDevice != nullptr && (reason == 0 || reason == 5 || reason == 6)) {
             deferred = localDevice->AfterRecordedWork([this, queue, context] { deliverGuestEopInterrupt(queue, context); }, queue == 0);
             if (deferred && workOpen) localDevice->SubmitRecorded(queue == 0);

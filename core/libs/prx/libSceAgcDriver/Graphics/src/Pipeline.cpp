@@ -1256,6 +1256,9 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
                 rectListRefusal += ": " + (reason.empty() ? std::string("drawn through tessellation stages") : std::string(reason));
             }
         }
+        const auto tessellationStage = [](const CompiledShader& shader) { return shader.stage == ShaderRecompiler::ShaderStage::Local || shader.stage == ShaderRecompiler::ShaderStage::TessellationControl || shader.stage == ShaderRecompiler::ShaderStage::TessellationEvaluation; };
+        static const bool tessellationOnText = [] { const char* value = std::getenv("APS5_MSL_TESSELLATION"); return value != nullptr && std::string_view(value) == "1"; }();
+        const bool tessellationText = state.stages.tessellation && tessellationOnText && std::ranges::all_of(shaders, [&](const CompiledShader& shader) { return !tessellationStage(shader) || !shader.program->msl.empty(); });
         VkShaderStageFlags patchedStages = 0;
         for (std::uint32_t i = 0; i < shaders.size(); ++i) {
             const auto& shader = *shaders[i].program;
@@ -1263,14 +1266,15 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
             const bool mslSettings = mslStages && fragment && !shader.msl.empty() && (quantizeDepth16 || maskAfterEarlyTests);
             if (mslSettings && quantizeDepth16) Require(!DeclaresEarlyFragmentTests(shader) || !ShadersWriteMemory(std::span(&shaders[i], 1)), "early fragment tests with memory writes on a 16-bit depth target with stencil that the device stores in another depth format are not implemented");
             const auto patched = mslSettings ? std::vector<std::uint32_t>{} : ((barycentricPatches || (state.rectList && !rectCorners)) && shaders[i].stage == ShaderRecompiler::ShaderStage::Vertex ? DemoteVertexLayerOutput(shader.spirv.Words()) : quantizeDepth16 && fragment ? QuantizeFragmentDepth16(shaders[i]) : maskAfterEarlyTests && fragment && !DeclaresEarlyFragmentTests(shader) ? WithEarlyFragmentTests(shader.spirv.Words()) : std::vector<std::uint32_t>{});
-            const bool written = mslStages && patched.empty() && !shader.msl.empty() && (fragment || EmulatedMesh(shaders[i]) || (shaders[i].stage == ShaderRecompiler::ShaderStage::Vertex && !state.stages.tessellation));
+            const bool written = mslStages && patched.empty() && !shader.msl.empty() && (fragment || EmulatedMesh(shaders[i]) || (shaders[i].stage == ShaderRecompiler::ShaderStage::Vertex && !state.stages.tessellation) || (tessellationStage(shaders[i]) && tessellationText));
             Require(!rectCorners || shaders[i].stage != ShaderRecompiler::ShaderStage::Vertex || written, "a rect list drawn as two triangles per rectangle needs its MSL vertex function");
             if (!shader.msl.empty() || !shader.mslRefusal.empty()) {
-                const char* pipelineRefusal = state.stages.tessellation && !fragment ? "in a tessellated pipeline" : state.rectList && !rectCorners ? rectListRefusal.c_str() : barycentricPatches ? "with emulated barycentrics" : !patched.empty() ? "patched for this pipeline" : InstalledDrawVerifier() != nullptr ? "kept for the draw checker" : "stage not written as MSL";
+                const char* pipelineRefusal = state.stages.tessellation && !fragment ? (tessellationOnText ? "in a tessellated pipeline whose other tessellation stages have no Metal text" : "in a tessellated pipeline without APS5_MSL_TESSELLATION=1") : state.rectList && !rectCorners ? rectListRefusal.c_str() : barycentricPatches ? "with emulated barycentrics" : !patched.empty() ? "patched for this pipeline" : InstalledDrawVerifier() != nullptr ? "kept for the draw checker" : "stage not written as MSL";
                 ShaderRecompiler::NoteShaderRoute(RouteStage(shaders[i].stage), shader.ModuleHash().low, written ? std::string_view{} : !shader.mslRefusal.empty() ? std::string_view(shader.mslRefusal) : std::string_view(pipelineRefusal));
             }
             const auto settled = written && mslSettings ? PixelMslWithSettings(shader.msl, maskAfterEarlyTests && !quantizeDepth16, quantizeDepth16) : shader.msl;
             const auto words = written ? settled.Words() : patched.empty() ? shader.spirv.Words() : std::span<const std::uint32_t>(patched);
+            Require(!words.empty(), "stage " + std::to_string(static_cast<unsigned>(shaders[i].stage)) + " of this pipeline is drawn from SPIR-V, but program variant " + std::to_string(shader.variantId) + " has only Metal text");
             _modules[i] = CreateShaderModule(context, words.data(), words.size() * sizeof(std::uint32_t), "vkCreateShaderModule graphics");
             const auto stage = VulkanStage(shaders[i]);
             stages[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -2391,7 +2395,7 @@ bool DefersPipelineBuild(std::span<const CompiledShader> shaders) {
     std::size_t words = 0;
     for (const auto& shader : shaders) {
         if (shader.program == nullptr || shader.program->Identity().Empty()) return false;
-        words += shader.program->SpirvWords();
+        words += shader.program->ModuleWords().size();
     }
     return words >= threshold;
 }

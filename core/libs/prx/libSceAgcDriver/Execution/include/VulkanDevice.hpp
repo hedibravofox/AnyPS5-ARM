@@ -42,17 +42,13 @@ struct ComputePipelineObjects;
 
 struct DeviceQueuePlan {
     std::uint32_t mainCount = 1;
-    bool settle = false;
-    std::uint32_t settleFamily = 0;
-    std::uint32_t settleIndex = 0;
     bool sparseBinding = false;
     std::uint32_t sparseFamily = VK_QUEUE_FAMILY_IGNORED;
-    std::uint32_t sparseIndex = 0;
     bool present = false;
     std::uint32_t presentIndex = 0;
 };
 
-DeviceQueuePlan PlanDeviceQueues(std::span<const VkQueueFamilyProperties> families, std::uint32_t family, bool settles, bool sparseBinding, bool presents);
+DeviceQueuePlan PlanDeviceQueues(std::span<const VkQueueFamilyProperties> families, std::uint32_t family, bool sparseBinding, bool presents);
 
 enum class PresentationRejection { None, MissingSwapchain, NoSurfaceQueue };
 
@@ -125,7 +121,6 @@ public:
     bool NormalizeUnobservedViewportDepth(Graphics::State& state, const ShaderRecompiler::ShaderPixelStageInfo& pixel) const;
     // The Vulkan device handle (a Recipe names the device it was built on).
     VkDevice Device() const;
-    bool DmaBufImportSelected() const;
     // Drains everything under the caller's GpuMutex: recorder Sync plus vkDeviceWaitIdle. For suspend,
     // resize, device replacement, CPU fill fallback and APS5_DRAIN_ALL; the packet-loop drains use the
     // three-step form below so the GPU wait happens without the mutex.

@@ -46,7 +46,7 @@ int main(int argc, char** argv) {
     try {
         const bool maxWords = argc == 2 && std::string(argv[1]) == "max-words";
         Require(setenv("APS5_SKIP_REFUSED_DISPATCHES", "1", 1) == 0, "cannot set APS5_SKIP_REFUSED_DISPATCHES");
-        if (maxWords) Require(setenv("APS5_MAX_COMPUTE_SPIRV_WORDS", "1", 1) == 0, "cannot set APS5_MAX_COMPUTE_SPIRV_WORDS");
+        if (maxWords) Require(setenv("APS5_MAX_COMPUTE_WORDS", "1", 1) == 0, "cannot set APS5_MAX_COMPUTE_WORDS");
         {
             const auto device = OpenVulkanTestDevice();
             if (!device) return VulkanTestSkipped;
@@ -54,10 +54,10 @@ int main(int argc, char** argv) {
         if (maxWords) {
             KeptOutput.fill(Untouched);
             Dispatch(Kept, KeptOutput, StoredFormat);
-            Require(AgcDriver::DriverDetail::RefusedDispatch(reinterpret_cast<std::uintptr_t>(Kept.data())), "a compute shader above APS5_MAX_COMPUTE_SPIRV_WORDS was not refused");
-            for (std::size_t i = 0; i < KeptOutput.size(); ++i) Require(KeptOutput[i] == Untouched, "the dispatch of a shader above APS5_MAX_COMPUTE_SPIRV_WORDS stored dword " + std::to_string(i));
+            Require(AgcDriver::DriverDetail::RefusedDispatch(reinterpret_cast<std::uintptr_t>(Kept.data())), "a compute shader above APS5_MAX_COMPUTE_WORDS was not refused");
+            for (std::size_t i = 0; i < KeptOutput.size(); ++i) Require(KeptOutput[i] == Untouched, "the dispatch of a shader above APS5_MAX_COMPUTE_WORDS stored dword " + std::to_string(i));
             AgcDriverShutdown_nid_postfix();
-            std::puts("max compute SPIR-V words tests passed");
+            std::puts("max compute words tests passed");
             return 0;
         }
         RefusedOutput.fill(Untouched);

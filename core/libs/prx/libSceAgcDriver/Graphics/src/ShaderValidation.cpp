@@ -670,7 +670,10 @@ Module Inspect(const CompiledShader& compiled, const State& state, bool rectCorn
         Require(shader.vertexAttributes.empty(), "vertex attribute metadata is invalid for this stage");
     }
     const bool cornerFault = rectCorners && vertex && std::any_of(shader.bindings.begin(), shader.bindings.end(), [&](const ShaderRecompiler::DescriptorBinding& binding) { return binding.role == ShaderRecompiler::DescriptorRole::FaultBuffer && !descriptors.contains({binding.descriptorSet, binding.binding}); });
-    Require(descriptors.size() + (cornerFault ? 1u : 0u) == shader.bindings.size(), "recompiler binding metadata contains undeclared resources");
+    const auto unusedShaderData = shader.msl.empty() ? 0 : std::ranges::count_if(shader.bindings, [&](const ShaderRecompiler::DescriptorBinding& binding) {
+        return (binding.role == ShaderRecompiler::DescriptorRole::FlattenedSrt || binding.role == ShaderRecompiler::DescriptorRole::ShaderData) && !descriptors.contains({binding.descriptorSet, binding.binding});
+    });
+    Require(descriptors.size() + (cornerFault ? 1u : 0u) + static_cast<std::size_t>(unusedShaderData) == shader.bindings.size(), "recompiler binding metadata contains undeclared resources");
     Require(push == (!shader.pushConstants.empty() || shader.readsDepthRemapPush || mesh || (control && !rectListControl && !barycentricPatches) || (geometry && state.tessellationCapture)), "recompiler push constant metadata disagrees with SPIR-V");
     for (const auto id : module.interface) Require(module.variables.contains(id), "entry point interface contains an unknown variable");
     if (mesh && !meshCompute) Require(module.primitiveIndices == state.stages.mesh->outputPrimitiveSize, "mesh shader does not export primitive indices");

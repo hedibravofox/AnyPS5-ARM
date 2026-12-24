@@ -370,6 +370,7 @@ struct Pipeline {
     NSUInteger controlStride = 0;
     NSUInteger patchStride = 0;
     NSUInteger controlGroup = 0;
+    bool tessellationText = false;
     NSUInteger factorBytes = 0;
     bool drawStores = true;
     bool tessellationStores = true;

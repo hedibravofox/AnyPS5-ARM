@@ -6,7 +6,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
 #include <cstdint>
 #include <map>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -31,10 +30,6 @@ public:
 
 private:
     enum class Filter { Easu, Rcas };
-    struct Target {
-        VkRenderPass renderPass = VK_NULL_HANDLE;
-        VkPipeline pipeline = VK_NULL_HANDLE;
-    };
     struct Surface {
         VkImage image = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -47,16 +42,16 @@ private:
         Surface upscaled;
         VkDescriptorSet easuSet = VK_NULL_HANDLE;
         VkDescriptorSet rcasSet = VK_NULL_HANDLE;
-        std::vector<std::pair<VkImageView, VkFramebuffer>> transient;
+        std::vector<VkImageView> transient;
     };
 
-    const Target& target(VkFormat format, VkImageLayout finalLayout, Filter filter);
+    VkPipeline pipeline(VkFormat format, Filter filter);
     void ensureSurface(Surface& surface, VkFormat format, VkExtent2D extent, VkImageUsageFlags usage);
     void releaseSurface(Surface& surface) noexcept;
     VkImageView createView(VkImage image, VkFormat format, VkImageUsageFlags usage) const;
-    VkFramebuffer transientFramebuffer(Slot& slot, VkRenderPass renderPass, VkImage image, VkFormat format, VkExtent2D extent, VkImageLayout finalLayout);
+    VkImageView transientView(Slot& slot, VkImage image, VkFormat format, VkImageLayout finalLayout);
     void bindSource(VkDescriptorSet set, VkImageView view) const;
-    void draw(VkCommandBuffer commands, const Target& target, VkFramebuffer framebuffer, VkExtent2D extent, VkDescriptorSet set, const void* parameters, std::uint32_t size) const;
+    void draw(VkCommandBuffer commands, VkPipeline drawing, VkImageView destination, VkFormat format, VkExtent2D extent, VkDescriptorSet set, const void* parameters, std::uint32_t size) const;
     void release() noexcept;
 
     Graphics::Context context;
@@ -68,7 +63,7 @@ private:
     VkShaderModule vertex = VK_NULL_HANDLE;
     VkShaderModule easu = VK_NULL_HANDLE;
     VkShaderModule rcas = VK_NULL_HANDLE;
-    std::map<std::tuple<VkFormat, VkImageLayout, Filter>, Target> targets;
+    std::map<std::pair<VkFormat, Filter>, VkPipeline> pipelines;
     std::vector<Slot> slots;
 };
 

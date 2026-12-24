@@ -17,7 +17,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -300,11 +299,10 @@ private:
     struct Slot {
         std::unique_ptr<Graphics::Buffer> rects;
         std::size_t capacity = 0;
-        std::vector<std::pair<VkImageView, VkFramebuffer>> transient;
+        std::vector<VkImageView> transient;
     };
 
-    VkRenderPass renderPass(VkFormat format, VkImageLayout initialLayout, VkImageLayout finalLayout);
-    VkPipeline pipeline(VkRenderPass compatible);
+    VkPipeline pipeline(VkFormat format);
     void releaseTransient(Slot& slot) noexcept;
     void release() noexcept;
     struct DetailCounters {
@@ -335,8 +333,7 @@ private:
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     VkShaderModule vertex = VK_NULL_HANDLE;
     VkShaderModule fragment = VK_NULL_HANDLE;
-    std::map<std::tuple<VkFormat, VkImageLayout, VkImageLayout>, VkRenderPass> renderPasses;
-    std::map<VkRenderPass, VkPipeline> pipelines;
+    std::map<VkFormat, VkPipeline> pipelines;
     std::vector<Slot> slots;
     OverlayStatistics statistics;
     OverlayDetails details;

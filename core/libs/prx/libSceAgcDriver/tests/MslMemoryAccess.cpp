@@ -207,6 +207,9 @@ void CheckReportedStores() {
         (void)MslSource(result, program.name);
         const auto module = UnpackMslModuleWords(result.msl.Words());
         if (program.stores) Check(module.storesMemory, std::string(program.name) + " is not reported as storing memory");
+        Check(result.facts.storesThroughAddresses == program.addresses, std::string(program.name) + (program.addresses ? " is not reported as storing through an address" : " is reported as storing through an address"));
+        const bool faults = std::ranges::any_of(result.bindings, [](const DescriptorBinding& binding) { return binding.role == DescriptorRole::FaultBuffer; });
+        Check(result.facts.faultReportOnly == (faults && !program.addresses), std::string(program.name) + " does not report whether it writes only faults to the fault buffer");
     }
 }
 

@@ -1,6 +1,7 @@
 #include "BdaShader.hpp"
 #include "BdaAbi.hpp"
 #include "PipelineSpecialization.hpp"
+#include "RuntimeAbi.hpp"
 #include "IntermediateRepresentation/IrMetadata/ShaderStage.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BdaResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
@@ -30,12 +31,12 @@ using namespace AgcDriver::Graphics;
 
 class Pipeline {
 public:
-    Pipeline(const Context& context, std::span<const std::uint32_t> code, const std::array<Buffer*, 3>& buffers) : Pipeline(context, code, std::array<VkDescriptorBufferInfo, 3>{whole(*buffers[0]), whole(*buffers[1]), whole(*buffers[2])}) {}
+    Pipeline(const Context& context, const BdaTestShader& shader, const std::array<Buffer*, 3>& buffers) : Pipeline(context, shader, std::array<VkDescriptorBufferInfo, 3>{whole(*buffers[0]), whole(*buffers[1]), whole(*buffers[2])}) {}
 
-    Pipeline(const Context& context, std::span<const std::uint32_t> code, const std::array<VkDescriptorBufferInfo, 3>& buffers) : context(context) {
+    Pipeline(const Context& context, const BdaTestShader& shader, const std::array<VkDescriptorBufferInfo, 3>& buffers) : context(context), push(shader.push) {
         try {
             std::array<VkDescriptorSetLayoutBinding, 3> bindings{};
-            for (std::uint32_t i = 0; i < bindings.size(); ++i) bindings[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+            for (std::uint32_t i = 0; i < bindings.size(); ++i) bindings[i] = {Bindings[i], VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
             VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
             setInfo.bindingCount = bindings.size();
             setInfo.pBindings = bindings.data();
@@ -51,7 +52,7 @@ public:
             for (std::uint32_t i = 0; i < buffers.size(); ++i) {
                 VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
                 write.dstSet = set;
-                write.dstBinding = i;
+                write.dstBinding = Bindings[i];
                 write.descriptorCount = 1;
                 write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
                 write.pBufferInfo = &buffers[i];
@@ -60,10 +61,13 @@ public:
             VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
             layoutInfo.setLayoutCount = 1;
             layoutInfo.pSetLayouts = &setLayout;
+            const VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0u, static_cast<std::uint32_t>(push.size())};
+            layoutInfo.pushConstantRangeCount = push.empty() ? 0u : 1u;
+            layoutInfo.pPushConstantRanges = &range;
             Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &layout), "vkCreatePipelineLayout");
             VkShaderModuleCreateInfo moduleInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-            moduleInfo.codeSize = code.size_bytes();
-            moduleInfo.pCode = code.data();
+            moduleInfo.codeSize = shader.code.size() * sizeof(std::uint32_t);
+            moduleInfo.pCode = shader.code.data();
             Check(context.Function<PFN_vkCreateShaderModule>("vkCreateShaderModule")(context.device, &moduleInfo, nullptr, &module), "vkCreateShaderModule");
             const std::uint32_t storePages = 1u;
             const VkSpecializationMapEntry entry{ShaderRecompiler::PipelineSpecialization::StorePages, 0u, sizeof(storePages)};
@@ -87,6 +91,7 @@ public:
         for (const auto* pipeline : pipelines) {
             context.BindComputePipeline(commands, pipeline->pipeline);
             context.Function<PFN_vkCmdBindDescriptorSets>("vkCmdBindDescriptorSets")(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->layout, 0, 1, &pipeline->set, 0, nullptr);
+            if (!pipeline->push.empty()) context.Function<PFN_vkCmdPushConstants>("vkCmdPushConstants")(commands, pipeline->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, static_cast<std::uint32_t>(pipeline->push.size()), pipeline->push.data());
             context.Function<PFN_vkCmdDispatch>("vkCmdDispatch")(commands, groups, 1, 1);
         }
         VkMemoryBarrier download{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
@@ -105,7 +110,11 @@ private:
         if (setLayout) context.Function<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout")(context.device, setLayout, nullptr);
     }
 
+    static constexpr std::array<std::uint32_t, 3> Bindings{static_cast<std::uint32_t>(ShaderRecompiler::RuntimeAbi::Binding::BdaPagetable),
+        static_cast<std::uint32_t>(ShaderRecompiler::RuntimeAbi::Binding::FaultBuffer), static_cast<std::uint32_t>(ShaderRecompiler::RuntimeAbi::Binding::Buffers)};
+
     const Context& context;
+    std::vector<std::byte> push;
     VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
     VkDescriptorPool pool = VK_NULL_HANDLE;
     VkDescriptorSet set = VK_NULL_HANDLE;
@@ -169,7 +178,7 @@ static void RunBdaDwordWriteTests(const Context& context) {
     }};
     Buffer table(context, sizeof(Abi::Header) + sizeof(ranges), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     Buffer fault(context, Abi::FaultBufferBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    Buffer output(context, 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    Buffer output(context, BdaTestOutputBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     const std::array<std::uint32_t, 4> values{0x11223344u, 0x55667788u, 0x99aabbccu, 0xddeeff00u};
     const auto bytesAt = [&](std::uint64_t address) -> std::byte* {
         for (std::size_t index = 0; index < ranges.size(); ++index) {
@@ -194,7 +203,8 @@ static void RunBdaDwordWriteTests(const Context& context) {
         std::memcpy(table.Bytes().data() + sizeof(header), ranges.data(), sizeof(ranges));
         std::memset(fault.Bytes().data(), 0, fault.Bytes().size());
         for (auto* buffer : {&first, &second, &readOnly}) std::memset(buffer->Bytes().data(), 0xa5, buffer->Bytes().size());
-        Pipeline pipeline(context, MakeBdaDwordWriteTestShader(address, dwords, values.data()), {&table, &fault, &output});
+        const auto shader = MakeBdaDwordWriteTestShader(address, std::span(values).first(dwords));
+        Pipeline pipeline(context, shader, {&table, &fault, &output});
         pipeline.Run(groups);
         Abi::Fault report{};
         std::memcpy(&report, fault.Bytes().data(), sizeof(report));
@@ -208,7 +218,7 @@ static void RunBdaDwordWriteTests(const Context& context) {
         if (static_cast<std::uint32_t>(reason) == 0) {
             Require(report.state == Abi::FaultState::Empty, "a mapped BDA dword write published a fault");
         } else {
-            Require(report.state == Abi::FaultState::Ready && report.reason == reason && report.instruction == 0x1234, "a BDA dword write did not publish its fault");
+            Require(report.state == Abi::FaultState::Ready && report.reason == reason && report.instruction == shader.instruction, "a BDA dword write did not publish its fault");
         }
         const auto [covered, total] = notedBytes(address, address + (storedBytes != 0 ? storedBytes - 1u : 0u));
         if (storedBytes == 0) {
@@ -235,15 +245,14 @@ static void RunBdaDwordWriteTests(const Context& context) {
     write(guest + 0x7c, 2, 8, static_cast<Abi::FaultReason>(0), 64);
 }
 
-static void RunBdaAnchorTests(const Context& context) {
+static void RunBdaRangeReadTests(const Context& context) {
     namespace Abi = ShaderRecompiler::BdaAbi;
     constexpr std::uint64_t guest = 0x7fff12340001ULL;
     constexpr std::uint64_t limit = 0xffffffff00000000ULL;
     constexpr std::uint64_t highest = 0xffffffffffffff00ULL;
     constexpr std::uint32_t lanes = 64;
+    constexpr std::uint32_t sentinel = 0xa5a5a5a5u;
     const auto usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
-    Buffer first(context, 3, usage);
-    Buffer second(context, 2, usage);
     Buffer words(context, 16, usage);
     Buffer shifted(context, 20, usage);
     Buffer large(context, 1024, usage);
@@ -251,169 +260,70 @@ static void RunBdaAnchorTests(const Context& context) {
     Buffer above(context, 16, usage);
     Buffer overlap(context, 0x200, usage);
     std::uint32_t seed = 0x11;
-    for (auto* buffer : {&first, &second, &words, &shifted, &large, &top, &above, &overlap}) {
+    for (auto* buffer : {&words, &shifted, &large, &top, &above, &overlap}) {
         for (std::size_t index = 0; index < buffer->Bytes().size(); ++index) buffer->Bytes()[index] = std::byte(static_cast<std::uint8_t>(seed + index * 7u));
         seed += 0x33;
     }
-    for (std::uint32_t index = 0; index < 16u; ++index) words.Bytes()[index] = std::byte(static_cast<std::uint8_t>(0xa0u + index));
-    for (std::uint32_t index = 0; index < 20u; ++index) shifted.Bytes()[index] = std::byte(static_cast<std::uint8_t>(0xc0u + index));
-    std::vector<Abi::Range> ranges{{guest, guest + 3, first.DeviceAddress(), Abi::Read, 0},
-        {guest + 3, guest + 5, second.DeviceAddress(), Abi::Read, 0},
-        {guest + 0x100, guest + 0x110, words.DeviceAddress(), Abi::Read, 0},
+    std::vector<Abi::Range> ranges{{guest + 0x100, guest + 0x110, words.DeviceAddress(), Abi::Read, 0},
         {guest + 0x200, guest + 0x210, shifted.DeviceAddress() + 1u, Abi::Read, 0},
         {guest + 0x400, guest + 0x800, large.DeviceAddress(), Abi::Read, 0},
         {guest + 0x700, guest + 0x900, overlap.DeviceAddress(), Abi::Read, 0},
         {limit - 0x10, limit, top.DeviceAddress(), Abi::Read, 0},
         {highest, highest + 0x10, above.DeviceAddress(), Abi::Read, 0}};
-    Require(Abi::RangesOrdered(ranges.data(), ranges.size()), "the BDA anchor test table does not ascend by begin");
-    Buffer table(context, sizeof(Abi::Header) + ranges.size() * sizeof(Abi::Range), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    Buffer table(context, sizeof(Abi::Header) + 8u * sizeof(Abi::Range), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     Buffer fault(context, sizeof(Abi::Fault), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    Buffer output(context, (BdaAnchoredReadInputWord + 3u + lanes) * sizeof(std::uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    struct Outcome {
-        Abi::Fault fault{};
-        std::array<std::uint32_t, BdaAnchoredReadInputWord> values{};
-    };
-    std::uint32_t count = static_cast<std::uint32_t>(ranges.size());
-    std::uint32_t permissions = Abi::Read;
-    const auto run = [&](Pipeline& pipeline, std::uint32_t read, std::uint64_t anchor, const std::vector<std::uint32_t>& lows) {
-        auto copy = ranges;
-        if (copy.size() > 2u) copy[2].permissions = permissions;
-        const Abi::Header header{Abi::Version, count, sizeof(Abi::Range), 0};
+    Buffer output(context, (BdaLaneInputWord + lanes) * sizeof(std::uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    const auto run = [&](const BdaTestShader& shader) {
+        Require(Abi::RangesOrdered(ranges.data(), ranges.size()), "the BDA range test table does not ascend by begin");
+        const Abi::Header header{Abi::Version, static_cast<std::uint32_t>(ranges.size()), sizeof(Abi::Range), 0};
         std::memcpy(table.Bytes().data(), &header, sizeof(header));
-        std::memcpy(table.Bytes().data() + sizeof(header), copy.data(), copy.size() * sizeof(Abi::Range));
+        std::memcpy(table.Bytes().data() + sizeof(header), ranges.data(), ranges.size() * sizeof(Abi::Range));
         std::memset(fault.Bytes().data(), 0, fault.Bytes().size());
-        std::memset(output.Bytes().data(), 0xa5, BdaAnchoredReadInputWord * sizeof(std::uint32_t));
-        std::vector<std::uint32_t> inputs{static_cast<std::uint32_t>(anchor), static_cast<std::uint32_t>(anchor >> 32u), read};
-        inputs.insert(inputs.end(), lows.begin(), lows.end());
-        std::memcpy(output.Bytes().data() + BdaAnchoredReadInputWord * sizeof(std::uint32_t), inputs.data(), inputs.size() * sizeof(std::uint32_t));
+        std::memset(output.Bytes().data(), 0xa5, BdaLaneInputWord * sizeof(std::uint32_t));
+        const VkDescriptorBufferInfo tableInfo{table.Handle(), 0, sizeof(header) + ranges.size() * sizeof(Abi::Range)};
+        Pipeline pipeline(context, shader, {tableInfo, {fault.Handle(), 0, fault.Bytes().size()}, {output.Handle(), 0, output.Bytes().size()}});
         pipeline.Run(1);
-        Outcome outcome;
-        std::memcpy(&outcome.fault, fault.Bytes().data(), sizeof(outcome.fault));
-        std::memcpy(outcome.values.data(), output.Bytes().data(), sizeof(outcome.values));
-        return outcome;
+        Abi::Fault report{};
+        std::memcpy(&report, fault.Bytes().data(), sizeof(report));
+        return report;
     };
-    struct Programs {
-        Programs(const Context& context, const BdaAnchoredReadProgram& reads, const std::array<Buffer*, 3>& buffers) : reads(reads), plain(context, MakeBdaAnchoredReadTestShader(reads, false), buffers), anchored(context, MakeBdaAnchoredReadTestShader(reads, true), buffers) {}
-        BdaAnchoredReadProgram reads;
-        Pipeline plain;
-        Pipeline anchored;
-    };
-    const auto build = [&](const BdaAnchoredReadProgram& reads) { return std::make_unique<Programs>(context, reads, std::array<Buffer*, 3>{&table, &fault, &output}); };
-    const auto compare = [&](Programs& programs, std::initializer_list<std::uint64_t> anchors, const std::vector<std::uint32_t>& lows) {
-        std::vector<std::vector<std::uint32_t>> batches;
-        if (programs.reads.lanes == 1u) {
-            for (const auto low : lows) batches.push_back({low});
-        } else {
-            batches.push_back(lows);
-            batches.back().resize(programs.reads.lanes, lows.back());
-        }
-        for (std::uint32_t index = 0; index < programs.reads.reads.size(); ++index) {
-            const auto& read = programs.reads.reads[index];
-            for (const auto anchor : anchors) {
-                for (const auto& batch : batches) {
-                    const auto expected = run(programs.plain, index, anchor, batch);
-                    const auto actual = run(programs.anchored, index, anchor, batch);
-                    const bool faultsMatch = programs.reads.lanes == 1u ? std::memcmp(&expected.fault, &actual.fault, sizeof(expected.fault)) == 0 : expected.fault.state == actual.fault.state;
-                    Require(faultsMatch && expected.values == actual.values, "an anchored BDA read differs from the same read through the lookups at anchor " + Hex(anchor) + " + " + std::to_string(batch[0]) + " + (" + std::to_string(read.immediate) + "), " + std::to_string(read.bits) + " bits, " + std::to_string(read.dwords) + " dwords");
-                }
-            }
-        }
-    };
-    std::vector<BdaAnchoredRead> reads;
-    for (const std::int32_t immediate : {0, 4, -1, -8, 0x7ffffff0, std::numeric_limits<std::int32_t>::min()}) {
-        for (const auto& [bits, dwords, used] : std::initializer_list<std::array<std::uint32_t, 3>>{{8, 1, 1}, {16, 1, 1}, {32, 1, 1}, {32, 4, 15}, {32, 4, 10}, {32, 3, 4}}) reads.push_back({immediate, bits, dwords, used});
-    }
-    const auto anchors = {guest + 0x100, guest + 0x108, guest, guest + 3, guest + 0x200, guest - 1, guest + 0x110, guest + 0x400, guest + 0x6f0, guest + 0x700, guest + 0x800, limit - 0x10, limit - 4, highest, highest + 8, std::numeric_limits<std::uint64_t>::max() - 2};
-    std::vector<std::uint32_t> lows{0u, 1u, 2u, 3u, 4u, 8u, 0xcu, 0xdu, 0xeu, 0xfu, 0x10u, 0x14u, 0x100u, 0x108u, 0x10cu, 0x1fcu, 0x200u, 0x20eu, 0x3f0u, 0x3fcu, 0x400u, 0x7fffu, 0x7fffffffu, 0x80000000u, 0xfffffff0u, 0xfffffffcu, 0xffffffffu};
-    for (std::uint32_t lane = 0; lane < 32u; ++lane) lows.push_back(lane * 0x24u);
-    std::vector<std::uint32_t> strided;
-    for (std::uint32_t lane = 0; lane < lanes; ++lane) strided.push_back(lane * 16u);
-    auto halfword = build({{{-1, 16, 1, 1}}, false, false, false, lanes});
-    compare(*halfword, {guest + 0x100}, {1u});
-    compare(*halfword, {guest + 0x100}, {0u, 1u});
-    auto continuing = build({reads, false, false, false, lanes});
-    compare(*continuing, anchors, lows);
-    compare(*continuing, {guest + 0x400}, strided);
-    auto elected = build({reads, false, true, false, lanes});
-    compare(*elected, anchors, lows);
-    compare(*elected, {guest + 0x400}, strided);
-    auto coherent = build({{reads[0], reads[2], reads[9], reads[16], reads[22]}, false, false, true, lanes});
-    compare(*coherent, anchors, lows);
-    auto stopping = build({reads, true, true, false, 1});
-    compare(*stopping, anchors, {0u, 0x80000000u, 0xfffffffcu});
-    const auto check = [&](std::uint32_t read, std::uint64_t anchor, std::uint32_t low) { return run(stopping->anchored, read, anchor, {low}); };
-    auto direct = std::make_unique<Pipeline>(context, MakeBdaAnchoredReadTestShader({reads, true, false, false, 1, true}, true), std::array<Buffer*, 3>{&table, &fault, &output});
     const auto dword = [](Buffer& buffer, std::size_t offset) {
         std::uint32_t value = 0;
         std::memcpy(&value, buffer.Bytes().data() + offset, sizeof(value));
         return value;
     };
-    const auto loads = [&](std::uint32_t read, std::uint64_t anchor, std::uint32_t low, std::initializer_list<std::uint32_t> values) {
-        const auto outcome = run(*direct, read, anchor, {low});
-        Require(outcome.fault.state == Abi::FaultState::Empty && std::equal(values.begin(), values.end(), outcome.values.begin()), "a read the anchor holds did not load directly at anchor " + Hex(anchor) + " + " + std::to_string(low) + ", read " + std::to_string(read));
+    const auto loads = [&](std::uint64_t address, std::uint32_t expected) {
+        const auto report = run(MakeBdaReadTestShader(address, 32));
+        Require(report.state == Abi::FaultState::Empty && dword(output, 0) == expected, "a BDA read at " + Hex(address) + " returned " + Hex(dword(output, 0)) + " instead of " + Hex(expected));
     };
-    const auto misses = [&](std::uint32_t read, std::uint64_t anchor, std::uint32_t low) {
-        const auto outcome = run(*direct, read, anchor, {low});
-        Require(outcome.fault.state == Abi::FaultState::Empty && outcome.values[0] == BdaAnchoredReadSentinel, "a read the anchor does not hold did not take the lookup path at anchor " + Hex(anchor) + " + " + std::to_string(low) + ", read " + std::to_string(read));
+    const auto misses = [&](std::uint64_t address, std::uint64_t faulting) {
+        const auto report = run(MakeBdaReadTestShader(address, 32));
+        Require(report.state == Abi::FaultState::Ready && report.reason == Abi::FaultReason::Unmapped && report.address == faulting && dword(output, 0) == sentinel, "a BDA read past a range at " + Hex(address) + " did not record its unmapped byte");
     };
-    loads(2, guest + 0x100, 0, {dword(words, 0)});
-    loads(2, guest + 0x100, 0xc, {dword(words, 0xc)});
-    loads(3, guest + 0x100, 0, {dword(words, 0), dword(words, 4), dword(words, 8), dword(words, 0xc)});
-    loads(0, guest + 0x200, 0xd, {0xceu});
-    loads(0, guest + 3, 1, {static_cast<std::uint32_t>(second.Bytes()[1])});
-    loads(1, guest, 1, {static_cast<std::uint32_t>(first.Bytes()[1]) | static_cast<std::uint32_t>(first.Bytes()[2]) << 8u});
-    loads(2, guest + 0x400, 0x2fc, {dword(large, 0x2fc)});
-    loads(2, guest + 0x700, 0x1fc, {dword(overlap, 0x1fc)});
-    loads(2, limit - 0x10, 0xc, {dword(top, 0xc)});
-    misses(2, guest + 0x100, 0xd);
-    misses(3, guest + 0x100, 4);
-    misses(2, guest + 0x200, 0);
-    misses(1, guest + 2, 0);
-    misses(0, guest + 3, 2);
-    misses(2, guest + 0x400, 0x300);
-    misses(2, guest + 0x400, 0x2fd);
-    misses(2, limit - 0x10, 0xd);
-    misses(2, highest, 0);
-    misses(2, guest - 1, 1);
-    const auto wide = check(3, guest + 0x100, 0);
-    Require(wide.fault.state == Abi::FaultState::Empty && wide.values[0] == 0xa3a2a1a0u && wide.values[1] == 0xa7a6a5a4u && wide.values[2] == 0xabaaa9a8u && wide.values[3] == 0xafaeadacu, "an anchored span read returned wrong data");
-    const auto some = check(4, guest + 0x100, 0);
-    Require(some.fault.state == Abi::FaultState::Empty && some.values[0] == 0u && some.values[1] == 0xa7a6a5a4u && some.values[2] == 0u && some.values[3] == 0xafaeadacu, "an anchored read of some dwords returned wrong data");
-    const auto odd = check(2, guest + 0x200, 0);
-    Require(odd.fault.state == Abi::FaultState::Empty && odd.values[0] == 0xc4c3c2c1u, "an anchored read of an odd device address returned wrong data");
-    const auto byte = check(0, guest + 0x200, 0xd);
-    Require(byte.fault.state == Abi::FaultState::Empty && byte.values[0] == 0xceu, "an anchored byte read returned wrong data");
-    const auto below = check(20, guest + 0x108, 4);
-    Require(below.fault.state == Abi::FaultState::Empty && below.values[0] == 0xa7a6a5a4u, "an anchored read below its base returned wrong data");
-    const auto unmapped = check(2, guest + 0x100, 0x10);
-    Require(unmapped.fault.state == Abi::FaultState::Ready && unmapped.fault.reason == Abi::FaultReason::Unmapped && unmapped.fault.address == guest + 0x110 && unmapped.fault.instruction == 0x1234 && unmapped.values[0] == 0xa5a5a5a5u, "an anchored read past its range did not fault");
-    permissions = 0;
-    misses(2, guest + 0x100, 0);
-    compare(*stopping, {guest + 0x100}, {0u, 4u});
-    compare(*elected, {guest + 0x100}, lows);
-    permissions = Abi::Read;
-    count = 3;
-    misses(2, guest + 0x100, 0);
-    misses(0, guest, 0);
-    compare(*stopping, {guest + 0x100, guest}, {0u, 4u});
-    compare(*elected, {guest + 0x100, guest}, lows);
-    ranges = {{0, limit, large.DeviceAddress(), Abi::Read, 0}};
-    count = 1;
-    compare(*stopping, {limit - 1}, {0xffffffffu});
+    loads(guest + 0x100, dword(words, 0));
+    loads(guest + 0x10c, dword(words, 0xc));
+    loads(guest + 0x200, dword(shifted, 1));
+    loads(guest + 0x6fc, dword(large, 0x2fc));
+    loads(guest + 0x700, dword(overlap, 0));
+    loads(guest + 0x8fc, dword(overlap, 0x1fc));
+    loads(limit - 4, dword(top, 0xc));
+    loads(highest + 8, dword(above, 8));
+    misses(guest + 0x10d, guest + 0x110);
+    misses(guest + 0xff, guest + 0xff);
+    misses(limit - 2, limit);
     ranges = {{0x100000, 0x100010, top.DeviceAddress(), Abi::Read, 0}};
     for (std::uint64_t index = 1; index < 8u; ++index) ranges.push_back({0x10000000 + index * 0x1000, 0x10000010 + index * 0x1000, above.DeviceAddress(), Abi::Read, 0});
-    count = static_cast<std::uint32_t>(ranges.size());
-    std::vector<std::uint32_t> mixed(lanes, 0x100u);
-    mixed[26] = 0x1u;
-    mixed[31] = 0x110u;
-    mixed[40] = 0x10cu;
-    const auto divergent = run(continuing->plain, 2, 0xfff00, mixed);
-    Require(divergent.fault.state == Abi::FaultState::Ready && divergent.fault.reason == Abi::FaultReason::Unmapped, "a subgroup reading below the first range, past a range's end and inside it did not record the unmapped read");
+    std::vector<std::uint32_t> lows(lanes, 0x100u);
+    lows[26] = 0x1u;
+    lows[31] = 0x110u;
+    lows[40] = 0x10cu;
+    std::memcpy(output.Bytes().data() + BdaLaneInputWord * sizeof(std::uint32_t), lows.data(), lows.size() * sizeof(std::uint32_t));
+    const auto divergent = run(MakeBdaLaneReadTestShader(0xfff00, lanes));
+    Require(divergent.state == Abi::FaultState::Ready && divergent.reason == Abi::FaultReason::Unmapped, "a subgroup reading below the first range, past a range's end and inside it did not record the unmapped read");
     for (std::uint32_t lane = 0; lane < lanes; ++lane) {
-        const auto expected = lane == 26u || lane == 31u ? 0u : dword(top, lane == 40u ? 0xcu : 0u);
-        Require(divergent.values[lane * 4u] == expected, "a subgroup reading below the first range, past a range's end and inside it returned a wrong value in lane " + std::to_string(lane));
+        const auto expected = lane == 26u || lane == 31u ? sentinel : dword(top, lane == 40u ? 0xcu : 0u);
+        Require(dword(output, lane * sizeof(std::uint32_t)) == expected, "a subgroup reading below the first range, past a range's end and inside it returned a wrong value in lane " + std::to_string(lane));
     }
-    compare(*continuing, {0xfff00}, mixed);
 }
 
 void RunBdaExecutionTests(const Context& context) {
@@ -429,15 +339,16 @@ void RunBdaExecutionTests(const Context& context) {
     std::array<Abi::Range, 2> ranges{{{guest, guest + 3, first.DeviceAddress(), Abi::Read, 0}, {guest + 3, guest + 5, second.DeviceAddress(), Abi::Read, 0}}};
     Buffer table(context, sizeof(Abi::Header) + sizeof(ranges), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     Buffer fault(context, sizeof(Abi::Fault), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    Buffer output(context, 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    const auto run = [&](std::uint64_t address, std::uint32_t bits, std::uint32_t expected, Abi::FaultReason reason, std::uint32_t count = 2, std::uint32_t groups = 1, std::int64_t offset = 0) {
+    Buffer output(context, BdaTestOutputBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    const auto run = [&](std::uint64_t address, std::uint32_t bits, std::uint32_t expected, Abi::FaultReason reason, std::uint32_t count = 2, std::uint32_t groups = 1, std::int32_t offset = 0) {
         const Abi::Header header{Abi::Version, count, sizeof(Abi::Range), 0};
         std::memcpy(table.Bytes().data(), &header, sizeof(header));
         std::memcpy(table.Bytes().data() + sizeof(header), ranges.data(), sizeof(ranges));
         std::memset(fault.Bytes().data(), 0, fault.Bytes().size());
         const std::uint32_t sentinel = 0xdeadbeef;
         std::memcpy(output.Bytes().data(), &sentinel, sizeof(sentinel));
-        Pipeline pipeline(context, MakeBdaTestShader(address, bits, offset), {&table, &fault, &output});
+        const auto shader = MakeBdaReadTestShader(address, bits, offset);
+        Pipeline pipeline(context, shader, {&table, &fault, &output});
         pipeline.Run(groups);
         Abi::Fault report{};
         std::uint32_t result = 0;
@@ -446,7 +357,7 @@ void RunBdaExecutionTests(const Context& context) {
         if (static_cast<std::uint32_t>(reason) == 0) {
             Require(report.state == Abi::FaultState::Empty && result == expected, "BDA GPU read produced incorrect data or a fault");
         } else {
-            Require(report.state == Abi::FaultState::Ready && report.reason == reason && report.instruction == 0x1234, "BDA GPU fault was not published correctly");
+            Require(report.state == Abi::FaultState::Ready && report.reason == reason && report.instruction == shader.instruction, "BDA GPU fault was not published correctly");
             Require(result == sentinel, "faulting BDA shader continued to output a substitute value");
         }
     };
@@ -459,38 +370,34 @@ void RunBdaExecutionTests(const Context& context) {
     run(guest, 8, 0, Abi::FaultReason::InvalidTable, 3);
     run(std::numeric_limits<std::uint64_t>::max() - 2, 8, 0, Abi::FaultReason::Overflow, 2, 1, 4);
     run(1, 8, 0, Abi::FaultReason::Overflow, 2, 1, -4);
-    Buffer words(context, 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    const auto read = [&](std::uint64_t address, std::uint32_t dwords, bool coherent, bool stops, std::uint32_t value, bool faults) {
+    Buffer words(context, BdaTestOutputBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    const auto read = [&](std::uint64_t address, std::uint32_t dwords, bool coherent, std::uint32_t value, bool faults) {
         const Abi::Header header{Abi::Version, 2, sizeof(Abi::Range), 0};
         std::memcpy(table.Bytes().data(), &header, sizeof(header));
         std::memcpy(table.Bytes().data() + sizeof(header), ranges.data(), sizeof(ranges));
         std::memset(fault.Bytes().data(), 0, fault.Bytes().size());
         const std::array<std::uint32_t, 4> sentinel{0xdeadbeef, 0xdeadbeef, 0xdeadbeef, 0xdeadbeef};
         std::memcpy(words.Bytes().data(), sentinel.data(), sizeof(sentinel));
-        Pipeline pipeline(context, MakeBdaDwordReadTestShader(address, dwords, coherent, stops), {&table, &fault, &words});
+        const auto shader = MakeBdaSpanReadTestShader(address, 0, dwords, (1u << dwords) - 1u, coherent);
+        Pipeline pipeline(context, shader, {&table, &fault, &words});
         pipeline.Run(1);
         Abi::Fault report{};
         std::array<std::uint32_t, 4> result{};
         std::memcpy(&report, fault.Bytes().data(), sizeof(report));
         std::memcpy(result.data(), words.Bytes().data(), sizeof(result));
         auto expected = sentinel;
-        if (!faults || !stops) {
-            expected[0] = value;
-            for (std::uint32_t dword = 1; dword < dwords; ++dword) expected[dword] = 0;
-        }
+        if (!faults) expected[0] = value;
         if (faults) {
-            Require(report.state == Abi::FaultState::Ready && report.reason == Abi::FaultReason::Unmapped && report.address == guest + 5 && report.bytes == 1 && report.instruction == 0x1234, "BDA dword read did not publish its first fault");
+            Require(report.state == Abi::FaultState::Ready && report.reason == Abi::FaultReason::Unmapped && report.address == guest + 5 && report.bytes == 1 && report.instruction == shader.instruction, "BDA dword read did not publish its first fault");
         } else {
             Require(report.state == Abi::FaultState::Empty, "mapped BDA dword read published a fault");
         }
-        Require(result == expected, faults && stops ? "faulting BDA dword read continued to output a substitute value" : "BDA dword read produced incorrect data");
+        Require(result == expected, faults ? "faulting BDA dword read continued to output a substitute value" : "BDA dword read produced incorrect data");
     };
-    for (const bool stops : {true, false}) {
-        for (const bool coherent : {false, true}) {
-            read(guest + 1, 1, coherent, stops, 0x55443322, false);
-            read(guest + 3, 1, coherent, stops, 0x5544, true);
-            read(guest + 1, 4, coherent, stops, 0x55443322, true);
-        }
+    for (const bool coherent : {false, true}) {
+        read(guest + 1, 1, coherent, 0x55443322, false);
+        read(guest + 3, 1, coherent, 0x5544, true);
+        read(guest + 1, 4, coherent, 0x55443322, true);
     }
     Buffer wide(context, 32, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
     for (std::uint32_t dword = 0; dword < 8u; ++dword) {
@@ -500,14 +407,15 @@ void RunBdaExecutionTests(const Context& context) {
     constexpr std::uint64_t spanGuest = 0x7fff56780000ULL;
     const std::array<Abi::Range, 3> spanRanges{{ranges[0], ranges[1], {spanGuest, spanGuest + 32, wide.DeviceAddress(), Abi::Read, 0}}};
     Buffer spanTable(context, sizeof(Abi::Header) + sizeof(spanRanges), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    const auto span = [&](std::uint64_t address, std::int32_t offset, std::uint32_t extracted, bool coherent, bool stops, std::array<std::uint32_t, 4> values, Abi::FaultReason reason = {}, std::uint64_t faultAddress = 0, std::uint32_t faultBytes = 0) {
+    const auto span = [&](std::uint64_t address, std::int32_t offset, std::uint32_t extracted, bool coherent, std::array<std::uint32_t, 4> values, Abi::FaultReason reason = {}, std::uint64_t faultAddress = 0, std::uint32_t faultBytes = 0) {
         const Abi::Header header{Abi::Version, 3, sizeof(Abi::Range), 0};
         std::memcpy(spanTable.Bytes().data(), &header, sizeof(header));
         std::memcpy(spanTable.Bytes().data() + sizeof(header), spanRanges.data(), sizeof(spanRanges));
         std::memset(fault.Bytes().data(), 0, fault.Bytes().size());
         const std::array<std::uint32_t, 4> sentinel{0xdeadbeef, 0xdeadbeef, 0xdeadbeef, 0xdeadbeef};
         std::memcpy(words.Bytes().data(), sentinel.data(), sizeof(sentinel));
-        Pipeline pipeline(context, MakeBdaSpanReadTestShader(address, static_cast<std::uint32_t>(offset), extracted, coherent, stops), {&spanTable, &fault, &words});
+        const auto shader = MakeBdaSpanReadTestShader(address, offset, 4u, extracted, coherent);
+        Pipeline pipeline(context, shader, {&spanTable, &fault, &words});
         pipeline.Run(1);
         Abi::Fault report{};
         std::array<std::uint32_t, 4> result{};
@@ -515,23 +423,25 @@ void RunBdaExecutionTests(const Context& context) {
         std::memcpy(result.data(), words.Bytes().data(), sizeof(result));
         const bool faults = static_cast<std::uint32_t>(reason) != 0u;
         if (faults) {
-            Require(report.state == Abi::FaultState::Ready && report.reason == reason && report.address == faultAddress && report.bytes == faultBytes && report.instruction == 0x1234, "BDA span read did not publish its first fault");
+            Require(report.state == Abi::FaultState::Ready && report.reason == reason && report.address == faultAddress && report.bytes == faultBytes && report.instruction == shader.instruction, "BDA span read did not publish its first fault");
         } else {
             Require(report.state == Abi::FaultState::Empty, "mapped BDA span read published a fault");
         }
-        Require(result == (faults && stops ? sentinel : values), faults && stops ? "faulting BDA span read continued to output a substitute value" : "BDA span read produced incorrect data");
+        auto expected = sentinel;
+        for (std::uint32_t dword = 0; dword < 4u && !faults; ++dword) {
+            if ((extracted & (1u << dword)) != 0u) expected[dword] = values[dword];
+        }
+        Require(result == expected, faults ? "faulting BDA span read continued to output a substitute value" : "BDA span read produced incorrect data");
     };
     const auto at = [&](std::uint32_t dword) { return 0xa0b0c000u + dword; };
-    for (const bool stops : {true, false}) {
-        for (const bool coherent : {false, true}) {
-            span(spanGuest + 16, -12, 0b1010u, coherent, stops, {0, at(2), 0, at(4)});
-            span(spanGuest, 4, 0b0101u, coherent, stops, {at(1), 0, at(3), 0});
-            span(spanGuest + 24, 0, 0b0011u, coherent, stops, {at(6), at(7), 0, 0});
-            span(spanGuest + 20, 8, 0b0001u, coherent, stops, {at(7), 0, 0, 0});
-            span(spanGuest + 28, 0, 0b0101u, coherent, stops, {at(7), 0, 0, 0}, Abi::FaultReason::Unmapped, spanGuest + 36, 1);
-            span(guest, 1, 0b1001u, coherent, stops, {0x55443322, 0, 0, 0}, Abi::FaultReason::Unmapped, guest + 13, 1);
-            span(4, -8, 0b0001u, coherent, stops, {0, 0, 0, 0}, Abi::FaultReason::Overflow, 4, 0);
-        }
+    for (const bool coherent : {false, true}) {
+        span(spanGuest + 16, -12, 0b1010u, coherent, {0, at(2), 0, at(4)});
+        span(spanGuest, 4, 0b0101u, coherent, {at(1), 0, at(3), 0});
+        span(spanGuest + 24, 0, 0b0011u, coherent, {at(6), at(7), 0, 0});
+        span(spanGuest + 20, 8, 0b0001u, coherent, {at(7), 0, 0, 0});
+        span(spanGuest + 28, 0, 0b0101u, coherent, {at(7), 0, 0, 0}, Abi::FaultReason::Unmapped, spanGuest + 36, 1);
+        span(guest, 1, 0b1001u, coherent, {0x55443322, 0, 0, 0}, Abi::FaultReason::Unmapped, guest + 13, 1);
+        span(4, -8, 0b0001u, coherent, {0, 0, 0, 0}, Abi::FaultReason::Overflow, 4, 0);
     }
     ranges[0].permissions = 0;
     run(guest, 8, 0, Abi::FaultReason::Permission);
@@ -544,13 +454,13 @@ void RunBdaExecutionTests(const Context& context) {
         pipeline.Run(1);
         Abi::Fault report{};
         std::memcpy(&report, fault.Bytes().data(), sizeof(report));
-        Require(report.state == Abi::FaultState::Ready && report.reason == recorded && Abi::OtherFaults(report) == otherFaults, "BDA faults of one dispatch were not recorded with the first reason and the sticky other-fault flag");
+        Require(report.state == Abi::FaultState::Ready && report.reason == recorded && report.instruction == 0x1234 && Abi::OtherFaults(report) == otherFaults, "BDA faults of one dispatch were not recorded with the first reason and the sticky other-fault flag");
     };
     sequence({Abi::FaultReason::Unaligned, Abi::FaultReason::Unaligned}, Abi::FaultReason::Unaligned, 0);
     sequence({Abi::FaultReason::Unaligned, Abi::FaultReason::Unmapped}, Abi::FaultReason::Unaligned, 1);
     sequence({Abi::FaultReason::Unmapped, Abi::FaultReason::Unaligned}, Abi::FaultReason::Unmapped, 1);
     RunBdaDwordWriteTests(context);
-    RunBdaAnchorTests(context);
+    RunBdaRangeReadTests(context);
 }
 
 static void RunBdaStorePageTests(const Context& context) {
@@ -567,7 +477,7 @@ static void RunBdaStorePageTests(const Context& context) {
     }};
     Buffer table(context, sizeof(Abi::Header) + sizeof(ranges), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     Buffer fault(context, Abi::FaultBufferBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    Buffer output(context, 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    Buffer output(context, BdaTestOutputBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     const Abi::Header header{Abi::Version, static_cast<std::uint32_t>(ranges.size()), sizeof(Abi::Range), 0};
     std::memcpy(table.Bytes().data(), &header, sizeof(header));
     std::memcpy(table.Bytes().data() + sizeof(header), ranges.data(), sizeof(ranges));
@@ -596,7 +506,7 @@ static void RunBdaStorePageTests(const Context& context) {
         return std::nullopt;
     };
     const auto pageBytes = [&](std::uint32_t slot) { return pool.Bytes().data() + Abi::StorePageWord(slots, slot) * sizeof(std::uint32_t); };
-    const auto run = [&](std::vector<std::uint32_t> shader) {
+    const auto run = [&](const BdaTestShader& shader) {
         Pipeline pipeline(context, shader, {&table, &fault, &output});
         pipeline.Run(1);
         Abi::Fault result{};
@@ -648,7 +558,7 @@ static void RunBdaStorePageTests(const Context& context) {
     Require(split[0] == 0xc0000000u && split[1] == 0x3u, "the store mask of an unaligned dword store holds " + Hex(split[0]) + " " + Hex(split[1]));
     reset(true);
     const std::array<std::uint32_t, 4> values{0x01020304u, 0x05060708u, 0x090a0b0cu, 0x0d0e0f10u};
-    std::tie(stored, loaded) = run(MakeBdaDwordWriteTestShader(guest + 2 * page + 0x18, 4, values.data()));
+    std::tie(stored, loaded) = run(MakeBdaDwordWriteTestShader(guest + 2 * page + 0x18, values));
     Require(stored.state == Abi::FaultState::Empty && std::memcmp(masked.Bytes().data() + 0x18, values.data(), sizeof(values)) == 0, "a four-dword store into a copy-backed heap mirror did not reach its memory");
     const auto* wide = words(pool) + Abi::StoreMaskWord(slots, *slotOf(guest + 2 * page));
     Require(wide[0] == 0xff000000u && wide[1] == 0xffu && wide[2] == 0, "the store mask of a four-dword store across two mask words holds " + Hex(wide[0]) + " " + Hex(wide[1]));
@@ -672,7 +582,7 @@ void RunBdaStoreExecutionTests(const Context& context) {
     Buffer second(context, 3, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
     Buffer table(context, sizeof(Abi::Header) + 2 * sizeof(Abi::Range), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     Buffer fault(context, Abi::FaultBufferBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    Buffer output(context, 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    Buffer output(context, BdaTestOutputBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     constexpr std::uint64_t guest = 0x7fff1235fffdULL;
     constexpr std::uint32_t writable = Abi::Read | Abi::Write;
     const Abi::Header header{Abi::Version, 2, sizeof(Abi::Range), 0};
@@ -686,7 +596,9 @@ void RunBdaStoreExecutionTests(const Context& context) {
         std::memcpy(table.Bytes().data() + sizeof(header), ranges.data(), sizeof(ranges));
         std::memset(fault.Bytes().data(), 0, fault.Bytes().size());
         std::memset(output.Bytes().data(), 0, output.Bytes().size());
-        Pipeline pipeline(context, runtime ? MakeBdaWriteTestShader(address, 0xa1b2c3d4u, bits, coherent) : MakeBdaStoreTestShader(address, 0xa1b2c3d4u, bits, coherent), {&table, &fault, &output});
+        std::memcpy(output.Bytes().data() + BdaRuntimeAddressWord * sizeof(std::uint32_t), &address, sizeof(address));
+        const auto shader = runtime ? MakeBdaRuntimeWriteTestShader(0xa1b2c3d4u, bits, coherent) : MakeBdaStoreTestShader(address, 0xa1b2c3d4u, bits, coherent);
+        Pipeline pipeline(context, shader, {&table, &fault, &output});
         pipeline.Run(1);
         std::array<std::uint8_t, 5> actual{};
         std::memcpy(actual.data(), first.Bytes().data(), 2);
@@ -697,7 +609,7 @@ void RunBdaStoreExecutionTests(const Context& context) {
         if (reason == Abi::FaultReason{}) {
             Require(report.state == Abi::FaultState::Empty && report.reason == Abi::FaultReason{} && report.address == 0 && report.bytes == 0 && report.stage == 0 && report.instruction == 0 && report.claim == 0, label + "mapped store published a fault");
         } else {
-            Require(report.state == Abi::FaultState::Ready && report.reason == reason && report.address == faultAddress && report.bytes == faultBytes && report.stage == static_cast<std::uint32_t>(ShaderRecompiler::IrShaderStage::Compute) && report.instruction == 0x1234 && Abi::OtherFaults(report) == 1, label + "incorrect first fault metadata");
+            Require(report.state == Abi::FaultState::Ready && report.reason == reason && report.address == faultAddress && report.bytes == faultBytes && report.stage == static_cast<std::uint32_t>(ShaderRecompiler::IrShaderStage::Compute) && report.instruction == shader.instruction && Abi::OtherFaults(report) == 1, label + "incorrect first fault metadata");
         }
         std::array<std::uint32_t, Abi::FaultBufferBytes / sizeof(std::uint32_t)> words{};
         std::memcpy(words.data(), fault.Bytes().data(), sizeof(words));
@@ -743,7 +655,7 @@ void RunBdaFaultSlotExecutionTests(const Context& context) {
     Buffer table(context, sizeof(Abi::Header), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     const Abi::Header header{Abi::Version, 0, sizeof(Abi::Range), 0};
     std::memcpy(table.Bytes().data(), &header, sizeof(header));
-    Buffer output(context, 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    Buffer output(context, BdaTestOutputBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     const VkDescriptorBufferInfo tableInfo{table.Handle(), 0, table.Bytes().size()};
     const VkDescriptorBufferInfo outputInfo{output.Handle(), 0, output.Bytes().size()};
     BdaResources first(context, true);
@@ -751,8 +663,8 @@ void RunBdaFaultSlotExecutionTests(const Context& context) {
     const auto firstSlot = first.Fault();
     const auto secondSlot = second.Fault();
     Require(firstSlot.buffer == secondSlot.buffer && firstSlot.range == sizeof(Abi::Fault) && secondSlot.range == sizeof(Abi::Fault) && firstSlot.offset != secondSlot.offset, "two report-only BdaResources did not take 32-byte slots of one fault chunk");
-    Pipeline firstPipeline(context, MakeBdaFaultSequenceTestShader({Abi::FaultReason::Unmapped}, 0x7fff11110000ULL), {tableInfo, firstSlot, outputInfo});
-    Pipeline secondPipeline(context, MakeBdaFaultSequenceTestShader({Abi::FaultReason::Unmapped}, 0x7fff22220000ULL), {tableInfo, secondSlot, outputInfo});
+    Pipeline firstPipeline(context, MakeBdaReadTestShader(0x7fff11110000ULL, 32), {tableInfo, firstSlot, outputInfo});
+    Pipeline secondPipeline(context, MakeBdaReadTestShader(0x7fff22220000ULL, 32), {tableInfo, secondSlot, outputInfo});
     Pipeline::RunTogether(context, {&firstPipeline, &secondPipeline});
     const auto reports = [](const BdaResources& resources, const char* address) {
         try {

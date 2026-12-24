@@ -3,35 +3,30 @@
 
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
 #include "BdaAbi.hpp"
+#include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <span>
 #include <vector>
 
-std::vector<std::uint32_t> MakeBdaTestShader(std::uint64_t address, std::uint32_t bits, std::int64_t offset = 0);
-std::vector<std::uint32_t> MakeBdaDwordReadTestShader(std::uint64_t address, std::uint32_t dwords, bool coherent, bool stops);
-std::vector<std::uint32_t> MakeBdaSpanReadTestShader(std::uint64_t address, std::uint32_t offset, std::uint32_t extracted, bool coherent, bool stops);
-std::vector<std::uint32_t> MakeBdaFaultSequenceTestShader(std::initializer_list<ShaderRecompiler::BdaAbi::FaultReason> reasons, std::uint64_t address = 0);
-std::vector<std::uint32_t> MakeBdaDwordWriteTestShader(std::uint64_t address, std::uint32_t dwords, const std::uint32_t* values);
-std::vector<std::uint32_t> MakeBdaStoreTestShader(std::uint64_t address, std::uint32_t value, std::uint32_t bits, bool coherent);
-std::vector<std::uint32_t> MakeBdaWriteTestShader(std::uint64_t address, std::uint32_t value, std::uint32_t bits, bool coherent);
-std::vector<std::uint32_t> MakeBdaStoreLoadTestShader(std::uint64_t store, std::uint64_t load, std::uint32_t value, std::uint32_t bits);
-inline constexpr std::uint32_t BdaAnchoredReadInputWord = 256;
-struct BdaAnchoredRead {
-    std::int32_t immediate = 0;
-    std::uint32_t bits = 32;
-    std::uint32_t dwords = 1;
-    std::uint32_t used = 1;
+struct BdaTestShader {
+    std::vector<std::uint32_t> code;
+    std::vector<std::byte> push;
+    std::uint32_t instruction = 0;
 };
-struct BdaAnchoredReadProgram {
-    std::vector<BdaAnchoredRead> reads;
-    bool stops = true;
-    bool elect = false;
-    bool coherent = false;
-    std::uint32_t lanes = 1;
-    bool sentinel = false;
-};
-inline constexpr std::uint32_t BdaAnchoredReadSentinel = 0xdeadbeefu;
-std::vector<std::uint32_t> MakeBdaAnchoredReadTestShader(const BdaAnchoredReadProgram& reads, bool anchored);
+
+inline constexpr std::size_t BdaTestOutputBytes = 64;
+inline constexpr std::uint32_t BdaRuntimeAddressWord = 4;
+inline constexpr std::uint32_t BdaLaneInputWord = 256;
+
+BdaTestShader MakeBdaReadTestShader(std::uint64_t address, std::uint32_t bits, std::int32_t offset = 0, bool coherent = false);
+BdaTestShader MakeBdaSpanReadTestShader(std::uint64_t address, std::int32_t offset, std::uint32_t dwords, std::uint32_t used, bool coherent);
+BdaTestShader MakeBdaLaneReadTestShader(std::uint64_t address, std::uint32_t lanes);
+BdaTestShader MakeBdaFaultSequenceTestShader(std::initializer_list<ShaderRecompiler::BdaAbi::FaultReason> reasons);
+BdaTestShader MakeBdaDwordWriteTestShader(std::uint64_t address, std::span<const std::uint32_t> values);
+BdaTestShader MakeBdaStoreTestShader(std::uint64_t address, std::uint32_t value, std::uint32_t bits, bool coherent);
+BdaTestShader MakeBdaRuntimeWriteTestShader(std::uint32_t value, std::uint32_t bits, bool coherent);
+BdaTestShader MakeBdaStoreLoadTestShader(std::uint64_t store, std::uint64_t load, std::uint32_t value, std::uint32_t bits);
 void RunBdaStoreExecutionTests(const AgcDriver::Graphics::Context& context);
 void RunBdaFaultSlotExecutionTests(const AgcDriver::Graphics::Context& context);
 void RunBdaExecutionTests(const AgcDriver::Graphics::Context& context);

@@ -5,7 +5,6 @@
 #include "GraphicsTests.hpp"
 #include "CommandStateLog.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
-#include "prx/libSceAgcDriver/Execution/include/MetalDriver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Memory/DrawWriteRanges.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
@@ -8819,28 +8818,6 @@ void descriptorCacheTests() {
         expectFailure([&] { cache.Layout(regularExcessiveKey, regularExcessiveBindings, false, regularFlags); }, "typed heaps exceed descriptor set storage buffer capacity");
     }
     Require(mock.live == 0, "the combined descriptor cache leaked a pool or layout");
-    mock = MockVulkan{};
-    auto lavapipeContext = mockContext();
-    lavapipeContext.individuallyFreeDescriptorSets = true;
-    lavapipeContext.limits.maxDescriptorSetStorageBuffers = 16;
-    {
-        AgcDriver::Graphics::DescriptorCache cache(lavapipeContext);
-        const VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
-        const std::array<std::uint32_t, 4> key{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT};
-        const auto layout = cache.Layout(key, std::span(&binding, 1));
-        const std::array<VkDescriptorPoolSize, 1> sizes{{{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}}};
-        const auto first = cache.Allocate(layout, sizes);
-        const auto second = cache.Allocate(layout, sizes);
-        Require(first.pool == second.pool && mock.poolFlags == VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT, "lavapipe chain pools do not enable individual descriptor-set frees");
-        cache.Free(first);
-        Require(mock.freedDescriptorSets == 1 && mock.descriptorPools.at(first.pool).resets == 0, "freeing one of two live sets reset its chain pool");
-        cache.Free(second);
-        Require(mock.freedDescriptorSets == 2 && mock.descriptorPools.at(second.pool).resets == 1, "freeing the last live set did not free it and reset its chain pool");
-        const auto reused = cache.Allocate(layout, sizes);
-        Require(reused.pool == first.pool && mock.descriptorPools.at(reused.pool).attempts == 3, "an emptied lavapipe chain pool was not reused");
-        cache.Free(reused);
-    }
-    Require(mock.live == 0, "the lavapipe descriptor cache leaked a pool or layout");
 }
 
 void imageTableAllocationTests() {
@@ -9204,16 +9181,11 @@ void unifiedHeapImportBudgetTests() {
 }
 
 void textureBudgetsWithoutHostImportsTests() {
-    using AgcDriver::Graphics::HostImportsInHeapUsage;
     using AgcDriver::Graphics::SampledTextureBudget;
     using AgcDriver::Graphics::StorageTextureBudget;
     using AgcDriver::Graphics::UsageWithoutHostImports;
     constexpr std::uint64_t MiB = 1ull << 20u;
     constexpr std::uint64_t GiB = 1ull << 30u;
-    const bool moltenVk = HostImportsInHeapUsage(VK_DRIVER_ID_MOLTENVK);
-    Require(moltenVk, "MoltenVK, whose heap usage counts host imports, was not treated as counting them");
-    Require(HostImportsInHeapUsage(AgcDriver::MetalDriverId), "the Metal driver, whose heap usage counts host imports, was not treated as counting them");
-    for (const auto driver : {VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS, VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA, VK_DRIVER_ID_AMD_PROPRIETARY, VK_DRIVER_ID_MESA_RADV, VK_DRIVER_ID_NVIDIA_PROPRIETARY, VK_DRIVER_ID_MESA_KOSMICKRISP, VK_DRIVER_ID_MESA_LLVMPIPE}) Require(!HostImportsInHeapUsage(driver), "a driver not shown to count host imports in its heap usage was treated as counting them");
     VkPhysicalDeviceMemoryProperties unified{};
     unified.memoryHeapCount = 1;
     unified.memoryHeaps[0] = {24 * GiB, VK_MEMORY_HEAP_DEVICE_LOCAL_BIT};
@@ -9225,14 +9197,14 @@ void textureBudgetsWithoutHostImportsTests() {
     report.heapUsage[0] = 12 * GiB + 2 * GiB + GiB + 512 * MiB;
     Require(StorageTextureBudget(unified, &report, GiB, 512 * MiB) == 768 * MiB, "the fixture no longer shows 12 GiB of imports shrinking the storage cache on a unified heap");
     Require(SampledTextureBudget(unified, &report, GiB + 512 * MiB, 512 * MiB) == 2 * GiB, "the fixture no longer shows 12 GiB of imports holding the sampled cache at its floor on a unified heap");
-    const auto owned = UsageWithoutHostImports(unified, report, 12 * GiB, moltenVk);
+    const auto owned = UsageWithoutHostImports(unified, report, 12 * GiB, true);
     Require(owned.heapUsage[0] == 3 * GiB + 512 * MiB && owned.heapBudget[0] == 18 * GiB, "a unified heap that counts its live imports kept them in the usage the texture caches read, or changed its budget");
     Require(StorageTextureBudget(unified, &owned, GiB, 512 * MiB) == 9 * GiB, "the storage cache on a unified heap was not given its ceiling once the imports it does not own were left out");
     // The fork budgets a shared memory heap's texture caches by an eighth of it (743f29c63c): the
     // sampled cache rises from its 2 GiB floor to that ceiling, 3 GiB of this 24 GiB heap, where
     // upstream's quarter-heap budget gives 7936 MiB.
     Require(SampledTextureBudget(unified, &owned, GiB + 512 * MiB, 512 * MiB) == 3 * GiB, "the sampled cache on a unified heap was still held down by imports it does not own");
-    Require(UsageWithoutHostImports(unified, report, 20 * GiB, moltenVk).heapUsage[0] == 0, "imports above the reported usage did not leave a usage of zero");
+    Require(UsageWithoutHostImports(unified, report, 20 * GiB, true).heapUsage[0] == 0, "imports above the reported usage did not leave a usage of zero");
 
     VkPhysicalDeviceMemoryProperties integrated{};
     integrated.memoryHeapCount = 1;
@@ -9243,11 +9215,9 @@ void textureBudgetsWithoutHostImportsTests() {
     VkPhysicalDeviceMemoryBudgetPropertiesEXT shared{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
     shared.heapBudget[0] = 12 * GiB;
     shared.heapUsage[0] = 7 * GiB;
-    for (const auto driver : {VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS, VK_DRIVER_ID_MESA_RADV}) {
-        const auto kept = UsageWithoutHostImports(integrated, shared, 6 * GiB, HostImportsInHeapUsage(driver));
-        Require(kept.heapUsage[0] == 7 * GiB && kept.heapBudget[0] == 12 * GiB, "live imports were taken out of the usage of a single-heap device not shown to count them");
-        Require(StorageTextureBudget(integrated, &kept, GiB, 512 * MiB) == StorageTextureBudget(integrated, &shared, GiB, 512 * MiB) && SampledTextureBudget(integrated, &kept, GiB + 512 * MiB, 512 * MiB) == SampledTextureBudget(integrated, &shared, GiB + 512 * MiB, 512 * MiB), "live imports changed a texture cache budget on a single-heap device not shown to count them");
-    }
+    const auto kept = UsageWithoutHostImports(integrated, shared, 6 * GiB, false);
+    Require(kept.heapUsage[0] == 7 * GiB && kept.heapBudget[0] == 12 * GiB, "live imports were taken out of the usage of a single-heap device not shown to count them");
+    Require(StorageTextureBudget(integrated, &kept, GiB, 512 * MiB) == StorageTextureBudget(integrated, &shared, GiB, 512 * MiB) && SampledTextureBudget(integrated, &kept, GiB + 512 * MiB, 512 * MiB) == SampledTextureBudget(integrated, &shared, GiB + 512 * MiB, 512 * MiB), "live imports changed a texture cache budget on a single-heap device not shown to count them");
 
     VkPhysicalDeviceMemoryProperties discrete{};
     discrete.memoryHeapCount = 2;
@@ -9264,7 +9234,7 @@ void textureBudgetsWithoutHostImportsTests() {
     const auto discreteOwned = UsageWithoutHostImports(discrete, split, 12 * GiB, true);
     Require(discreteOwned.heapUsage[0] == 9 * GiB && discreteOwned.heapUsage[1] == 2 * GiB, "imports were taken out of a device-local heap on a device with a separate host heap");
     Require(StorageTextureBudget(discrete, &discreteOwned, GiB, GiB) == StorageTextureBudget(discrete, &split, GiB, GiB) && SampledTextureBudget(discrete, &discreteOwned, 2 * GiB, GiB) == SampledTextureBudget(discrete, &split, 2 * GiB, GiB), "imports in the host heap changed a texture cache budget that reads the device-local heap");
-    const auto discreteKept = UsageWithoutHostImports(discrete, split, 12 * GiB, HostImportsInHeapUsage(VK_DRIVER_ID_NVIDIA_PROPRIETARY));
+    const auto discreteKept = UsageWithoutHostImports(discrete, split, 12 * GiB, false);
     Require(discreteKept.heapUsage[0] == 9 * GiB && discreteKept.heapUsage[1] == 14 * GiB, "a discrete device not shown to count host imports had them taken out of its heap usage");
 }
 

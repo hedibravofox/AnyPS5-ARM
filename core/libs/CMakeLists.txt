@@ -5,35 +5,16 @@ string(STRIP "${CMAKE_EXE_LINKER_FLAGS}" CMAKE_EXE_LINKER_FLAGS)
 
 # The guest unwinder steps through the runtime's own frames, and on macOS it reads them from DWARF
 # (__eh_frame); ld64 otherwise folds that into compact unwind info and drops it.
-if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
-    add_link_options(LINKER:-no_compact_unwind)
-endif()
 
 # A prx finds the others beside itself. The build-tree rpath would point a patched copy at the
 # unpatched libraries.
-if(APPLE)
-    set(PRX_RPATH "@loader_path")
-else()
-    set(PRX_RPATH "$ORIGIN")
-endif()
+set(PRX_RPATH "@loader_path")
 
 function(configure_prx_rpath target)
-    if(APPLE)
-        set_target_properties(${target} PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "@loader_path")
-    endif()
+    set_target_properties(${target} PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "@loader_path")
 endfunction()
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    include(CheckPIESupported)
-    check_pie_supported(LANGUAGES C CXX)
-    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
-endif()
-
-if(APPLE)
-    set(ANYPS5_PRX_RPATH "@loader_path")
-else()
-    set(ANYPS5_PRX_RPATH "$ORIGIN")
-endif()
+set(ANYPS5_PRX_RPATH "@loader_path")
 
 add_executable(nid_patcher
         ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/Sha1.cpp
@@ -50,16 +31,9 @@ add_executable(nid_patcher
 target_include_directories(nid_patcher PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/nid/include)
 target_compile_features(nid_patcher PRIVATE cxx_std_20)
 
-
 function(configure_macos_unwind target)
-    if(APPLE)
-        target_compile_options(${target} PRIVATE -femit-dwarf-unwind=always)
-        if(NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
-            target_link_options(${target} PRIVATE LINKER:-no_compact_unwind)
-        endif()
-    endif()
+    target_compile_options(${target} PRIVATE -femit-dwarf-unwind=always)
 endfunction()
-
 
 set(LIBC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/prx/libc)
 add_library(libc SHARED EXCLUDE_FROM_ALL)
@@ -68,10 +42,6 @@ add_subdirectory(${LIBC_DIR} ${CMAKE_CURRENT_BINARY_DIR}/prx/libc)
 target_include_directories(libc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 configure_prx_rpath(libc)
 configure_macos_unwind(libc)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_link_options(libc PRIVATE LINKER:-z,now)
-    target_link_options(libc INTERFACE LINKER:--no-as-needed)
-endif()
 
 set(UNPATCHED_DIR ${CMAKE_CURRENT_BINARY_DIR}/libs/unpatched)
 set(PATCHED_DIR ${CMAKE_CURRENT_BINARY_DIR}/libs)
@@ -128,9 +98,6 @@ foreach(LIB_DIR ${LIBS_DIRS})
         else()
             target_link_libraries(${LIB_NAME} PRIVATE libkernel PUBLIC libc)
         endif()
-        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            target_link_options(${LIB_NAME} PRIVATE LINKER:-z,now)
-        endif()
 
         set_target_properties(${LIB_NAME} PROPERTIES
                 PREFIX ""
@@ -155,7 +122,6 @@ foreach(LIB_DIR ${LIBS_DIRS})
         list(APPEND PATCHED_OUTPUTS ${PATCHED_FILE})
     endif()
 endforeach()
-
 
 include(prx/libSceFreeType/PostScriptPrivate.cmake)
 
@@ -189,23 +155,18 @@ target_include_directories(webrtc_yuv PUBLIC ${CMAKE_SOURCE_DIR}/3rdparty/libyuv
 set_target_properties(webrtc_yuv PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
 target_compile_options(webrtc_yuv PRIVATE -w)
 set_source_files_properties(${CMAKE_SOURCE_DIR}/3rdparty/libyuv/source/scale_common.cc PROPERTIES COMPILE_OPTIONS -fwrapv)
-if(ARCHITECTURE STREQUAL "arm64")
-    add_library(webrtc_yuv_neon64 OBJECT EXCLUDE_FROM_ALL
-        ${CMAKE_SOURCE_DIR}/3rdparty/libyuv/source/row_neon64.cc
-        ${CMAKE_SOURCE_DIR}/3rdparty/libyuv/source/scale_neon64.cc)
-    add_library(webrtc_yuv_sve OBJECT EXCLUDE_FROM_ALL ${CMAKE_SOURCE_DIR}/3rdparty/libyuv/source/row_sve.cc)
-    target_compile_options(webrtc_yuv_neon64 PRIVATE -w -march=armv8-a+dotprod+i8mm)
-    target_compile_options(webrtc_yuv_sve PRIVATE -w -march=armv9-a+sve2)
-    foreach(part webrtc_yuv_neon64 webrtc_yuv_sve)
-        target_include_directories(${part} PRIVATE ${CMAKE_SOURCE_DIR}/3rdparty/libyuv/include)
-        set_target_properties(${part} PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
-        target_sources(webrtc_yuv PRIVATE $<TARGET_OBJECTS:${part}>)
-    endforeach()
-endif()
+add_library(webrtc_yuv_neon64 OBJECT EXCLUDE_FROM_ALL
+    ${CMAKE_SOURCE_DIR}/3rdparty/libyuv/source/row_neon64.cc
+    ${CMAKE_SOURCE_DIR}/3rdparty/libyuv/source/scale_neon64.cc)
+add_library(webrtc_yuv_sve OBJECT EXCLUDE_FROM_ALL ${CMAKE_SOURCE_DIR}/3rdparty/libyuv/source/row_sve.cc)
+target_compile_options(webrtc_yuv_neon64 PRIVATE -w -march=armv8-a+dotprod+i8mm)
+target_compile_options(webrtc_yuv_sve PRIVATE -w -march=armv9-a+sve2)
+foreach(part webrtc_yuv_neon64 webrtc_yuv_sve)
+    target_include_directories(${part} PRIVATE ${CMAKE_SOURCE_DIR}/3rdparty/libyuv/include)
+    set_target_properties(${part} PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
+    target_sources(webrtc_yuv PRIVATE $<TARGET_OBJECTS:${part}>)
+endforeach()
 target_link_libraries(libwebrtc PRIVATE webrtc_yuv)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_link_options(libwebrtc PRIVATE LINKER:--exclude-libs,ALL)
-endif()
 
 if(BUILD_TESTING)
     add_test_executable(guest_system_logger_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/GuestSystemLogger.cpp)
@@ -294,10 +255,6 @@ if(BUILD_TESTING)
         ${PATCHED_DIR}/libkernel_sys.prx ${PATCHED_DIR}/libkernel.prx ${LIBC_PATCHED})
     add_dependencies(guest_kernel_sys_paths_tests guest_kernel_sys_paths_libraries)
     set(kernelSysPathsCases statfs symlinkat symlinkat_errors futimesat readlink_limits readlinkat_limits)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        # Mount namespaces exist only on Linux; elsewhere this case can only skip.
-        list(APPEND kernelSysPathsCases readlink_remounts)
-    endif()
     foreach(case IN LISTS kernelSysPathsCases)
         add_test(NAME guest_kernel_sys_paths_${case} COMMAND guest_kernel_sys_paths_tests ${UNPATCHED_DIR} unpatched ${case})
         add_test(NAME guest_kernel_sys_paths_${case}_patched COMMAND guest_kernel_sys_paths_tests ${PATCHED_DIR} patched ${case})
@@ -306,10 +263,6 @@ if(BUILD_TESTING)
     set_tests_properties(guest_kernel_sys_paths_symlinkat guest_kernel_sys_paths_symlinkat_patched
         guest_kernel_sys_paths_readlink_limits guest_kernel_sys_paths_readlink_limits_patched
         guest_kernel_sys_paths_readlinkat_limits guest_kernel_sys_paths_readlinkat_limits_patched PROPERTIES SKIP_RETURN_CODE 77)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        set_tests_properties(guest_kernel_sys_paths_readlink_remounts guest_kernel_sys_paths_readlink_remounts_patched
-            PROPERTIES SKIP_RETURN_CODE 77)
-    endif()
 
     add_test_executable(guest_kernel_mapper_export_parity_tests tests/GuestKernelMapperExportParity.cpp
         nid/src/NidCompute.cpp nid/src/Sha1.cpp)
@@ -386,7 +339,6 @@ if(BUILD_TESTING)
     target_link_libraries(guest_kernel_app_category_tests PRIVATE libkernel libc)
     add_test(NAME guest_kernel_app_category COMMAND guest_kernel_app_category_tests)
 
-
     add_test_executable(guest_kernel_sys_constant_unknowns_tests tests/GuestKernelSysConstantUnknowns.cpp)
     target_include_directories(guest_kernel_sys_constant_unknowns_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(guest_kernel_sys_constant_unknowns_tests PRIVATE libkernel_sys libkernel libc)
@@ -456,13 +408,11 @@ if(BUILD_TESTING)
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         set(public_header_compiler_args)
-        if(APPLE)
-            foreach(architecture IN LISTS CMAKE_OSX_ARCHITECTURES)
-                list(APPEND public_header_compiler_args --compiler-arg=-arch "--compiler-arg=${architecture}")
-            endforeach()
-            if(CMAKE_OSX_SYSROOT)
-                list(APPEND public_header_compiler_args --compiler-arg=-isysroot "--compiler-arg=${CMAKE_OSX_SYSROOT}")
-            endif()
+        foreach(architecture IN LISTS CMAKE_OSX_ARCHITECTURES)
+            list(APPEND public_header_compiler_args --compiler-arg=-arch "--compiler-arg=${architecture}")
+        endforeach()
+        if(CMAKE_OSX_SYSROOT)
+            list(APPEND public_header_compiler_args --compiler-arg=-isysroot "--compiler-arg=${CMAKE_OSX_SYSROOT}")
         endif()
         set(public_header_manifest "${CMAKE_CURRENT_BINARY_DIR}/public_headers.json")
         add_test(NAME public_headers COMMAND ${Python3_EXECUTABLE}
@@ -657,12 +607,10 @@ if(BUILD_TESTING)
     target_include_directories(guest_gnm_neo_packets_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(guest_gnm_neo_packets_tests PRIVATE libSceGnmDriverForNeoMode libc)
     add_test(NAME guest_gnm_neo_packets COMMAND guest_gnm_neo_packets_tests)
-    if(APPLE)
-        add_subdirectory(tests/write_watch)
-        add_subdirectory(tests/guest_arena)
-        add_subdirectory(tests/guest_cpu)
-        add_subdirectory(tests/host_arguments)
-    endif()
+    add_subdirectory(tests/write_watch)
+    add_subdirectory(tests/guest_arena)
+    add_subdirectory(tests/guest_cpu)
+    add_subdirectory(tests/host_arguments)
     add_test_executable(guest_kernel_sys_pthread_np_tests tests/GuestKernelSysPthreadNp.cpp)
     target_include_directories(guest_kernel_sys_pthread_np_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(guest_kernel_sys_pthread_np_tests PRIVATE libkernel_sys libkernel libc)
@@ -679,7 +627,6 @@ if(BUILD_TESTING)
     target_include_directories(guest_kernel_sys_login_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(guest_kernel_sys_login_tests PRIVATE libkernel_sys libkernel libc)
     add_test(NAME guest_kernel_sys_login COMMAND guest_kernel_sys_login_tests)
-
 
     add_test_executable(guest_kernel_sys_uuid_tests tests/GuestKernelSysUuid.cpp)
     target_include_directories(guest_kernel_sys_uuid_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -715,7 +662,6 @@ if(BUILD_TESTING)
     target_link_libraries(guest_kernel_sys_pselect_tests PRIVATE libkernel_sys libkernel libc)
     add_test(NAME guest_kernel_sys_pselect COMMAND guest_kernel_sys_pselect_tests)
     set_tests_properties(guest_kernel_sys_pselect PROPERTIES TIMEOUT 20)
-
 
     add_test_executable(guest_kernel_sys_wait_tests tests/GuestKernelSysWait.cpp
         nid/src/NidCompute.cpp nid/src/Sha1.cpp)
@@ -1068,7 +1014,6 @@ if(BUILD_TESTING)
     target_include_directories(guest_crt_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(guest_crt_tests PRIVATE libSceAmpr libc)
     add_test(NAME guest_crt COMMAND guest_crt_tests)
-
 
     add_test_executable(guest_kernel_sys_aio_tests tests/GuestKernelSysAio.cpp)
     target_include_directories(guest_kernel_sys_aio_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

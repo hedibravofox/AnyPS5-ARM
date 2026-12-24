@@ -17,13 +17,8 @@ if(BUILD_TESTING)
             add_test(NAME guest_ajmi_parser_${operation}_${variant}
                 COMMAND guest_ajmi_parser_aliases_tests "${ajmiParserModule}" "${ajmiParserNative}" ${operation} ${variant})
             set_tests_properties(guest_ajmi_parser_${operation}_${variant} PROPERTIES TIMEOUT 20)
-            if(APPLE)
-                set_tests_properties(guest_ajmi_parser_${operation}_${variant} PROPERTIES ENVIRONMENT_MODIFICATION
-                    "DYLD_LIBRARY_PATH=path_list_prepend:${ajmiParserModuleDir}")
-            else()
-                set_tests_properties(guest_ajmi_parser_${operation}_${variant} PROPERTIES ENVIRONMENT_MODIFICATION
-                    "LD_LIBRARY_PATH=path_list_prepend:${ajmiParserModuleDir}")
-            endif()
+            set_tests_properties(guest_ajmi_parser_${operation}_${variant} PROPERTIES ENVIRONMENT_MODIFICATION
+                "DYLD_LIBRARY_PATH=path_list_prepend:${ajmiParserModuleDir}")
         endforeach()
     endforeach()
 endif()

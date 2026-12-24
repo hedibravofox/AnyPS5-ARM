@@ -68,9 +68,6 @@ function(add_bundled_cairo)
     set_source_files_properties(${cairoSourceDir}/cairo-gstate.c PROPERTIES COMPILE_OPTIONS
         $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-fno-sanitize=nonnull-attribute>)
     target_link_libraries(cairo_backend PUBLIC pixman_backend png_backend Threads::Threads)
-    if(NOT APPLE)
-        target_link_libraries(cairo_backend PUBLIC m)
-    endif()
     set_target_properties(cairo_backend PROPERTIES
         POSITION_INDEPENDENT_CODE ON
         C_VISIBILITY_PRESET hidden)

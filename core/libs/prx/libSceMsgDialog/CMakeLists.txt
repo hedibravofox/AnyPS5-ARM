@@ -1,10 +1,6 @@
 add_library(libSceMsgDialog SHARED EXCLUDE_FROM_ALL ${CMAKE_CURRENT_SOURCE_DIR}/Export.cpp ${CMAKE_CURRENT_SOURCE_DIR}/src/HostMessageBox.cpp)
 target_include_directories(libSceMsgDialog PRIVATE ${LIBS_INCLUDE_DIR} ${ANYPS5_SDL2_INCLUDE_DIR})
-if(APPLE)
-    target_link_libraries(libSceMsgDialog PRIVATE libSceIme libc libSceAgcDriver)
-else()
-    target_link_libraries(libSceMsgDialog PRIVATE libSceIme libc SDL2-static)
-endif()
+target_link_libraries(libSceMsgDialog PRIVATE libSceIme libc libSceAgcDriver)
 
 if(BUILD_TESTING)
     add_test_executable(msg_dialog_param_tests ${LIBS_INCLUDE_DIR}/tests/MsgDialogParam.cpp)

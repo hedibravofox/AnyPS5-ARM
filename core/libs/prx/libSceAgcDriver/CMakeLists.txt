@@ -880,9 +880,10 @@ if(BUILD_TESTING)
             agc_driver_tessellation_text_direct
             agc_driver_tessellation_text_depth_remap
             agc_driver_tessellation_text_unwritten_inputs
-            agc_driver_tessellation_text_depth16)
+            agc_driver_tessellation_text_depth16
+            agc_driver_tessellation_text_reference)
     if(agcTessellationTextTests)
-        message(FATAL_ERROR "CI may run only the five agreed agc_driver_tessellation_text_ tests, not: ${agcTessellationTextTests}")
+        message(FATAL_ERROR "CI may run only the six agreed agc_driver_tessellation_text_ tests, not: ${agcTessellationTextTests}")
     endif()
 
     set(agcOneTryTests
@@ -890,7 +891,8 @@ if(BUILD_TESTING)
             agc_driver_tessellation_text_direct
             agc_driver_tessellation_text_depth_remap
             agc_driver_tessellation_text_unwritten_inputs
-            agc_driver_tessellation_text_depth16)
+            agc_driver_tessellation_text_depth16
+            agc_driver_tessellation_text_reference)
     foreach(agcGuardedTest IN ITEMS
             agc_driver_lds_src2
             agc_driver_ds_wrxchg2_b64

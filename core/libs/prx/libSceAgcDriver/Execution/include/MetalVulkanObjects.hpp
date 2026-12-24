@@ -321,20 +321,6 @@ constexpr std::uint32_t VertexBufferBase = 9;
 constexpr std::uint32_t MaxVertexBindings = 21;
 constexpr std::uint32_t TessellatedVertexBindings = 14;
 
-struct RenderPass {
-    std::vector<VkAttachmentDescription> attachments;
-    std::vector<std::uint32_t> colors;
-    std::vector<std::uint32_t> resolves;
-    std::uint32_t depth = VK_ATTACHMENT_UNUSED;
-};
-
-struct Framebuffer {
-    std::vector<VkImageView> views;
-    std::uint32_t width = 0;
-    std::uint32_t height = 0;
-    std::uint32_t layers = 1;
-};
-
 struct Pipeline {
     VkPipelineBindPoint bindPoint = VK_PIPELINE_BIND_POINT_COMPUTE;
     id<MTLComputePipelineState> compute = nil;

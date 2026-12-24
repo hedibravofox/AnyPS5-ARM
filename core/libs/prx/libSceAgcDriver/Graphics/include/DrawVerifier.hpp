@@ -46,6 +46,7 @@ struct DrawVerifier {
 
 void InstallDrawVerifier(const DrawVerifier* verifier) noexcept;
 const DrawVerifier* InstalledDrawVerifier() noexcept;
+bool DrawsCompareSpirv() noexcept;
 
 }
 

@@ -785,7 +785,7 @@ std::set<std::uint32_t> ValidateShaders(std::span<const CompiledShader> shaders,
         const auto inspect = [&] { return Inspect(shaders[i], state, rectCorners, subgroup, fragmentShaderBarycentric, descriptorIndexing, imageInt64Atomics, geometryShader, sampleRateShading, bufferInt64Atomics, shaderClipDistance, shaderCullDistance, viewportIndexLayer, runtimeDescriptorArray, demoteToHelperInvocation, shaderTerminateInvocation, shaderResourceMinLod, fmaFloat16, primitiveLocations); };
         const bool written = !shaders[i].program->msl.empty() && (emulated || (shaders.size() == 2u && state.stages.path == ShaderPath::Vertex && !rectPatches));
         const auto current = written ? InterfaceOf(shaders[i], state) : inspect();
-        if (written && InstalledDrawVerifier() != nullptr) {
+        if (written && DrawsCompareSpirv()) {
             const auto inspected = inspect();
             Require(InterfaceText(current) == InterfaceText(inspected), "the interface facts of a stage disagree with its SPIR-V: " + InterfaceText(current) + " in the fields, " + InterfaceText(inspected) + " in the SPIR-V");
         }

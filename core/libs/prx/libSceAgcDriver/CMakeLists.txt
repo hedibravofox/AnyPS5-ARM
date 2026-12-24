@@ -872,4 +872,16 @@ if(BUILD_TESTING)
             target_sources(${agcTarget} PRIVATE $<TARGET_OBJECTS:${agcLoopGuard}>)
         endif()
     endforeach()
+
+    get_property(agcTessellationTextTests DIRECTORY PROPERTY TESTS)
+    list(FILTER agcTessellationTextTests INCLUDE REGEX "^agc_driver_tessellation_text_")
+    list(REMOVE_ITEM agcTessellationTextTests
+            agc_driver_tessellation_text_one_patch
+            agc_driver_tessellation_text_direct
+            agc_driver_tessellation_text_depth_remap
+            agc_driver_tessellation_text_unwritten_inputs
+            agc_driver_tessellation_text_depth16)
+    if(agcTessellationTextTests)
+        message(FATAL_ERROR "CI may run only the five agreed agc_driver_tessellation_text_ tests, not: ${agcTessellationTextTests}")
+    endif()
 endif()

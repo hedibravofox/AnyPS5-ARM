@@ -10308,7 +10308,8 @@ void verifyCoherentBufferAccesses() {
         require(accessModes(compile(atomics, false, false, true)) == "0" + coherent, "coherent buffers: a GLC store is not coherent, or it made the load without GLC coherent");
         require(accessModes(compile(atomics, false, true, false)) == coherent + "0", "coherent buffers: a GLC load is not coherent, or it made the store without GLC coherent");
         const auto invalidated = compile(atomics, true, false, true);
-        require(accessModes(invalidated) == "0" + coherent, "coherent buffers: buffer_gl1_inv changed how the load or the store is made");
+        require(accessModes(invalidated) == "1" + coherent, "coherent buffers: a program that invalidates the vector caches does not keep every buffer access coherent");
+        require(accessModes(compile(atomics, true, false, false)) == "00", "coherent buffers: buffer_gl1_inv made a program without GLC or DLC accesses coherent");
         require(plain.find(fence) == std::string::npos, "coherent buffers: a program without a cache invalidation has a device fence");
         const auto position = invalidated.find(fence);
         if (atomics) require(position < invalidated.find("aps5_read_dword("), "coherent buffers: buffer_gl1_inv has no device fence before the load that follows it");

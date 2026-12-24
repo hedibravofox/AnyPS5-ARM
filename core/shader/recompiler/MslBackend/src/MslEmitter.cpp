@@ -7669,6 +7669,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         for (std::size_t entry = 0; entry < inputInfo.pixel->merges.size(); ++entry) {
             const auto resource = static_cast<std::uint32_t>(first + entry);
             const auto& image = images.at(resource);
+            if (inputInfo.pixel->merges[entry].layered) dispatchSpecs.emplace(PipelineSpecialization::MeshLayerBase, 0u);
             if (!image.targetMerge) throw std::runtime_error("MSL emitter: a color target merge image was not collected");
             (void)Texture(image, resource);
             const auto kind = DescriptorBindingForImage(image);

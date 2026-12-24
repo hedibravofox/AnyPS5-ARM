@@ -1,5 +1,6 @@
 #include "MslBackend/MslTargetMerge.hpp"
 #include "EmitterSupport/BufferFormatInfo.hpp"
+#include "PipelineSpecialization.hpp"
 
 #include <array>
 #include <bit>
@@ -115,7 +116,7 @@ std::string Name(std::size_t entry) {
 
 std::string Coordinates(const TargetMerge& merge) {
     const std::string pixel = "uint2(aps5_position.xy)";
-    return merge.layered ? pixel + ", min(aps5_layer + " + Hex(merge.firstSlice) + ", " + Hex(merge.lastSlice) + ")" : pixel;
+    return merge.layered ? pixel + ", min(aps5_layer + APS5_SPEC_" + std::to_string(PipelineSpecialization::MeshLayerBase) + " + " + Hex(merge.firstSlice) + ", " + Hex(merge.lastSlice) + ")" : pixel;
 }
 
 std::string Read(const TargetMerge& merge, std::size_t entry) {

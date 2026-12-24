@@ -21,9 +21,10 @@ public:
 
 private:
     void release() noexcept;
-    std::shared_ptr<void> record(Recorder* recorder, VkCommandBuffer commands, VkImageView source, VkImageLayout layout, VkFramebuffer target);
+    std::shared_ptr<void> record(Recorder* recorder, VkCommandBuffer commands, VkImageView source, VkImageLayout layout, VkImageView target);
 
     Context context;
+    VkFormat format;
     VkExtent2D extent;
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -31,8 +32,6 @@ private:
     VkSampler sampler = VK_NULL_HANDLE;
     VkDescriptorSetLayout descriptorLayout = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
-    VkRenderPass renderPass = VK_NULL_HANDLE;
-    VkFramebuffer framebuffer = VK_NULL_HANDLE;
     VkShaderModule vertex = VK_NULL_HANDLE;
     VkShaderModule fragment = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;

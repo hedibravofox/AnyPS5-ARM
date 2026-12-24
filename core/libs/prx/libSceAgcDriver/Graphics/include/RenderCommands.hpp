@@ -13,6 +13,11 @@ inline void RecordBeginRenderPass(const Context& context, VkCommandBuffer comman
     Metal::BeginRenderPass(commands, *begin, contents);
 }
 
+inline void RecordBeginPass(const Context& context, VkCommandBuffer commands, const Metal::PassTargets& targets) {
+    static_cast<void>(context);
+    Metal::BeginPass(commands, targets, VK_SUBPASS_CONTENTS_INLINE);
+}
+
 inline void RecordEndRenderPass(const Context& context, VkCommandBuffer commands) {
     static_cast<void>(context);
     Metal::EndRenderPass(commands);

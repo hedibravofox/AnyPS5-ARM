@@ -242,7 +242,6 @@ constexpr std::array<VkDynamicState, 3> htileClearDynamicStates{VK_DYNAMIC_STATE
 class HtileClearPass {
 public:
     struct Pass {
-        VkRenderPass renderPass = VK_NULL_HANDLE;
         VkPipeline depth = VK_NULL_HANDLE;
         VkPipeline stencil = VK_NULL_HANDLE;
     };
@@ -268,27 +267,8 @@ public:
         const bool stencil = HasStencil(format);
         Pass pass;
         try {
-            VkAttachmentDescription attachment{};
-            attachment.format = format;
-            attachment.samples = static_cast<VkSampleCountFlagBits>(samples);
-            attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-            attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-            attachment.stencilLoadOp = stencil ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-            attachment.stencilStoreOp = stencil ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
-            attachment.initialLayout = VK_IMAGE_LAYOUT_GENERAL;
-            attachment.finalLayout = VK_IMAGE_LAYOUT_GENERAL;
-            const VkAttachmentReference reference{0, VK_IMAGE_LAYOUT_GENERAL};
-            VkSubpassDescription subpass{};
-            subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-            subpass.pDepthStencilAttachment = &reference;
-            VkRenderPassCreateInfo passInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-            passInfo.attachmentCount = 1;
-            passInfo.pAttachments = &attachment;
-            passInfo.subpassCount = 1;
-            passInfo.pSubpasses = &subpass;
-            Check(NativeFunction<PFN_vkCreateRenderPass>(context, "vkCreateRenderPass")(context.device, &passInfo, nullptr, &pass.renderPass), "vkCreateRenderPass HTILE clear");
-            pass.depth = create(pass.renderPass, samples, true);
-            if (stencil) pass.stencil = create(pass.renderPass, samples, false);
+            pass.depth = create(format, samples, true);
+            if (stencil) pass.stencil = create(format, samples, false);
         } catch (...) {
             destroy(pass);
             throw;
@@ -297,7 +277,7 @@ public:
     }
 
 private:
-    VkPipeline create(VkRenderPass renderPass, std::uint32_t samples, bool depth) {
+    VkPipeline create(VkFormat format, std::uint32_t samples, bool depth) {
         const auto vertex = CreateInternalShader(context, PRESENTATION_PASS_VERT_MSL, {1, 1, 1}, "vkCreateShaderModule HTILE clear vertex", false);
         const auto fragment = CreateInternalShader(context, HTILE_CLEAR_APPLY_MSL, {1, 1, 1}, "vkCreateShaderModule HTILE clear fragment", false);
         std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
@@ -333,7 +313,11 @@ private:
         VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
         dynamic.dynamicStateCount = static_cast<std::uint32_t>(htileClearDynamicStates.size());
         dynamic.pDynamicStates = htileClearDynamicStates.data();
+        VkPipelineRenderingCreateInfoKHR targets{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR};
+        targets.depthAttachmentFormat = format;
+        if (HasStencil(format)) targets.stencilAttachmentFormat = format;
         VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        info.pNext = &targets;
         info.stageCount = static_cast<std::uint32_t>(stages.size());
         info.pStages = stages.data();
         info.pVertexInputState = &input;
@@ -344,7 +328,6 @@ private:
         info.pDepthStencilState = &depthStencil;
         info.pDynamicState = &dynamic;
         info.layout = layout;
-        info.renderPass = renderPass;
         VkPipeline pipeline = VK_NULL_HANDLE;
         VkResult created;
         {
@@ -360,7 +343,6 @@ private:
     void destroy(Pass& pass) noexcept {
         if (pass.depth) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, pass.depth, nullptr);
         if (pass.stencil) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, pass.stencil, nullptr);
-        if (pass.renderPass) NativeFunction<PFN_vkDestroyRenderPass>(context, "vkDestroyRenderPass")(context.device, pass.renderPass, nullptr);
         pass = {};
     }
 
@@ -933,8 +915,6 @@ bool ProbeStencilShadowCopy(const Context& context, VkFormat format, std::uint32
     bool works = true;
     VkImageView view = VK_NULL_HANDLE;
     VkImageView sourceView = VK_NULL_HANDLE;
-    VkRenderPass patternPass = VK_NULL_HANDLE;
-    VkFramebuffer patternFb = VK_NULL_HANDLE;
     std::shared_ptr<OwnedImage> source;
     std::shared_ptr<OwnedImage> shadow;
     try {
@@ -991,35 +971,9 @@ bool ProbeStencilShadowCopy(const Context& context, VkFormat format, std::uint32
         sourceViewInfo.format = format;
         sourceViewInfo.subresourceRange = aspects;
         Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &sourceViewInfo, nullptr, &sourceView), "vkCreateImageView stencil shadow probe attachment");
-        const VkAttachmentDescription attachment{0u, format, static_cast<VkSampleCountFlagBits>(samples), VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL};
-        const VkAttachmentReference reference{0u, VK_IMAGE_LAYOUT_GENERAL};
-        VkSubpassDescription subpass{};
-        subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-        subpass.pDepthStencilAttachment = &reference;
-        VkRenderPassCreateInfo passInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-        passInfo.attachmentCount = 1u;
-        passInfo.pAttachments = &attachment;
-        passInfo.subpassCount = 1u;
-        passInfo.pSubpasses = &subpass;
-        Check(NativeFunction<PFN_vkCreateRenderPass>(context, "vkCreateRenderPass")(context.device, &passInfo, nullptr, &patternPass), "vkCreateRenderPass stencil shadow probe");
-        VkFramebufferCreateInfo fbInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-        fbInfo.renderPass = patternPass;
-        fbInfo.attachmentCount = 1u;
-        fbInfo.pAttachments = &sourceView;
-        fbInfo.width = extent.width;
-        fbInfo.height = extent.height;
-        fbInfo.layers = 1u;
-        Check(NativeFunction<PFN_vkCreateFramebuffer>(context, "vkCreateFramebuffer")(context.device, &fbInfo, nullptr, &patternFb), "vkCreateFramebuffer stencil shadow probe");
         const auto attachmentAccess = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
         RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, attachmentAccess);
-        VkClearValue passClear{};
-        VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-        begin.renderPass = patternPass;
-        begin.framebuffer = patternFb;
-        begin.renderArea = {{0, 0}, {extent.width, extent.height}};
-        begin.clearValueCount = 1u;
-        begin.pClearValues = &passClear;
-        RecordBeginRenderPass(context, commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
+        RecordBeginPass(context, commands, {.width = extent.width, .height = extent.height, .samples = samples, .depth = {.view = sourceView, .format = format}, .stencilLoad = VK_ATTACHMENT_LOAD_OP_DONT_CARE});
         constexpr std::uint32_t tile = 16u;
         for (std::uint32_t cy = 0; cy * tile < extent.height; ++cy) {
             for (std::uint32_t cx = 0; cx * tile < extent.width; ++cx) {
@@ -1063,8 +1017,6 @@ bool ProbeStencilShadowCopy(const Context& context, VkFormat format, std::uint32
     }
     if (view != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, view, nullptr);
     if (sourceView != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, sourceView, nullptr);
-    if (patternFb != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyFramebuffer>(context, "vkDestroyFramebuffer")(context.device, patternFb, nullptr);
-    if (patternPass != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyRenderPass>(context, "vkDestroyRenderPass")(context.device, patternPass, nullptr);
     return works;
 }
 
@@ -1387,38 +1339,11 @@ public:
     }
 
     void RecordStencilClearPass(VkCommandBuffer commands, VkAccessFlags access, std::uint8_t stencil) {
-        if (stencilClearPass == VK_NULL_HANDLE) {
-            const VkAttachmentDescription attachment{0u, hostFormat, static_cast<VkSampleCountFlagBits>(target.samples), VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL};
-            const VkAttachmentReference reference{0u, VK_IMAGE_LAYOUT_GENERAL};
-            VkSubpassDescription subpass{};
-            subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-            subpass.pDepthStencilAttachment = &reference;
-            VkRenderPassCreateInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-            info.attachmentCount = 1u;
-            info.pAttachments = &attachment;
-            info.subpassCount = 1u;
-            info.pSubpasses = &subpass;
-            Check(NativeFunction<PFN_vkCreateRenderPass>(context, "vkCreateRenderPass")(context.device, &info, nullptr, &stencilClearPass), "vkCreateRenderPass native depth stencil fill");
-            VkFramebufferCreateInfo framebuffer{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-            framebuffer.renderPass = stencilClearPass;
-            framebuffer.attachmentCount = 1u;
-            framebuffer.pAttachments = &view;
-            framebuffer.width = target.extent.width;
-            framebuffer.height = target.extent.height;
-            framebuffer.layers = 1u;
-            Check(NativeFunction<PFN_vkCreateFramebuffer>(context, "vkCreateFramebuffer")(context.device, &framebuffer, nullptr, &stencilClearFb), "vkCreateFramebuffer native depth stencil fill");
-        }
         const auto attachment = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
         RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, access, attachment);
         VkClearValue value{};
         value.depthStencil.stencil = stencil;
-        VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-        begin.renderPass = stencilClearPass;
-        begin.framebuffer = stencilClearFb;
-        begin.renderArea = {{0, 0}, target.extent};
-        begin.clearValueCount = 1u;
-        begin.pClearValues = &value;
-        RecordBeginRenderPass(context, commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
+        RecordBeginPass(context, commands, {.width = target.extent.width, .height = target.extent.height, .samples = target.samples, .depth = {.view = view, .format = hostFormat, .clear = value}, .stencilLoad = VK_ATTACHMENT_LOAD_OP_CLEAR});
         RecordEndRenderPass(context, commands);
         RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, access);
     }
@@ -1429,19 +1354,12 @@ public:
         auto& clearPass = htileClearPassFor(context);
         const auto& pass = clearPass.For(hostFormat, target.samples);
         const auto commands = recorder->Commands();
-        const std::array<VkImageView, 1> views{view};
-        auto framebuffer = std::make_shared<Framebuffer>(context, pass.renderPass, views, target.extent);
-        recorder->Keep(framebuffer);
         recorder->Keep(check);
         constexpr VkAccessFlags attachment = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
         constexpr VkAccessFlags access = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | attachment;
         constexpr VkPipelineStageFlags tests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
         RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | tests, access, VK_ACCESS_INDIRECT_COMMAND_READ_BIT | attachment);
-        VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-        begin.renderPass = pass.renderPass;
-        begin.framebuffer = framebuffer->Handle();
-        begin.renderArea = {{0, 0}, target.extent};
-        RecordBeginRenderPass(context, commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
+        RecordBeginPass(context, commands, {.width = target.extent.width, .height = target.extent.height, .samples = target.samples, .depth = {.view = view, .format = hostFormat}});
         auto& recording = recorder->GraphicsState();
         const VkViewport viewport{0.0f, 0.0f, static_cast<float>(target.extent.width), static_cast<float>(target.extent.height), 0.0f, 1.0f};
         const VkRect2D scissor{{0, 0}, target.extent};
@@ -2333,8 +2251,6 @@ public:
     std::shared_ptr<OwnedImage> sampleShadow;
     bool useSampleShadow = false;
     bool directSampled = false;
-    VkRenderPass stencilClearPass = VK_NULL_HANDLE;
-    VkFramebuffer stencilClearFb = VK_NULL_HANDLE;
     std::uint64_t sampleShadowWritten = 0u;
     bool sampleShadowStencil = false;
 
@@ -2923,10 +2839,6 @@ private:
         textures.clear();
         if (transferView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, transferView, nullptr);
         transferView = VK_NULL_HANDLE;
-        if (stencilClearFb) NativeFunction<PFN_vkDestroyFramebuffer>(context, "vkDestroyFramebuffer")(context.device, stencilClearFb, nullptr);
-        if (stencilClearPass) NativeFunction<PFN_vkDestroyRenderPass>(context, "vkDestroyRenderPass")(context.device, stencilClearPass, nullptr);
-        stencilClearFb = VK_NULL_HANDLE;
-        stencilClearPass = VK_NULL_HANDLE;
         if (view) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, view, nullptr);
         if (owned != nullptr) owned.reset();
         else {

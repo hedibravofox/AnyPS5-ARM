@@ -15,6 +15,7 @@
 #include "ImageTableAbi.hpp"
 #include "PipelineSpecialization.hpp"
 #include "EmitterSupport/AlphaCoverage.hpp"
+#include "EmitterSupport/LaneReductions.hpp"
 #include "EmitterSupport/ProgramRequirements.hpp"
 #include "EmitterSupport/ImageDimensions.hpp"
 #include "EmitterSupport/BufferFormatInfo.hpp"
@@ -562,26 +563,8 @@ uint aps5_permute(uint source, uint address, bool exec, uint lane)
 }
 )";
 
-std::optional<std::uint32_t> DppFirstLaneSource(std::uint32_t control) {
-    if ((control & DppMoveFlags::Lanes8) != 0u) return control & 7u;
-    if (control <= 0xffu) return control & 3u;
-    if (control >= 0x101u && control <= 0x10fu) return control & 0xfu;
-    if (control >= 0x121u && control <= 0x12fu) return 16u - (control & 0xfu);
-    if (control == 0x140u) return 15u;
-    if (control == 0x141u) return 7u;
-    if (control >= 0x150u && control <= 0x16fu) return control & 0xfu;
-    return std::nullopt;
-}
-
-std::uint32_t DsSwizzleFirstLaneSource(std::uint32_t control) {
-    if ((control & 0xe000u) == 0xe000u) return 0u;
-    if ((control & 0xc000u) == 0xc000u) {
-        const std::uint32_t rotate = (control >> 5u) & 0x1fu;
-        return ((control & 0x400u) != 0u ? 32u - rotate : rotate) & ~control & 0x1fu;
-    }
-    if ((control & 0x8000u) != 0u) return control & 3u;
-    return ((control >> 5u) ^ (control >> 10u)) & 0x1fu;
-}
+using LaneReductions::DppFirstLaneSource;
+using LaneReductions::DsSwizzleFirstLaneSource;
 
 std::string Hex(std::uint32_t value) {
     char text[16];
@@ -2458,8 +2441,81 @@ private:
         return "(" + name + "_from == 0u ? " + name + "0 : " + name + "_from == 1u ? " + name + "1 : " + name + "_from == 2u ? " + name + "2 : " + name + "3)";
     }
 
+    static const char* ReductionName(IrOpcode opcode) {
+        switch (opcode) {
+        case IrOpcode::UMin32:
+        case IrOpcode::SMin32: return "min";
+        case IrOpcode::UMax32:
+        case IrOpcode::SMax32: return "max";
+        case IrOpcode::IAdd32: return "sum";
+        case IrOpcode::BitwiseAnd32: return "and";
+        case IrOpcode::BitwiseOr32: return "or";
+        default: throw std::runtime_error("MSL emitter: a lane reduction has no SIMD-group operation");
+        }
+    }
+
+    static std::string Reduced(const LaneReductions::WaveReduction& reduction, const std::string& scope, const std::string& value) {
+        const auto call = scope + "_" + ReductionName(reduction.opcode);
+        if (reduction.opcode != IrOpcode::SMin32 && reduction.opcode != IrOpcode::SMax32) return call + "(" + value + ")";
+        return "as_type<uint>(" + call + "(as_type<int>(" + value + ")))";
+    }
+
+    std::string LaneSource(const IrValue& source) const {
+        return source.HasImmediate() ? Literal(source) : Name(source);
+    }
+
+    bool ReducedLane(const IrValue& instruction) {
+        const auto stage = program.Resources().stage;
+        if (stage == IrShaderStage::Compute || halves != 1u) return false;
+        if (instruction.Opcode() == IrOpcode::Permlane16U32) {
+            if (!instruction.Flags<PermlaneFlags>().x16 || target.subgroupSize > 16u || !OneLaneWave() || !LaneReductions::CrossesElectedMaxScan(instruction, program)) return false;
+            Define(instruction, Arg(instruction, 0));
+            return true;
+        }
+        if (instruction.Opcode() != IrOpcode::ReadLane) return false;
+        const IrValue* selector = instruction.Argument(1)->Resolve();
+        if (!selector->HasImmediate()) return false;
+        const auto lane = selector->ImmediateU32() & (program.WaveSize() - 1u);
+        const auto* read = instruction.Argument(0);
+        const bool halfLane = program.WaveSize() == 64u && (lane & 31u) == 31u;
+        const bool upper = lane >= 32u;
+        if (singleLaneHost) {
+            if (!halfLane) return false;
+            const auto elected = LaneReductions::MatchElectedMaxScan(read, program);
+            const auto scan = elected ? elected : LaneReductions::MatchHalfWaveScan(read, stage, false);
+            if (!scan || (!elected && scan->reduction->floating && !upper)) return false;
+            Define(instruction, upper ? Hex(scan->reduction->identity) : LaneSource(*scan->source));
+            return true;
+        }
+        if (!pixelStage || target.subgroupSize != 32u) return false;
+        if (halfLane) {
+            auto scan = LaneReductions::MatchHalfWaveScan(read, stage, false);
+            if (!scan) scan = LaneReductions::MatchHalfWaveScan(read, stage, true);
+            if (!scan) {
+                scan = LaneReductions::MatchHalfWaveScan(read, stage, false, false, true);
+                if (scan && (scan->reduction->floating || scan->reduction->opcode == IrOpcode::IAdd32)) scan.reset();
+            }
+            if (scan) {
+                if (scan->reduction->floating && !upper) return false;
+                const auto& reduction = *scan->reduction;
+                if (upper) Define(instruction, Hex(reduction.identity));
+                else Define(instruction, Reduced(reduction, "simd", scan->helperKeys ? Reduced(reduction, "quad", LaneSource(*scan->source)) : LaneSource(*scan->source)));
+                return true;
+            }
+        }
+        if ((lane & 15u) != 15u) return false;
+        auto rows = LaneReductions::MatchRowScan(read, stage, false);
+        if (!rows) rows = LaneReductions::MatchRowScan(read, stage, true);
+        if (!rows) return false;
+        const auto identity = Hex(rows->reduction->identity);
+        if (upper) Define(instruction, identity);
+        else Define(instruction, Reduced(*rows->reduction, "simd", "((" + SubgroupLane() + " >> 4u) == " + Decimal(lane >> 4u) + "u ? " + LaneSource(*rows->source) + " : " + identity + ")"));
+        return true;
+    }
+
     void EmitCrossLane(const IrValue& instruction) {
         CrossLane();
+        if (ReducedLane(instruction)) return;
         CheckOneLaneSource(instruction);
         CheckPixelLane(instruction);
         const auto a = [&](std::size_t index) { return Arg(instruction, index); };

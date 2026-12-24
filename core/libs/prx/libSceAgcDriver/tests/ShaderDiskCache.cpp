@@ -93,6 +93,7 @@ void requireSameArtifact(const CompiledShaderArtifact& left, const CompiledShade
     require(left.hostSubgroupSize == right.hostSubgroupSize && left.fullSubgroups == right.fullSubgroups, prefix + "host subgroup size differs");
     require(left.windowSelects == right.windowSelects, prefix + "window-select form flag differs");
     require(left.vertexInputs == right.vertexInputs, prefix + "vertex inputs differ");
+    require(left.preparedVertexInputs == right.preparedVertexInputs, prefix + "prepared vertex input flags differ");
     require(left.vertexInputPatches == right.vertexInputPatches, prefix + "vertex type patches differ");
     require(left.registrationModule == right.registrationModule, prefix + "registration module flags differ");
     require(left.vertexOffsetSgpr == right.vertexOffsetSgpr && left.instanceOffsetSgpr == right.instanceOffsetSgpr, prefix + "offset SGPRs differ");
@@ -203,6 +204,7 @@ RecompileResult sampleResult() {
     result.windowSelects = true;
     result.workgroupMemoryDwords = 32769u;
     result.vertexInputs = {{1, 4, 2}, {5, 2, 0}};
+    result.preparedVertexInputs = true;
     result.vertexInputPatches = {{1, 20, {7, 8, 9}}, {5, 40, {10, 11, 12}}};
     result.registrationModule = true;
     result.specialization = {{512, 4}, {516, 0x3f800000u}, {517, 0}};

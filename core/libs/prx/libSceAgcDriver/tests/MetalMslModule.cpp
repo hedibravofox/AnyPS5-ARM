@@ -110,6 +110,57 @@ void SpecializationWritesOnlyNamedConstants() {
     Expect(ShaderRecompiler::SpecializeMslModule(words, other) != specialized, "two values of a named constant share one module");
 }
 
+void SpecializationChecksItsValues() {
+    using Constant = ShaderRecompiler::PipelineSpecializationConstant;
+    namespace Ids = ShaderRecompiler::PipelineSpecialization;
+    const auto module = [](std::initializer_list<std::uint32_t> ids) {
+        std::string source = "fragment void shade() { uint value = 0u";
+        for (const auto id : ids) source += " + APS5_SPEC_" + std::to_string(id);
+        return ShaderRecompiler::PackMslModuleWords({source + "; }\n", "shade", {1, 1, 1}, {}});
+    };
+    const auto refused = [&](std::initializer_list<std::uint32_t> ids, std::vector<Constant> constants) {
+        const auto words = module(ids);
+        return Refused([&] { ShaderRecompiler::SpecializeMslModule(words, constants); });
+    };
+    Expect(refused({12u}, {}), "a module without one of its values is accepted");
+    Expect(!refused({12u}, {{12u, 1u}}), "a module with all its values is refused");
+    Expect(refused({12u}, {{12u, 1u}, {12u, 1u}}), "a value supplied twice is accepted");
+    Expect(!refused({Ids::StorePages, Ids::WorkgroupOffsetBase, Ids::AtomicLockTableBase, Ids::MeshLayerBase}, {}), "values that come with the pipeline are asked for too early");
+    Expect(refused({}, {{Ids::StorePages, 1u}}) && refused({}, {{Ids::AtomicLockTableBase, 1u}}), "a value that comes with the pipeline is accepted too early");
+    const auto packing = static_cast<std::uint32_t>(ShaderRecompiler::ColorExportPacking::UintMask10_10_10_2);
+    Expect(!refused({}, {{Ids::ExportPackingBase + 7u, packing}}) && refused({}, {{Ids::ExportPackingBase + 7u, packing + 1u}}), "an unknown export packing is accepted");
+    Expect(!refused({}, {{Ids::DualSourceBlend, 1u}}) && refused({}, {{Ids::DualSourceBlend, 2u}}), "an unknown dual-source blend flag is accepted");
+    Expect(!refused({}, {{Ids::ReversedBlend, 0x101u}}) && refused({}, {{Ids::ReversedBlend, 0x100u}}) && refused({}, {{Ids::ReversedBlend, 3u}}), "an unknown reversed-order blend is accepted");
+    const std::array<Constant, 2> layers{{{Ids::MeshLayerBase, 0u}, {Ids::MeshLayerCount, 0xffffffffu}}};
+    const auto layered = module({Ids::MeshLayerBase});
+    Expect(ShaderRecompiler::SpecializeMslModule(layered, layers) == layered, "the first layer of a window is fixed before the pipeline names it");
+    Expect(ShaderRecompiler::MslPipelineConstants(ShaderRecompiler::UnpackMslModuleWords(layered).source) == std::vector<std::uint32_t>{Ids::MeshLayerBase}, "the text's pipeline constants are not listed");
+}
+
+void IdentityComesFromTheText() {
+    ShaderRecompiler::RecompileResult first;
+    first.msl = ShaderRecompiler::PackMslModuleWords({Source, "fill", {Group, 1, 1}, {}});
+    first.spirv = std::vector<std::uint32_t>{0x07230203u, 1u, 2u, 3u, 4u};
+    auto second = first;
+    second.spirv = std::vector<std::uint32_t>{0x07230203u, 1u, 2u, 3u, 5u};
+    Expect(first.Identity() == second.Identity(), "two results with one Metal text differ by their SPIR-V");
+    second.spirv = ShaderRecompiler::SharedSpirv{};
+    Expect(!second.Identity().Empty() && first.Identity() == second.Identity(), "a result without SPIR-V has another identity");
+    auto other = first;
+    other.msl = ShaderRecompiler::PackMslModuleWords({std::string(Source) + "\n", "fill", {Group, 1, 1}, {}});
+    Expect(first.Identity() != other.Identity(), "two Metal texts share an identity");
+    other = first;
+    other.facts.fragmentInterlock = true;
+    Expect(first.Identity() != other.Identity(), "a module fact is missing in the identity");
+    other = first;
+    other.scratchPoolSlotDwords = 64u;
+    Expect(first.Identity() != other.Identity(), "the scratch size is missing in the identity");
+    first.msl = ShaderRecompiler::SharedSpirv{};
+    second = first;
+    second.spirv = std::vector<std::uint32_t>{0x07230203u, 1u, 2u, 3u, 5u};
+    Expect(first.Identity() != second.Identity(), "two SPIR-V modules without a Metal text share an identity");
+}
+
 void AppendOutputsTravelWithTheModule() {
     ShaderRecompiler::MslProgram program{Source, "fill", {Group, 1, 1}, {}};
     program.appends.push_back({2, 4, {{0, 0, 0}, {1, 0, 0}, {-1, 8, 4}}});
@@ -555,6 +606,8 @@ int main() {
         CompilerMessagesNameTheirSlots();
         ModulesPackAndUnpack();
         SpecializationWritesOnlyNamedConstants();
+        SpecializationChecksItsValues();
+        IdentityComesFromTheText();
         AppendOutputsTravelWithTheModule();
         RequestsReachTheSource();
         StoresComeFromTheModule();

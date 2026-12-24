@@ -3314,9 +3314,7 @@ ShaderRecompiler::PipelineIdentity DescribedPipelineIdentity(const ShaderRecompi
     };
     if (!shader.msl.empty()) {
         mix(ShaderRecompiler::MslModuleIdentity);
-        const auto words = shader.spirv.ContentHash();
-        mix(words.low);
-        mix(words.high);
+        mix(shader.ModuleTraits());
     }
     mix(shader.specialization.size());
     for (const auto& constant : shader.specialization) mix(constant.id | (static_cast<std::uint64_t>(constant.value) << 32u));

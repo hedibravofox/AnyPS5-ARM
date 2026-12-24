@@ -1097,11 +1097,11 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
         }
     }
 
-    const bool embedded = !result.vertexInputs.empty() && inputInfo.vertex != nullptr && inputInfo.vertex->fetchEmbedded;
-    if (embedded) PrepareVertexInputSpecialization(result);
+    result.preparedVertexInputs = !result.vertexInputs.empty() && inputInfo.vertex != nullptr && inputInfo.vertex->fetchEmbedded;
+    if (result.preparedVertexInputs) PrepareVertexInputSpecialization(result);
 #if ANYPS5_ENABLE_SPIRV_TOOLS
-    result.spirv = ValidateAndOptimizeSpirv(result.spirv, request.target.vulkanVersion, request.target.spirvVersion, request.target.nonConstantImageOffsets, !embedded);
-    if (embedded) {
+    result.spirv = ValidateAndOptimizeSpirv(result.spirv, request.target.vulkanVersion, request.target.spirvVersion, request.target.nonConstantImageOffsets, !result.preparedVertexInputs);
+    if (result.preparedVertexInputs) {
         std::array<std::uint32_t, ShaderVertexStageInfo::MaxResources> classes{};
         for (std::uint32_t kind = 1u; kind < 3u; ++kind) {
             classes.fill(kind);
@@ -1343,9 +1343,10 @@ struct MslSlotReport {
     std::uint64_t different = 0;
     std::uint64_t unread = 0;
     std::uint64_t withoutText = 0;
+    std::uint64_t pipelineConstants = 0;
     ~MslSlotReport() {
-        std::fprintf(stderr, "[msl-bindings] equal %llu, equal but for unused shader data %llu, different %llu, slots not read %llu, without Metal text %llu\n", static_cast<unsigned long long>(equal),
-            static_cast<unsigned long long>(unusedShaderData), static_cast<unsigned long long>(different), static_cast<unsigned long long>(unread), static_cast<unsigned long long>(withoutText));
+        std::fprintf(stderr, "[msl-bindings] equal %llu, equal but for unused shader data %llu, different %llu, slots not read %llu, without Metal text %llu, pipeline constants missing %llu\n", static_cast<unsigned long long>(equal),
+            static_cast<unsigned long long>(unusedShaderData), static_cast<unsigned long long>(different), static_cast<unsigned long long>(unread), static_cast<unsigned long long>(withoutText), static_cast<unsigned long long>(pipelineConstants));
     }
 };
 
@@ -1357,6 +1358,12 @@ void verifyMslSlots(const CompiledShaderArtifact& artifact, const SpecializedMod
     if (artifact.msl.empty()) {
         ++report.withoutText;
         return;
+    }
+    const auto named = MslPipelineConstants(UnpackMslModuleWords(artifact.msl.Unpacked().Words()).source);
+    for (const auto& constant : module.specialization) {
+        if (std::ranges::find(named, constant.id) != named.end()) continue;
+        ++report.pipelineConstants;
+        std::fprintf(stderr, "[msl-bindings] the Metal text does not name pipeline constant %u, program 0x%llx\n", constant.id, static_cast<unsigned long long>(request.shader.codeAddress));
     }
     if (!artifact.mslSlots.complete) {
         ++report.unread;
@@ -1747,7 +1754,7 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
         const auto& resource = vertex.resources[input.location];
         const auto fetchIndex = vertex.fetchEmbedded ? vertex.resourcesDst[input.location].fetchIndex : input.fetchIndex;
         result.vertexAttributes.push_back({input.location, input.components, resource, fetchIndex});
-        if (!artifact.vertexInputPatches.empty()) {
+        if (artifact.preparedVertexInputs) {
             const auto format = static_cast<IrBufferFormat>((resource.fields[3] >> 12u) & 0x7fu);
             const auto numeric = registrationDefaults && format == IrBufferFormat::Invalid ? IrTextureNumericClass::Float : VertexInputNumericClass(format);
             if (numeric == IrTextureNumericClass::Unsupported) throw std::runtime_error("unsupported prepared vertex format");
@@ -1772,7 +1779,7 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
             if (artifact.registrationModule) runtimeSelectors.at(input.location / RuntimeAbi::VertexSelectorsPerDword) |= (selectors & 0xfffu) << (input.location % RuntimeAbi::VertexSelectorsPerDword * 16u);
         }
     }
-    if (!plan->bindings.specialization.empty() || variant.bindings.layout.UsesPushData() || !artifact.vertexInputPatches.empty() || request.context.pixel || depthRemap || request.shader.stage == ShaderStage::Mesh) {
+    if (!plan->bindings.specialization.empty() || variant.bindings.layout.UsesPushData() || artifact.preparedVertexInputs || request.context.pixel || depthRemap || request.shader.stage == ShaderStage::Mesh) {
         {
             std::shared_lock lock(plan->mutex);
             if (const auto found = plan->modules.find(moduleKey); found != plan->modules.end()) entry = found->second;
@@ -1798,7 +1805,7 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
             if (depthRemap) {
                 for (std::uint32_t word = 0; word < PipelineSpecialization::DepthRemapWords; ++word) constants.push_back({PipelineSpecialization::DepthRemapBase + word, moduleKey[index++]});
             }
-            if (!artifact.vertexInputPatches.empty()) {
+            if (artifact.preparedVertexInputs) {
                 for (const auto& input : result.vertexInputs) {
                     const auto selectors = moduleKey[index++];
                     const auto first = PipelineSpecialization::VertexBase + input.location * PipelineSpecialization::VertexWords;
@@ -1912,8 +1919,8 @@ bool sameLayout(const BindingLayout& left, const BindingLayout& right) {
 
 void attachSubstitutes(CompiledVariant& variant) {
     const auto slots = variant.info.info.buffers.size();
-    if (slots == 0u || variant.artifact.spirv.empty()) return;
-    const auto hash = variant.artifact.spirv.ContentHash();
+    if (slots == 0u || !variant.artifact.HasModule()) return;
+    const auto hash = variant.artifact.ModuleHash();
     static std::mutex mutex;
     static std::map<std::tuple<std::uint64_t, std::uint64_t, std::size_t>, std::shared_ptr<BufferSubstituteTable>> tables;
     std::lock_guard lock(mutex);
@@ -2239,7 +2246,7 @@ void applyMemoPatch(RecompileResult& result, const MemoPatch& patch, const Resou
 const char* patchedResultDifference(const RecompileResult& patched, const RecompileResult& full) {
     if (patched.bindings.size() != full.bindings.size()) return "binding count";
     if (patched.pushConstants != full.pushConstants) return "push constants";
-    if (patched.specializationId != full.specializationId || patched.spirv.ContentHash() != full.spirv.ContentHash()) return "module";
+    if (patched.specializationId != full.specializationId || patched.ModuleHash() != full.ModuleHash()) return "module";
     if (patched.poisonedSrtReads != full.poisonedSrtReads) return "poisoned SRT reads";
     if (patched.shaderDataUserWords != full.shaderDataUserWords) return "shader data user words";
     if (patched.specialization.size() != full.specialization.size()) return "specialization";

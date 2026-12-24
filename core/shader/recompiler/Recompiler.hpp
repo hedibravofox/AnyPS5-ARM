@@ -1015,6 +1015,7 @@ inline constexpr std::uint32_t SpirvModuleMagic = 0x07230203u;
 
 struct CompiledShaderArtifact {
     std::vector<VertexInputPatch> vertexInputPatches;
+    bool preparedVertexInputs = false;
     SharedSpirv spirv;
     SharedSpirv msl;
     std::uint32_t emittedSpirvWords = 0;
@@ -1112,6 +1113,13 @@ struct RecompileResult : CompiledShaderArtifact, ShaderInvocation {
     std::uint32_t workgroupMemoryDwords = 0;
     std::vector<std::uint32_t> shaderDataUserWords;
     [[nodiscard]] std::uint64_t PipelineVariantId() const { return specializationId != 0 ? specializationId : variantId; }
+    [[nodiscard]] std::uint64_t ModuleTraits() const {
+        std::uint64_t traits = scratchPoolSlotDwords;
+        for (const bool trait : {facts.fragmentInterlock, facts.earlyFragmentTests, facts.perSampleShading, facts.readsFrontFacing, facts.readsProvokingVertex, facts.writesLayerOrViewport, facts.storesThroughAddresses, facts.faultReportOnly, facts.declaresStorePages, facts.declaresAtomicLockTable, facts.exportsPosition, windowSelects}) {
+            traits = (traits << 1u) | (trait ? 1u : 0u);
+        }
+        return traits;
+    }
     [[nodiscard]] PipelineIdentity Identity() const {
         const auto hash = ModuleHash();
         if (hash == SpirvContentHash{}) return {};
@@ -1124,9 +1132,7 @@ struct RecompileResult : CompiledShaderArtifact, ShaderInvocation {
         };
         if (!msl.empty()) {
             mix(MslModuleIdentity);
-            const auto words = spirv.ContentHash();
-            mix(words.low);
-            mix(words.high);
+            mix(ModuleTraits());
         }
         mix(specialization.size());
         for (const auto& constant : specialization) mix(constant.id | (static_cast<std::uint64_t>(constant.value) << 32u));

@@ -591,6 +591,10 @@ std::string Decimal(std::uint32_t value) {
     return std::to_string(value);
 }
 
+std::string FoldedField(const std::string& word, std::uint32_t shift, std::uint32_t bits) {
+    return "((" + word + " >> " + Decimal(shift) + "u) & " + Hex((1u << bits) - 1u) + ")";
+}
+
 std::string Spec(std::uint32_t id) {
     return "APS5_SPEC_" + Decimal(id);
 }
@@ -2769,7 +2773,7 @@ private:
         std::string selectors[4];
         std::string selected[4];
         for (std::uint32_t output = 0; output < components; ++output) {
-            selectors[output] = memory.typed ? Hex(output < info.componentCount ? 4u + output : 0u) : "extract_bits(" + base + "word3, " + Decimal(output * 3u) + "u, 3u)";
+            selectors[output] = memory.typed ? Hex(output < info.componentCount ? 4u + output : 0u) : FoldedField(base + "word3", output * 3u, 3u);
             selected[output] = "((" + selectors[output] + " - 4u) % " + Hex(info.componentCount) + ")";
         }
         std::string inBounds = "true";
@@ -3045,7 +3049,7 @@ private:
             FormattedComponents(instruction, memory, info, components, prefix, prefix, name);
         } else {
             constexpr auto count = static_cast<std::uint32_t>(IrBufferFormat::Format32_32_32_32Float);
-            Line("switch (extract_bits(" + prefix + "word3, 12u, 7u)) {");
+            Line("switch (" + FoldedField(prefix + "word3", 12u, 7u) + ") {");
             for (std::uint32_t index = 1; index <= count; ++index) {
                 Line("case " + Decimal(index) + "u: {");
                 ++indent;
@@ -5458,7 +5462,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             FormattedStoreComponents(instruction, memory, info, components, prefix, prefix, data);
         } else {
             constexpr auto count = static_cast<std::uint32_t>(IrBufferFormat::Format32_32_32_32Float);
-            Line("switch (extract_bits(" + prefix + "word3, 12u, 7u)) {");
+            Line("switch (" + FoldedField(prefix + "word3", 12u, 7u) + ") {");
             for (std::uint32_t index = 1; index <= count; ++index) {
                 Line("case " + Decimal(index) + "u: {");
                 ++indent;

@@ -1,8 +1,5 @@
 #include "Recompiler.hpp"
 #include "SpirvBackend/SpirvModule.hpp"
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-#include "SpirvBackend/SpirvOptimizer.hpp"
-#endif
 #include <algorithm>
 #include <stdexcept>
 #include <string>
@@ -159,9 +156,6 @@ RecompileResult BuildTessellationCaptureGeometryShader(const MeshConfiguration& 
     TessellationCaptureEmitter emitter(target.spirvVersion);
     RecompileResult result;
     result.spirv = emitter.Emit(geometry.esgsItemSize, geometry.primitivesPerGroup);
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-    result.spirv = ValidateAndOptimizeSpirv(result.spirv, target.vulkanVersion, target.spirvVersion);
-#endif
     return result;
 }
 

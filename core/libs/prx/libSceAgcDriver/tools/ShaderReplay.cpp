@@ -11,10 +11,6 @@
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
 
 
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-#include "spirv-tools/libspirv.hpp"
-#endif
-
 #include <algorithm>
 #include <cstdio>
 #include <cstdint>
@@ -54,7 +50,6 @@ std::string FirstLine(const std::string& text) {
     return shown;
 }
 
-bool g_disassemble = false;
 bool g_assembly = false;
 bool g_memory = false;
 bool g_spirv = false;
@@ -92,19 +87,6 @@ bool OutputSpirv(const std::filesystem::path& path, std::span<const std::uint32_
             return false;
         }
     }
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-    if (g_disassemble) {
-        spvtools::SpirvTools tools(SPV_ENV_VULKAN_1_2);
-        std::string text;
-        if (!tools.Disassemble(spirv.data(), spirv.size(), &text, SPV_BINARY_TO_TEXT_OPTION_FRIENDLY_NAMES)) {
-            std::printf("  could not disassemble SPIR-V\n");
-            return false;
-        }
-        std::printf("%s\n", text.c_str());
-    }
-#else
-    if (g_disassemble) std::printf("  (--dis needs ANYPS5_ENABLE_SPIRV_TOOLS=ON)\n");
-#endif
     return true;
 }
 
@@ -300,17 +282,13 @@ int main(int argc, char** argv) {
         arguments.push_back(std::move(argument));
     }
     if (arguments.size() < 2) {
-        std::fprintf(stderr, "usage: agc_shader_replay [--dis] [--asm] [--cfg] [--mem] [--spv] [--prepare] [--materialize] [--code] [--maintenance8] [--relaxed] [--robust2] [--wave-lds-memory-barriers] [--device-scope-lds-memory-barriers] [--lds-lock-fences] [--lane-ordered-lds-atomics] [--device-atomic-workgroup-memory-barriers] [--shader-fma] [--shader-int16] [--f16-widen-nans] [--f16-narrow-nans] [--f16-host-nans] [--f16-host-nan-order] [--spanned-shuffle-memory] [--coherent-buffer-atomics] <shader.req>...\n  the driver writes shader_<address>.req files when APS5_DUMP_SHADERS is set; shader_<address>.prepare.req holds a request whose preparation failed before any resource capture, so replay it with --prepare\n");
+        std::fprintf(stderr, "usage: agc_shader_replay [--asm] [--cfg] [--mem] [--spv] [--prepare] [--materialize] [--code] [--maintenance8] [--relaxed] [--robust2] [--wave-lds-memory-barriers] [--device-scope-lds-memory-barriers] [--lds-lock-fences] [--lane-ordered-lds-atomics] [--device-atomic-workgroup-memory-barriers] [--shader-fma] [--shader-int16] [--f16-widen-nans] [--f16-narrow-nans] [--f16-host-nans] [--f16-host-nan-order] [--spanned-shuffle-memory] [--coherent-buffer-atomics] <shader.req>...\n  the driver writes shader_<address>.req files when APS5_DUMP_SHADERS is set; shader_<address>.prepare.req holds a request whose preparation failed before any resource capture, so replay it with --prepare\n");
         return 2;
     }
     int failures = 0;
     for (std::size_t i = 1; i < arguments.size(); ++i) {
         if (arguments[i] == "--gcn") {
             ShaderRecompiler::SetGcnGuestShaders(true);
-            continue;
-        }
-        if (arguments[i] == "--dis") {
-            g_disassemble = true;
             continue;
         }
         if (arguments[i] == "--asm") {

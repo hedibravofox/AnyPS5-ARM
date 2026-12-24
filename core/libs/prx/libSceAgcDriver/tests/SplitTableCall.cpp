@@ -16,9 +16,6 @@
 #include <string_view>
 #include <utility>
 #include <vector>
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-#include <spirv-tools/libspirv.hpp>
-#endif
 
 namespace {
 
@@ -74,14 +71,6 @@ void CheckSplitModule(const RecompileResult& result, std::string_view name, bool
         offset += count;
     }
     Check(splitSet, std::string(name) + ": has no split state descriptor set");
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-    std::string diagnostics;
-    spvtools::SpirvTools validator(SPV_ENV_VULKAN_1_1);
-    validator.SetMessageConsumer([&](spv_message_level_t, const char*, const spv_position_t&, const char* message) {
-        if (message != nullptr) diagnostics += std::string(message) + '\n';
-    });
-    Check(validator.Validate(words.data(), words.size()), std::string(name) + ": emitted invalid SPIR-V:\n" + diagnostics);
-#endif
 }
 
 SpirvTarget SplitTarget() {

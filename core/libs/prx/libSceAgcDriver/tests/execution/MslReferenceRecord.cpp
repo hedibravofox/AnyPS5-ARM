@@ -36,8 +36,8 @@ alignas(256) std::array<std::uint32_t, Threads * Groups + 1u> Claimed{};
 std::array<std::uint32_t, Threads * Groups + 1u> LeftByClaim{};
 std::array<std::byte, SurfaceBytes * 2u> Pixels{};
 constexpr std::uint32_t Samples = 4u;
-alignas(SurfaceBytes) std::array<std::byte, SurfaceBytes> SampledPixels{};
-alignas(SurfaceBytes) std::array<float, DepthFastClearHarness::Width * DepthFastClearHarness::Height * Samples> SampledDepth{};
+std::array<std::byte, SurfaceBytes * 2u> SampledPixels{};
+std::array<std::byte, SurfaceBytes * 2u> SampledDepth{};
 
 alignas(256) constexpr std::array<std::uint32_t, 6> StoreCode{
     0x34020082u, 0x7e0402ffu, 0x12345678u, 0xe0701000u, 0x80000201u, 0xbf810000u
@@ -276,12 +276,17 @@ void Dispatch(VulkanDevice& device, std::span<const std::uint32_t> code, std::sp
     device.WaitIdle();
 }
 
-void Draw(VulkanDevice& device, const DepthFastClearHarness::Shaders& compiled) {
-    using namespace DepthFastClearHarness;
-    void* pointer = ::Pixels.data();
-    std::size_t space = ::Pixels.size();
+std::uintptr_t AlignedSurface(std::span<std::byte> storage) {
+    void* pointer = storage.data();
+    std::size_t space = storage.size();
     const auto surface = reinterpret_cast<std::uintptr_t>(std::align(SurfaceBytes, SurfaceBytes, pointer, space));
     Require(surface != 0u, "the draw's surface cannot be aligned");
+    return surface;
+}
+
+void Draw(VulkanDevice& device, const DepthFastClearHarness::Shaders& compiled) {
+    using namespace DepthFastClearHarness;
+    const auto surface = AlignedSurface(::Pixels);
     const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{
         {ShaderStage::Vertex, &compiled.vertex, 0},
         {ShaderStage::Fragment, &compiled.pixel, PixelPushOffset(compiled.vertexPush, device.Target())}
@@ -315,7 +320,7 @@ void DrawSamples(VulkanDevice& device, const DepthFastClearHarness::Shaders& com
     }};
     AgcDriver::Graphics::State state{};
     state.stages = {AgcDriver::Graphics::ShaderPath::Vertex, 0u, 32u, 32u, std::nullopt, std::nullopt};
-    state.color = {reinterpret_cast<std::uintptr_t>(SampledPixels.data()), {Width, Height}, VK_FORMAT_R16G16B16A16_SFLOAT, SampledPixels.size(), 0xe4u};
+    state.color = {AlignedSurface(SampledPixels), {Width, Height}, VK_FORMAT_R16G16B16A16_SFLOAT, SurfaceBytes, 0xe4u};
     state.color.tileMode = AgcDriver::Graphics::ColorTileMode::RenderTarget;
     state.color.elementBytes = 8u;
     state.color.surfaceAddress = state.color.address;
@@ -323,7 +328,7 @@ void DrawSamples(VulkanDevice& device, const DepthFastClearHarness::Shaders& com
     state.color.samples = Samples;
     state.colors = {state.color};
     state.hasColorTarget = true;
-    state.depth = AgcDriver::Graphics::DepthTarget{reinterpret_cast<std::uintptr_t>(SampledDepth.data()), 0, {Width, Height}, VK_FORMAT_D32_SFLOAT, 1.0f, 0, 0, false, Samples};
+    state.depth = AgcDriver::Graphics::DepthTarget{AlignedSurface(SampledDepth), 0, {Width, Height}, VK_FORMAT_D32_SFLOAT, 1.0f, 0, 0, false, Samples};
     state.depthTest = true;
     state.depthWrite = true;
     state.depthCompare = VK_COMPARE_OP_LESS_OR_EQUAL;

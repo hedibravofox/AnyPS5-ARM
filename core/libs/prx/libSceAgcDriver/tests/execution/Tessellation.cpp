@@ -1328,7 +1328,10 @@ void ReplaceText(ShaderRecompiler::RecompileResult& stage, std::string_view from
 }
 
 int ReferenceChild(const std::string& mode, const std::string& path) {
-    if (mode == "check") setenv("ANYPS5_TEXT_ALONE", "1", 1);
+    if (mode == "check") {
+        setenv("ANYPS5_TEXT_ALONE", "1", 1);
+        for (const char* name : {"APS5_VERIFY_MSL_BINDINGS", "APS5_VERIFY_EXECUTION_VALUES", "APS5_DUMP_SPIRV"}) unsetenv(name);
+    }
     setenv("APS5_SYNC_DISPATCH", "1", 1);
     setenv("APS5_CHECK_REFERENCE", path.c_str(), 1);
     const auto device = OpenVulkanTestDevice();

@@ -485,6 +485,22 @@ class PageTests(unittest.TestCase):
         self.assertIn("https://github.com/FEX-Emu/FEX", html)
         self.assertEqual([html.count("<strong>" + fork_progress.escape(area["title"]) + "</strong>") for area in areas], [1] * len(areas))
 
+    def test_the_path_lists_every_step_in_order_with_its_own_figures(self):
+        directory, root = tree({DRAW: call("A"), FLOW: ShaderTests.SPIRV})
+        with directory:
+            areas = fork_progress.measure(root)
+        html = fork_progress.render(areas, [], [])
+        headings = [html.index("<h3>" + fork_progress.escape(heading) + "</h3>") for heading, _, _ in fork_progress.STEPS]
+        self.assertEqual(headings, sorted(headings))
+        edges = headings + [html.index("<h2>The base: native arm64</h2>")]
+        base = html[edges[-1]:html.index("<details>")]
+        for (_, _, prefix), start, end in zip(fork_progress.STEPS, edges, edges[1:]):
+            own = [area["title"] for area in areas if prefix and area["title"].startswith(prefix)]
+            self.assertEqual([area["title"] for area in areas if "<strong>" + fork_progress.escape(area["title"]) + "</strong>" in html[start:end]], own)
+            self.assertEqual("There is no figure for this step." in html[start:end], not own)
+            for title in own:
+                self.assertNotIn(fork_progress.escape(title), base)
+
     def test_the_page_names_no_single_item_and_links_the_full_list(self):
         html = fork_progress.render([dict(self.AREA, rows=[{"name": "libSceOne", "state": "direct", "detail": "d", "prs": []}])], [], [])
         self.assertNotIn("libSceOne", html)

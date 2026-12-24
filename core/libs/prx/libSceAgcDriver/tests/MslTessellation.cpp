@@ -120,27 +120,17 @@ void StageTest() {
     Require(CountText(MslSource(domain, "domain"), "[[patch(triangle, 3)]]") == 1u, "the evaluation function does not take patches of 3 control points");
 }
 
-void InterfaceTest() {
-    using ShaderRecompiler::ShaderModuleFacts;
+void WithoutSpirvTest() {
     const auto compile = [](ShaderStage stage, std::span<const std::uint32_t> code) {
         const auto both = Compile(stage, code, 2u);
-        auto alone = Compile(stage, code, 2u, false, true);
+        const auto alone = Compile(stage, code, 2u, false, true);
         const auto name = "stage " + std::to_string(static_cast<unsigned>(stage));
         Require(!both.spirv.empty() && alone.spirv.empty() && !alone.msl.empty(), name + " did not leave out SPIR-V beside its Metal text");
         Require(std::ranges::equal(both.msl.Words(), alone.msl.Words()) && both.facts == alone.facts, name + " has another Metal text or other facts without SPIR-V");
-        return alone;
     };
-    const auto local = compile(ShaderStage::Local, LocalCode);
-    const auto hull = compile(ShaderStage::TessellationControl, HullRelativeData);
-    const auto domain = compile(ShaderStage::TessellationEvaluation, DomainPatchRead);
-    const auto linked = [](const auto& reader, const auto& writer) {
-        return !reader.facts.inputs.empty() && std::ranges::all_of(reader.facts.inputs, [&](std::uint32_t location) { return std::ranges::find(writer.facts.outputs, location) != writer.facts.outputs.end(); });
-    };
-    Require(linked(hull, local), "the control program reads a location the local program does not write");
-    Require(linked(domain, hull), "the evaluation program reads a location the control program does not write");
-    Require(std::ranges::any_of(hull.facts.inputs, [](std::uint32_t location) { return (location & ShaderModuleFacts::ScalarLocation) != 0u; }), "the control program of two instances does not name the instance it reads");
-    Require(std::ranges::any_of(domain.facts.inputs, [](std::uint32_t location) { return (location & ShaderModuleFacts::PatchLocation) != 0u; }), "the evaluation program does not name the patch records it reads");
-    Require(domain.facts.exportsPosition, "the evaluation program names no position");
+    compile(ShaderStage::Local, LocalCode);
+    compile(ShaderStage::TessellationControl, HullRelativeData);
+    compile(ShaderStage::TessellationEvaluation, DomainPatchRead);
 }
 
 void SilentOperationTest() {
@@ -217,7 +207,7 @@ int main() {
     try {
         InstancedPatchIndexTest();
         StageTest();
-        InterfaceTest();
+        WithoutSpirvTest();
         SilentOperationTest();
         BeforeBarrierTest();
         ControlPointLimitTest();

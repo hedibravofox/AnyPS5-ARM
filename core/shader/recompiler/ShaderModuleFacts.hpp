@@ -7,8 +7,6 @@
 namespace ShaderRecompiler {
 
 struct ShaderModuleFacts {
-    static constexpr std::uint32_t PatchLocation = 0x10000u;
-    static constexpr std::uint32_t ScalarLocation = 0x20000u;
     bool fragmentInterlock = false;
     bool earlyFragmentTests = false;
     bool perSampleShading = false;

@@ -1,4 +1,5 @@
 #include "Recompiler.hpp"
+#include "MslBackend/MslEmitter.hpp"
 #include "BdaAbi.hpp"
 #include "RuntimeAbi.hpp"
 #include "SpirvBackend/SpirvClipDistances.hpp"
@@ -528,6 +529,7 @@ RectListShaders BuildRectListShaders(const RecompileResult& vertex, const Recomp
     RectListEmitter control(parameters, emulation, spv::ExecutionModelTessellationControl, target.spirvVersion, faultBinding, clipDistances);
     RectListEmitter evaluation(parameters, emulation, spv::ExecutionModelTessellationEvaluation, target.spirvVersion, faultBinding, clipDistances);
     RectListShaders shaders;
+    for (std::uint32_t module = 0; module < 2u; ++module) NoteCompiledProgram(true);
     shaders.control.spirv = control.EmitControl(0u);
     shaders.control.bindings.push_back({DescriptorKind::StorageBuffer, DescriptorRole::FaultBuffer, 0, faultBinding, 1, {}});
     shaders.control.bdaAbiVersion = BdaAbi::Version;
@@ -536,6 +538,7 @@ RectListShaders BuildRectListShaders(const RecompileResult& vertex, const Recomp
     if (std::any_of(parameters.begin(), parameters.end(), [](const Parameter& parameter) { return parameter.flat && !parameter.missing; })) {
         RectListEmitter lastVertexControl(parameters, emulation, spv::ExecutionModelTessellationControl, target.spirvVersion, faultBinding, clipDistances);
         shaders.lastVertexControl.spirv = lastVertexControl.EmitControl(2u);
+        NoteCompiledProgram(true);
     }
     return shaders;
 }

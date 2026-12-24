@@ -96,8 +96,18 @@ int main() {
         Check(pixel.spirv.empty() && !pixel.msl.empty(), "a pixel program kept SPIR-V beside its Metal text");
         Check(!pixelBoth.spirv.empty() && std::ranges::equal(pixel.msl.Words(), pixelBoth.msl.Words()), "the Metal text of a pixel program depends on the SPIR-V writer");
         Check(pixel.facts == pixelBoth.facts && SameSpecialization(pixel, pixelBoth), "the facts or pipeline values of a pixel program depend on the SPIR-V writer");
+        RecompileResult mesh;
+        mesh.meshEmulation = MeshEmulationRole::Compute;
+        SpirvTarget meshTarget{};
+        meshTarget.spirvVersion = 0x00010300u;
+        meshTarget.mslModules = true;
+        const auto passBoth = BuildMeshPassthroughVertexShader(mesh, {}, meshTarget, false);
+        meshTarget.omitSpirv = true;
+        const auto pass = BuildMeshPassthroughVertexShader(mesh, {}, meshTarget, false);
+        Check(!passBoth.spirv.empty() && pass.spirv.empty() && !pass.msl.empty(), "the pass-through stage of a mesh draw kept SPIR-V beside its Metal text");
+        Check(std::ranges::equal(pass.msl.Words(), passBoth.msl.Words()) && pass.facts == passBoth.facts, "the pass-through stage of a mesh draw depends on the SPIR-V writer");
         const auto routes = ShaderRouteSummary();
-        Check(routes.starts_with("SPIR-V modules written 4 for 7 compiled programs, "), "wrong count of written SPIR-V modules: " + routes);
+        Check(routes.starts_with("SPIR-V modules written 5 for 9 compiled programs, "), "wrong count of written SPIR-V modules: " + routes);
         std::puts("Metal text first tests passed");
         return 0;
     } catch (const std::exception& error) {

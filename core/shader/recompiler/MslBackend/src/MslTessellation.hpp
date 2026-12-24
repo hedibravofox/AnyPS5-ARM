@@ -4,7 +4,6 @@
 #include "IntermediateRepresentation/IrProgram.hpp"
 #include "IntermediateRepresentation/IrValue.hpp"
 #include "Optimization/ShaderStageInputInfo.hpp"
-#include "ShaderModuleFacts.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -24,10 +23,7 @@ struct Layout {
     std::uint32_t sharedStride = 0;
     std::uint32_t patchStride = 0;
     bool readsLocal = false;
-    bool readsLocalRecord = false;
     bool readsInstance = false;
-    bool writesLocal = false;
-    bool writesInstance = false;
     bool writesControl = false;
     bool writesPatch = false;
     bool readsControl = false;
@@ -40,7 +36,6 @@ Layout LayoutOf(const IrProgram& program, const ShaderTessellationInputInfo& tes
 std::uint32_t BarrierCount(const IrProgram& program);
 std::optional<std::string> BarrierRefusal(const IrProgram& program);
 std::uint32_t ModesWord(const Layout& layout);
-void AddInterface(const Layout& layout, ShaderModuleFacts& facts);
 std::string Interface(const Layout& layout);
 std::string Entry(const Layout& layout);
 std::vector<std::string> Parameters(const Layout& layout);

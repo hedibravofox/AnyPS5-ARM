@@ -8,7 +8,7 @@
 
 ## change [Global atomics on buffer device addresses]
 
-- [Global atomics on buffer device addresses](../../../core/libs/prx/libSceAgcDriver/tests/execution/GlobalAtomics.cpp) (libSceAgcDriver) - in [Metal text](../../../core/shader/recompiler/MslBackend/src/MslEmitter.cpp) a flat atomic is an atomic function on a device pointer. No test makes several threads update one address: `agc_driver_global_atomics` gives every lane its own address. With `APS5_SHADER_BACKEND=spirv` the update is a load and a store, so concurrent updates to one address are lost.
+- [Global atomics on buffer device addresses](../../../core/libs/prx/libSceAgcDriver/tests/execution/GlobalAtomics.cpp) (libSceAgcDriver) - in [Metal text](../../../core/shader/recompiler/MslBackend/src/MslEmitter.cpp) a flat atomic is an atomic function on a device pointer. No test makes several threads update one address: `agc_driver_global_atomics` gives every lane its own address.
 
 # shader
 

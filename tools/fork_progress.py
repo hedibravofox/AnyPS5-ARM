@@ -32,7 +32,7 @@ METAL_CALL = re.compile(r"\bMetal::(?!VulkanOnMetal|NativeDeviceFunction\b|Activ
 MSL_CASES = re.compile(r"((?:case\s+IrOpcode::\w+\s*:\s*)+)(?!\s*(?:return\s+(?:true|false|std::nullopt)\s*;|throw\b|case\b))")
 OPCODE = re.compile(r"IrOpcode::(\w+)")
 REFUSAL = re.compile(r"\bthrow\s+MslNotYet\s*\(")
-MSL_SWITCH = re.compile(r"mslModules\s*=\s*\[\]\s*\{[^}]*getenv\(\"APS5_SHADER_BACKEND\"\);[^}]*backend\s*==\s*nullptr\s*\|\|[^;?}]*\?\s*\"(msl|spirv)\"\s*:\s*backend;[^}]*return\s+chosen\s*==\s*\"msl\";")
+MSL_SWITCH = re.compile(r"\btarget\.mslModules\s*=\s*(true|false)\s*;")
 MSL_STAGES = re.compile(r"if\s*\(\s*request\.target\.mslModules\s*\)\s*\{\s*const char\*\s*kind\s*=([^;]*);")
 LINE_COMMENT = re.compile(r"//[^\n]*")
 CONDITION = re.compile(r"^\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)$")
@@ -469,10 +469,10 @@ def shaders(root, changes=None, listed=None):
 
 def shader_default(root):
     area = {
-        "title": "Shaders: compute, vertex and pixel on Metal by default",
-        "means": "Which route compute, vertex and pixel shaders take when nothing is set. Other kinds, such as tessellation, are not counted here, and a shader the MSL route cannot write yet still goes through SPIR-V.",
-        "command": "the default of APS5_SHADER_BACKEND in VulkanDevice.cpp and the stages Recompiler.cpp gives to the MSL route",
-        "note": "", "converted": 0, "total": None, "unit": "shader kinds on MSL by default", "rows": [], "problem": None,
+        "title": "Shaders: compute, vertex and pixel on Metal",
+        "means": "Whether compute, vertex and pixel shaders are written as Metal text. Other kinds, such as tessellation, are not counted here, and a shader the MSL route cannot write yet stops the game with its reason.",
+        "command": "the value of mslModules in VulkanDevice.cpp and the stages Recompiler.cpp gives to the MSL route",
+        "note": "", "converted": 0, "total": None, "unit": "shader kinds on MSL", "rows": [], "problem": None,
     }
     device, recompiler = root / AGC / "Execution/src/VulkanDevice.cpp", root / RECOMPILER / "Recompiler.cpp"
     stages = MSL_STAGES.findall(read(recompiler)) if recompiler.is_file() else []
@@ -480,10 +480,10 @@ def shader_default(root):
     if switch is None or not stages:
         return dict(area, problem="the code that chooses the route has changed, so this figure needs a new rule")
     chosen = re.findall(r"ShaderStage::(\w+)", " ".join(stages))
-    direct = switch.group(1) == "msl"
+    direct = switch.group(1) == "true"
     kinds = (("Compute", "Compute"), ("Vertex", "Vertex"), ("Pixel", "Fragment"))
     area["rows"] = [{"name": name, "state": "direct" if direct and stage in chosen else "original",
-                     "detail": "SPIR-V by default" if stage not in chosen else "MSL by default; SPIR-V with APS5_SHADER_BACKEND=spirv" if direct else "SPIR-V by default; MSL with APS5_SHADER_BACKEND=msl",
+                     "detail": "MSL" if direct and stage in chosen else "no MSL route",
                      "prs": []} for name, stage in kinds]
     return dict(area, total=len(kinds), converted=sum(row["state"] == "direct" for row in area["rows"]))
 

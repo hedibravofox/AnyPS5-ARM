@@ -2742,7 +2742,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window) : state(std::make_u
     }
     rdnaProbeShaders.reset();
     if (Metal::ReferenceCheckRequested()) {
-        if (!Target().mslModules || std::getenv("APS5_SYNC_DISPATCH") == nullptr) throw std::runtime_error("APS5_CHECK_REFERENCE needs APS5_SYNC_DISPATCH=1 and APS5_SHADER_BACKEND left on msl");
+        if (std::getenv("APS5_SYNC_DISPATCH") == nullptr) throw std::runtime_error("APS5_CHECK_REFERENCE needs APS5_SYNC_DISPATCH=1");
         Metal::InstallReferenceChecker(state->properties.deviceName);
         Metal::InstallMslDrawChecker();
     }
@@ -5040,15 +5040,9 @@ ShaderRecompiler::SpirvTarget VulkanDevice::buildTarget() const {
     target.waveLdsMemoryBarriers = true;
     target.ldsLockFences = true;
     target.coherentBufferAtomics = true;
-    static const bool mslModules = [] {
-        const char* backend = std::getenv("APS5_SHADER_BACKEND");
-        const std::string_view chosen = backend == nullptr || *backend == '\0' ? "msl" : backend;
-        if (chosen != "msl" && chosen != "spirv") throw std::runtime_error("APS5_SHADER_BACKEND is \"" + std::string(chosen) + "\": it takes msl or spirv");
-        return chosen == "msl";
-    }();
-    target.mslModules = mslModules;
+    target.mslModules = true;
     static const bool spirvWanted = ComputePipelineDumpDirectory() != nullptr || std::ranges::any_of(std::array{"APS5_VERIFY_MSL_BINDINGS", "APS5_VERIFY_EXECUTION_VALUES", "APS5_DUMP_SPIRV"}, [](const char* name) { return std::getenv(name) != nullptr; });
-    target.omitSpirv = mslModules && !spirvWanted;
+    target.omitSpirv = !spirvWanted;
     target.laneOrderedLdsAtomics = true;
     target.spannedUnreachableStays = std::getenv("APS5_SPANNED_UNREACHABLE_STAYS") != nullptr;
     target.spannedUnreachableVerify = std::getenv("APS5_VERIFY_SPANNED_UNREACHABLE_STAYS") != nullptr;

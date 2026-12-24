@@ -7,6 +7,7 @@
 #include "Optimization/ResourceProgram.hpp"
 #include "Optimization/RequestMemoryView.hpp"
 #include "DeviceFeature.hpp"
+#include "MslBackend/MslEmitter.hpp"
 #include "Recompiler.hpp"
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
 
@@ -18,7 +19,6 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
-#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -52,35 +52,37 @@ std::string FirstLine(const std::string& text) {
 
 bool g_assembly = false;
 bool g_memory = false;
-bool g_spirv = false;
+bool g_metal = false;
 bool g_prepare = false;
 bool g_materialize = false;
 bool g_graph = false;
 bool g_maintenance8 = false;
 // The driver sets relaxedFloat on MoltenVK with a window; requests do not carry it.
 bool g_relaxed = false;
-bool g_robust2 = false;
-bool g_waveLdsMemoryBarriers = false;
 bool g_deviceScopeLdsMemoryBarriers = false;
-bool g_ldsLockFences = false;
 bool g_laneOrderedLdsAtomics = false;
 bool g_deviceAtomicWorkgroupMemoryBarriers = false;
 bool g_shaderFma = false;
 bool g_f16HostNans = false;
 bool g_f16HostNanOrder = false;
-bool g_spannedShuffleThroughMemory = false;
 bool g_shaderInt16 = false;
 bool g_coherentBufferAtomics = false;
 bool g_code = false;
 bool g_float16WidenNans = false;
 bool g_float16NarrowNans = false;
 
-bool OutputSpirv(const std::filesystem::path& path, std::span<const std::uint32_t> spirv) {
-    if (g_spirv) {
+bool OutputMetal(const std::filesystem::path& path, const char* phase, const ShaderRecompiler::SharedSpirv& module, const std::string& refusal) {
+    if (module.empty()) {
+        std::printf("  %s: no Metal text: %s\n", phase, refusal.c_str());
+        return false;
+    }
+    const auto source = ShaderRecompiler::UnpackMslModuleWords(module.Words()).source;
+    std::printf("  %s: %zu bytes of Metal text\n", phase, source.size());
+    if (g_metal) {
         auto name = path.filename();
-        name += ".spv";
+        name += ".metal";
         std::ofstream file(name, std::ios::binary);
-        file.write(reinterpret_cast<const char*>(spirv.data()), static_cast<std::streamsize>(spirv.size_bytes()));
+        file.write(source.data(), static_cast<std::streamsize>(source.size()));
         file.close();
         if (!file) {
             std::printf("  could not write %s\n", Display(name).c_str());
@@ -92,17 +94,14 @@ bool OutputSpirv(const std::filesystem::path& path, std::span<const std::uint32_
 
 bool Replay(const std::filesystem::path& path) {
     auto request = ShaderRecompiler::RequestSerializer{}.Deserialize(ReadText(path));
+    request.request.target.mslModules = true;
     if (g_maintenance8) request.request.target.nonConstantImageOffsets = true;
     if (g_relaxed) request.request.target.relaxedFloat = true;
-    if (g_robust2) request.request.target.robustBufferAccess2 = true;
-    if (g_waveLdsMemoryBarriers) request.request.target.waveLdsMemoryBarriers = true;
     if (g_deviceScopeLdsMemoryBarriers) request.request.target.deviceScopeLdsMemoryBarriers = true;
-    if (g_ldsLockFences) request.request.target.ldsLockFences = true;
     if (g_laneOrderedLdsAtomics) request.request.target.laneOrderedLdsAtomics = true;
     if (g_deviceAtomicWorkgroupMemoryBarriers) request.request.target.deviceAtomicWorkgroupMemoryBarriers = true;
     if (g_f16HostNans) request.request.target.float16HostNans = true;
     if (g_f16HostNanOrder) request.request.target.float16HostNanOrder = true;
-    if (g_spannedShuffleThroughMemory) request.request.target.spannedShuffleThroughMemory = true;
     if (g_shaderFma) {
         request.supportedCapabilities.push_back(ShaderRecompiler::DeviceFeature::FMA);
         request.supportedExtensions.push_back("SPV_KHR_fma");
@@ -225,7 +224,7 @@ bool Replay(const std::filesystem::path& path) {
         const char* phase = "prepare";
         for (bool retried = false;; retried = true) try {
             const auto handle = ShaderRecompiler::PrepareShader(request.request);
-            std::printf("  prepared: %zu SPIR-V words\n", ShaderRecompiler::GetPreparedArtifact(*handle).spirv.size());
+            const auto& prepared = ShaderRecompiler::GetPreparedArtifact(*handle);
             if (g_materialize) {
                 phase = "prepared invocation";
                 const auto invocation = ShaderRecompiler::PreparedShaderInvocation::TryCreate(request.request, handle);
@@ -236,10 +235,9 @@ bool Replay(const std::filesystem::path& path) {
                 const auto capture = invocation->Capture(runtime);
                 phase = "materialize";
                 const auto result = invocation->Materialize(*capture);
-                std::printf("  materialized: %zu SPIR-V words\n", result->spirv.size());
-                return OutputSpirv(path, result->spirv);
+                return OutputMetal(path, "materialized", result->msl, result->mslRefusal);
             }
-            return OutputSpirv(path, ShaderRecompiler::GetPreparedArtifact(*handle).spirv);
+            return OutputMetal(path, "prepared", prepared.msl, prepared.mslRefusal);
         } catch (const ShaderRecompiler::NanSpeculationRetry& retry) {
             if (retried) {
                 std::printf("  %s failed after the retry: %s\n", phase, FirstLine(retry.what()).c_str());
@@ -253,7 +251,6 @@ bool Replay(const std::filesystem::path& path) {
     }
     try {
         const auto result = ShaderRecompiler::Recompile(request.request);
-        std::printf("  recompiled: %zu SPIR-V words\n", result.spirv.size());
         if (g_memory) {
             for (const auto& binding : result.bindings) {
                 if (binding.role != ShaderRecompiler::DescriptorRole::GuestBuffers) continue;
@@ -264,7 +261,7 @@ bool Replay(const std::filesystem::path& path) {
                 }
             }
         }
-        return OutputSpirv(path, result.spirv);
+        return OutputMetal(path, "recompiled", result.msl, result.mslRefusal);
     } catch (const std::exception& error) {
         std::printf("  recompile failed: %s\n", FirstLine(error.what()).c_str());
         return false;
@@ -282,7 +279,7 @@ int main(int argc, char** argv) {
         arguments.push_back(std::move(argument));
     }
     if (arguments.size() < 2) {
-        std::fprintf(stderr, "usage: agc_shader_replay [--asm] [--cfg] [--mem] [--spv] [--prepare] [--materialize] [--code] [--maintenance8] [--relaxed] [--robust2] [--wave-lds-memory-barriers] [--device-scope-lds-memory-barriers] [--lds-lock-fences] [--lane-ordered-lds-atomics] [--device-atomic-workgroup-memory-barriers] [--shader-fma] [--shader-int16] [--f16-widen-nans] [--f16-narrow-nans] [--f16-host-nans] [--f16-host-nan-order] [--spanned-shuffle-memory] [--coherent-buffer-atomics] <shader.req>...\n  the driver writes shader_<address>.req files when APS5_DUMP_SHADERS is set; shader_<address>.prepare.req holds a request whose preparation failed before any resource capture, so replay it with --prepare\n");
+        std::fprintf(stderr, "usage: agc_shader_replay [--asm] [--cfg] [--mem] [--metal] [--prepare] [--materialize] [--code] [--maintenance8] [--relaxed] [--device-scope-lds-memory-barriers] [--lane-ordered-lds-atomics] [--device-atomic-workgroup-memory-barriers] [--shader-fma] [--shader-int16] [--f16-widen-nans] [--f16-narrow-nans] [--f16-host-nans] [--f16-host-nan-order] [--coherent-buffer-atomics] <shader.req>...\n  the driver writes shader_<address>.req files when APS5_DUMP_SHADERS is set; shader_<address>.prepare.req holds a request whose preparation failed before any resource capture, so replay it with --prepare\n");
         return 2;
     }
     int failures = 0;
@@ -307,20 +304,8 @@ int main(int argc, char** argv) {
             g_relaxed = true;
             continue;
         }
-        if (arguments[i] == "--robust2") {
-            g_robust2 = true;
-            continue;
-        }
-        if (arguments[i] == "--wave-lds-memory-barriers") {
-            g_waveLdsMemoryBarriers = true;
-            continue;
-        }
         if (arguments[i] == "--device-scope-lds-memory-barriers") {
             g_deviceScopeLdsMemoryBarriers = true;
-            continue;
-        }
-        if (arguments[i] == "--lds-lock-fences") {
-            g_ldsLockFences = true;
             continue;
         }
         if (arguments[i] == "--lane-ordered-lds-atomics") {
@@ -359,10 +344,6 @@ int main(int argc, char** argv) {
             g_coherentBufferAtomics = true;
             continue;
         }
-        if (arguments[i] == "--spanned-shuffle-memory") {
-            g_spannedShuffleThroughMemory = true;
-            continue;
-        }
         if (arguments[i] == "--mem") {
             g_memory = true;
             continue;
@@ -379,8 +360,8 @@ int main(int argc, char** argv) {
             g_materialize = true;
             continue;
         }
-        if (arguments[i] == "--spv") {
-            g_spirv = true;
+        if (arguments[i] == "--metal") {
+            g_metal = true;
             continue;
         }
         try {

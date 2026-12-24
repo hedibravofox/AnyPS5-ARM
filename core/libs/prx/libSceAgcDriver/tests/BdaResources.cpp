@@ -3989,7 +3989,7 @@ void heapMirrorTests(const Context& context, const BdaTestAccess& access) {
             const auto ranges = leased.AddressRanges();
             auto cursor = address;
             for (auto part = std::find_if(ranges.begin(), ranges.end(), [&](const auto& range) { return range.begin == address; }); cursor < address + bytes && part != ranges.end(); ++part) {
-                Require(part->begin == cursor && part->deviceAddress == device + cursor - address && part->permissions == expected, what + " a program stores to through addresses is not writable in the BDA table with " + (resident ? "plain Read|Write" : "Read|Write|Masked"));
+                Require(part->begin == cursor && part->deviceAddress == device + cursor - address && part->permissions == expected, what + " a program stores to through addresses is not writable in the BDA table with " + "Read|Write|Masked");
                 cursor = part->end;
             }
             Require(cursor == address + bytes, what + " a program stores to through addresses is not wholly in the BDA table");

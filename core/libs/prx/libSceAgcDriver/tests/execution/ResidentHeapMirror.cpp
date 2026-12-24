@@ -44,7 +44,6 @@ constexpr std::uint64_t JoinedBytes = 16u << 20u;
 constexpr std::uint64_t ThreadStride = 16384;
 constexpr std::uint64_t StoreBlock = 3 * Block;
 constexpr std::uint32_t LateThread = 5;
-constexpr std::uint64_t ZeroedBlock = 2 * Block;
 
 alignas(256) constexpr std::array<std::uint32_t, 10> Code{
     0x3404008e, 0xdc388000, 0x04000002, 0x34060082, 0xbf8c3f70, 0xe0701000, 0x80010403, 0xe0701000, 0x80020303, 0xbf810000,
@@ -60,7 +59,8 @@ constexpr std::uint64_t UnreadBlock = 16 * Block;
 alignas(256) constexpr std::array<std::uint32_t, 7> StoreCode{
     0x7e040300, 0x7e060280, 0x7e0202ff, Stored, 0xf0200108, 0x00020102, 0xbf810000,
 };
-// The same image store with a float texel, so a draw reads it back as a colour: 0.25 and 1.0.
+alignas(256) constexpr std::array<std::uint32_t, 7> CopyCode{0x34060082, 0xe0301000, 0x80000403, 0xbf8c3f70, 0xe0701000, 0x80010403, 0xbf810000};
+
 class OutputBlock {
 public:
     OutputBlock() {
@@ -204,7 +204,7 @@ void StoreImage(AgcDriver::VulkanDevice& device, std::uint64_t address) {
     userData[9] = static_cast<std::uint32_t>((address >> 40u) & 0xffu) | (Format32UInt << 20u) | (((ImageSide - 1u) & 3u) << 30u);
     userData[10] = ((ImageSide - 1u) >> 2u) | ((ImageSide - 1u) << 14u);
     userData[11] = 0xfacu | (TileR64KBX << 20u) | (Type2D << 28u);
-    Run(device, code, userData);
+    Run(device, StoreCode, userData);
 }
 
 void CheckReads(const OutputBlock& output, const std::string& step, bool late) {
@@ -496,8 +496,6 @@ void BudgetEvictionTests(AgcDriver::VulkanDevice& device) {
         threw = std::string(error.what()).find("past the budget") != std::string::npos;
     }
     Require(threw, "budget eviction negative control: dispatch under insufficient budget did not throw");
-}
-
 }
 
 }

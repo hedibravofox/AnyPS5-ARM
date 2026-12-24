@@ -1,4 +1,5 @@
 #include "SpirvBackend/SpirvFlowEmitter.hpp"
+#include "EmitterSupport/ProgramRequirements.hpp"
 #include "PipelineSpecialization.hpp"
 #include "SpirvBackend/SpirvBda.hpp"
 #include "SpirvBackend/SpirvEmitterInstructions.hpp"
@@ -105,27 +106,6 @@ void EmitReturnTerminator(SpirvValueEmitContext& ctx) {
     }
     EmitKillIfPixelValidMaskInactive(state);
     if (state.quadPixelUncovered != 0u) EmitKillIfBoolFalse(state, Unary(state, spv::OpLogicalNot, TypeBool(state), state.quadPixelUncovered));
-    if (state.stencilReplay) {
-        const auto value = state.module.AllocateId();
-        state.module.AddFunction(spv::OpLoad, TypeI32(state), value, state.stencilRefVariable);
-        const auto reference = Unary(state, spv::OpBitcast, TypeU32(state), value);
-        const auto offset = state.module.SpecializationConstant(TypeU32(state), PipelineSpecialization::StencilReferenceOffset, state.program.Metadata().bindings.stencilReferenceDword);
-        const auto pointer = state.module.AllocateId();
-        state.module.AddFunction(spv::OpAccessChain, TypePushConstantElementPointer(state), pointer, state.pushConstantVariable, ConstantU32(state, 0u), offset);
-        const auto expected = state.module.AllocateId();
-        state.module.AddFunction(spv::OpLoad, TypeU32(state), expected, pointer);
-        if (state.stencilReplayLateStore) {
-            EmitIfCondition(state, Binary(state, spv::OpUGreaterThan, TypeBool(state), expected, ConstantU32(state, 0xffffu)), [&] {
-                const auto address = state.module.AllocateId();
-                state.module.AddFunction(spv::OpConvertUToPtr, TypePhysicalU32Pointer(state), address, Unary(state, spv::OpUConvert, TypeScalarU64(state), ConstantU32(state, 0u)));
-                state.module.AddFunction(spv::OpStore, address, ConstantU32(state, 0u), spv::MemoryAccessAlignedMask, 4u);
-            });
-        }
-        const auto ignored = Binary(state, spv::OpShiftRightLogical, TypeU32(state), expected, ConstantU32(state, 8u));
-        const auto checked = Binary(state, spv::OpBitwiseAnd, TypeU32(state), Unary(state, spv::OpNot, TypeU32(state), ignored), ConstantU32(state, 0xffu));
-        const auto differs = Binary(state, spv::OpBitwiseAnd, TypeU32(state), Binary(state, spv::OpBitwiseXor, TypeU32(state), reference, expected), checked);
-        EmitKillIfBoolFalse(state, Binary(state, spv::OpIEqual, TypeBool(state), differs, ConstantU32(state, 0u)));
-    }
     EmitReturnReleasingScratch(state);
 }
 
@@ -1356,32 +1336,6 @@ void PatchStructuredPhis(SpirvValueEmitContext& ctx, StructuredFunctionState& fu
     }
 }
 
-bool CommunicatesThroughMemory(IrOpcode opcode) {
-    const auto buffer = BufferAccessOf(opcode);
-    const auto address = AddressOpcodeInfoOf(opcode).access;
-    const auto image = ImageOpcodeInfoOf(opcode).access;
-    return SharedAccessOf(opcode) != SharedAccess::None || buffer == BufferAccess::Write || buffer == BufferAccess::Atomic || address == AddressAccess::Write || address == AddressAccess::Atomic || image == ImageAccess::Write || image == ImageAccess::Atomic;
-}
-
-bool AccessesMemory(IrOpcode opcode) {
-    return opcode == IrOpcode::ReadConst || opcode == IrOpcode::ReadConstBuffer || SharedAccessOf(opcode) != SharedAccess::None || BufferAccessOf(opcode) != BufferAccess::None || AddressOpcodeInfoOf(opcode).access != AddressAccess::None || ImageOpcodeInfoOf(opcode).access != ImageAccess::None;
-}
-
-bool PrecedesEveryMemoryAccess(const IrProgram& program, const IrValue& barrier) {
-    const auto& blocks = program.BlockOrder();
-    const IrBlock* block = blocks.empty() ? nullptr : blocks.front();
-    for (std::size_t steps = 0; block != nullptr && steps < blocks.size(); ++steps) {
-        for (const auto* instruction : block->Instructions()) {
-            if (instruction == &barrier) return true;
-            if (AccessesMemory(instruction->Opcode())) return false;
-        }
-        if (block->Successors().size() != 1u) return false;
-        block = block->Successors().front();
-        if (block->Predecessors().size() != 1u) return false;
-    }
-    return false;
-}
-
 }
 
 void EmitControlFlow(SpirvValueEmitContext& context, StructuredFunctionState& functionState, const IrProgram& program) {
@@ -1436,12 +1390,7 @@ void EmitVoid(SpirvValueEmitContext&) {
 void EmitBarrier(SpirvValueEmitContext& ctx, const IrValue& inst) {
     auto& state = ctx.state;
     if (state.program.Resources().stage == IrShaderStage::Vertex) {
-        if (PrecedesEveryMemoryAccess(state.program, inst)) return;
-        for (const auto* block : state.program.BlockOrder()) {
-            for (const auto* instruction : block->Instructions()) {
-                if (CommunicatesThroughMemory(instruction->Opcode())) ctx.Fail(inst, "s_barrier in a vertex program that accesses LDS or GDS or writes memory is not implemented");
-            }
-        }
+        if (!VertexBarrierOrdersNothing(state.program, inst)) ctx.Fail(inst, "s_barrier in a vertex program that accesses LDS or GDS or writes memory is not implemented");
         return;
     }
     const bool tessellation = state.program.Resources().stage == IrShaderStage::TessellationControl;

@@ -1,6 +1,6 @@
 add_test_executable(agc_driver_target_memo_tests EXCLUDE_FROM_ALL
         tests/TargetStateMemo.cpp
-        ${agcCoverShaderHeaders}
+        ${agcTestMslHeaders}
 )
 
 target_include_directories(agc_driver_target_memo_tests PRIVATE

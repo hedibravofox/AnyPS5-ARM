@@ -76,6 +76,3 @@ target_include_directories(sqlite3 PRIVATE ${sqliteGen} ${SQLITE_SOURCE_DIR}/src
 target_include_directories(sqlite3 SYSTEM INTERFACE ${sqliteGen})
 target_compile_definitions(sqlite3 PRIVATE SQLITE_THREADSAFE=1 SQLITE_OMIT_LOAD_EXTENSION SQLITE_CORE)
 set_target_properties(sqlite3 PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_link_libraries(sqlite3 PRIVATE m pthread)
-endif()

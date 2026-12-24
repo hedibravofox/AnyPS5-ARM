@@ -56,8 +56,6 @@ def tracy_runtime(platform, build):
 
 def native_auxiliary_runtimes(platform, build):
     names = {"linux": ("libmimalloc.so",), "macos": ("libmimalloc.dylib",)}[platform]
-    if platform == "linux" and any(cmake_option(build, name) for name in ("ANYPS5_ENABLE_ASAN", "ANYPS5_ENABLE_TSAN")):
-        names = ()
     return [build / "core/libs/libs" / name for name in names] + tracy_runtime(platform, build)
 
 

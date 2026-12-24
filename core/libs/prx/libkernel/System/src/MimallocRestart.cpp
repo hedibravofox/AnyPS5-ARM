@@ -1,5 +1,3 @@
-#if defined(__APPLE__) || defined(__linux__)
-
 #include "prx/libc/include/Shutdown.hpp"
 #include <dlfcn.h>
 #include <unistd.h>
@@ -10,27 +8,16 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#ifdef __APPLE__
 #include <crt_externs.h>
 #include <mach-o/dyld.h>
 #include <cstdint>
-#else
-#include <fstream>
-#endif
 
 namespace {
 
-#ifdef __APPLE__
 constexpr const char* Loader = "dyld";
 constexpr const char* AllocatorName = "libmimalloc.dylib";
 constexpr const char* PreloadVariable = "DYLD_INSERT_LIBRARIES";
 constexpr const char* PreloadSeparators = ":";
-#else
-constexpr const char* Loader = "ld.so";
-constexpr const char* AllocatorName = "libmimalloc.so";
-constexpr const char* PreloadVariable = "LD_PRELOAD";
-constexpr const char* PreloadSeparators = ": ";
-#endif
 
 constexpr unsigned char AsciiLower(unsigned char ch) {
     return ch >= 'A' && ch <= 'Z' ? static_cast<unsigned char>(ch - 'A' + 'a') : ch;
@@ -61,7 +48,6 @@ std::filesystem::path Allocator() {
     return std::filesystem::absolute(std::filesystem::path(info.dli_fname).parent_path() / AllocatorName, error);
 }
 
-#ifdef __APPLE__
 std::string Executable() {
     std::uint32_t size = 0;
     _NSGetExecutablePath(nullptr, &size);
@@ -75,19 +61,6 @@ std::vector<std::string> Arguments() {
     for (char** argument = *_NSGetArgv(); *argument != nullptr; ++argument) arguments.emplace_back(*argument);
     return arguments;
 }
-#else
-std::string Executable() {
-    std::error_code error;
-    return std::filesystem::read_symlink("/proc/self/exe", error).string();
-}
-
-std::vector<std::string> Arguments() {
-    std::ifstream file("/proc/self/cmdline", std::ios::binary);
-    std::vector<std::string> arguments;
-    for (std::string argument; std::getline(file, argument, '\0');) arguments.push_back(argument);
-    return arguments;
-}
-#endif
 
 [[gnu::constructor(101)]] void RestartWithMimalloc() {
     const bool restarted = std::getenv("APS5_MIMALLOC_RESTARTED") != nullptr;
@@ -125,4 +98,3 @@ std::vector<std::string> Arguments() {
 
 }
 
-#endif

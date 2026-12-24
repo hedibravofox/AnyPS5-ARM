@@ -26,10 +26,6 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#if !defined(__APPLE__)
-#error The page protection write watch is the macOS backend
-#endif
-
 using namespace GuestWriteWatch;
 
 namespace {
@@ -343,7 +339,6 @@ void CheckThreads() {
 }
 
 void CheckPausedWriter() {
-#if defined(__APPLE__)
     constexpr std::size_t Writers = 8;
     constexpr std::size_t PagesPerWriter = 64;
     constexpr int Rounds = 40;
@@ -379,7 +374,6 @@ void CheckPausedWriter() {
     for (auto& writer : writers) writer.join();
     collector.join();
     Require(stalled <= Rounds / 2, "a paused writer that only waits for the watch stops the collections of the other threads");
-#endif
 }
 
 void CheckRearm() {

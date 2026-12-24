@@ -13,6 +13,7 @@
 #include "BdaAbi.hpp"
 #include "ImageTableAbi.hpp"
 #include "PipelineSpecialization.hpp"
+#include "EmitterSupport/AlphaCoverage.hpp"
 #include "EmitterSupport/ProgramRequirements.hpp"
 #include "EmitterSupport/ImageDimensions.hpp"
 #include "EmitterSupport/BufferFormatInfo.hpp"
@@ -589,6 +590,10 @@ std::string Hex(std::uint32_t value) {
 
 std::string Decimal(std::uint32_t value) {
     return std::to_string(value);
+}
+
+std::string FoldedField(const std::string& word, std::uint32_t shift, std::uint32_t bits) {
+    return "((" + word + " >> " + Decimal(shift) + "u) & " + Hex((1u << bits) - 1u) + ")";
 }
 
 std::string Spec(std::uint32_t id) {
@@ -1554,7 +1559,8 @@ public:
         CheckProgram();
         EmitRegion(0u, InvalidControlFlowId, false);
         if (vertexStage && (ldsDwords != 0u || usesGroup || usesLocal || usesIndex || usesGlobal || usesOrigin)) throw MslNotYet("workgroup state in a vertex function");
-        if (pixelStage && (ldsDwords != 0u || usesGroup || usesLocal || usesIndex || usesGlobal || usesOrigin)) throw MslNotYet("workgroup state in a pixel function");
+        if (pixelStage && flatLds && ldsDwords != 0u) throw MslNotYet("flat access beside LDS in a pixel function");
+        if (pixelStage && (usesGroup || usesLocal || usesIndex || usesGlobal || usesOrigin)) throw MslNotYet("workgroup state in a pixel function");
         MslProgram result;
         result.entryPoint = "main0";
         result.workgroup = hostWorkgroup;
@@ -1597,9 +1603,11 @@ public:
             result.source += Parameters();
             if (!usesPosition) result.source += std::string("\n#if APS5_MSL_DEPTH16\n") + (Parameters().empty() ? "" : ", ") + "float4 aps5_position [[position]]\n#endif\n";
             result.source += ")\n{\n    aps5_pixel_out aps5_out = {};\n";
+            result.source += SampleInputs();
             if (!writesDepth) result.source += "#if APS5_MSL_DEPTH16\n    aps5_out.depth = aps5_position.z;\n#endif\n";
             if (readsHelper || writesFromPixels) result.source += "    const bool aps5_helper = simd_is_helper_thread();\n";
             if (pixelValidMask) result.source += "    uint aps5_valid = 1u;\n";
+            if (inputInfo.pixel->psAlphaToCoverage) result.source += "    uint aps5_alpha_coverage = 0xffffffffu;\n    uint aps5_exported_coverage = 0xffffffffu;\n    aps5_out.coverage = 0xffffffffu;\n";
             if (inputInfo.pixel->QuadMasked()) result.source += QuadCoverage();
         } else {
             result.source += "kernel void main0(";
@@ -1614,7 +1622,8 @@ public:
         if (dma) {
             result.source += "    const aps5_bda aps5_b = {APS5_BUFFER_0_" + Decimal(BindingNumber(RuntimeAbi::Binding::BdaPagetable)) + "(0), uint(APS5_BUFFER_BYTES_0_" + Decimal(BindingNumber(RuntimeAbi::Binding::BdaPagetable)) + "(0) >> 2u), aps5_fault, " + Hex(static_cast<std::uint32_t>(program.Resources().stage)) + ", " + (program.Info().bdaWrites ? Spec(PipelineSpecialization::StorePages) : std::string("0u")) + "};\n";
         }
-        if (ldsDwords != 0u) result.source += "    threadgroup uint aps5_lds[" + Decimal(ldsDwords + (requirements.ldsLock ? 1u : 0u)) + "];\n";
+        if (privateLds) result.source += "    uint aps5_lds[" + Decimal(ldsDwords) + "];\n";
+        else if (ldsDwords != 0u) result.source += "    threadgroup uint aps5_lds[" + Decimal(ldsDwords + (requirements.ldsLock ? 1u : 0u)) + "];\n";
         if (locksLds) {
             result.source += "    if (aps5_index == 0u) atomic_store_explicit(" + LdsLock() + ", 0u, memory_order_relaxed);\n";
             result.source += "    threadgroup_barrier(mem_flags::mem_threadgroup);\n";
@@ -1680,6 +1689,7 @@ private:
     bool wordAtomics = false;
     bool float64 = false;
     std::uint32_t ldsDwords = 0;
+    bool privateLds = false;
     bool usesWindow = false;
     bool formatsBuffers = false;
     bool tables = false;
@@ -1722,6 +1732,8 @@ private:
     bool pixelValidMask = false;
     bool writesFromPixels = false;
     bool readsCoverage = false;
+    bool readsSampleId = false;
+    bool readsSampleBarycentric = false;
     bool writesCoverage = false;
     std::set<std::uint32_t> preparedAttributes;
     bool usesVertexId = false;
@@ -2545,7 +2557,8 @@ private:
             return "(aps5_front_facing ? 0x3f800000u : 0xbf800000u)";
         case StageInputKind::HelperInvocation:
             return inputInfo.pixel->QuadMasked() ? "((aps5_helper || aps5_uncovered) ? 1u : 0u)" : "(aps5_helper ? 1u : 0u)";
-        case StageInputKind::SampleMask: return "(aps5_coverage & APS5_MSL_SAMPLE_MASK)";
+        case StageInputKind::SampleMask: return GuestCoverage();
+        case StageInputKind::SampleId: return ReordersSamples() ? "((aps5_order >> ((aps5_sample & 7u) << 2u)) & 7u)" : "aps5_sample";
         case StageInputKind::Layer:
             usesLayerInput = true;
             dispatchSpecs.emplace(PipelineSpecialization::MeshLayerBase, 0u);
@@ -2556,12 +2569,17 @@ private:
         case StageInputKind::LayerExported:
             dispatchSpecs.emplace(PipelineSpecialization::LayerExported, 0u);
             return Spec(PipelineSpecialization::LayerExported);
+        case StageInputKind::BaryCoordSmoothCenter:
+        case StageInputKind::BaryCoordNoPerspectiveCenter:
         case StageInputKind::BaryCoordSmooth:
         case StageInputKind::BaryCoordNoPerspective: {
             if (component > 1u) throw std::runtime_error("MSL emitter: barycentric component out of range");
-            const bool linear = static_cast<StageInputKind>(kind) == StageInputKind::BaryCoordNoPerspective;
+            const auto input = static_cast<StageInputKind>(kind);
+            const bool linear = BarycentricInputOf(input) == StageInputKind::BaryCoordNoPerspective;
+            const bool atSample = IteratesSamples() && input == BarycentricInputOf(input);
             (linear ? usesLinearBarycentric : usesBarycentric) = true;
-            const auto weight = std::string(linear ? "aps5_linear_barycentric" : "aps5_barycentric") + "." + "yz"[component];
+            readsSampleBarycentric |= atSample;
+            const auto weight = std::string(atSample ? "aps5_sample_barycentric" : linear ? "aps5_linear_barycentric" : "aps5_barycentric") + "." + "yz"[component];
             if (linear || !program.Metadata().barycentricBuiltinsUnnormalized) return "as_type<uint>(" + weight + ")";
             usesPosition = true;
             return "as_type<uint>(aps5_position.w > 0.0f ? " + weight + " : 0.0f)";
@@ -2769,7 +2787,7 @@ private:
         std::string selectors[4];
         std::string selected[4];
         for (std::uint32_t output = 0; output < components; ++output) {
-            selectors[output] = memory.typed ? Hex(output < info.componentCount ? 4u + output : 0u) : "extract_bits(" + base + "word3, " + Decimal(output * 3u) + "u, 3u)";
+            selectors[output] = memory.typed ? Hex(output < info.componentCount ? 4u + output : 0u) : FoldedField(base + "word3", output * 3u, 3u);
             selected[output] = "((" + selectors[output] + " - 4u) % " + Hex(info.componentCount) + ")";
         }
         std::string inBounds = "true";
@@ -3045,7 +3063,7 @@ private:
             FormattedComponents(instruction, memory, info, components, prefix, prefix, name);
         } else {
             constexpr auto count = static_cast<std::uint32_t>(IrBufferFormat::Format32_32_32_32Float);
-            Line("switch (extract_bits(" + prefix + "word3, 12u, 7u)) {");
+            Line("switch (" + FoldedField(prefix + "word3", 12u, 7u) + ") {");
             for (std::uint32_t index = 1; index <= count; ++index) {
                 Line("case " + Decimal(index) + "u: {");
                 ++indent;
@@ -3184,9 +3202,11 @@ private:
         if (storage) scalar += image.atomic64 || CoherentImageKind(DescriptorBindingForImage(image)) ? ", access::read_write, memory_coherence_device" : ", access::read_write";
         switch (image.dimension) {
         case RdnaImageDimension::Dim1D:
-        case RdnaImageDimension::Dim2D: return "texture2d<" + scalar + ">";
+        case RdnaImageDimension::Dim2D:
+        case RdnaImageDimension::Dim2DMsaa: return "texture2d<" + scalar + ">";
         case RdnaImageDimension::Dim1DArray:
-        case RdnaImageDimension::Dim2DArray: return "texture2d_array<" + scalar + ">";
+        case RdnaImageDimension::Dim2DArray:
+        case RdnaImageDimension::Dim2DMsaaArray: return "texture2d_array<" + scalar + ">";
         case RdnaImageDimension::Dim3D: return "texture3d<" + scalar + ">";
         default: throw MslNotYet("multisampled image");
         }
@@ -3389,13 +3409,15 @@ private:
         const auto& samplers = program.Info().samplers;
         if (memory.resource >= images.size() || memory.sampler >= samplers.size()) throw std::runtime_error("MSL emitter: an LOD query names no image or sampler");
         const auto& base = images[memory.resource];
-        if (base.table != NoTable || samplers[memory.sampler].table != NoTable) throw MslNotYet("LOD query of an image or sampler table");
+        const bool tabled = base.table != NoTable;
+        if (samplers[memory.sampler].table != NoTable) throw MslNotYet("LOD query through a sampler table");
         const IrValue* address = instruction.Argument(2)->Resolve();
         if (address->Opcode() != IrOpcode::MakeImageAddress) throw std::runtime_error("MSL emitter: an image address was not constructed by MakeImageAddress");
         if (program.Metadata().bindings.ImageKindSlot(memory.resource).has_value()) throw MslNotYet("LOD query of an image whose kind is chosen at run time");
-        const auto modes = ResourceMaterializer::RuntimeImageModes(base);
-        if (modes.empty()) throw MslNotYet("image without runtime modes");
+        const auto modes = tabled ? program.Info().runtimeImageModes.at(memory.resource) : ResourceMaterializer::RuntimeImageModes(base);
+        if (modes.empty() && !tabled) throw MslNotYet("image without runtime modes");
         Line(Declare(instruction) + " = uint4(0);");
+        if (tabled) return TableModes(instruction, base, modes, false, [&](const ImageResource& mode) { QueryLodMode(instruction, memory, *address, mode); });
         if (modes.size() == 1u) return QueryLodMode(instruction, memory, *address, modes.front());
         const auto selector = PipelineSpecialization::ImageBase + memory.resource * PipelineSpecialization::ImageWords;
         dispatchSpecs.emplace(selector, 0u);
@@ -3415,15 +3437,18 @@ private:
     void QueryLodMode(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const ImageResource& image) {
         const auto& info = RdnaImageDimensionInfoFor(image.dimension);
         const auto& addressed = RdnaImageDimensionInfoFor(memory.imageDimension);
-        if (image.cube || image.remappedDepth1D) throw MslNotYet("LOD query of a cube or remapped depth image");
         if (image.resourceClass != ImageResourceClass::Sampled || info.multisampled != 0u) throw MslNotYet("LOD query of a storage or multisampled image");
-        if (info.spatialComponents < 2u || addressed.spatialComponents != info.spatialComponents) throw MslNotYet("LOD query of this image dimension");
-        if (image.conversionFormat != IrBufferFormat::Invalid) throw MslNotYet("LOD query of a converted image");
+        if (image.layerRows) throw MslNotYet("LOD query of a 1D array laid out as rows");
+        if (image.conversionFormat != IrBufferFormat::Invalid) {
+            const auto type = GetImageFormatInfo(image.conversionFormat).type;
+            if (type == FormatComponentType::Unorm || type == FormatComponentType::Float) throw MslNotYet("LOD query of a converted image");
+        }
         const auto name = Name(instruction);
         const auto texture = Texture(image, memory.resource);
-        const bool point = image.numericClass == IrTextureNumericClass::Uint || image.numericClass == IrTextureNumericClass::Sint || image.depthBits;
+        const bool point = image.numericClass == IrTextureNumericClass::Uint || image.numericClass == IrTextureNumericClass::Sint || image.conversionFormat != IrBufferFormat::Invalid || image.depthBits;
         const auto sampler = Sampler(memory.sampler, point);
-        const auto coordinate = SampleCoord(address, memory, 0u, info.spatialComponents, addressed.spatialComponents);
+        const bool line = info.spatialComponents == 1u || (image.depthCompare && (image.remappedDepth1D || addressed.spatialComponents == 1u));
+        const auto coordinate = line ? "float2(" + SampleCoord(address, memory, 0u, 1u, addressed.spatialComponents) + ", 0.5f)" : SampleCoord(address, memory, 0u, info.spatialComponents, addressed.spatialComponents, image.cube ? &image : nullptr, texture);
         Line("const float " + name + "_clamped = " + texture + ".calculate_clamped_lod(" + sampler + ", " + coordinate + ");");
         Line("const float " + name + "_unclamped = " + texture + ".calculate_unclamped_lod(" + sampler + ", " + coordinate + ");");
         Line(name + " = uint4(as_type<uint>(" + name + "_clamped), as_type<uint>(" + name + "_unclamped), 0u, 0u);");
@@ -3949,7 +3974,6 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (image.resourceClass != ImageResourceClass::Storage) throw std::runtime_error("MSL emitter: an image store to a non-storage image");
         const auto& info = RdnaImageDimensionInfoFor(image.dimension);
         const auto& addressed = RdnaImageDimensionInfoFor(memory.imageDimension);
-        if (info.multisampled != 0u) throw MslNotYet("multisampled image store");
         const auto component = [&](std::uint32_t index) { return ImageAddressComponent(address, memory, index); };
         const bool dynamicMips = image.mipMode == ImageMipMode::DynamicStorage;
         if (dynamicMips && image.table != NoTable) throw MslNotYet("image table store through dynamic mips");
@@ -3966,6 +3990,18 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto encoded = std::min(info.coordinateComponents, addressed.coordinateComponents);
         if (memory.imageAddressComponents < encoded) throw std::runtime_error("MSL emitter: an image address has too few coordinate components");
         const auto coordinate = [&](std::uint32_t index) { return index < encoded ? component(index) : std::string("0u"); };
+        std::string sampleColumn;
+        if (info.multisampled != 0u) {
+            if (std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityStorageImageMultisample)) != target.supportedCapabilities.end()) throw MslNotYet("multisampled image store on a target with multisampled storage images");
+            if (image.targetMerge) throw MslNotYet("multisampled image store beside a color target merge");
+            if (dynamicMips) throw std::runtime_error("MSL emitter: a multisampled image store through dynamic mips");
+            if (addressed.multisampled == 0u || memory.imageAddressComponents <= addressed.coordinateComponents) throw std::runtime_error("MSL emitter: a multisampled image store has no sample index");
+            const auto shift = PipelineSpecialization::SampleShiftBase + memory.resource;
+            dispatchSpecs.emplace(shift, 0u);
+            const auto sample = component(addressed.coordinateComponents);
+            condition = "(" + condition + " && " + sample + " < (1u << " + Spec(shift) + "))";
+            sampleColumn = "((" + coordinate(0u) + " << " + Spec(shift) + ") | " + sample + ")";
+        }
         const auto name = "s" + Decimal(Number(instruction)) + (halves == 2u ? "_h" + Decimal(half) : std::string());
         Line("if (" + condition + ") {");
         ++indent;
@@ -4023,6 +4059,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
             case RdnaImageDimension::Dim1DArray: return texture + ".write(" + texel + ", uint2(" + coordinate(0u) + ", 0u), " + coordinate(1u) + ")";
             case RdnaImageDimension::Dim2D: return texture + ".write(" + texel + ", uint2(" + coordinate(0u) + ", " + coordinate(1u) + "))";
             case RdnaImageDimension::Dim2DArray: return texture + ".write(" + texel + ", uint2(" + coordinate(0u) + ", " + coordinate(1u) + "), " + coordinate(2u) + ")";
+            case RdnaImageDimension::Dim2DMsaa: return texture + ".write(" + texel + ", uint2(" + sampleColumn + ", " + coordinate(1u) + "))";
+            case RdnaImageDimension::Dim2DMsaaArray: return texture + ".write(" + texel + ", uint2(" + sampleColumn + ", " + coordinate(1u) + "), " + coordinate(2u) + ")";
             case RdnaImageDimension::Dim3D: return texture + ".write(" + texel + ", uint3(" + coordinate(0u) + ", " + coordinate(1u) + ", " + coordinate(2u) + "))";
             default: throw MslNotYet("image dimension");
             }
@@ -4837,7 +4875,14 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (memory.kind != ResourceKind::Lds) throw MslNotYet("GDS access");
         if (program.Info().sharedMemoryBytes != 0u) throw MslNotYet("LDS in device memory");
         if (vertexStage) throw MslNotYet("LDS in a vertex function");
-        if (pixelStage) throw MslNotYet("LDS in a pixel function");
+        if (pixelStage) {
+            if (!requirements.functionLds || requirements.functionLdsDwords == 0u) throw std::runtime_error("MSL emitter: LDS in a pixel function without its size");
+            if (requirements.ldsLock) throw std::runtime_error("MSL emitter: LDS in a pixel function takes the workgroup lock");
+            ldsDwords = requirements.functionLdsDwords;
+            privateLds = true;
+            if (const auto found = requirements.functionLdsAddresses.find(&instruction); found != requirements.functionLdsAddresses.end()) return Hex(found->second + memory.offset);
+            return memory.offset == 0u ? Arg(instruction, 0) : "(" + Arg(instruction, 0) + " + " + Hex(memory.offset) + ")";
+        }
         const auto* compute = inputInfo.compute;
         if (compute == nullptr || compute->ldsSizeDwords == 0u) throw std::runtime_error("MSL emitter: LDS access without an LDS size");
         ldsDwords = compute->ldsSizeDwords;
@@ -5024,10 +5069,33 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (!result.empty()) Line(result + " = " + o + ";");
     }
 
+    template <typename Next>
+    void PrivateSharedUpdate(const IrValue& instruction, const std::string& address, Next next) {
+        const auto name = Name(instruction);
+        if (instruction.HasUses()) Line(Declare(instruction) + " = 0u;");
+        Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
+        ++indent;
+        Line("const uint " + name + "_i = " + address + " >> 2u;");
+        Line("if (" + name + "_i < " + Hex(ldsDwords) + ") {");
+        ++indent;
+        Line("const uint " + name + "_o = aps5_lds[" + name + "_i];");
+        Line("aps5_lds[" + name + "_i] = " + next(name + "_o") + ";");
+        if (instruction.HasUses()) Line(name + " = " + name + "_o;");
+        --indent;
+        Line("}");
+        --indent;
+        Line("}");
+    }
+
     void SharedFloatAtomic(const IrValue& instruction) {
         const auto& memory = Memory(instruction);
         if (memory.kind != ResourceKind::Lds) throw MslNotYet("GDS access");
-        static_cast<void>(LdsAddress(instruction));
+        const auto privateAddress = LdsAddress(instruction);
+        if (privateLds) return PrivateSharedUpdate(instruction, privateAddress, [&](const std::string& old) {
+            if (instruction.Opcode() == IrOpcode::SharedAtomicSwap32) return Arg(instruction, 1);
+            if (instruction.Opcode() != IrOpcode::SharedAtomicFMin32 && instruction.Opcode() != IrOpcode::SharedAtomicFMax32) return SharedNext(instruction, old, half);
+            return "aps5_fminmax(" + old + ", " + Arg(instruction, 1) + ", " + (instruction.Opcode() == IrOpcode::SharedAtomicFMax32 ? "true" : "false") + ", " + (memory.flushDenormals ? "true" : "false") + ")";
+        });
         const auto apply = [&](std::uint32_t which, const std::string& result) {
             const auto address = halves == 2u ? HalfArg(instruction, 0, which) : Arg(instruction, 0);
             const auto index = "v" + Decimal(Number(instruction)) + "_f" + Decimal(which);
@@ -5117,10 +5185,12 @@ static inline float aps5_quantize(float texel, uint4 words) {
             static_cast<void>(LdsAddress(instruction));
             operands.words = "&aps5_lds[0]";
             operands.length = Hex(ldsDwords);
-            operands.addressSpace = "threadgroup";
+            operands.addressSpace = privateLds ? "thread" : "threadgroup";
             operands.index = Hex(memory.offset >> 2u);
         }
-        if (pixelStage) {
+        if (pixelStage && memory.kind != ResourceKind::Gds) {
+            operands.condition.clear();
+        } else if (pixelStage) {
             operands.condition += (operands.condition.empty() ? "" : " && ") + PixelWrites();
         } else if (masksWrites) {
             const auto stopped = halves == 2u ? "((" + operands.prefix + "f & 32u) != 0u ? " + Faulted(1u) + " : " + Faulted(0u) + ")" : Faulted(0u);
@@ -5136,14 +5206,14 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     void SharedAtomic64(const IrValue& instruction) {
         const auto address = LdsAddress(instruction);
-        if (!requirements.ldsLock) throw std::runtime_error("MSL emitter: a 64-bit LDS atomic in a program without the workgroup lock");
+        if (!privateLds && !requirements.ldsLock) throw std::runtime_error("MSL emitter: a 64-bit LDS atomic in a program without the workgroup lock");
         atomics64 = true;
         const auto opcode = instruction.Opcode();
         const auto name = Name(instruction);
         const auto index = name + "_i";
         const auto count = instruction.ArgumentCount();
         const MslAtomic64Operands operands{Qword(instruction, count - 2u), IsMslCompareSwap64(opcode) ? Qword(instruction, count - 3u) : std::string(), Memory(instruction).flushDenormals};
-        const auto word = [&](const char* step) { return "reinterpret_cast<threadgroup atomic_uint*>(&aps5_lds[" + index + step + "])"; };
+        const auto word = [&](const char* step) { return (privateLds ? "&aps5_lds[" : "reinterpret_cast<threadgroup atomic_uint*>(&aps5_lds[") + index + step + (privateLds ? "]" : "])"); };
         Line(Declare(instruction) + " = uint2(0u);");
         Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
         ++indent;
@@ -5154,7 +5224,9 @@ static inline float aps5_quantize(float texel, uint4 words) {
         Line("    aps5_bda_fault(" + FaultState() + ", " + Decimal(static_cast<std::uint32_t>(BdaAbi::FaultReason::Unaligned)) + "u, ulong(" + index + " << 2u), 8u, " + Pc(instruction) + ");");
         Line("} else {");
         ++indent;
-        LockedLds(name + "_", name + " = " + MslAtomic64Words(opcode, word(""), word(" + 1u"), operands) + ";");
+        const auto statement = name + " = " + MslAtomic64Words(opcode, word(""), word(" + 1u"), operands) + ";";
+        if (privateLds) Line(statement);
+        else LockedLds(name + "_", statement);
         --indent;
         Line("}");
         --indent;
@@ -5168,7 +5240,11 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (!reduction) throw MslNotYet("opcode " + std::string(IrOpcodeName(instruction.Opcode())));
         const auto& memory = Memory(instruction);
         if (memory.kind != ResourceKind::Lds) throw MslNotYet("GDS access");
-        static_cast<void>(LdsAddress(instruction));
+        const auto privateAddress = LdsAddress(instruction);
+        if (privateLds) return PrivateSharedUpdate(instruction, privateAddress, [&](const std::string& old) {
+            const auto value = Arg(instruction, instruction.ArgumentCount() - 2u);
+            return instruction.Opcode() == IrOpcode::SharedAtomicISub32 ? "(" + old + " - " + value + ")" : Combine(*reduction, old, value);
+        });
         const bool laneOrdered = LaneOrderedShared(instruction);
         if (!laneOrdered) {
             const auto name = Name(instruction);
@@ -5359,15 +5435,21 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto address = LdsAddress(instruction);
         const auto active = Arg(instruction, 2);
         const auto name = "s" + Decimal(Number(instruction)) + (halves == 2u ? "_h" + Decimal(half) : std::string());
-        ldsParts = true;
+        ldsParts = ldsParts || !privateLds;
         Line("if (" + active + ") {");
         ++indent;
         Line("const uint " + name + "_a = " + address + ";");
         Line("const uint " + name + "_i = " + name + "_a >> 2u;");
         Line("if (" + name + "_i < " + Hex(ldsDwords) + ") {");
         ++indent;
-        Line("aps5_lds_store_part(aps5_lds, " + name + "_a, " + Arg(instruction, 1) + ", " + Decimal(bits) + "u);");
-        Line(LdsFence());
+        if (privateLds) {
+            const auto mask = Hex(bits == 8u ? 0xffu : 0xffffu);
+            Line("const uint " + name + "_b = (" + name + "_a & 3u) << 3u;");
+            Line("aps5_lds[" + name + "_i] = (aps5_lds[" + name + "_i] & ~(" + mask + " << " + name + "_b)) | ((" + Arg(instruction, 1) + " & " + mask + ") << " + name + "_b);");
+        } else {
+            Line("aps5_lds_store_part(aps5_lds, " + name + "_a, " + Arg(instruction, 1) + ", " + Decimal(bits) + "u);");
+            Line(LdsFence());
+        }
         --indent;
         Line("}");
         --indent;
@@ -5458,7 +5540,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             FormattedStoreComponents(instruction, memory, info, components, prefix, prefix, data);
         } else {
             constexpr auto count = static_cast<std::uint32_t>(IrBufferFormat::Format32_32_32_32Float);
-            Line("switch (extract_bits(" + prefix + "word3, 12u, 7u)) {");
+            Line("switch (" + FoldedField(prefix + "word3", 12u, 7u) + ") {");
             for (std::uint32_t index = 1; index <= count; ++index) {
                 Line("case " + Decimal(index) + "u: {");
                 ++indent;
@@ -5660,6 +5742,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
         if (pixelStage) {
             facts.earlyFragmentTests = DeclaresEarlyTests();
+            facts.perSampleShading = std::ranges::any_of(program.Info().inputs, [](const StageInput& input) { return input.kind == StageInputKind::SampleId; });
             facts.readsFrontFacing = usesFrontFacing;
             facts.readsProvokingVertex = usesLayerInput || std::ranges::any_of(pixelInputs, [](const auto& input) { return input.second == "flat"; });
             for (const auto& [slot, qualifier] : pixelInputs) facts.inputs.push_back(slot);
@@ -6981,6 +7064,10 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::WriteSharedU32x3: return SharedStore(instruction, 3u);
         case IrOpcode::WriteSharedU32x4: return SharedStore(instruction, 4u);
         case IrOpcode::Barrier:
+            if (vertexStage) {
+                if (!VertexBarrierOrdersNothing(program, instruction)) throw MslNotYet("s_barrier in a vertex function that accesses LDS or GDS or writes memory");
+                return;
+            }
             if (half == 0u) Line("threadgroup_barrier(mem_flags::mem_threadgroup);");
             return;
         case IrOpcode::LoadAddressU8: return AddressLoad(instruction, 8u, 1u);
@@ -7267,6 +7354,24 @@ static inline float aps5_quantize(float texel, uint4 words) {
         Line(name + " = float4(" + components[0] + ", " + components[1] + ", " + components[2] + ", " + components[3] + ");");
     }
 
+    void CombineCoverage(const std::string& own, const std::string& value) {
+        Line(own + " = " + value + ";");
+        Line("aps5_out.coverage = " + HostCoverage(std::string("aps5_alpha_coverage & aps5_exported_coverage") + (inputInfo.pixel->QuadSampleMaskPartial() ? " & aps5_covered" : "")) + ";");
+    }
+
+    void AlphaCoverage(const std::string& color) {
+        const auto& pixel = *inputInfo.pixel;
+        if (!pixel.psDitheredAlphaToCoverage) {
+            CombineCoverage("aps5_alpha_coverage", "(" + color + ".w >= 0.5f ? 0xffffffffu : 0u)");
+            return;
+        }
+        const auto levels = static_cast<float>(DitheredAlphaMasks(pixel).size());
+        const auto last = FloatConstant((levels - 1.0f) / levels);
+        const auto positive = "(" + color + ".w > 0.0f ? " + color + ".w : 0.0f)";
+        const auto level = "uint((" + positive + " > " + last + " ? " + last + " : " + positive + ") * " + FloatConstant(levels) + ")";
+        CombineCoverage("aps5_alpha_coverage", "(aps5_dither[" + level + "] >> ((((uint(aps5_position.x) & 1u) << 1u) | (uint(aps5_position.y) & 1u)) << 3u)) & 0xffu");
+    }
+
     void PixelExport(const IrValue& instruction) {
         const auto& exports = program.Metadata().exportInfo;
         const auto index = instruction.Flags<ExportFlags>().index;
@@ -7296,7 +7401,11 @@ static inline float aps5_quantize(float texel, uint4 words) {
                 const auto raw = data + ".y";
                 Line("APS5_STORE_STENCIL(" + (pixel.psStencilOperationValueExport ? "((" + raw + " >> 8u) & 0xffu)" : raw) + ");");
             }
-            if ((exp.en & 4u) != 0u && writesCoverage) Line("aps5_out.coverage = " + data + ".z" + (pixel.QuadSampleMaskPartial() ? " & aps5_covered;" : ";"));
+            if ((exp.en & 4u) != 0u && pixel.psAlphaToCoverage) {
+                if (pixel.psSampleMaskExportEnable) CombineCoverage("aps5_exported_coverage", data + ".z");
+            } else if ((exp.en & 4u) != 0u && writesCoverage) {
+                Line("aps5_out.coverage = " + HostCoverage(data + ".z" + (pixel.QuadSampleMaskPartial() ? " & aps5_covered" : "")) + ";");
+            }
             --indent;
             Line("}");
             return;
@@ -7319,6 +7428,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             mapped[component] = name + "_x[" + Spec(id) + "]";
         }
         Line(vector + " " + name + " = " + vector + "(" + mapped[0] + ", " + mapped[1] + ", " + mapped[2] + ", " + mapped[3] + ");");
+        if (exp.index == 0u && !uintOutput && inputInfo.pixel->psAlphaToCoverage) AlphaCoverage(name);
         if (!uintOutput && mode != 5u && mode != 6u) ExportPacking(name, exp.index, mode);
         const auto location = Decimal(output->second);
         if (output->second == 0u && !uintOutput) {
@@ -7336,32 +7446,62 @@ static inline float aps5_quantize(float texel, uint4 words) {
         Line("}");
     }
 
+    bool IteratesSamples() const { return inputInfo.pixel->psIteratesSamples; }
+
+    bool ReordersSamples() const { return inputInfo.pixel->ReordersSamples() && (readsCoverage || writesCoverage || readsSampleId); }
+
+    std::string GuestCoverage() const {
+        const std::string rasterized = std::string("(aps5_coverage & APS5_MSL_SAMPLE_MASK") + (IteratesSamples() ? " & (1u << aps5_sample))" : ")");
+        return ReordersSamples() ? "aps5_guest_samples(" + rasterized + ", aps5_order)" : rasterized;
+    }
+
+    std::string HostCoverage(const std::string& mask) const {
+        return ReordersSamples() ? "aps5_host_samples(" + mask + ", aps5_order)" : mask;
+    }
+
+    std::string SampleInputs() const {
+        std::string text;
+        if (IteratesSamples()) {
+            text += "    const float2 aps5_sample_offset = get_sample_position(aps5_sample) - 0.5f;\n";
+            if (readsSampleBarycentric && usesLinearBarycentric) {
+                text += "    const float3 aps5_sample_barycentric = aps5_linear_barycentric + dfdx(aps5_linear_barycentric) * aps5_sample_offset.x + dfdy(aps5_linear_barycentric) * aps5_sample_offset.y;\n";
+            } else if (readsSampleBarycentric) {
+                text += "    const float3 aps5_weighted = aps5_barycentric * aps5_position.w;\n";
+                text += "    const float3 aps5_weighted_sample = aps5_weighted + dfdx(aps5_weighted) * aps5_sample_offset.x + dfdy(aps5_weighted) * aps5_sample_offset.y;\n";
+                text += "    const float3 aps5_sample_barycentric = aps5_weighted_sample / (aps5_position.w + dfdx(aps5_position.w) * aps5_sample_offset.x + dfdy(aps5_position.w) * aps5_sample_offset.y);\n";
+            }
+            text += "    aps5_position = float4(aps5_position.xy + aps5_sample_offset, aps5_position.zw + dfdx(aps5_position.zw) * aps5_sample_offset.x + dfdy(aps5_position.zw) * aps5_sample_offset.y);\n";
+        }
+        if (ReordersSamples()) text += "    const uint aps5_order = aps5_orders[(uint(aps5_position.x) & 1u) | ((uint(aps5_position.y) & 1u) << 1u)];\n";
+        return text;
+    }
+
     std::string QuadCoverage() const {
         const auto& pixel = *inputInfo.pixel;
         std::string text = "    const uint aps5_quad = (uint(aps5_position.x) & 1u) | ((uint(aps5_position.y) & 1u) << 1u);\n";
         if (pixel.QuadSampleMaskPartial()) {
             const auto row = [&](std::size_t first) { return Hex(static_cast<std::uint32_t>(pixel.quadSampleMask[first]) | (static_cast<std::uint32_t>(pixel.quadSampleMask[first + 1u]) << 16u)); };
             text += "    const uint aps5_covered = (((aps5_quad & 2u) != 0u ? " + row(2u) + " : " + row(0u) + ") >> ((aps5_quad & 1u) << 4u)) & 0xffffu;\n";
-            text += "    const bool aps5_uncovered = (aps5_coverage & APS5_MSL_SAMPLE_MASK & aps5_covered) == 0u;\n";
+            text += "    const bool aps5_uncovered = (" + GuestCoverage() + " & aps5_covered) == 0u;\n";
         } else {
             text += "    const bool aps5_uncovered = ((" + Hex(pixel.quadPixelMask) + " >> aps5_quad) & 1u) == 0u;\n";
         }
         text += "    if (aps5_uncovered) discard_fragment();\n";
-        if (pixel.QuadSampleMaskPartial()) text += "    aps5_out.coverage = aps5_covered;\n";
+        if (pixel.QuadSampleMaskPartial()) text += "    aps5_out.coverage = " + HostCoverage("aps5_covered") + ";\n";
         return text;
     }
 
-    bool DeclaresEarlyTests() const { return inputInfo.pixel->psEarlyZ && !inputInfo.pixel->QuadMasked(); }
+    bool DeclaresEarlyTests() const { return inputInfo.pixel->psEarlyZ && !inputInfo.pixel->psAlphaToCoverage && !inputInfo.pixel->QuadMasked(); }
 
     void PreparePixel() {
         if (inputInfo.pixel == nullptr) throw std::runtime_error("MSL emitter: pixel input info is missing");
         const auto& pixel = *inputInfo.pixel;
         const auto& metadata = program.Metadata();
         if (!pixel.merges.empty()) throw MslNotYet("color target merge");
-        if (pixel.psAlphaToCoverage) throw MslNotYet("alpha to coverage");
         if (pixel.psOrderedPixelShader) throw MslNotYet("ordered pixel shader");
-        if (pixel.psIteratesSamples) throw MslNotYet("per-sample pixel shading");
-        if (pixel.QuadMasked()) usesPosition = true;
+        readsSampleId = pixel.psIteratesSamples;
+        if (pixel.QuadMasked() || (pixel.psAlphaToCoverage && pixel.psDitheredAlphaToCoverage)) usesPosition = true;
+        if (pixel.psAlphaToCoverage) writesCoverage = true;
         if (pixel.QuadSampleMaskPartial()) {
             readsCoverage = true;
             writesCoverage = true;
@@ -7376,7 +7516,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
                 const auto slot = pixel.InputSlot(input.location);
                 const bool flat = pixel.InputIsFlat(input.location) || (metadata.pixelFirstVertexInputs >> input.location & 1u) != 0u;
                 const bool linear = !flat && pixel.InputIsLinear(input.location, metadata.pixelLinearInputs, metadata.pixelPerspectiveInputs);
-                const std::string qualifier = flat ? "flat" : linear ? "center_no_perspective" : "center_perspective";
+                const std::string qualifier = flat ? "flat" : std::string(pixel.psIteratesSamples && (metadata.pixelCenterInputs >> input.location & 1u) == 0u ? "sample_" : "center_") + (linear ? "no_perspective" : "perspective");
                 const auto [found, inserted] = pixelInputs.emplace(slot, qualifier);
                 if (!inserted && found->second != qualifier) throw MslNotYet("pixel inputs sharing a location disagree on interpolation");
                 parameterSlots[input.location] = slot;
@@ -7387,6 +7527,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             case StageInputKind::HelperInvocation: readsHelper = true; break;
             case StageInputKind::Layer: usesLayerInput = true; break;
             case StageInputKind::SampleMask: readsCoverage = true; break;
+            case StageInputKind::SampleId: readsSampleId = true; break;
             case StageInputKind::RasterPrimitive:
             case StageInputKind::LayerExported: break;
             case StageInputKind::BaryCoordSmooth:
@@ -7408,7 +7549,6 @@ static inline float aps5_quantize(float texel, uint4 words) {
                 continue;
             }
             if (output.kind == StageOutputKind::StencilRef) {
-                if (std::find(target.supportedCapabilities.begin(), target.supportedCapabilities.end(), static_cast<std::uint32_t>(spv::CapabilityStencilExportEXT)) == target.supportedCapabilities.end()) throw MslNotYet("stencil reference replay");
                 writesStencil = true;
                 continue;
             }
@@ -7420,7 +7560,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             if (output.index >= ColorTargets) throw std::runtime_error("MSL emitter: a color output beyond the eight targets");
             colorOutputs[output.index] = output.location;
         }
-        if ((readsCoverage || writesCoverage) && pixel.ReordersSamples()) throw MslNotYet("sample coverage in another sample order");
+        if (pixel.psIteratesSamples || ReordersSamples()) usesPosition = true;
         for (const auto& [index, location] : colorOutputs) dispatchSpecs.emplace(PipelineSpecialization::ExportPackingBase + index, static_cast<std::uint32_t>(ColorExportPacking::None));
         dispatchSpecs.emplace(PipelineSpecialization::DualSourceBlend, 0u);
         dispatchSpecs.emplace(PipelineSpecialization::ReversedBlend, 0u);
@@ -7428,6 +7568,12 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     std::string PixelInterface() const {
         std::string text;
+        if (inputInfo.pixel->psAlphaToCoverage && inputInfo.pixel->psDitheredAlphaToCoverage) {
+            const auto masks = DitheredAlphaMasks(*inputInfo.pixel);
+            text += "constant uint aps5_dither[" + Decimal(static_cast<std::uint32_t>(masks.size())) + "] = {";
+            for (std::size_t i = 0; i < masks.size(); ++i) text += (i == 0u ? "" : ", ") + Hex(masks[i]);
+            text += "};\n";
+        }
         if (!pixelInputs.empty()) {
             text += "struct aps5_pixel_in {\n";
             for (const auto& [slot, qualifier] : pixelInputs) text += "    float4 p" + Decimal(slot) + " [[user(locn" + Decimal(slot) + "), " + qualifier + "]];\n";
@@ -7435,7 +7581,18 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
         const auto dual = Spec(PipelineSpecialization::DualSourceBlend);
         const auto reversed = Spec(PipelineSpecialization::ReversedBlend);
-        text += "#if defined(APS5_MSL_SAMPLE_RATE) && APS5_MSL_SAMPLE_RATE\n#error a pixel function that runs per sample is not written as MSL\n#endif\n#ifndef APS5_MSL_SAMPLE_MASK\n#define APS5_MSL_SAMPLE_MASK 0xffffffffu\n#endif\n";
+        if (ReordersSamples()) {
+            text += "constant uint aps5_orders[4] = {";
+            for (std::size_t pixel = 0; pixel < 4u; ++pixel) {
+                const auto order = inputInfo.pixel->sampleOrder[pixel];
+                text += (pixel == 0u ? "" : ", ") + Hex(order == 0u ? 0x76543210u : order);
+            }
+            text += "};\n";
+            text += "static inline uint aps5_guest_samples(uint bits, uint order) {\n    uint guest = bits & 0xffffff00u;\n    for (uint index = 0u; index < 8u; ++index) guest |= ((bits >> index) & 1u) << ((order >> (index << 2u)) & 7u);\n    return guest;\n}\n";
+            text += "static inline uint aps5_host_samples(uint bits, uint order) {\n    uint host = bits & 0xffffff00u;\n    for (uint index = 0u; index < 8u; ++index) host |= ((bits >> ((order >> (index << 2u)) & 7u)) & 1u) << index;\n    return host;\n}\n";
+        }
+        if (!IteratesSamples()) text += "#if defined(APS5_MSL_SAMPLE_RATE) && APS5_MSL_SAMPLE_RATE\n#error a pixel function written to run once per pixel cannot run per sample\n#endif\n";
+        text += "#ifndef APS5_MSL_SAMPLE_MASK\n#define APS5_MSL_SAMPLE_MASK 0xffffffffu\n#endif\n";
         text += "#ifndef APS5_MSL_EARLY_TESTS\n#define APS5_MSL_EARLY_TESTS 0\n#endif\n#ifndef APS5_MSL_DEPTH16\n#define APS5_MSL_DEPTH16 0\n#endif\n#if APS5_MSL_EARLY_TESTS && APS5_MSL_DEPTH16\n#error early fragment tests cannot be combined with a depth rounded in the pixel function\n#endif\n";
         text += std::string("#if ") + (DeclaresEarlyTests() ? "!APS5_MSL_DEPTH16" : "APS5_MSL_EARLY_TESTS") + "\n#define APS5_EARLY_TESTS 1\n#define APS5_STORE_DEPTH(value)\n#define APS5_STORE_STENCIL(value)\n#else\n#define APS5_EARLY_TESTS 0\n#define APS5_STORE_DEPTH(value) aps5_out.depth = value\n#define APS5_STORE_STENCIL(value) aps5_out.stencil = value\n#endif\n";
         text += "struct aps5_pixel_out {\n";
@@ -7671,6 +7828,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (usesPosition) parameters.push_back("float4 aps5_position [[position]]");
         if (usesFrontFacing) parameters.push_back("bool aps5_front_facing [[front_facing]]");
         if (readsCoverage) parameters.push_back("uint aps5_coverage [[sample_mask]]");
+        if (readsSampleId) parameters.push_back("uint aps5_sample [[sample_id]]");
         if (usesLayerInput) parameters.push_back("uint aps5_layer [[render_target_array_index]]");
         if (usesBarycentric) parameters.push_back("float3 aps5_barycentric [[barycentric_coord, center_perspective]]");
         if (usesLinearBarycentric) parameters.push_back("float3 aps5_linear_barycentric [[barycentric_coord, center_no_perspective]]");

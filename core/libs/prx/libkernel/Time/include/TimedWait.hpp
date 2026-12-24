@@ -9,11 +9,7 @@
 #include <cstdint>
 #include <mutex>
 
-#ifdef __APPLE__
 #include <dispatch/dispatch.h>
-#else
-#include <semaphore.h>
-#endif
 
 namespace TimedWait {
 
@@ -138,11 +134,7 @@ public:
 private:
     bool waitSignal(const std::uint64_t* deadlineNanos);
 
-#ifdef __APPLE__
     dispatch_semaphore_t semaphore;
-#else
-    sem_t semaphore;
-#endif
 };
 
 }  // namespace TimedWait

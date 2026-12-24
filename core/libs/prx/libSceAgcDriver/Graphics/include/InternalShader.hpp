@@ -4,12 +4,11 @@
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
 #include <array>
 #include <cstdint>
-#include <span>
 #include <string_view>
 
 namespace AgcDriver::Graphics {
 
-VkShaderModule CreateInternalShader(const Context& context, std::string_view msl, std::array<std::uint32_t, 3> workgroup, std::span<const std::uint32_t> spirv, const char* operation, bool storesMemory = true);
+VkShaderModule CreateInternalShader(const Context& context, std::string_view msl, std::array<std::uint32_t, 3> workgroup, const char* operation, bool storesMemory = true);
 
 }
 

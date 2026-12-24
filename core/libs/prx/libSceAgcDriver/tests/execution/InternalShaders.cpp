@@ -16,27 +16,16 @@
 #include "prx/libSceAgcDriver/Graphics/include/TextureSwizzleEquations.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureTiling.hpp"
 #include "prx/libSceAgcDriver/Graphics/shaders/DepthToStorage_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/DepthToStorage_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/DispatchArguments_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/DispatchArguments_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/HtileClearApply_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/HtileClearApply_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/MeshArguments_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/MeshArguments_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/PresentationPassVert_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/PresentationPassVert_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/SampleCounter_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/SampleCounter_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/SampleDumps_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/SampleDumps_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/SplitSelect_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/SplitSelect_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/StagingCopyBackBound_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/StagingCopyBackBound_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/StagingCopyBack_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/StagingCopyBack_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/StorePageGather_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/StorePageGather_spv.h"
 #include "VulkanTestDevice.hpp"
 #include <algorithm>
 #include <array>
@@ -100,10 +89,6 @@ void same(const std::vector<std::uint32_t>& got, const std::vector<std::uint32_t
     }
 }
 
-void select(const char* language) {
-    Require(setenv("APS5_INTERNAL_SHADERS", language, 1) == 0, "setenv failed");
-}
-
 struct Bc1Case {
     std::uint32_t width;
     std::uint32_t height;
@@ -149,8 +134,7 @@ std::vector<std::uint32_t> bc1Reference(const Bc1Case& test, const std::vector<s
     return result;
 }
 
-std::vector<std::uint32_t> decodeBc1(const Context& context, const char* language, const Bc1Case& test, const std::vector<std::uint32_t>& source, std::size_t words) {
-    select(language);
+std::vector<std::uint32_t> decodeBc1(const Context& context, const Bc1Case& test, const std::vector<std::uint32_t>& source, std::size_t words) {
     Buffer encoded(context, source.size() * sizeof(std::uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     Buffer decoded(context, words * sizeof(std::uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     std::memcpy(encoded.Bytes().data(), source.data(), source.size() * sizeof(std::uint32_t));
@@ -185,9 +169,8 @@ void bc1Decode(const Context& context) {
         }
         const auto words = static_cast<std::size_t>(test.destinationWord) + test.pitchBlocks * test.height * 16u + 4u;
         const auto what = "BC1 decode of " + std::to_string(test.width) + "x" + std::to_string(test.height) + " blocks";
-        const auto msl = decodeBc1(context, "msl", test, source, words);
-        same(msl, decodeBc1(context, "spirv", test, source, words), what + ", MSL against SPIR-V");
-        same(msl, bc1Reference(test, source, words), what + ", MSL against the reference");
+        const auto msl = decodeBc1(context, test, source, words);
+        same(msl, bc1Reference(test, source, words), what + ", against the reference");
     }
     for (const auto& mode : seen) {
         for (const auto count : mode) Require(count != 0u, "the BC1 blocks miss a mode or an index value");
@@ -267,8 +250,7 @@ void repack(const Context& context) {
         auto source = randomWords(random, count);
         source[test.source / 4u] &= 0xff000000u;
         const auto before = test.inPlace ? source : randomWords(random, count);
-        const auto run = [&](const char* language) {
-            select(language);
+        const auto run = [&] {
             Buffer from(context, count * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
             Buffer to(context, count * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
             std::memcpy(from.Bytes().data(), source.data(), count * 4u);
@@ -300,16 +282,14 @@ void repack(const Context& context) {
             }
         }
         const auto what = "repack mode " + std::to_string(static_cast<std::uint32_t>(test.mode)) + " of " + std::to_string(test.bytes) + " bytes";
-        const auto msl = run("msl");
-        same(msl, run("spirv"), what + ", MSL against SPIR-V");
-        same(msl, want, what + ", MSL against the reference");
+        const auto msl = run();
+        same(msl, want, what + ", against the reference");
     }
 }
 
 class PushProgram {
 public:
-    PushProgram(const Context& context, const char* language, std::string_view msl, std::span<const std::uint32_t> spirv, std::uint32_t pushBytes, std::array<std::uint32_t, 3> workgroup = {1, 1, 1}, const std::vector<std::vector<VkDescriptorType>>& bindings = {}) : context(context), pushBytes(pushBytes) {
-        select(language);
+    PushProgram(const Context& context, std::string_view msl, std::uint32_t pushBytes, std::array<std::uint32_t, 3> workgroup = {1, 1, 1}, const std::vector<std::vector<VkDescriptorType>>& bindings = {}) : context(context), pushBytes(pushBytes) {
         std::vector<VkDescriptorPoolSize> sizes;
         for (const auto& set : bindings) {
             std::vector<VkDescriptorSetLayoutBinding> entries;
@@ -343,7 +323,7 @@ public:
         layoutInfo.pushConstantRangeCount = 1;
         layoutInfo.pPushConstantRanges = &push;
         Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &layout), "vkCreatePipelineLayout");
-        const auto module = CreateInternalShader(context, msl, workgroup, spirv, "vkCreateShaderModule");
+        const auto module = CreateInternalShader(context, msl, workgroup, "vkCreateShaderModule");
         VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         info.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main", nullptr};
         info.layout = layout;
@@ -410,20 +390,18 @@ struct PushCase {
     Words push;
 };
 
-void comparePrograms(const Context& context, const std::string& name, std::string_view msl, std::span<const std::uint32_t> spirv, std::uint32_t pushBytes, const std::function<std::vector<PushCase>(std::uint64_t)>& cases, const std::function<void(std::uint32_t*, const Words&)>& reference) {
-    const PushProgram metal(context, "msl", msl, spirv, pushBytes);
-    const PushProgram translated(context, "spirv", msl, spirv, pushBytes);
+void comparePrograms(const Context& context, const std::string& name, std::string_view msl, std::uint32_t pushBytes, const std::function<std::vector<PushCase>(std::uint64_t)>& cases, const std::function<void(std::uint32_t*, const Words&)>& reference) {
+    const PushProgram program(context, msl, pushBytes);
     Buffer memory(context, ArenaWords * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
     const auto tests = cases(memory.DeviceAddress());
     Require(!tests.empty(), "a program has no cases");
     for (std::size_t index = 0; index < tests.size(); ++index) {
         const auto& test = tests[index];
         const auto what = name + " case " + std::to_string(index);
-        const auto got = metal.Run(memory, test.memory, test.push);
-        same(got, translated.Run(memory, test.memory, test.push), what + ", MSL against SPIR-V");
+        const auto got = program.Run(memory, test.memory, test.push);
         auto want = test.memory;
         reference(want.data(), test.push);
-        same(got, want, what + ", MSL against the reference");
+        same(got, want, what + ", against the reference");
     }
 }
 
@@ -437,7 +415,7 @@ Words addresses(std::uint64_t base, std::uint32_t first, std::uint32_t second) {
 }
 
 void dispatchArguments(const Context& context) {
-    comparePrograms(context, "dispatch arguments", DISPATCH_ARGUMENTS_MSL, DISPATCH_ARGUMENTS_SPV, 48, [](std::uint64_t base) {
+    comparePrograms(context, "dispatch arguments", DISPATCH_ARGUMENTS_MSL, 48, [](std::uint64_t base) {
         std::vector<PushCase> cases;
         Random random(0x2545f491u);
         for (std::uint32_t index = 0; index < 96; ++index) {
@@ -478,7 +456,7 @@ void dispatchArguments(const Context& context) {
 }
 
 void meshArguments(const Context& context) {
-    comparePrograms(context, "mesh arguments", MESH_ARGUMENTS_MSL, MESH_ARGUMENTS_SPV, 48, [](std::uint64_t base) {
+    comparePrograms(context, "mesh arguments", MESH_ARGUMENTS_MSL, 48, [](std::uint64_t base) {
         std::vector<PushCase> cases;
         Random random(0x7f4a7c15u);
         for (std::uint32_t index = 0; index < 128; ++index) {
@@ -535,7 +513,7 @@ void storeTotal(std::uint32_t* counter, std::uint64_t total) {
 }
 
 void sampleCounter(const Context& context) {
-    comparePrograms(context, "sample counter", SAMPLE_COUNTER_MSL, SAMPLE_COUNTER_SPV, 28, [](std::uint64_t base) {
+    comparePrograms(context, "sample counter", SAMPLE_COUNTER_MSL, 28, [](std::uint64_t base) {
         std::vector<PushCase> cases;
         Random random(0x1b873593u);
         for (const auto blocks : {0u, 1u, 0x8000u, 0xa0a4u, 0xffffu}) {
@@ -568,7 +546,7 @@ void sampleCounter(const Context& context) {
 
 void sampleDumps(const Context& context) {
     constexpr std::uint32_t Dumps = 5;
-    comparePrograms(context, "sample dumps", SAMPLE_DUMPS_MSL, SAMPLE_DUMPS_SPV, 36, [](std::uint64_t base) {
+    comparePrograms(context, "sample dumps", SAMPLE_DUMPS_MSL, 36, [](std::uint64_t base) {
         std::vector<PushCase> cases;
         Random random(0x85ebca6bu);
         constexpr std::array<std::uint32_t, Dumps> blocks{0xffffu, 0x8000u, 0u, 0xa0a4u, 1u};
@@ -691,8 +669,7 @@ void performanceOverlay(const Context& context) {
             layout.rects.push_back({pick(width + 20) - 20, pick(height + 20) - 20, 1 + pick(60), 1 + pick(40), color});
         }
         const auto words = static_cast<std::size_t>(test.extent.width) * test.extent.height * test.texelWords;
-        const auto run = [&](const char* language) {
-            select(language);
+        const auto run = [&] {
             AgcDriver::PerformanceOverlay overlay(context, 1);
             Target target(context, test.format, test.extent, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
             Buffer readback(context, words * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
@@ -713,9 +690,11 @@ void performanceOverlay(const Context& context) {
             return result;
         };
         const auto what = "performance overlay case " + std::to_string(index);
-        const auto msl = run("msl");
-        same(msl, run("spirv"), what + ", MSL against SPIR-V");
-        if (!test.opaque) continue;
+        const auto msl = run();
+        if (!test.opaque) {
+            matchesRecording(msl, what, laneOf(test.format));
+            continue;
+        }
         Words want(words, Background);
         const auto palette = AgcDriver::OverlayPalette(test.format, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
         for (const auto& rect : layout.rects) {
@@ -725,7 +704,7 @@ void performanceOverlay(const Context& context) {
                 for (auto x = std::max(rect.x, test.bounds.x); x < std::min(rect.x + rect.width, test.bounds.x + test.bounds.width); ++x) want[static_cast<std::size_t>(y) * test.extent.width + static_cast<std::size_t>(x)] = texel;
             }
         }
-        same(msl, want, what + ", MSL against the reference");
+        same(msl, want, what + ", against the reference");
     }
 }
 
@@ -772,8 +751,7 @@ void fsr1Upscaler(const Context& context) {
         const auto& test = cases[index];
         const auto texels = picture(random, test.source);
         const auto words = static_cast<std::size_t>(test.output.width) * test.output.height * test.texelWords;
-        const auto run = [&](const char* language) {
-            select(language);
+        const auto run = [&] {
             AgcDriver::Fsr1Upscaler upscaler(context, test.window, test.sharpness);
             upscaler.Resize(test.source, test.output);
             Target source(context, VK_FORMAT_R8G8B8A8_UNORM, test.source, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
@@ -794,10 +772,9 @@ void fsr1Upscaler(const Context& context) {
             std::memcpy(result.data(), readback.Bytes().data(), words * 4u);
             return result;
         };
-        const auto msl = run("msl");
+        const auto msl = run();
         Require(std::adjacent_find(msl.begin(), msl.end(), std::not_equal_to<>()) != msl.end(), "the upscaled picture is one colour");
         const auto what = "FSR 1 upscaler case " + std::to_string(index);
-        same(msl, run("spirv"), what + ", MSL against SPIR-V");
         matchesRecording(msl, what, laneOf(test.window));
     }
 }
@@ -861,8 +838,7 @@ void presentationPass(const Context& context) {
         for (const bool dump : {false, true}) {
             if (dump && test.colorSpace != Sdr) continue;
             const std::uint32_t stride = 1u + static_cast<std::uint32_t>(index) % 3u;
-            const auto run = [&](const char* language) {
-                select(language);
+            const auto run = [&] {
                 AgcDriver::PresentationPass pass(context, 1);
                 const auto bind = [&](VkCommandBuffer commands) {
                     pass.BindTexels(0, commands, std::as_bytes(std::span(texels)), test.size.width, test.size.height, test.source, test.whiteNits);
@@ -886,10 +862,9 @@ void presentationPass(const Context& context) {
                 pass.Release(0);
                 return result;
             };
-            const auto msl = run("msl");
+            const auto msl = run();
             const auto what = std::string(dump ? "presentation dump case " : "presentation case ") + std::to_string(index);
             Require(texels.size() == 1u || varied(msl), (what + " is one colour").c_str());
-            same(msl, run("spirv"), what + ", MSL against SPIR-V");
             matchesRecording(msl, what, dump ? Lane::Byte : laneOf(test.format));
         }
     }
@@ -916,8 +891,7 @@ void presentationUpscaler(const Context& context) {
         const auto& test = cases[index];
         const auto stageExtent = AgcDriver::PresentationUpscaler::StageExtent(test.source.width, test.source.height, test.extent);
         const auto texels = picture(random, stageExtent);
-        const auto run = [&](const char* language) {
-            select(language);
+        const auto run = [&] {
             AgcDriver::PresentationUpscaler upscaler(context, 1, test.sharpness);
             Buffer staging(context, texels.size() * 4u, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
             std::memcpy(staging.Bytes().data(), texels.data(), texels.size() * 4u);
@@ -938,10 +912,9 @@ void presentationUpscaler(const Context& context) {
             upscaler.Release(0);
             return result;
         };
-        const auto msl = run("msl");
+        const auto msl = run();
         const auto what = "presentation upscaler case " + std::to_string(index);
         Require(varied(msl), (what + " is one colour").c_str());
-        same(msl, run("spirv"), what + ", MSL against SPIR-V");
         matchesRecording(msl, what, laneOf(test.format));
     }
 }
@@ -977,8 +950,7 @@ void frameGeneration(const Context& context) {
                 if (random.Next() % 31u == 0u) texel ^= random.Next() & 0x001f1f1fu;
             }
         }
-        const auto run = [&](const char* language) {
-            select(language);
+        const auto run = [&] {
             AgcDriver::FrameGenerator generator(context, test.format, test.extent);
             std::array<std::unique_ptr<Buffer>, 2> staging;
             std::array<std::unique_ptr<Target>, 2> loaded;
@@ -1006,10 +978,9 @@ void frameGeneration(const Context& context) {
                 transition(context, commands, target, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             });
         };
-        const auto msl = run("msl");
+        const auto msl = run();
         Require(varied(msl), "the generated frame is one colour");
         const auto what = "frame generation case " + std::to_string(index);
-        same(msl, run("spirv"), what + ", MSL against SPIR-V");
         matchesRecording(msl, what, laneOf(test.format));
     }
 }
@@ -1051,8 +1022,7 @@ void colorTransfer(const Context& context) {
         const auto address = reinterpret_cast<std::uintptr_t>(memory.get());
         for (const bool toTiled : {false, true}) {
             if (toTiled && test.elementBytes == 8u) continue;
-            const auto run = [&](const char* language) {
-                select(language);
+            const auto run = [&] {
                 GpuColorTransfer transfer(context);
                 std::memcpy(memory.get(), source.data(), tiledWords * 4u);
                 transfer.Upload(address, test.extent.width, test.extent.height, test.mode, test.elementBytes);
@@ -1078,10 +1048,9 @@ void colorTransfer(const Context& context) {
                 std::memcpy(result.data(), toTiled ? memory.get() : exchange.Bytes().data(), result.size() * 4u);
                 return result;
             };
-            const auto msl = run("msl");
+            const auto msl = run();
             Require(toTiled ? msl != source : varied(msl), "the color transfer changed nothing");
             const auto what = std::string(toTiled ? "color tiling case " : "color detiling case ") + std::to_string(index);
-            same(msl, run("spirv"), what + ", MSL against SPIR-V");
             matchesRecording(msl, what, Lane::Byte);
         }
     }
@@ -1153,8 +1122,7 @@ void depthConvert(const Context& context) {
             }
             if (faulty) texels[static_cast<std::size_t>(test.rows - 1u) * sourcePitch + test.width - 1u] = index % 4u == 1u ? 0x7f800000u : 0xffc00000u;
             const auto before = randomWords(random, test.destinationOffset / 4u + static_cast<std::size_t>(destinationPitch) * test.rows + 2u);
-            const auto run = [&](const char* language) {
-                select(language);
+            const auto run = [&] {
                 Buffer input(context, source.size() * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
                 Buffer output(context, before.size() * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
                 std::memcpy(input.Bytes().data(), source.data(), source.size() * 4u);
@@ -1193,9 +1161,8 @@ void depthConvert(const Context& context) {
             }
             want.push_back(faulty ? 1u : 0u);
             const auto what = "depth conversion mode " + std::to_string(mode) + " case " + std::to_string(index);
-            const auto msl = run("msl");
-            same(msl, run("spirv"), what + ", MSL against SPIR-V");
-            same(msl, want, what + ", MSL against the reference");
+            const auto msl = run();
+            same(msl, want, what + ", against the reference");
         }
     }
 }
@@ -1211,8 +1178,8 @@ void depthToStorage(const Context& context) {
     depths[1] = 0x3f800000u;
     for (std::size_t index = 0; index < rects.size(); ++index) {
         const auto& rect = rects[index];
-        const auto run = [&](const char* language) {
-            const PushProgram program(context, language, DEPTH_TO_STORAGE_MSL, DEPTH_TO_STORAGE_SPV, 16, {8, 8, 1}, {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}});
+        const auto run = [&] {
+            const PushProgram program(context, DEPTH_TO_STORAGE_MSL, 16, {8, 8, 1}, {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}});
             Target source(context, VK_FORMAT_D32_SFLOAT, Extent, CopyUsage | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
             Target target(context, VK_FORMAT_R32_UINT, Extent, CopyUsage | VK_IMAGE_USAGE_STORAGE_BIT);
             const View from(context, source.Handle(), VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT);
@@ -1240,8 +1207,7 @@ void depthToStorage(const Context& context) {
             return result;
         };
         const auto what = "depth to storage case " + std::to_string(index);
-        const auto msl = run("msl");
-        same(msl, run("spirv"), what + ", MSL against SPIR-V");
+        const auto msl = run();
         Words want(Texels, Sentinel);
         for (std::uint32_t y = 0; y < rect.extent.height; ++y) {
             for (std::uint32_t x = 0; x < rect.extent.width; ++x) {
@@ -1249,12 +1215,11 @@ void depthToStorage(const Context& context) {
                 want[at] = depths[at];
             }
         }
-        same(msl, want, what + ", MSL against the reference");
+        same(msl, want, what + ", against the reference");
     }
 }
 
-Words clearedDepth(const Context& context, const char* language, VkExtent2D extent, VkRect2D rect, float background, float depth) {
-    select(language);
+Words clearedDepth(const Context& context, VkExtent2D extent, VkRect2D rect, float background, float depth) {
     const auto texels = static_cast<std::size_t>(extent.width) * extent.height;
     Target target(context, VK_FORMAT_D32_SFLOAT, extent, CopyUsage | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
     const View view(context, target.Handle(), VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT);
@@ -1294,8 +1259,8 @@ Words clearedDepth(const Context& context, const char* language, VkExtent2D exte
     layoutInfo.pPushConstantRanges = &push;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &layout), "vkCreatePipelineLayout");
-    const auto vertex = CreateInternalShader(context, PRESENTATION_PASS_VERT_MSL, {1, 1, 1}, PRESENTATION_PASS_VERT_SPV, "vkCreateShaderModule", false);
-    const auto fragment = CreateInternalShader(context, HTILE_CLEAR_APPLY_MSL, {1, 1, 1}, HTILE_CLEAR_APPLY_SPV, "vkCreateShaderModule", false);
+    const auto vertex = CreateInternalShader(context, PRESENTATION_PASS_VERT_MSL, {1, 1, 1}, "vkCreateShaderModule", false);
+    const auto fragment = CreateInternalShader(context, HTILE_CLEAR_APPLY_MSL, {1, 1, 1}, "vkCreateShaderModule", false);
     const std::array<VkPipelineShaderStageCreateInfo, 2> stages{{
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vertex, "main", nullptr},
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fragment, "main", nullptr}}};
@@ -1372,13 +1337,12 @@ void htileClear(const Context& context) {
     constexpr float Background = 0.75f;
     for (const auto depth : depths) {
         const auto what = "HTILE clear to " + std::to_string(depth);
-        const auto msl = clearedDepth(context, "msl", Extent, Rect, Background, depth);
-        same(msl, clearedDepth(context, "spirv", Extent, Rect, Background, depth), what + ", MSL against SPIR-V");
+        const auto msl = clearedDepth(context, Extent, Rect, Background, depth);
         Words want(Texels, std::bit_cast<std::uint32_t>(Background));
         for (std::uint32_t y = 0; y < Rect.extent.height; ++y) {
             for (std::uint32_t x = 0; x < Rect.extent.width; ++x) want[(static_cast<std::size_t>(Rect.offset.y) + y) * Extent.width + static_cast<std::size_t>(Rect.offset.x) + x] = std::bit_cast<std::uint32_t>(depth);
         }
-        same(msl, want, what + ", MSL against the reference");
+        same(msl, want, what + ", against the reference");
     }
 }
 
@@ -1420,8 +1384,7 @@ void cmaskClear(const Context& context) {
         const auto words = (bytes + 3u) / 4u;
         const auto before = randomWords(random, words);
         std::uint32_t codes = 0;
-        const auto run = [&](const char* language) {
-            select(language);
+        const auto run = [&] {
             Buffer metadata(context, cmask.size() * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
             std::memcpy(metadata.Bytes().data(), cmask.data(), cmask.size() * 4u);
             Target target(context, test.format, test.extent, CopyUsage | VK_IMAGE_USAGE_STORAGE_BIT);
@@ -1444,10 +1407,7 @@ void cmaskClear(const Context& context) {
             return result;
         };
         const auto what = "CMASK clear case " + std::to_string(index);
-        const auto msl = run("msl");
-        const auto mslCodes = codes;
-        same(msl, run("spirv"), what + ", MSL against SPIR-V");
-        Require(mslCodes == codes, (what + ": the error codes differ").c_str());
+        const auto msl = run();
         auto want = before;
         std::uint32_t wantCodes = 0;
         std::uint32_t skipped = 0;
@@ -1466,8 +1426,8 @@ void cmaskClear(const Context& context) {
         }
         want.insert(want.end(), cmask.begin(), cmask.begin() + test.offsetWords);
         want.insert(want.end(), cmaskWords, 0xffffffffu);
-        same(msl, want, what + ", MSL against the reference");
-        Require(mslCodes == wantCodes, (what + ": the error codes are wrong").c_str());
+        same(msl, want, what + ", against the reference");
+        Require(codes == wantCodes, (what + ": the error codes are wrong").c_str());
         Require(skipped != 0u && wantCodes == (test.write || !test.cleared ? 0u : 1u), (what + " does not cover its branch").c_str());
     }
 }
@@ -1509,8 +1469,7 @@ void htileCheck(const Context& context) {
         if (test.common == 2u) last |= 0x200u;
         auto words = htile;
         words.insert(words.end(), 9, 0xffffffffu);
-        const auto run = [&](const char* language) {
-            select(language);
+        const auto run = [&] {
             Buffer metadata(context, htile.size() * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
             Buffer check(context, 36, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
             std::memcpy(metadata.Bytes().data(), htile.data(), htile.size() * 4u);
@@ -1526,8 +1485,7 @@ void htileCheck(const Context& context) {
             return result;
         };
         const auto what = "HTILE check case " + std::to_string(index);
-        const auto msl = run("msl");
-        same(msl, run("spirv"), what + ", MSL against SPIR-V");
+        const auto msl = run();
         auto want = words;
         bool depth = true;
         bool stencil = test.stencil;
@@ -1543,7 +1501,7 @@ void htileCheck(const Context& context) {
         }
         const std::array<std::uint32_t, 9> check{(depth ? 2u : 0u) | (stencil ? 4u : 0u), 3, depth ? 1u : 0u, 0, 0, 3, stencil ? 1u : 0u, 0, 0};
         std::copy(check.begin(), check.end(), want.end() - 9);
-        same(msl, want, what + ", MSL against the reference");
+        same(msl, want, what + ", against the reference");
     }
 }
 
@@ -1556,17 +1514,10 @@ void stagingCopyBack(const Context& context) {
     const std::vector<std::vector<VkDescriptorType>> bindings{std::vector<VkDescriptorType>(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)};
     Random random(0x9e3779b9u);
     for (const bool bound : {false, true}) {
-        const auto program = [&](const char* language) {
-            if (bound) return std::make_unique<PushProgram>(context, language, STAGING_COPY_BACK_BOUND_MSL, STAGING_COPY_BACK_BOUND_SPV, 24, std::array<std::uint32_t, 3>{64, 1, 1}, bindings);
-            return std::make_unique<PushProgram>(context, language, STAGING_COPY_BACK_MSL, STAGING_COPY_BACK_SPV, 40, std::array<std::uint32_t, 3>{64, 1, 1});
-        };
-        const auto metal = program("msl");
-        const auto translated = program("spirv");
+        const PushProgram program(context, bound ? STAGING_COPY_BACK_BOUND_MSL : STAGING_COPY_BACK_MSL, bound ? 24u : 40u, {64, 1, 1}, bound ? bindings : std::vector<std::vector<VkDescriptorType>>{});
         Buffer memory(context, Total * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
         if (bound) {
-            for (const auto* each : {metal.get(), translated.get()}) {
-                for (std::uint32_t binding = 0; binding < 4u; ++binding) each->Bind(0, binding, memory);
-            }
+            for (std::uint32_t binding = 0; binding < 4u; ++binding) program.Bind(0, binding, memory);
         }
         std::uint32_t index = 0;
         for (const std::uint32_t count : {1u, 8u, 63u, 300u, 1000u}) {
@@ -1592,8 +1543,7 @@ void stagingCopyBack(const Context& context) {
                     }
                     const std::array<std::uint32_t, 3> groups{(count + 63u) / 64u, 1, 1};
                     const auto what = std::string(bound ? "bound " : "") + "staging copy case " + std::to_string(index++);
-                    const auto msl = metal->Run(memory, before, push, groups);
-                    same(msl, translated->Run(memory, before, push, groups), what + ", MSL against SPIR-V");
+                    const auto msl = program.Run(memory, before, push, groups);
                     auto want = before;
                     for (std::uint32_t line = 0; line < count; line += 8u) {
                         const auto end = std::min(line + 8u, count);
@@ -1606,7 +1556,7 @@ void stagingCopyBack(const Context& context) {
                             if (counting && (changed & kept) != 0u) ++want[Counter];
                         }
                     }
-                    same(msl, want, what + ", MSL against the reference");
+                    same(msl, want, what + ", against the reference");
                 }
             }
         }
@@ -1626,8 +1576,7 @@ void storePageGather(const Context& context) {
         std::uint32_t density;
     };
     constexpr std::array<Case, 5> cases{{{128, 1, 1}, {128, 7, 3}, {256, 70, 4}, {128, 0, 1}, {2, 7, 1}}};
-    const PushProgram metal(context, "msl", STORE_PAGE_GATHER_MSL, STORE_PAGE_GATHER_SPV, 56, {256, 1, 1});
-    const PushProgram translated(context, "spirv", STORE_PAGE_GATHER_MSL, STORE_PAGE_GATHER_SPV, 56, {256, 1, 1});
+    const PushProgram program(context, STORE_PAGE_GATHER_MSL, 56, {256, 1, 1});
     Random random(0x6a09e667u);
     for (std::size_t index = 0; index < cases.size(); ++index) {
         const auto& test = cases[index];
@@ -1682,26 +1631,23 @@ void storePageGather(const Context& context) {
             push.push_back(static_cast<std::uint32_t>(value >> 32u));
         }
         for (const std::uint32_t value : {3u, test.slots, WrittenCount, Records, List, Overflow}) push.push_back(value);
-        for (const auto* program : {&metal, &translated}) {
-            const auto name = what + (program == &metal ? ", MSL" : ", SPIR-V");
-            auto got = program->Run(memory, before, push, {64, 1, 1});
-            std::map<std::uint32_t, Words> found;
-            for (std::uint32_t slot = 0; slot < test.slots; ++slot) {
-                const auto page = got.begin() + data + slot * 1024u;
-                if (got[Pages + slot] != 0u) Require(found.emplace(got[Pages + slot], Words(page, page + 1024)).second, (name + " claimed a page twice").c_str());
-                else Require(std::all_of(page, page + 1024, [](std::uint32_t word) { return word == 0xffffffffu; }), (name + " wrote an unclaimed page").c_str());
-                std::copy(before.begin() + data + slot * 1024u, before.begin() + data + (slot + 1u) * 1024u, page);
-                got[Pages + slot] = 0u;
-            }
-            const bool full = want.size() > test.slots;
-            Require((got[Overflow] == 1u) == full, (name + ": the overflow word is wrong").c_str());
-            got[Overflow] = 0u;
-            same(got, before, name + ", other memory against the reference");
-            Require(found.size() == (full ? test.slots : want.size()), (name + " claimed a wrong number of pages").c_str());
-            for (const auto& [key, words] : found) {
-                Require(want.contains(key), (name + " claimed a page that was not written").c_str());
-                same(words, want[key], name + ", page " + std::to_string(key) + " against the reference");
-            }
+        auto got = program.Run(memory, before, push, {64, 1, 1});
+        std::map<std::uint32_t, Words> found;
+        for (std::uint32_t slot = 0; slot < test.slots; ++slot) {
+            const auto page = got.begin() + data + slot * 1024u;
+            if (got[Pages + slot] != 0u) Require(found.emplace(got[Pages + slot], Words(page, page + 1024)).second, (what + " claimed a page twice").c_str());
+            else Require(std::all_of(page, page + 1024, [](std::uint32_t word) { return word == 0xffffffffu; }), (what + " wrote an unclaimed page").c_str());
+            std::copy(before.begin() + data + slot * 1024u, before.begin() + data + (slot + 1u) * 1024u, page);
+            got[Pages + slot] = 0u;
+        }
+        const bool full = want.size() > test.slots;
+        Require((got[Overflow] == 1u) == full, (what + ": the overflow word is wrong").c_str());
+        got[Overflow] = 0u;
+        same(got, before, what + ", other memory against the reference");
+        Require(found.size() == (full ? test.slots : want.size()), (what + " claimed a wrong number of pages").c_str());
+        for (const auto& [key, words] : found) {
+            Require(want.contains(key), (what + " claimed a page that was not written").c_str());
+            same(words, want[key], what + ", page " + std::to_string(key) + " against the reference");
         }
     }
 }
@@ -1719,8 +1665,7 @@ void splitSelect(const Context& context) {
     };
     constexpr std::array<Case, 6> cases{{{64, 5, 200, 0, 12800, false}, {32, 40, 150, 10, 4800, false}, {64, 64, 130, 100, 8000, false}, {64, 5, 200, 0, 12800, true}, {8, 1, 64, 0, 512, false}, {1, 33, 300, 7, 300, false}}};
     const std::vector<std::vector<VkDescriptorType>> bindings{{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}};
-    const PushProgram metal(context, "msl", SPLIT_SELECT_MSL, SPLIT_SELECT_SPV, 32, {64, 1, 1}, bindings);
-    const PushProgram translated(context, "spirv", SPLIT_SELECT_MSL, SPLIT_SELECT_SPV, 32, {64, 1, 1}, bindings);
+    const PushProgram program(context, SPLIT_SELECT_MSL, 32, {64, 1, 1}, bindings);
     Random random(0x5be0cd19u);
     for (std::size_t index = 0; index < cases.size(); ++index) {
         const auto& test = cases[index];
@@ -1769,31 +1714,29 @@ void splitSelect(const Context& context) {
         }
         finishedWords[1] += wantWords[0] != 0u ? 0u : 1u;
         finished[7] = finishedWords[1];
-        for (const auto* program : {&metal, &translated}) {
-            Buffer state(context, stateWords * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-            Buffer selected(context, SelectWords * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-            program->Bind(0, 0, state);
-            program->Bind(1, 0, selected);
-            const auto run = [&](const Words& from, std::uint32_t mode, std::uint32_t groups) {
-                std::memcpy(state.Bytes().data(), from.data(), stateWords * 4u);
-                std::memcpy(selected.Bytes().data(), from.data() + stateWords, SelectWords * 4u);
-                CommandBatch batch(context);
-                program->Record(batch.Handle(), {test.lanes, TargetAt, test.capacity, test.targets, listBase, test.groups, test.groupBase, mode}, {groups, 1, 1});
-                submit(context, batch);
-                Words result(from.size());
-                std::memcpy(result.data(), state.Bytes().data(), stateWords * 4u);
-                std::memcpy(result.data() + stateWords, selected.Bytes().data(), SelectWords * 4u);
-                return result;
-            };
-            const auto what = "split selection case " + std::to_string(index) + (program == &metal ? ", MSL" : ", SPIR-V");
-            auto got = run(before, 0, (test.groups + 63u) / 64u);
-            for (std::uint32_t target = 0; target <= test.targets; ++target) {
-                const auto list = got.begin() + listBase + target * test.groups;
-                std::sort(list, list + std::min(got[stateWords + 132u + target], test.groups));
-            }
-            same(got, want, what + ", the lists against the reference");
-            same(run(want, 1, 2), finished, what + ", the arguments against the reference");
+        Buffer state(context, stateWords * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        Buffer selected(context, SelectWords * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        program.Bind(0, 0, state);
+        program.Bind(1, 0, selected);
+        const auto run = [&](const Words& from, std::uint32_t mode, std::uint32_t groups) {
+            std::memcpy(state.Bytes().data(), from.data(), stateWords * 4u);
+            std::memcpy(selected.Bytes().data(), from.data() + stateWords, SelectWords * 4u);
+            CommandBatch batch(context);
+            program.Record(batch.Handle(), {test.lanes, TargetAt, test.capacity, test.targets, listBase, test.groups, test.groupBase, mode}, {groups, 1, 1});
+            submit(context, batch);
+            Words result(from.size());
+            std::memcpy(result.data(), state.Bytes().data(), stateWords * 4u);
+            std::memcpy(result.data() + stateWords, selected.Bytes().data(), SelectWords * 4u);
+            return result;
+        };
+        const auto what = "split selection case " + std::to_string(index);
+        auto got = run(before, 0, (test.groups + 63u) / 64u);
+        for (std::uint32_t target = 0; target <= test.targets; ++target) {
+            const auto list = got.begin() + listBase + target * test.groups;
+            std::sort(list, list + std::min(got[stateWords + 132u + target], test.groups));
         }
+        same(got, want, what + ", the lists against the reference");
+        same(run(want, 1, 2), finished, what + ", the arguments against the reference");
     }
 }
 std::uint32_t averagedField(const std::uint32_t* samples, std::uint32_t count, std::uint32_t offset, std::uint32_t mantissaBits) {
@@ -1865,8 +1808,7 @@ void multisampleCopies(const Context& context) {
                     if (kind == 5u) source[word] = 1u << (spread % 10u) | 1u << (10u + spread / 16u % 11u) | 1u << (21u + spread / 256u % 11u);
                 }
             }
-            const auto run = [&](const char* language) {
-                select(language);
+            const auto run = [&] {
                 constexpr VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
                 const Target image(context, test.format, Extent, usage, samples, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT);
                 const Target single(context, test.format, Extent, usage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
@@ -1909,9 +1851,8 @@ void multisampleCopies(const Context& context) {
                 want[words + pixel] = averagedField(fields, samples, 0, 5) | averagedField(fields, samples, 10, 6) << 10u | averagedField(fields, samples, 21, 6) << 21u;
             }
             const auto what = std::string(test.packed ? "packed average" : "multisample upload and first sample") + " of format " + std::to_string(static_cast<std::uint32_t>(test.format)) + " at " + std::to_string(samples) + " samples";
-            const auto msl = run("msl");
-            same(msl, run("spirv"), what + ", MSL against SPIR-V");
-            same(msl, want, what + ", MSL against the reference");
+            const auto msl = run();
+            same(msl, want, what + ", against the reference");
         }
     }
 }
@@ -1973,10 +1914,7 @@ void textureDetile(Context context, std::span<const TextureTileMode> modes) {
     constexpr std::array<std::uint32_t, 5> gcnFormats{1u, 7u, 20u, 62u, 75u};
     Random random(0x5be0cd19u);
     const auto source = randomWords(random, std::size_t{1} << 20u);
-    select("msl");
-    TextureDetiler msl(context);
-    select("spirv");
-    TextureDetiler spirv(context);
+    TextureDetiler detiler(context);
     for (const auto mode : modes) {
         Words all;
         const auto what = "detile mode " + std::to_string(static_cast<int>(mode));
@@ -2012,11 +1950,7 @@ void textureDetile(Context context, std::span<const TextureTileMode> modes) {
                 part.singleBlocks = true;
                 if (part.rangeBegin < part.rangeEnd) windows.push_back(part);
                 for (const auto& window : windows) {
-                    const auto name = what + " at " + std::to_string(bytes) + " bytes, " + std::to_string(mip.width) + "x" + std::to_string(mip.height) + (window.singleBlocks ? ", part" : "");
-                    select("msl");
-                    const auto result = detiled(context, msl, mode, bytes, mip, window, source);
-                    select("spirv");
-                    same(result, detiled(context, spirv, mode, bytes, mip, window, source), name + ", MSL against SPIR-V");
+                    const auto result = detiled(context, detiler, mode, bytes, mip, window, source);
                     all.insert(all.end(), result.begin(), result.end());
                 }
             }

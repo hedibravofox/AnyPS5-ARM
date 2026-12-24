@@ -64,10 +64,8 @@ private:
 };
 [[nodiscard]] PositionedTransferLock LockPositionedTransfer(int descriptor);
 void SharePositionedTransfer(int from, int to);
-#if defined(__APPLE__)
 std::int64_t WritevAtEnd(int descriptor, const iovec* iov, int iovcnt);
 [[nodiscard]] std::optional<PositionedTransferLock> LockAppendingTransfer(int descriptor);
-#endif
 std::int64_t TransferInParts(int descriptor, const iovec* iov, int iovcnt, const std::int64_t* offset, bool write);
 }
 

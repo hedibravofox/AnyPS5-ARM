@@ -72,11 +72,7 @@ public:
         constexpr std::uint32_t ReadWriteProtection = 0x04;
         if (data != nullptr) GuestArena::GuestArenaCommit_nid_postfix(data, BlockBytes, ReadWriteProtection, BlockBytes);
 #else
-#ifdef ANYPS5_ENABLE_ASAN
-        constexpr std::uintptr_t FirstHint = 0x60000000;
-#else
         constexpr std::uintptr_t FirstHint = std::uintptr_t{1} << 32u;
-#endif
         for (std::uintptr_t hint = FirstHint; data == nullptr && hint < GcnAddressLimit; hint += std::uintptr_t{1} << 32u) {
             void* mapped = mmap(reinterpret_cast<void*>(hint), BlockBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
             if (mapped != MAP_FAILED) data = static_cast<std::uint8_t*>(mapped);

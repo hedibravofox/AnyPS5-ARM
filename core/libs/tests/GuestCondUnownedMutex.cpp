@@ -22,7 +22,6 @@ extern "C" bool Aps5GuestTlsComputeLayout_nid_no_patch(
     std::size_t* outBytesOffset,
     std::size_t* outAllocationSize);
 
-#ifdef __APPLE__
 struct MacOsGuestTlsDescriptor {
     std::uint64_t version;
     std::uint64_t templateAddress;
@@ -40,7 +39,6 @@ struct MacOsTlsIndex {
 extern "C" void Aps5GuestTlsRegister_nid_no_patch(MacOsGuestTlsDescriptor* descriptor);
 extern "C" void* Aps5GuestTlsAllocateThreadPointer_nid_no_patch(const MacOsGuestTlsDescriptor* descriptor);
 extern "C" void* Aps5GuestTlsGetAddr_nid_no_patch(const MacOsTlsIndex* index);
-#endif
 
 static constexpr int SCE_OK = 0;
 static constexpr int POSIX_EPERM = 1;
@@ -173,7 +171,6 @@ static void TestGuestTlsMacOsLayout() {
     Require(!Aps5GuestTlsComputeLayout_nid_no_patch(dummyTemplate, 0, maxSize, 1, &effectiveAlignment, &threadPointerOffset, &bytesOffset, &allocationSize));
     Require(!Aps5GuestTlsComputeLayout_nid_no_patch(dummyTemplate, 0, maxSize - 15, 16, &effectiveAlignment, &threadPointerOffset, &bytesOffset, &allocationSize));
 
-#ifdef __APPLE__
     const std::uint8_t templateBytes[4] = {0x11, 0x22, 0x33, 0x44};
     MacOsGuestTlsDescriptor descriptor{
         1,
@@ -193,7 +190,6 @@ static void TestGuestTlsMacOsLayout() {
         Require(addr == static_cast<std::uint8_t*>(tp) - 4);
         Require(std::memcmp(addr, templateBytes, sizeof(templateBytes)) == 0);
     }).join();
-#endif
 }
 
 int main() {

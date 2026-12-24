@@ -66,11 +66,7 @@ int Fail(int error) {
 }
 
 void ReadHostSensorsNow(int celsius[3]) {
-#if defined(__linux__)
-    ReadThermalSensors_nid_no_patch("/sys/class", celsius);
-#else
     celsius[0] = celsius[1] = celsius[2] = -1;
-#endif
 }
 
 void ReadHostSensors(int celsius[3]) {

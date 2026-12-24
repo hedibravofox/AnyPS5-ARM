@@ -25,16 +25,8 @@
 #include <string>
 #include <thread>
 #include <vector>
-#if defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
-#else
-#include <algorithm>
-#include <fstream>
-#include <map>
-#include <sstream>
-#include <string>
-#endif
 
 static void Require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
@@ -43,7 +35,6 @@ static void Require(bool condition, const char* message) {
 static bool HostReserved(std::uintptr_t start, std::size_t bytes) {
     const std::uintptr_t end = start + bytes;
     std::uintptr_t cursor = start;
-#if defined(__APPLE__)
     while (cursor < end) {
         mach_vm_address_t address = cursor;
         mach_vm_size_t size = 0;
@@ -53,24 +44,6 @@ static bool HostReserved(std::uintptr_t start, std::size_t bytes) {
         if (mach_vm_region(mach_task_self(), &address, &size, VM_REGION_BASIC_INFO_64, reinterpret_cast<vm_region_info_t>(&info), &count, &object) != KERN_SUCCESS || address > cursor) return false;
         cursor = static_cast<std::uintptr_t>(address + size);
     }
-#else
-    std::map<std::uintptr_t, std::uintptr_t> mappings;
-    std::ifstream maps("/proc/self/maps");
-    std::string line;
-    while (std::getline(maps, line)) {
-        std::istringstream fields(line);
-        std::uintptr_t begin = 0;
-        std::uintptr_t last = 0;
-        char dash = 0;
-        if (fields >> std::hex >> begin >> dash >> last && dash == '-') mappings.emplace(begin, last);
-    }
-    for (const auto& [begin, last] : mappings) {
-        if (last <= cursor) continue;
-        if (begin > cursor) return false;
-        cursor = std::max(cursor, last);
-        if (cursor >= end) break;
-    }
-#endif
     return cursor >= end;
 }
 
@@ -398,7 +371,6 @@ static void CheckUnmappedWindowUnwatched(std::uint64_t start) {
 }
 
 static bool HostAccessible(std::uintptr_t address) {
-#if defined(__APPLE__)
     mach_vm_address_t region = address;
     mach_vm_size_t size = 0;
     vm_region_basic_info_data_64_t info{};
@@ -406,28 +378,13 @@ static bool HostAccessible(std::uintptr_t address) {
     mach_port_t object = MACH_PORT_NULL;
     if (mach_vm_region(mach_task_self(), &region, &size, VM_REGION_BASIC_INFO_64, reinterpret_cast<vm_region_info_t>(&info), &count, &object) != KERN_SUCCESS || region > address) return false;
     return info.protection != VM_PROT_NONE;
-#else
-    std::ifstream maps("/proc/self/maps");
-    std::string line;
-    while (std::getline(maps, line)) {
-        std::istringstream fields(line);
-        std::uintptr_t begin = 0;
-        std::uintptr_t last = 0;
-        char dash = 0;
-        std::string permissions;
-        if (fields >> std::hex >> begin >> dash >> last >> permissions && dash == '-' && begin <= address && address < last) return permissions.size() >= 2 && (permissions[0] == 'r' || permissions[1] == 'w');
-    }
-    return false;
-#endif
 }
 
 static void IgnoreTrappedRead(std::uintptr_t, std::uintptr_t) {}
 
 static bool ArmReadTrap(std::uintptr_t address, std::size_t bytes, const char* check, const char* failure) {
     bool skip = !GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix() || !GuestWriteWatch::GuestWriteWatchSetReadTrapResolver_nid_postfix(&IgnoreTrappedRead);
-#if defined(__APPLE__)
     skip = skip || !GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(address, bytes);
-#endif
     if (skip) {
         std::printf("skipped: %s, the host does not trap reads of these pages\n", check);
         return false;
@@ -463,12 +420,8 @@ static void CheckPoolReserveIntoWatchedOutput(std::uint64_t page) {
     auto** const out = static_cast<void**>(first);
     *out = nullptr;
     const auto address = reinterpret_cast<std::uintptr_t>(first);
-#if defined(__APPLE__)
     if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(address, bytes))
         Require(!GuestWriteWatch::GuestWriteWatchTrapReads_nid_postfix(address, bytes), "a read trap was armed on an aliased view of direct memory");
-#else
-    ArmReadTrap(address, bytes, "the read trap on a sceKernelMemoryPoolReserve output", "the read trap on a sceKernelMemoryPoolReserve output was not armed");
-#endif
     Require(sceKernelMemoryPoolReserve(nullptr, page, 0, 0, out) == 0, "a sceKernelMemoryPoolReserve into a write-watched output outside the AMM window failed");
     void* const reserved = *static_cast<void* volatile*>(second);
     Require(reserved != nullptr && sceKernelMunmap(reinterpret_cast<std::uint64_t>(reserved), page) == 0, "the reserve into a write-watched output was not reported or released");
@@ -633,11 +586,7 @@ int main() {
         std::size_t reservedBytes = 0;
         int reserveError = -1;
         GuestArena::GuestArenaMapperWindow_nid_no_patch(&windowBase, &reservedBytes, &reserveError);
-#ifdef ANYPS5_ENABLE_TSAN
-        constexpr std::uintptr_t expectedWindow = 0x7e8000000000ull;
-#else
         constexpr std::uintptr_t expectedWindow = 0x80000000000ull + GuestArena::GuestAddressOffset;
-#endif
         if (windowBase == 0) {
             std::printf("skipped: the host could not reserve the AMM window at 0x%llx (OS error %d)\n", static_cast<unsigned long long>(expectedWindow), reserveError);
             CheckPoolGiftArgumentErrors(page);

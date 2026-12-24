@@ -183,9 +183,7 @@ std::int64_t NativePwrite(std::int32_t fd, const void* buf, std::size_t nbyte, s
     const auto result = File::PwriteSharedMemory_nid_no_patch(fd, buf, nbyte, offset);
     if (result != -2) return result;
     const iovec whole{const_cast<void*>(buf), nbyte};
-#ifdef __APPLE__
     if (const auto appended = File::WritevAtEnd(fd, &whole, 1); appended != -2) return appended;
-#endif
     const auto parts = File::TransferInParts(fd, &whole, 1, &offset, true);
     return parts == -2 ? static_cast<std::int64_t>(::pwrite(fd, buf, nbyte, static_cast<off_t>(offset))) : parts;
 }

@@ -59,9 +59,6 @@ function(add_bundled_libpsl)
         POSITION_INDEPENDENT_CODE ON
         C_VISIBILITY_PRESET hidden
     )
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        target_link_options(psl INTERFACE LINKER:--exclude-libs,libpsl.a)
-    endif()
 endfunction()
 
 add_bundled_libpsl()

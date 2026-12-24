@@ -98,10 +98,6 @@ void testQwords() {
 }
 
 int main() {
-#ifdef ANYPS5_ENABLE_ASAN
-    std::puts("skipped: the static table lives at the PS5's fixed 0xfe0040000, which an ANYPS5_ENABLE_ASAN build cannot map");
-    return 0;
-#endif
     try {
         std::array<std::uint64_t, 2> probe{};
         sceAgcGetStaticBuffer(0, probe.data());

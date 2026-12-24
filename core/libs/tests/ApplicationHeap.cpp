@@ -14,12 +14,7 @@
 #include <source_location>
 #include <thread>
 #include <vector>
-#if defined(__linux__)
 #include "ProcessParametersFixture.hpp"
-#include <dlfcn.h>
-#elif defined(__APPLE__)
-#include "ProcessParametersFixture.hpp"
-#endif
 
 extern "C" {
 
@@ -52,9 +47,7 @@ void require(bool condition, std::source_location location = std::source_locatio
 }
 
 void installProcessParameters(bool present = true) {
-#if defined(__linux__) || defined(__APPLE__)
     require(ProcessParametersFixture::Install(process.data(), process.size()));
-#endif
 }
 
 thread_local std::uint64_t threadAllocations = 0;
@@ -128,17 +121,6 @@ void write(std::array<std::byte, TSize>& data, std::size_t offset, TValue value)
 
 }
 
-#ifdef __linux__
-extern "C" void HeapTestSdkInitialize() { initialize(); }
-extern "C" void HeapTestSdkFinalize() { finalize(); }
-extern "C" void* HeapTestAllocatorEntry(unsigned index) {
-    require(index < 7);
-    void* result;
-    std::memcpy(&result, replacement.data() + 0x20 + index * sizeof(result), sizeof(result));
-    return result;
-}
-#endif
-
 int main(int argc, char** argv) {
     reject([] { ApplicationHeapAllocate_nid_no_patch(64); });
     reject([] { ApplicationHeapRegister_nid_no_patch(nullptr); });
@@ -158,50 +140,6 @@ int main(int argc, char** argv) {
     write(replacement, 0x40, &align);
     write(replacement, 0x48, &realign);
     write(replacement, 0x50, &posixAlign);
-#ifdef __linux__
-    if (argc > 1 && (std::strcmp(argv[1], "sdk") == 0 || std::strcmp(argv[1], "sdk-partial") == 0)) {
-        require(argc == 3);
-        void* sdk = dlopen(argv[2], RTLD_NOW | RTLD_GLOBAL);
-        require(sdk != nullptr && initializes == 1 && finalizes == 0);
-        if (std::strcmp(argv[1], "sdk-partial") == 0) {
-            reject([] { ApplicationHeapInitialize_nid_no_patch(process.data()); });
-            require(initializes == 1);
-            require(dlclose(sdk) == 0);
-            return 0;
-        }
-        const auto sdkAllocate = reinterpret_cast<void* (*)(std::size_t)>(dlsym(sdk, "gQX+4GDQjpM#guest"));
-        require(sdkAllocate != nullptr);
-        auto* live = static_cast<unsigned char*>(sdkAllocate(32));
-        require(live == reinterpret_cast<unsigned char*>(storage.data()));
-        std::memset(live, 0x5a, 32);
-        ApplicationHeapInitialize_nid_no_patch(process.data());
-        require(initializes == 1);
-        for (unsigned index = 0; index < 32; ++index) require(live[index] == 0x5a);
-        ApplicationHeapFree_nid_no_patch(live);
-        require(frees == 1);
-        require(ApplicationHeapAlign_nid_no_patch(64, 48) == storage.data());
-        require(lastSize == 48 && lastAlignment == 64);
-        ApplicationHeapFree_nid_no_patch(storage.data());
-        require(frees == 2);
-        require(dlclose(sdk) == 0 && finalizes == 0);
-        require(ApplicationHeapAllocate_nid_no_patch(24) == storage.data() && lastSize == 24);
-        ApplicationHeapFree_nid_no_patch(storage.data());
-        require(frees == 3 && initializes == 1);
-        return 0;
-    }
-    if (argc > 1 && std::strcmp(argv[1], "sdk-default") == 0) {
-        require(argc == 3);
-        void* sdk = dlopen(argv[2], RTLD_NOW | RTLD_GLOBAL);
-        require(sdk != nullptr && initializes == 1);
-        std::memset(replacement.data() + 0x10, 0, replacement.size() - 0x10);
-        ApplicationHeapInitialize_nid_no_patch(process.data());
-        void* pointer = ApplicationHeapAllocate_nid_no_patch(24);
-        require(pointer != nullptr && pointer != storage.data() && lastSize == 0);
-        ApplicationHeapFree_nid_no_patch(pointer);
-        require(frees == 0 && dlclose(sdk) == 0 && finalizes == 1);
-        return 0;
-    }
-#endif
     if (argc > 1 && std::strcmp(argv[1], "threads") == 0) {
         constexpr unsigned threadCount = 4;
         constexpr std::uint64_t pairs = 200000;

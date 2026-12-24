@@ -1938,6 +1938,7 @@ VkResult VKAPI_CALL GetQueryPoolResults(VkDevice device, VkQueryPool pool, std::
             }
         }
     }
+    if (result == VK_SUCCESS && As<Device>(device)->loopGuard.Stopped()) return VK_ERROR_DEVICE_LOST;
     return result;
 }
 
@@ -2502,7 +2503,8 @@ VkResult Settle(Queue& queue) {
 
 VkResult WaitIdle(Queue& queue) {
     queue.RethrowFailure();
-    return Settle(queue);
+    const auto settled = Settle(queue);
+    return queue.device->loopGuard.Stopped() ? VK_ERROR_DEVICE_LOST : settled;
 }
 
 VkResult VKAPI_CALL QueueWaitIdle(VkQueue queue) {

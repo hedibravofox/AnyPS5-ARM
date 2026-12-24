@@ -1,5 +1,3 @@
-#ifdef __APPLE__
-
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/RunReport.hpp"
 #include <CoreFoundation/CoreFoundation.h>
@@ -191,4 +189,3 @@ void Aps5RunOnMainThread_nid_no_patch(void (*function)(void*), void* context) {
 
 }
 
-#endif

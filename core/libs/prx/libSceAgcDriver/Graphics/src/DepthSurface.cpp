@@ -30,11 +30,8 @@
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
 #include "prx/libSceAgcDriver/Graphics/shaders/DepthToStorage_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/DepthToStorage_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/HtileClearApply_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/HtileClearApply_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/PresentationPassVert_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/PresentationPassVert_spv.h"
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
 #include "RdnaDecoder/include/RdnaDecoder/RdnaDescriptorFormat.hpp"
 #include <algorithm>
@@ -160,7 +157,7 @@ public:
             layoutInfo.pushConstantRangeCount = 1;
             layoutInfo.pPushConstantRanges = &rect;
             Check(NativeFunction<PFN_vkCreatePipelineLayout>(context, "vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &layout), "vkCreatePipelineLayout depth to storage");
-            const auto compute = CreateInternalShader(context, DEPTH_TO_STORAGE_MSL, {8, 8, 1}, DEPTH_TO_STORAGE_SPV, "vkCreateShaderModule depth to storage");
+            const auto compute = CreateInternalShader(context, DEPTH_TO_STORAGE_MSL, {8, 8, 1}, "vkCreateShaderModule depth to storage");
             VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
             info.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, compute, "main", nullptr};
             info.layout = layout;
@@ -301,8 +298,8 @@ public:
 
 private:
     VkPipeline create(VkRenderPass renderPass, std::uint32_t samples, bool depth) {
-        const auto vertex = CreateInternalShader(context, PRESENTATION_PASS_VERT_MSL, {1, 1, 1}, PRESENTATION_PASS_VERT_SPV, "vkCreateShaderModule HTILE clear vertex", false);
-        const auto fragment = CreateInternalShader(context, HTILE_CLEAR_APPLY_MSL, {1, 1, 1}, HTILE_CLEAR_APPLY_SPV, "vkCreateShaderModule HTILE clear fragment", false);
+        const auto vertex = CreateInternalShader(context, PRESENTATION_PASS_VERT_MSL, {1, 1, 1}, "vkCreateShaderModule HTILE clear vertex", false);
+        const auto fragment = CreateInternalShader(context, HTILE_CLEAR_APPLY_MSL, {1, 1, 1}, "vkCreateShaderModule HTILE clear fragment", false);
         std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
         stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vertex, "main", nullptr};
         stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fragment, "main", nullptr};

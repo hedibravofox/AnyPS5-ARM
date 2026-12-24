@@ -109,11 +109,7 @@ void APS5_VABI siglongjmp_nid_postfix(std::uint64_t* buffer, int value) {
 }
 #else
 #define APS5_SIGNAL_ASM_FUNCTION(name) APS5_ASM_FUNCTION(name)
-#if defined(__APPLE__)
 #define APS5_SIGNAL_ASM_CALL(name) "    call " APS5_ASM_SYMBOL(name) "\n"
-#else
-#define APS5_SIGNAL_ASM_CALL(name) "    call " name "@PLT\n"
-#endif
 
 asm(".text\n"
     APS5_SIGNAL_ASM_FUNCTION("sigsetjmp_nid_postfix")

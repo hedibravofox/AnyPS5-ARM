@@ -6,11 +6,7 @@
 #include <cstdlib>
 
 static constexpr int SCE_OK = 0;
-#ifdef ANYPS5_ENABLE_ASAN
-static constexpr std::uintptr_t APPLICATION_AREA_END = 0x000010FC00000000ull;
-#else
 static constexpr std::uintptr_t APPLICATION_AREA_END = 0x000000FC00000000ull;
-#endif
 static int global = 0;
 
 static void Require(bool value) { if (!value) std::abort(); }
@@ -68,9 +64,6 @@ int main() {
     Require(context.start <= context.local && context.local < context.end);
     Require(context.regionResult == SCE_OK);
     Require(context.region.start <= reinterpret_cast<std::uintptr_t>(context.local) && reinterpret_cast<std::uintptr_t>(context.local) < context.region.end);
-#if defined(__linux__)
-    Require(reinterpret_cast<std::uintptr_t>(context.local) < APPLICATION_AREA_END);
-#endif
     Require(sceKernelIsStack(&local, &start, &end) == SCE_OK);
     Require(context.end <= start || context.start >= end);
     void* workerStart = nullptr;

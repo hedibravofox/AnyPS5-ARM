@@ -11,6 +11,32 @@ namespace ShaderRecompiler {
 
 namespace {
 
+bool CommunicatesThroughMemory(IrOpcode opcode) {
+    const auto buffer = BufferAccessOf(opcode);
+    const auto address = AddressOpcodeInfoOf(opcode).access;
+    const auto image = ImageOpcodeInfoOf(opcode).access;
+    return SharedAccessOf(opcode) != SharedAccess::None || buffer == BufferAccess::Write || buffer == BufferAccess::Atomic || address == AddressAccess::Write || address == AddressAccess::Atomic || image == ImageAccess::Write || image == ImageAccess::Atomic;
+}
+
+bool AccessesMemory(IrOpcode opcode) {
+    return opcode == IrOpcode::ReadConst || opcode == IrOpcode::ReadConstBuffer || SharedAccessOf(opcode) != SharedAccess::None || BufferAccessOf(opcode) != BufferAccess::None || AddressOpcodeInfoOf(opcode).access != AddressAccess::None || ImageOpcodeInfoOf(opcode).access != ImageAccess::None;
+}
+
+bool PrecedesEveryMemoryAccess(const IrProgram& program, const IrValue& barrier) {
+    const auto& blocks = program.BlockOrder();
+    const IrBlock* block = blocks.empty() ? nullptr : blocks.front();
+    for (std::size_t steps = 0; block != nullptr && steps < blocks.size(); ++steps) {
+        for (const auto* instruction : block->Instructions()) {
+            if (instruction == &barrier) return true;
+            if (AccessesMemory(instruction->Opcode())) return false;
+        }
+        if (block->Successors().size() != 1u) return false;
+        block = block->Successors().front();
+        if (block->Predecessors().size() != 1u) return false;
+    }
+    return false;
+}
+
 bool ReadsNeighbourLanes(const IrProgram& program, const IrValue& inst) {
     switch (inst.Opcode()) {
     case IrOpcode::ImageQueryLod:
@@ -642,6 +668,13 @@ std::unordered_set<const IrValue*> WaveUniformValues(const IrProgram& program) {
 
 bool IsIntegerFloat64Opcode(IrOpcode opcode) {
     return opcode == IrOpcode::FPAdd64 || opcode == IrOpcode::FPMul64 || opcode == IrOpcode::ConvertF32F64 || opcode == IrOpcode::ConvertF64F32;
+}
+
+bool VertexBarrierOrdersNothing(const IrProgram& program, const IrValue& barrier) {
+    if (PrecedesEveryMemoryAccess(program, barrier)) return true;
+    return std::ranges::none_of(program.BlockOrder(), [](const IrBlock* block) {
+        return std::ranges::any_of(block->Instructions(), [](const IrValue* instruction) { return CommunicatesThroughMemory(instruction->Opcode()); });
+    });
 }
 
 }

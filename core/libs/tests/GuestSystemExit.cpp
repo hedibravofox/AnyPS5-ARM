@@ -14,15 +14,11 @@
 #include <cstring>
 #include <string>
 #include <thread>
-#ifdef __APPLE__
 #include "prx/libc/include/specifics/macos/ExecutablePath.hpp"
-#endif
 #include <sys/wait.h>
 #include <unistd.h>
-#ifdef __APPLE__
 #include <mach-o/dyld.h>
 #include <vector>
-#endif
 
 using GuestQuickExitCallback = void (APS5_VABI*)();
 
@@ -72,15 +68,11 @@ std::filesystem::path PathVariable(const char* name) {
     return value;
 }
 std::filesystem::path OwnExecutable() {
-#if defined(__APPLE__)
     std::uint32_t size = 0;
     _NSGetExecutablePath(nullptr, &size);
     std::vector<char> executable(size);
     Require(_NSGetExecutablePath(executable.data(), &size) == 0);
     return std::filesystem::canonical(executable.data());
-#else
-    return std::filesystem::read_symlink("/proc/self/exe");
-#endif
 }
 void AppendMarker(const std::string& line) {
     std::ofstream(PathVariable(RelaunchMarker), std::ios::app) << line << '\n';

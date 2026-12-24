@@ -8,11 +8,6 @@
 #include <type_traits>
 #include <utility>
 
-#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
-#include <immintrin.h>
-#define ANYPS5_HOST_HAS_MXCSR 1
-#endif
-
 namespace Libc {
 
 inline void SetHostMxcsr() {

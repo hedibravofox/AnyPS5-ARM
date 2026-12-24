@@ -36,14 +36,7 @@ void* Map(int fd, int prot, void* hint = nullptr) {
 }
 
 bool Returns(const void* code, std::uint32_t value) {
-#if defined(__x86_64__)
-    using Function = int (*)();
-    Function function;
-    std::memcpy(&function, &code, sizeof(function));
-    return static_cast<std::uint32_t>(function()) == value;
-#else
     return std::memcmp(static_cast<const unsigned char*>(code) + 1, &value, sizeof(value)) == 0;
-#endif
 }
 
 void WriteReturn(void* code, std::uint32_t value) {

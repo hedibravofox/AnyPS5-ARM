@@ -23,11 +23,7 @@
 
 namespace {
 
-#if defined(__aarch64__)
 constexpr cpu_type_t kHostCpuType = CPU_TYPE_ARM64;
-#elif defined(__x86_64__)
-constexpr cpu_type_t kHostCpuType = CPU_TYPE_X86_64;
-#endif
 
 [[noreturn]] void Replace(const std::filesystem::path& target, const std::vector<std::string>& arguments) {
     const int descriptor = open(target.c_str(), O_RDONLY | O_CLOEXEC);

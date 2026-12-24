@@ -798,7 +798,7 @@ constexpr std::array<const char*, PhaseCount> DrawPhaseNames{"validate", "vertex
 enum SyncReason : std::size_t { SyncNone, SyncNotResident, SyncNoRecorder, SyncDisabled, SyncCopiedWrites, SyncLease, SyncCount };
 constexpr std::array<const char*, SyncCount> SyncReasonNames{"none", "non-resident target", "no recorder", "disabled", "copied writes", "lease"};
 constexpr std::size_t IndirectPathCount = static_cast<std::size_t>(IndirectDrawPath::Count);
-constexpr std::array<const char*, IndirectPathCount> IndirectDrawPathNames{"gpu-side", "patched SGPR not folded", "fetch offset unknown", "non-vertex path", "GE_INDX_OFFSET", "draw index", "vertex range too large", "feature gap", "pending image results", "pending label or copied write", "not imported", "disabled", "index range not fully readable", "index limit unknown", "records settled", "quad list"};
+constexpr std::array<const char*, IndirectPathCount> IndirectDrawPathNames{"gpu-side", "patched SGPR not folded", "fetch offset unknown", "non-vertex path", "GE_INDX_OFFSET", "draw index", "vertex range too large", "feature gap", "pending image results", "pending label or copied write", "not imported", "disabled", "index range not fully readable", "index limit unknown", "records settled", "quad list", "last provoking vertex"};
 
 // What became of one draw, for the totals.
 struct DrawOutcome {
@@ -1838,11 +1838,7 @@ struct ProvokingRewrite {
 };
 
 std::optional<ProvokingRewrite> rewriteLastProvokingVertex(const Context& context, const State& state, const Pm4::DrawParameters& draw, std::span<const CompiledShader> shaders) {
-    if (state.provokingVertexMode != VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT || context.provokingVertexLast || draw.indirect) return std::nullopt;
-    if (state.topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST || state.rectList || state.quadList || state.stages.path != ShaderPath::Vertex || state.stages.mesh || state.stages.tessellation) return std::nullopt;
-    // The barycentric patch stages (upstream's LastVertexPatches) take the provoking vertex themselves.
-    if (BarycentricPatches(state, shaders)) return std::nullopt;
-    if (!ReadsProvokingVertex(shaders) || draw.indexCount == 0 || draw.instanceCount == 0) return std::nullopt;
+    if (draw.indirect || draw.indexCount == 0 || draw.instanceCount == 0 || !RewritesLastVertex(state, shaders, context.provokingVertexLast)) return std::nullopt;
     for (const auto& shader : shaders) {
         if (shader.stage != ShaderRecompiler::ShaderStage::Fragment || shader.program == nullptr) continue;
         Require(std::none_of(shader.program->fragmentParameters.begin(), shader.program->fragmentParameters.end(), [](const ShaderRecompiler::FragmentParameter& parameter) { return parameter.flat && parameter.custom; }), "last provoking vertex is unsupported for a pass-through input read only at P0, which takes the first vertex's value as a flat input");
@@ -1917,7 +1913,6 @@ struct DrawInputs {
     std::vector<std::uint32_t> restartTable;
     const ShaderRecompiler::RecompileResult* emulatedMesh = nullptr;
     std::uint32_t expandedIndexCount = 0;
-    bool rectCorners = false;
     const VertexInputLayout& VertexLayout() const { return retainedVertexInput != nullptr ? *retainedVertexInput : vertexInput; }
 };
 
@@ -2135,7 +2130,6 @@ DrawInputs prepareDrawInputs(const Context& context, const State& state, const P
     inputs.indexBytes = drawPlan.indexBytes;
     inputs.fragmentOutputs = drawPlan.fragmentOutputs;
     inputs.shaderStages = drawPlan.shaderStages;
-    inputs.rectCorners = RectListCorners(state, shaders);
     inputs.meshGroups = drawPlan.meshGroups;
     inputs.meshLayers = drawPlan.meshLayers;
     inputs.meshLayerStride = drawPlan.meshLayerStride;
@@ -2891,7 +2885,6 @@ bool recordDrawCommandsImpl(const Context& context, VkCommandBuffer commands, co
         return true;
     }
     if (!inputs.vertexHandles.empty()) RecordBindVertexBuffers(context, commands, 0, static_cast<std::uint32_t>(inputs.vertexHandles.size()), inputs.vertexHandles.data(), inputs.vertexOffsets.data());
-    Require(!inputs.rectCorners || (args == nullptr && !draw.indexed && inputs.expandedIndexCount == 0u), "a rect list drawn as two triangles per rectangle was indexed or indirect");
     if (inputs.expandedIndexCount != 0u) {
         RecordBindIndexBuffer(context, commands, inputs.indexHandle, inputs.indexOffset, VK_INDEX_TYPE_UINT32);
         CountVkDraw(VkDrawKind::Indexed);
@@ -2908,7 +2901,7 @@ bool recordDrawCommandsImpl(const Context& context, VkCommandBuffer commands, co
             emitted = true;
         } else {
             CountVkDraw(VkDrawKind::Direct);
-            RecordDraw(context, commands, inputs.rectCorners ? draw.indexCount / 3u * 6u : draw.indexCount, draw.instanceCount, draw.firstVertex, draw.firstInstance);
+            RecordDraw(context, commands, draw.indexCount, draw.instanceCount, draw.firstVertex, draw.firstInstance);
             recorded(subdraw++);
             emitted = true;
         }
@@ -5568,7 +5561,14 @@ DrawResult Draw(const Context& context, const State& state, const Pm4::DrawParam
     PreparedDraw prepared(profile);
     if (const auto rewrite = rewriteLastProvokingVertex(context, state, draw, shaders)) {
         prepared.rewrite = &*rewrite;
-        if (prepareDraw(context, rewrite->state, rewrite->draw, shaders, snapshots, prepared)) recordPreparedDraw(context, rewrite->state, rewrite->draw, shaders, prepared);
+        std::vector<CompiledShader> turned(shaders.begin(), shaders.end());
+        std::optional<ShaderRecompiler::RecompileResult> pixel;
+        for (auto& shader : turned) {
+            if (shader.stage != ShaderRecompiler::ShaderStage::Fragment || shader.program == nullptr) continue;
+            pixel = LastVertexFirstPixel(state, *shader.program);
+            if (pixel) shader.program = &*pixel;
+        }
+        if (prepareDraw(context, rewrite->state, rewrite->draw, turned, snapshots, prepared)) recordPreparedDraw(context, rewrite->state, rewrite->draw, turned, prepared);
         return prepared.inputs.result;
     }
     prepared.recipeOut = recipeOut;

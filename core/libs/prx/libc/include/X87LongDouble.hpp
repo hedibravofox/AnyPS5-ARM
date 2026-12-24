@@ -6,8 +6,6 @@
 #include <limits>
 #include <type_traits>
 
-#if defined(__aarch64__)
-
 #include "prx/libc/include/GuestCpu.hpp"
 
 #define APS5_X87_VOLATILE
@@ -614,28 +612,5 @@ public:
     static constexpr X87LongDouble signaling_NaN() noexcept { return X87LongDouble(0xa000000000000000ull, 0x7fffu, nullptr); }
     static constexpr X87LongDouble denorm_min() noexcept { return X87LongDouble(1u, 0x0000u, nullptr); }
 };
-
-#else
-
-using X87LongDouble = long double;
-
-constexpr long double operator""_x87(const long double value) { return value; }
-
-#define APS5_X87_VOLATILE volatile
-
-using X87Complex = __complex__ long double;
-
-inline X87LongDouble X87Real(const X87Complex value) { return __real__ value; }
-
-inline X87LongDouble X87Imag(const X87Complex value) { return __imag__ value; }
-
-inline X87Complex X87MakeComplex(const X87LongDouble real, const X87LongDouble imaginary) {
-    X87Complex result;
-    __real__ result = real;
-    __imag__ result = imaginary;
-    return result;
-}
-
-#endif
 
 #endif

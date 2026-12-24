@@ -16,6 +16,7 @@
 #include "CompiledVariant.hpp"
 #include "VertexInputSpecialization.hpp"
 #include "FragmentOutputSpecialization.hpp"
+#include "EmitterSupport/ExecutionValues.hpp"
 #include "SpirvBackend/SpirvSpecialization.hpp"
 #include "RdnaDecoder/RdnaDescriptorFormat.hpp"
 #include "ShaderDiskCache.hpp"
@@ -1023,6 +1024,14 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
         bindings = bindingAllocator.Allocate(program, request.layout, false);
         targetOptions.registrationModules = false;
         result.spirv = spirvEmitter.Emit(program, inputInfo, bindings, targetOptions, &emitted);
+    }
+    if (const auto differences = DescribeExecutionValueDifferences(ComputeExecutionValues(program, inputInfo, targetOptions), emitted); !differences.empty()) {
+        static const bool verify = std::getenv("APS5_VERIFY_EXECUTION_VALUES") != nullptr;
+        char address[24];
+        std::snprintf(address, sizeof(address), "0x%llx", static_cast<unsigned long long>(request.shader.codeAddress));
+        const auto text = std::string("[execution-values] ") + address + " stage " + std::to_string(static_cast<unsigned>(stage)) + ": " + differences;
+        if (verify) throw std::runtime_error("APS5_VERIFY_EXECUTION_VALUES: " + text);
+        std::fprintf(stderr, "%s\n", text.c_str());
     }
     if (request.target.mslModules) {
         const char* kind = request.shader.stage == ShaderStage::Compute ? "compute" : request.shader.stage == ShaderStage::Vertex ? "vertex" : request.shader.stage == ShaderStage::Fragment ? "pixel" : nullptr;

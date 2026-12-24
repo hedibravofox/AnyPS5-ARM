@@ -1,4 +1,3 @@
-#if defined(__aarch64__)
 #include <cstdint>
 #include <dlfcn.h>
 #include <libunwind.h>
@@ -78,4 +77,3 @@ extern "C" bool LibcRaiseToHostHandler(void* exception) {
     _Unwind_RaiseException(unwind);
     return true;
 }
-#endif

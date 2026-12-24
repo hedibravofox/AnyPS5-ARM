@@ -27,6 +27,7 @@ constexpr std::uint32_t Pixels = Extent * Extent;
 constexpr std::uint32_t FirstVertex = 3;
 constexpr std::uint32_t Vertices = Pixels * 3u;
 constexpr std::uint32_t Records = Vertices + FirstVertex;
+constexpr std::uint32_t ShortPixels = 65536u / 3u;
 constexpr std::uint32_t FirstInstance = 2;
 constexpr std::uint32_t Instances = 3;
 constexpr std::uint32_t FloatFormat = 77;
@@ -55,7 +56,13 @@ struct Case {
     std::uint32_t firstInstance = 0;
     bool null = false;
     std::uint32_t boundsRule = 0;
+    std::uint32_t indexBytes = 0;
+
+    std::uint32_t Covered() const { return indexBytes == 2u ? ShortPixels : Pixels; }
 };
+
+alignas(256) std::array<std::uint16_t, ShortPixels * 3u> ShortIndices{};
+alignas(256) std::array<std::uint32_t, Vertices> LongIndices{};
 
 std::uint32_t Scrambled(std::uint32_t value) {
     value = (value ^ (value >> 16u)) * 0x45d9f3bu;
@@ -76,6 +83,8 @@ void FillInputs() {
         triangle[1] = at(x + 1.5f, y);
         triangle[2] = at(x, y + 1.5f);
     }
+    for (std::uint32_t index = 0; index < LongIndices.size(); ++index) LongIndices[index] = (Pixels - 1u - index / 3u) * 3u + index % 3u;
+    for (std::uint32_t index = 0; index < ShortIndices.size(); ++index) ShortIndices[index] = static_cast<std::uint16_t>((ShortPixels - 1u - index / 3u) * 3u + index % 3u);
     for (std::uint32_t record = 0; record < Records; ++record) {
         const auto index = record >= FirstVertex ? (record - FirstVertex) / 3u + ((record - FirstVertex) % 3u) * 0x5555u : 0x1234u + record;
         Elements[record] = {(index & 0xffffu) | (Scrambled(index) << 16u), Scrambled(index + 0x10000u), Scrambled(index + 0x20000u), Scrambled(index + 0x30000u)};
@@ -149,10 +158,16 @@ void Draw(AgcDriver::VulkanDevice& device, const Case& value, bool rectangles, I
     state.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     state.blend.colorWriteMask = 15u;
     state.blends = {state.blend};
-    const AgcDriver::Pm4::DrawParameters draw{0u, Vertices, 0u, value.instances, 0u, false, FirstVertex, value.firstInstance};
+    AgcDriver::Pm4::DrawParameters draw{0u, Vertices, 0u, value.instances, 0u, false, FirstVertex, value.firstInstance};
+    if (value.indexBytes != 0u) {
+        draw.indexed = true;
+        draw.indexCount = value.Covered() * 3u;
+        draw.indexSize = value.indexBytes;
+        draw.indexAddress = value.indexBytes == 2u ? reinterpret_cast<std::uintptr_t>(ShortIndices.data()) : reinterpret_cast<std::uintptr_t>(LongIndices.data());
+    }
     ShaderRecompiler::RecompileResult expanded;
     if (rectangles) {
-        const auto refusal = RectListRefusal(state, vertex, pixel, false, false, device.Target());
+        const auto refusal = RectListRefusal(state, vertex, pixel, device.Target());
         Require(refusal.empty(), value.name + ": the rect list is not drawn from Metal text: " + std::string(refusal));
         expanded = RectListVertex(vertex, pixel, false);
         Require(ShaderRecompiler::MslModulePullsVertexAttributes(expanded.msl.Words()) && !ShaderRecompiler::MslModulePullsVertexAttributes(vertex.msl.Words()), value.name + ": the expanded vertex function is not the one that fetches its own attributes");
@@ -178,7 +193,7 @@ void Compare(const Case& value, std::size_t distinct) {
     for (std::uint32_t pixel = 0; pixel < Pixels; ++pixel) {
         const auto& rectangle = RectangleImage[pixel];
         const auto& triangle = TriangleImage[pixel];
-        Require(triangle != Element{Unwritten, Unwritten, Unwritten, Unwritten}, value.name + ": the triangle of pixel " + std::to_string(pixel) + " was not drawn");
+        Require(pixel >= value.Covered() || triangle != Element{Unwritten, Unwritten, Unwritten, Unwritten}, value.name + ": the triangle of pixel " + std::to_string(pixel) + " was not drawn");
         seen.insert(triangle);
         if (rectangle == triangle || ++wrong > 4u) continue;
         listed += "; pixel " + std::to_string(pixel) + " of record " + Text(Elements[FirstVertex + pixel * 3u]) + " is " + Text(rectangle) + ", and " + Text(triangle) + " from Metal's own fetch";
@@ -247,8 +262,9 @@ int Run(AgcDriver::VulkanDevice& device) {
     Require(RectangleImage[Pixels - 1u] == Elements[0], "a stride of zero with bounds in bytes: the pixels hold " + Text(RectangleImage[Pixels - 1u]) + " and not the first record " + Text(Elements[0]));
     check({"a stride of zero with bounds in records", FloatFormat, 0u}, 1u);
     Require(RectangleImage[Pixels - 1u] == Element{}, "a stride of zero with bounds in records: the pixels hold " + Text(RectangleImage[Pixels - 1u]) + " and not zeros");
+    for (const auto bytes : {2u, 4u}) check({"indices of " + std::to_string(bytes) + " bytes", FloatFormat, sizeof(Element), 0u, 1u, 0u, false, 0u, bytes}, 4096u);
     check({"a null descriptor", FloatFormat, sizeof(Element), 0u, 1u, 0u, true}, 1u);
-    std::puts("rates: per instance, per vertex in several instances, a stride of zero and a null descriptor");
+    std::puts("rates: per instance, per vertex in several instances, a stride of zero, 16- and 32-bit indices and a null descriptor");
     return 0;
 }
 

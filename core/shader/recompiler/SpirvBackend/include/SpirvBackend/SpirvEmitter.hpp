@@ -1,6 +1,7 @@
 #ifndef CORE_SHADER_RECOMPILIER_SPIRVBACKEND_INCLUDE_SPIRVBACKEND_SPIRVEMITTER_HPP
 #define CORE_SHADER_RECOMPILIER_SPIRVBACKEND_INCLUDE_SPIRVBACKEND_SPIRVEMITTER_HPP
 
+#include "EmitterSupport/ExecutionValues.hpp"
 #include "EmitterSupport/TargetOptions.hpp"
 #include "IntermediateRepresentation/IrProgram.hpp"
 #include "Optimization/BindingAllocator.hpp"
@@ -14,15 +15,7 @@
 
 namespace ShaderRecompiler {
 
-struct SpirvEmitInfo {
-    bool fullSubgroups = false;
-    bool windowSelects = false;
-    bool functionLdsBuffer = false;
-    bool meshWindowBuffer = false;
-    std::uint32_t splitStateLanes = 0;
-    std::uint32_t scratchPoolSlotDwords = 0;
-    bool anySubgroupSize = false;
-    bool missingFloat64 = false;
+struct SpirvEmitInfo : ExecutionValues {
     std::string keptPastUnreachable;
 };
 

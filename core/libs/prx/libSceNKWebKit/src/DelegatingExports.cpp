@@ -8,7 +8,6 @@ extern "C" [[noreturn]] void APS5_VABI NKWebKitNullDelegate_nid_no_patch(const c
     throw std::invalid_argument(std::string(function) + " requires an object with a delegate");
 }
 
-#if defined(__aarch64__)
 #define NKWEBKIT_DELEGATE(name, delegate, slot) \
     __asm__(".text\n.p2align 2\n" APS5_ASM_FUNCTION(name) \
             "cbz x0, 1f\n" \
@@ -23,23 +22,6 @@ extern "C" [[noreturn]] void APS5_VABI NKWebKitNullDelegate_nid_no_patch(const c
             "2:\n" \
             ".asciz \"" name "\"\n" \
             APS5_ASM_FUNCTION_END(name));
-#else
-#define NKWEBKIT_DELEGATE(name, delegate, slot) \
-    __asm__(".text\n" APS5_ASM_FUNCTION(name) \
-            "test %rdi, %rdi\n" \
-            "jz 1f\n" \
-            "mov " delegate "(%rdi), %rdi\n" \
-            "test %rdi, %rdi\n" \
-            "jz 1f\n" \
-            "mov (%rdi), %rax\n" \
-            "jmp *" slot "(%rax)\n" \
-            "1:\n" \
-            "lea 2f(%rip), %rdi\n" \
-            APS5_ASM_TAIL_CALL("NKWebKitNullDelegate_nid_no_patch") \
-            "2:\n" \
-            ".asciz \"" name "\"\n" \
-            APS5_ASM_FUNCTION_END(name));
-#endif
 
 NKWEBKIT_DELEGATE("_ZN7WebCore11MediaPlayer10cancelLoadEv", "0x50", "0x20")
 

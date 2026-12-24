@@ -59,9 +59,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#if defined(__x86_64__)
-#include <emmintrin.h>
-#endif
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
@@ -84,7 +81,6 @@ private:
     int saved;
 };
 
-#if defined(__aarch64__)
 template<typename TInteger, typename TFloat>
 TInteger ConvertAsSse(TFloat value, bool truncate) {
     constexpr TFloat Limit = static_cast<TFloat>(std::uint64_t{1} << (sizeof(TInteger) * 8 - 1));
@@ -99,7 +95,6 @@ TInteger ConvertAsSse(TFloat value, bool truncate) {
     if (truncate && whole != original) GuestCpu::SetFpsr(GuestCpu::Fpsr() | GuestCpu::FpsrInexact);
     return static_cast<TInteger>(whole);
 }
-#endif
 
 struct ExtendedBits {
     std::uint64_t mantissa;
@@ -140,18 +135,6 @@ void RaiseLibcError(int exceptions) {
     const bool range = (exceptions & FE_INVALID) == 0 &&
         (exceptions & (FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW)) != 0;
     errno = range ? ERANGE : EDOM;
-}
-
-bool OverflowToInfinity(bool negative) {
-    const int mode = X87Math::fegetround();
-    return mode == FE_UPWARD ? !negative : mode == FE_DOWNWARD ? negative : mode == FE_TOWARDZERO ? false : true;
-}
-
-short OverflowScaled(X87LongDouble& value, X87LongDouble multiplier) {
-    const bool toInfinity = OverflowToInfinity(X87Math::signbit(multiplier));
-    value = X87Math::copysign(toInfinity ? std::numeric_limits<X87LongDouble>::infinity() : std::numeric_limits<X87LongDouble>::max(), multiplier);
-    RaiseLibcError(FE_OVERFLOW);
-    return toInfinity ? Infinite : Finite;
 }
 
 short ScaleExtended(X87LongDouble& value, long long exponent) {
@@ -200,18 +183,6 @@ short ScaleExtended(X87LongDouble& value, long long exponent) {
     if (roundUp) ++kept;
     value = JoinExtended(kept, static_cast<std::uint16_t>(sign | (kept >> 63)));
     return TestExtended(Bits(value));
-}
-
-short FinishExpScale(X87LongDouble& value, long long exponent) {
-    const short result = ScaleExtended(value, exponent);
-    if (result == Infinite) RaiseLibcError(FE_OVERFLOW);
-    if (result == Zero || result == Denormal) RaiseLibcError(FE_UNDERFLOW);
-    return result;
-}
-
-short UnderflowScaled(X87LongDouble& value, X87LongDouble multiplier) {
-    value = X87Math::copysign(0.0_x87, multiplier);
-    return Zero;
 }
 
 short ExpScaled(X87LongDouble& x, long long scale, X87LongDouble multiplier) {
@@ -356,14 +327,6 @@ T Remainder(T x, T y) {
 
 int Exponent(std::int64_t exponent) {
     return static_cast<int>(std::clamp<std::int64_t>(exponent, INT_MIN, INT_MAX));
-}
-
-void StoreExtended(X87LongDouble* value, const ExtendedBits& bits) {
-    unsigned char bytes[sizeof(X87LongDouble)] = {};
-    std::memcpy(bytes, value, sizeof(bytes));
-    std::memcpy(bytes, &bits.mantissa, sizeof(bits.mantissa));
-    std::memcpy(bytes + 8, &bits.signExponent, sizeof(bits.signExponent));
-    std::memcpy(value, bytes, sizeof(bytes));
 }
 
 bool ExtendedNan(const ExtendedBits& bits) {
@@ -606,12 +569,7 @@ short VersionedExp(TFloat* value, TFloat y, short scale, TScale scaleBits) {
     const TFloat scaled = x * Constants::inverseLog;
     const TFloat rounded = scaled + (scaled < 0 ? -Constants::half : Constants::half);
     int whole;
-#if defined(__x86_64__)
-    if constexpr (single) whole = _mm_cvtt_ss2si(_mm_set_ss(rounded));
-    else whole = _mm_cvttsd_si32(_mm_set_sd(rounded));
-#else
     whole = ConvertAsSse<int>(rounded, true);
-#endif
     const TFloat count = static_cast<TFloat>(static_cast<short>(whole));
     x = X87Math::fma(count, Constants::highLog, x);
     x = X87Math::fma(count, Constants::lowLog, x);
@@ -974,15 +932,6 @@ float APS5_VABI rintf_nid_postfix(float x) { return X87Math::isnan(x) ? x + x : 
 float APS5_VABI nearbyintf_nid_postfix(float x) { return X87Math::isnan(x) ? x + x : X87Math::rintf(x); }
 double APS5_VABI nearbyint_nid_postfix(double x) { return X87Math::isnan(x) ? x + x : X87Math::rint(x); }
 
-#if defined(__x86_64__)
-std::int64_t APS5_VABI lrint_nid_postfix(double x) { return _mm_cvtsd_si64(_mm_set_sd(x)); }
-
-std::int64_t APS5_VABI lrintf_nid_postfix(float x) { return _mm_cvtss_si64(_mm_set_ss(x)); }
-
-long long APS5_VABI llrint_nid_postfix(double x) { return _mm_cvtsd_si64(_mm_set_sd(x)); }
-
-long long APS5_VABI llrintf_nid_postfix(float x) { return _mm_cvtss_si64(_mm_set_ss(x)); }
-#else
 std::int64_t APS5_VABI lrint_nid_postfix(double x) { return ConvertAsSse<std::int64_t>(x, false); }
 
 std::int64_t APS5_VABI lrintf_nid_postfix(float x) { return ConvertAsSse<std::int64_t>(x, false); }
@@ -990,7 +939,6 @@ std::int64_t APS5_VABI lrintf_nid_postfix(float x) { return ConvertAsSse<std::in
 long long APS5_VABI llrint_nid_postfix(double x) { return ConvertAsSse<long long>(x, false); }
 
 long long APS5_VABI llrintf_nid_postfix(float x) { return ConvertAsSse<long long>(x, false); }
-#endif
 
 double APS5_VABI drem_nid_postfix(double x, double y) {
     return Remainder(x, y);

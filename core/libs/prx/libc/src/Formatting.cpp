@@ -75,27 +75,12 @@ bool HasGuestConversion(const char* format) {
 }
 
 bool RequiresGuestFormatting(const char* format) {
-#if defined(__aarch64__)
     return true;
-#else
-    return HasGuestConversion(format);
-#endif
 }
 
 int FormatBounded(char* buffer, std::size_t size, const char* format, APS5_VA_LIST arguments) {
     if (HasGuestConversion(format)) return LibcDetail::FormatWindows(buffer, size, format, arguments);
 
-#if !defined(__aarch64__)
-    const int savedErrno = errno;
-    std::va_list copy;
-    va_copy(copy, arguments);
-    const auto capacity = std::min(size, static_cast<std::size_t>(INT_MAX) + 1);
-    const int result = std::vsnprintf(buffer, capacity, format, copy);
-    va_end(copy);
-    if (result >= 0 || errno != EOVERFLOW) return result;
-
-    errno = savedErrno;
-#endif
     try {
         return LibcDetail::FormatWindows(buffer, size, format, arguments);
     } catch (const std::overflow_error&) {
@@ -109,9 +94,7 @@ bool IsWideScan(const std::string& length, char conversion) {
 }
 
 bool HasGuestWideScan(const char* format) {
-#if defined(__aarch64__)
     return true;
-#endif
     if (format == nullptr) return false;
     while ((format = std::strchr(format, '%')) != nullptr) {
         ++format;
@@ -227,7 +210,6 @@ int HostSscanf(const char* input, const char* format, ...) {
 }
 
 int HostScanTarget(const char* input, const char* directive, void* target, int* consumed) {
-#if defined(__aarch64__)
     const std::size_t size = std::strlen(directive);
     if (size >= 4 && std::strcmp(directive + size - 2, "%n") == 0 && directive[size - 4] == 'L' && std::strchr("aAeEfFgG", directive[size - 3]) != nullptr) {
         std::string host(directive);
@@ -242,7 +224,6 @@ int HostScanTarget(const char* input, const char* directive, void* target, int* 
         }
         return matched;
     }
-#endif
     return HostSscanf(input, directive, target, consumed);
 }
 
@@ -971,11 +952,7 @@ int APS5_VABI vsprintf_nid_postfix(char* str, const char* format, VaList* args) 
 }
 
 int APS5_VABI vsnprintf_nid_postfix(char* str, size_t size, const char* format, VaList* c) {
-#if defined(__aarch64__)
     return FormatBounded(str, size, format, c);
-#else
-    return FormatBounded(str, size, format, *reinterpret_cast<std::va_list*>(c));
-#endif
 }
 
 static int FormatTerminated(const char* badArgument, const char* badFormat, const char* overflow, char* buffer, size_t size, const char* format, const void* args) {

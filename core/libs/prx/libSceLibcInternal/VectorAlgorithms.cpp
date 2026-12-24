@@ -5,17 +5,12 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
-#if defined(__aarch64__)
 #include "prx/libc/include/GuestCpu.hpp"
 #include <bit>
 #include <type_traits>
-#else
-#include <emmintrin.h>
-#endif
 
 namespace {
 
-#if defined(__aarch64__)
 using Floats = std::array<float, 4>;
 using Doubles = std::array<double, 2>;
 
@@ -180,66 +175,6 @@ TVector LastMaximum(TVector value, TVector current) {
     if (!Less(operands) && !Equal(operands)) value[0] = current[0];
     return value;
 }
-#else
-using Floats = __m128;
-using Doubles = __m128d;
-
-Floats PackedMin(Floats first, Floats second) { return _mm_min_ps(first, second); }
-Doubles PackedMin(Doubles first, Doubles second) { return _mm_min_pd(first, second); }
-Floats PackedMax(Floats first, Floats second) { return _mm_max_ps(first, second); }
-Doubles PackedMax(Doubles first, Doubles second) { return _mm_max_pd(first, second); }
-Floats ScalarMin(Floats first, Floats second) { return _mm_min_ss(first, second); }
-Doubles ScalarMin(Doubles first, Doubles second) { return _mm_min_sd(first, second); }
-Floats ScalarMax(Floats first, Floats second) { return _mm_max_ss(first, second); }
-Doubles ScalarMax(Doubles first, Doubles second) { return _mm_max_sd(first, second); }
-
-Floats Scalar(float value) { return _mm_set_ss(value); }
-Doubles Scalar(double value) { return _mm_set_sd(value); }
-float ScalarValue(Floats value) { return _mm_cvtss_f32(value); }
-double ScalarValue(Doubles value) { return _mm_cvtsd_f64(value); }
-
-template<typename TValue>
-auto LoadScalar(const unsigned char* address) {
-    if constexpr (sizeof(TValue) == 4) return _mm_load_ss(reinterpret_cast<const float*>(address));
-    else return _mm_load_sd(reinterpret_cast<const double*>(address));
-}
-
-template<typename TValue>
-auto LoadPacked(const unsigned char* address) {
-    if constexpr (sizeof(TValue) == 4) return _mm_loadu_ps(reinterpret_cast<const float*>(address));
-    else return _mm_loadu_pd(reinterpret_cast<const double*>(address));
-}
-
-Floats SwapHalves(Floats value) { return _mm_shuffle_ps(value, value, _MM_SHUFFLE(1, 0, 3, 2)); }
-Floats SwapPairs(Floats value) { return _mm_shuffle_ps(value, value, _MM_SHUFFLE(2, 3, 0, 1)); }
-Floats OddLanes(Floats value) { return _mm_shuffle_ps(value, value, _MM_SHUFFLE(3, 3, 1, 1)); }
-Doubles SwapHalves(Doubles value) { return _mm_shuffle_pd(value, value, 1); }
-Doubles HighLane(Doubles value) { return _mm_unpackhi_pd(value, value); }
-
-int LessMask(Floats first, Floats second) { return _mm_movemask_ps(_mm_cmplt_ps(first, second)); }
-int LessMask(Doubles first, Doubles second) { return _mm_movemask_pd(_mm_cmplt_pd(first, second)); }
-int EqualMask(Floats first, Floats second) { return _mm_movemask_ps(_mm_cmpeq_ps(first, second)); }
-int EqualMask(Doubles first, Doubles second) { return _mm_movemask_pd(_mm_cmpeq_pd(first, second)); }
-bool Greater(Floats first, Floats second) { return _mm_ucomigt_ss(first, second); }
-bool Greater(Doubles first, Doubles second) { return _mm_ucomigt_sd(first, second); }
-bool GreaterEqual(Floats first, Floats second) { return _mm_ucomige_ss(first, second); }
-bool GreaterEqual(Doubles first, Doubles second) { return _mm_ucomige_sd(first, second); }
-
-template<typename TVector>
-void ForceEvaluation(TVector value) {
-    asm volatile("" : : "x"(value));
-}
-
-Floats LastMaximum(Floats value, Floats current) {
-    const auto keep = _mm_cmpnle_ss(current, value);
-    return _mm_or_ps(_mm_and_ps(keep, current), _mm_andnot_ps(keep, value));
-}
-
-Doubles LastMaximum(Doubles value, Doubles current) {
-    const auto keep = _mm_cmpnle_sd(current, value);
-    return _mm_or_pd(_mm_and_pd(keep, current), _mm_andnot_pd(keep, value));
-}
-#endif
 
 template<typename TValue>
 bool IsValidRange(const void* first, const void* last) {

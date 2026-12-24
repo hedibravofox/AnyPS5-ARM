@@ -23,11 +23,7 @@
 #include <thread>
 #include <stdexcept>
 #include <string>
-#if defined(__x86_64__)
-#include <xmmintrin.h>
-#else
 #include <dlfcn.h>
-#endif
 
 #ifdef APS5_ASAN
 #include <sanitizer/asan_interface.h>
@@ -145,7 +141,6 @@ static void CompletePendingSuspend() {
 extern "C" void Aps5FiberSwitchStack_nid_no_patch(void** save, void** load, Fiber* start);
 extern "C" void Aps5FiberTrampoline_nid_no_patch();
 
-#if defined(__aarch64__)
 #define APS5_FIBER_TRAMPOLINE_START "    mov x19, x2\n    b " APS5_ASM_SYMBOL("Aps5FiberTrampoline_nid_no_patch") "\n"
 asm(".text\n"
     ".p2align 2\n"
@@ -232,56 +227,6 @@ static std::uint64_t DefaultFpcr() {
     if ((FIBER_DEFAULT_MXCSR & 0x8040u) != 0) fpcr |= 1ull << 24;
     return fpcr;
 }
-#else
-
-asm(".text\n"
-    APS5_ASM_FUNCTION("Aps5FiberSwitchStack_nid_no_patch") R"(
-    push %rbp
-    push %rbx
-    push %r12
-    push %r13
-    push %r14
-    push %r15
-    sub $8, %rsp
-    stmxcsr 0(%rsp)
-    fnstcw 4(%rsp)
-    mov %rsp, (%rdi)
-    mov (%rsi), %rsp
-    test %rdx, %rdx
-    jz 1f
-    mov %rdx, %r12
-    jmp )" APS5_ASM_SYMBOL("Aps5FiberTrampoline_nid_no_patch") R"(
-1:
-    ldmxcsr 0(%rsp)
-    fldcw 4(%rsp)
-    add $8, %rsp
-    pop %r15
-    pop %r14
-    pop %r13
-    pop %r12
-    pop %rbx
-    pop %rbp
-    ret
-)" APS5_ASM_FUNCTION_END("Aps5FiberSwitchStack_nid_no_patch")
-    APS5_ASM_FUNCTION("Aps5FiberTrampoline_nid_no_patch") R"(
-    mov %r12, %rdi
-    and $-16, %rsp
-    push $0
-    push $0
-    mov %rsp, %rbp
-    call )" APS5_FIBER_ENTRY_SYMBOL R"(
-    ud2
-)" APS5_ASM_FUNCTION_END("Aps5FiberTrampoline_nid_no_patch"));
-
-struct InitialFrame {
-    std::uint32_t mxcsr;
-    std::uint16_t fpuControl;
-    std::uint16_t padding;
-    std::uint64_t r15, r14, r13, r12, rbx, rbp;
-    std::uint64_t returnAddress;
-};
-static_assert(sizeof(InitialFrame) == 8 + 6 * 8 + 8, "initial fiber frame must match Aps5FiberSwitchStack_nid_no_patch");
-#endif
 
 static StackBounds CurrentBounds() {
 #ifdef APS5_ASAN
@@ -342,9 +287,7 @@ static std::uint8_t* StackTop(const Fiber* fiber) {
 
 static std::uint64_t* SizedWindow(const Fiber* fiber) {
     if (!fiber->context) return nullptr;
-#if defined(__aarch64__)
     if (GuestRuntime()) return reinterpret_cast<std::uint64_t*>(fiber->context);
-#endif
     return reinterpret_cast<std::uint64_t*>(StackTop(fiber) - fiber->contextSize);
 }
 
@@ -397,7 +340,6 @@ static Fiber* AsFiber(FiberObject* object) {
     return fiber && fiber->magic == FIBER_MAGIC ? fiber : nullptr;
 }
 
-#if defined(__aarch64__)
 static std::uint64_t GuestStackTop(const Fiber* fiber) {
     if (!fiber->context) return 0;
     return reinterpret_cast<std::uint64_t>(fiber->context + fiber->contextSize) & ~std::uint64_t(15);
@@ -425,18 +367,6 @@ static void ReleaseGuest(Fiber* fiber) {
     if (runtime && fiber->guestState) runtime->destroy(fiber->guestState);
     fiber->guestState = nullptr;
 }
-#else
-static void StartGuest(Fiber* fiber) {
-    if (!fiber->context && fiber->setFpuRegisters) {
-        _mm_setcsr(FIBER_DEFAULT_MXCSR);
-        asm volatile("fldcw %0" : : "m"(FIBER_DEFAULT_FPU_CONTROL));
-    }
-}
-
-static void ResumeGuest() {}
-
-static void ReleaseGuest(Fiber*) {}
-#endif
 
 extern "C" [[noreturn]] void Aps5FiberMain_nid_no_patch(Fiber* fiber) {
     CompletePendingSuspend();
@@ -459,20 +389,8 @@ static void PrepareInitialStack(Fiber* fiber) {
     const auto top = reinterpret_cast<std::uintptr_t>(StackTop(fiber)) & ~static_cast<std::uintptr_t>(15);
     auto* frame = reinterpret_cast<InitialFrame*>(top - 256);
     std::memset(frame, 0, sizeof(*frame));
-#if defined(__aarch64__)
     frame->fpcr = fiber->setFpuRegisters ? DefaultFpcr() : ReadFpcr();
     frame->x19 = reinterpret_cast<std::uint64_t>(fiber);
-#else
-    std::uint16_t control = FIBER_DEFAULT_FPU_CONTROL;
-    if (fiber->setFpuRegisters) {
-        frame->mxcsr = FIBER_DEFAULT_MXCSR;
-    } else {
-        frame->mxcsr = _mm_getcsr();
-        asm volatile("fnstcw %0" : "=m"(control));
-    }
-    frame->fpuControl = control;
-    frame->r12 = reinterpret_cast<std::uint64_t>(fiber);
-#endif
     frame->returnAddress = reinterpret_cast<std::uint64_t>(&Aps5FiberTrampoline_nid_no_patch);
     fiber->savedStack = frame;
 }
@@ -502,11 +420,7 @@ static int32_t ValidateContext(const void* addr_context, uint64_t size_context) 
 static void AttachStack(Fiber* fiber, void* addr_context, uint64_t size_context) {
     fiber->context = static_cast<std::uint8_t*>(addr_context);
     fiber->contextSize = size_context;
-#if defined(__aarch64__)
     if (size_context < FIBER_GUEST_STACK_MIN || GuestRuntime()) AllocateHostStack(fiber);
-#else
-    if (size_context < FIBER_GUEST_STACK_MIN) AllocateHostStack(fiber);
-#endif
     if (fiber->contextSizeCheck) {
         auto* words = SizedWindow(fiber);
         std::fill(words, words + size_context / sizeof(std::uint64_t), FIBER_CONTEXT_FILL);

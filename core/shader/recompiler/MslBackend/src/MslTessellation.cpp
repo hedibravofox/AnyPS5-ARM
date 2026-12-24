@@ -88,7 +88,9 @@ Layout LayoutOf(const IrProgram& program, const ShaderTessellationInputInfo& tes
             if (instruction->Opcode() != IrOpcode::GetTessellationAttribute && instruction->Opcode() != IrOpcode::SetTessellationAttribute) continue;
             const auto kind = KindOf(*instruction);
             switch (kind) {
-            case TessellationAttribute::ControlInput: layout.readsLocal = true; break;
+            case TessellationAttribute::LocalOutput: layout.writesLocal = true; break;
+            case TessellationAttribute::InstanceOutput: layout.writesInstance = true; break;
+            case TessellationAttribute::ControlInput: layout.readsLocalRecord = layout.readsLocal = true; break;
             case TessellationAttribute::InstanceInput: layout.readsLocal = true; layout.readsInstance = true; break;
             case TessellationAttribute::ControlOutput: (Reads(*instruction) ? layout.readsControl : layout.writesControl) = true; break;
             case TessellationAttribute::EvaluationInput: layout.readsControl = true; break;
@@ -146,6 +148,32 @@ std::optional<std::string> BarrierRefusal(const IrProgram& program) {
 std::uint32_t ModesWord(const Layout& layout) {
     if (layout.stage != Stage::Control && layout.stage != Stage::Evaluation) return 0u;
     return MslModuleTessellationFlag | layout.tess.domain | layout.tess.partitioning << 2u | layout.tess.outputTopology << 4u | std::min(layout.tess.outputControlPoints, 255u) << 8u | std::min(layout.tess.inputControlPoints, 255u) << 16u;
+}
+
+void AddInterface(const Layout& layout, ShaderModuleFacts& facts) {
+    const auto add = [](std::vector<std::uint32_t>& locations, std::uint32_t first, std::uint32_t count, std::uint32_t flags) {
+        for (std::uint32_t index = 0; index < count; ++index) locations.push_back((first + index) | flags);
+    };
+    const auto local = Vectors(layout.localStride);
+    const auto control = Vectors(layout.controlStride);
+    const auto patch = Vectors(layout.patchStride);
+    switch (layout.stage) {
+    case Stage::Local:
+        if (layout.writesLocal) add(facts.outputs, 0u, local, 0u);
+        if (layout.writesInstance) add(facts.outputs, local, 1u, ShaderModuleFacts::ScalarLocation);
+        break;
+    case Stage::Control:
+        if (layout.readsLocalRecord) add(facts.inputs, 0u, local, 0u);
+        if (layout.readsInstance) add(facts.inputs, local, 1u, ShaderModuleFacts::ScalarLocation);
+        if (layout.writesControl || layout.readsControl) add(facts.outputs, 0u, control, 0u);
+        if (layout.writesPatch || layout.readsPatch) add(facts.outputs, control, patch, ShaderModuleFacts::PatchLocation);
+        break;
+    case Stage::Evaluation:
+        if (layout.readsControl) add(facts.inputs, 0u, control, 0u);
+        if (layout.readsPatch) add(facts.inputs, control, patch, ShaderModuleFacts::PatchLocation);
+        break;
+    default: break;
+    }
 }
 
 std::string Interface(const Layout& layout) {

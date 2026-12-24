@@ -1,5 +1,5 @@
 if(BUILD_TESTING)
-    foreach(textAloneTest IN ITEMS bitfield_mask flat_loads global_loads global_vcc_base vop3_carry_out vop3_mad_i64)
+    foreach(textAloneTest IN ITEMS bitfield_mask flat_loads global_loads global_vcc_base packed_vertex_fetch provoking_vertex list_restart color_logic_op vop3_carry_out vop3_mad_i64)
         add_test(NAME agc_text_alone_${textAloneTest} COMMAND ${CMAKE_COMMAND} -E env --unset=APS5_VERIFY_MSL --unset=APS5_VERIFY_MSL_BINDINGS --unset=APS5_VERIFY_EXECUTION_VALUES
                 $<TARGET_FILE:agc_driver_${textAloneTest}_tests>)
         set_tests_properties(agc_text_alone_${textAloneTest} PROPERTIES

@@ -6651,6 +6651,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             for (const auto& [index, location] : parameterOutputs) locations.insert(location);
             facts.outputs.assign(locations.begin(), locations.end());
             for (const auto& [location, attribute] : vertexAttributes) facts.inputs.push_back(location);
+            MslTessellation::AddInterface(tess, facts);
         }
         if (pixelStage) {
             facts.earlyFragmentTests = DeclaresEarlyTests();

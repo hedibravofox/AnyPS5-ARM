@@ -1,5 +1,6 @@
 #include "BdaAbi.hpp"
 #include "EmitterSupport/ProgramRequirements.hpp"
+#include "MslBackend/MslEmitter.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DrawVerifier.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PipelineSpecialization.hpp"
@@ -707,9 +708,32 @@ Module InterfaceOf(const CompiledShader& compiled, const State& state) {
     const auto& facts = shader.facts;
     Module module;
     if (EmulatedMesh(compiled)) return module;
-    if (compiled.stage == ShaderRecompiler::ShaderStage::Vertex) {
+    using Stage = ShaderRecompiler::ShaderStage;
+    const auto record = [](std::map<std::uint32_t, std::string>& locations, std::uint32_t fact) {
+        const bool patch = (fact & ShaderRecompiler::ShaderModuleFacts::PatchLocation) != 0u;
+        const bool scalar = (fact & ShaderRecompiler::ShaderModuleFacts::ScalarLocation) != 0u;
+        Require(locations.emplace(fact & ~ShaderRecompiler::ShaderModuleFacts::ScalarLocation, std::string(patch ? "patch:" : "vertex:") + (scalar ? "u32" : "u32x4")).second, "duplicate tessellation interface location");
+    };
+    if (compiled.stage == Stage::TessellationControl || compiled.stage == Stage::TessellationEvaluation) {
+        Require(shader.vertexAttributes.empty(), "vertex attribute metadata is invalid for this stage");
+        const auto modes = ShaderRecompiler::MslModuleTessellationModes(shader.msl.Unpacked().Words());
+        Require(modes.has_value() && modes->inputControlPoints == state.stages.tessellation->inputControlPoints && modes->outputControlPoints == state.stages.tessellation->outputControlPoints, "tessellation stage disagrees with control-point count");
+        for (const auto fact : facts.inputs) record(module.inputs, fact);
+        if (compiled.stage == Stage::TessellationControl) {
+            for (const auto fact : facts.outputs) record(module.outputs, fact);
+            return module;
+        }
+        for (const auto location : facts.outputs) module.outputs.emplace(location, "vertex:f32x4");
+        Require(state.rasterizerDiscard || facts.exportsPosition, "vertex shader does not export position");
+        return module;
+    }
+    if (compiled.stage == Stage::Vertex || compiled.stage == Stage::Local) {
         for (const auto& attribute : shader.vertexAttributes) Require(module.inputs.emplace(attribute.location, "vertex:" + VertexAttributeSignature(attribute)).second, "duplicate vertex attribute metadata");
         Require(module.inputs.size() == facts.inputs.size() && std::ranges::all_of(facts.inputs, [&](std::uint32_t location) { return module.inputs.contains(location); }), "vertex attribute metadata disagrees with shader input");
+        if (compiled.stage == Stage::Local) {
+            for (const auto fact : facts.outputs) record(module.outputs, fact);
+            return module;
+        }
         for (const auto location : facts.outputs) module.outputs.emplace(location, "vertex:f32x4");
         Require(state.rasterizerDiscard || facts.exportsPosition, "vertex shader does not export position");
         return module;
@@ -783,7 +807,7 @@ std::set<std::uint32_t> ValidateShaders(std::span<const CompiledShader> shaders,
         Require(shaders[i].stage == expected, "graphics stage order disagrees");
         for (const auto& binding : shaders[i].program->bindings) Require(binding.descriptorSet == ShaderRecompiler::RuntimeAbi::DescriptorSet || (shaders[i].stage == ShaderRecompiler::ShaderStage::Fragment && binding.descriptorSet == ShaderRecompiler::RuntimeAbi::FragmentDescriptorSet), "graphics resource uses a descriptor set other than its stage's");
         const auto inspect = [&] { return Inspect(shaders[i], state, rectCorners, subgroup, fragmentShaderBarycentric, descriptorIndexing, imageInt64Atomics, geometryShader, sampleRateShading, bufferInt64Atomics, shaderClipDistance, shaderCullDistance, viewportIndexLayer, runtimeDescriptorArray, demoteToHelperInvocation, shaderTerminateInvocation, shaderResourceMinLod, fmaFloat16, primitiveLocations); };
-        const bool written = !shaders[i].program->msl.empty() && (emulated || (shaders.size() == 2u && state.stages.path == ShaderPath::Vertex && !rectPatches));
+        const bool written = !shaders[i].program->msl.empty() && (emulated || (tessellation && !captured) || (shaders.size() == 2u && state.stages.path == ShaderPath::Vertex && !rectPatches));
         const auto current = written ? InterfaceOf(shaders[i], state) : inspect();
         if (written && DrawsCompareSpirv()) {
             const auto inspected = inspect();

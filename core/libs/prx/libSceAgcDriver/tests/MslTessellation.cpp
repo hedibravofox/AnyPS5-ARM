@@ -58,7 +58,7 @@ alignas(256) constexpr std::array<std::uint32_t, 87> MergedHullCode{
 alignas(256) constexpr std::array<std::uint16_t, 9> Indices{};
 constexpr std::array<std::uint32_t, 5> Capabilities{spv::CapabilityTessellation, spv::CapabilityDrawParameters, spv::CapabilityClipDistance, spv::CapabilityInt64, spv::CapabilityStorageImageWriteWithoutFormat};
 
-ShaderRecompiler::RecompileResult Compile(ShaderStage stage, std::span<const std::uint32_t> code, std::uint32_t instances, bool mergedHull = false) {
+ShaderRecompiler::RecompileResult Compile(ShaderStage stage, std::span<const std::uint32_t> code, std::uint32_t instances, bool mergedHull = false, bool omitSpirv = false) {
     alignas(256) static std::array<std::uint32_t, 64> plainBuffer{};
     static const auto plainAddress = reinterpret_cast<std::uintptr_t>(plainBuffer.data());
     static const std::array<std::uint32_t, 16> hullData{0x1000u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, static_cast<std::uint32_t>(plainAddress), static_cast<std::uint32_t>(plainAddress >> 32u) & 0xffffu, static_cast<std::uint32_t>(sizeof(plainBuffer)), 0x00014facu};
@@ -79,6 +79,7 @@ ShaderRecompiler::RecompileResult Compile(ShaderStage stage, std::span<const std
     request.target.supportedCapabilities = Capabilities;
     request.target.tessellation = ShaderRecompiler::TessellationTargetLimits{32u, 128u, 128u, 120u, 4096u, 128u, 128u};
     request.target.mslModules = true;
+    request.target.omitSpirv = omitSpirv;
     request.layout.pushConstantSizeBytes = ShaderRecompiler::TessellationLevelPushOffsetBytes;
     request.graphics = ShaderRecompiler::GraphicsCompileContext{hull ? 0u : 8u, {}, std::nullopt, ShaderRecompiler::TessellationConfiguration{3u, 3u, 1u, 2u, 2u, 4u, 8u}, {reinterpret_cast<std::uintptr_t>(Indices.data()), static_cast<std::uint32_t>(Indices.size()), 2, instances}};
     request.graphics->tessellation->mergedHull = mergedHull;
@@ -115,6 +116,29 @@ void StageTest() {
     const auto domain = Compile(ShaderStage::TessellationEvaluation, DomainPatchRead, 2u);
     RequireModes(domain, "the evaluation program");
     Require(CountText(MslSource(domain, "domain"), "[[patch(triangle, 3)]]") == 1u, "the evaluation function does not take patches of 3 control points");
+}
+
+void InterfaceTest() {
+    using ShaderRecompiler::ShaderModuleFacts;
+    const auto compile = [](ShaderStage stage, std::span<const std::uint32_t> code) {
+        const auto both = Compile(stage, code, 2u);
+        auto alone = Compile(stage, code, 2u, false, true);
+        const auto name = "stage " + std::to_string(static_cast<unsigned>(stage));
+        Require(!both.spirv.empty() && alone.spirv.empty() && !alone.msl.empty(), name + " did not leave out SPIR-V beside its Metal text");
+        Require(std::ranges::equal(both.msl.Words(), alone.msl.Words()) && both.facts == alone.facts, name + " has another Metal text or other facts without SPIR-V");
+        return alone;
+    };
+    const auto local = compile(ShaderStage::Local, LocalCode);
+    const auto hull = compile(ShaderStage::TessellationControl, HullRelativeData);
+    const auto domain = compile(ShaderStage::TessellationEvaluation, DomainPatchRead);
+    const auto linked = [](const auto& reader, const auto& writer) {
+        return !reader.facts.inputs.empty() && std::ranges::all_of(reader.facts.inputs, [&](std::uint32_t location) { return std::ranges::find(writer.facts.outputs, location) != writer.facts.outputs.end(); });
+    };
+    Require(linked(hull, local), "the control program reads a location the local program does not write");
+    Require(linked(domain, hull), "the evaluation program reads a location the control program does not write");
+    Require(std::ranges::any_of(hull.facts.inputs, [](std::uint32_t location) { return (location & ShaderModuleFacts::ScalarLocation) != 0u; }), "the control program of two instances does not name the instance it reads");
+    Require(std::ranges::any_of(domain.facts.inputs, [](std::uint32_t location) { return (location & ShaderModuleFacts::PatchLocation) != 0u; }), "the evaluation program does not name the patch records it reads");
+    Require(domain.facts.exportsPosition, "the evaluation program names no position");
 }
 
 void SilentOperationTest() {
@@ -191,6 +215,7 @@ int main() {
     try {
         InstancedPatchIndexTest();
         StageTest();
+        InterfaceTest();
         SilentOperationTest();
         BeforeBarrierTest();
         ControlPointLimitTest();

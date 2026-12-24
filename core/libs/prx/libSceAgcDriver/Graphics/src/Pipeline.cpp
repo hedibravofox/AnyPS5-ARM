@@ -102,16 +102,23 @@ bool PipelineBuildStartLogging() {
 
 namespace {
 
-std::string buildStartStage(std::uint32_t stage, const ShaderRecompiler::RecompileResult& shader) {
+std::string buildStartModule(const char* form, std::span<const std::uint32_t> words) {
+    if (words.empty()) return {};
     std::uint64_t fingerprint = 0xcbf29ce484222325ull;
-    for (const auto byte : std::as_bytes(std::span<const std::uint32_t>(shader.spirv.data(), shader.spirv.size()))) {
+    for (const auto byte : std::as_bytes(words)) {
         fingerprint ^= static_cast<std::uint8_t>(byte);
         fingerprint *= 0x100000001b3ull;
     }
-    const auto identity = DescribedPipelineIdentity(shader);
-    char text[160];
-    std::snprintf(text, sizeof(text), " stage %u module %016llx%016llx spirv %zu words fnv %016llx", static_cast<unsigned>(stage), static_cast<unsigned long long>(identity.high), static_cast<unsigned long long>(identity.low), static_cast<std::size_t>(shader.spirv.size()), static_cast<unsigned long long>(fingerprint));
+    char text[80];
+    std::snprintf(text, sizeof(text), " %s %zu words fnv %016llx", form, words.size(), static_cast<unsigned long long>(fingerprint));
     return text;
+}
+
+std::string buildStartStage(std::uint32_t stage, const ShaderRecompiler::RecompileResult& shader) {
+    const auto identity = DescribedPipelineIdentity(shader);
+    char text[80];
+    std::snprintf(text, sizeof(text), " stage %u module %016llx%016llx", static_cast<unsigned>(stage), static_cast<unsigned long long>(identity.high), static_cast<unsigned long long>(identity.low));
+    return text + buildStartModule("metal", shader.msl.Words()) + buildStartModule("spirv", shader.spirv.Words());
 }
 
 std::uint64_t currentThreadHash() {
@@ -2395,7 +2402,7 @@ bool DefersPipelineBuild(std::span<const CompiledShader> shaders) {
     std::size_t words = 0;
     for (const auto& shader : shaders) {
         if (shader.program == nullptr || shader.program->Identity().Empty()) return false;
-        words += shader.program->spirv.size();
+        words += shader.program->SpirvWords();
     }
     return words >= threshold;
 }

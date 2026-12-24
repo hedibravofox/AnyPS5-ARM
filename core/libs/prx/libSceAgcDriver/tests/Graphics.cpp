@@ -15087,6 +15087,17 @@ void pipelineDeferredBuildTests() {
     const auto mainLayout = makeHandle<VkDescriptorSetLayout>();
     const auto fragmentLayout = makeHandle<VkDescriptorSetLayout>();
     Require(DefersPipelineBuild(shaders), "APS5_ASYNC_PIPELINE_WORDS=1 did not defer a pipeline with SPIR-V");
+    {
+        auto textVertex = *vertex;
+        auto textFragment = fragment;
+        for (auto* shader : {&textVertex, &textFragment}) {
+            shader->emittedSpirvWords = static_cast<std::uint32_t>(shader->spirv.size());
+            shader->msl = shader->spirv;
+            shader->spirv = ShaderRecompiler::SharedSpirv{};
+        }
+        const std::array<CompiledShader, 2> text{{{ShaderRecompiler::ShaderStage::Vertex, &textVertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &textFragment, PipelinePushSlotBytes}}};
+        Require(DefersPipelineBuild(text), "APS5_ASYNC_PIPELINE_WORDS=1 did not defer a pipeline with only Metal text");
+    }
     const auto created = mock.pipelineCreateCount;
     std::uint64_t hash = 1;
     {
@@ -15543,9 +15554,9 @@ void pipelineJournalTests(bool longPath = false, bool extended = false) {
         Require(ShaderRecompiler::RecompileResult{}.Identity().Empty(), "a result without a module has an identity");
         Require(DescribedPipelineIdentity(ShaderRecompiler::RecompileResult{}).Empty(), "a result without a module has a described identity");
         {
-            const auto fingerprint = [](const ShaderRecompiler::RecompileResult& result) {
+            const auto fingerprint = [](std::span<const std::uint32_t> words) {
                 std::uint64_t hash = 0xcbf29ce484222325ull;
-                for (const auto word : result.spirv.Words()) {
+                for (const auto word : words) {
                     for (std::uint32_t shift = 0; shift < 32; shift += 8) {
                         hash ^= (word >> shift) & 0xffu;
                         hash *= 0x100000001b3ull;
@@ -15556,8 +15567,15 @@ void pipelineJournalTests(bool longPath = false, bool extended = false) {
             const auto stageText = [&](std::uint32_t stage, const ShaderRecompiler::RecompileResult& result) {
                 const auto identity = DescribedPipelineIdentity(result);
                 char text[160];
-                std::snprintf(text, sizeof(text), " stage %u module %016llx%016llx spirv %zu words fnv %016llx", static_cast<unsigned>(stage), static_cast<unsigned long long>(identity.high), static_cast<unsigned long long>(identity.low), result.spirv.Words().size(), static_cast<unsigned long long>(fingerprint(result)));
-                return std::string(text);
+                std::snprintf(text, sizeof(text), " stage %u module %016llx%016llx", static_cast<unsigned>(stage), static_cast<unsigned long long>(identity.high), static_cast<unsigned long long>(identity.low));
+                std::string line(text);
+                const std::array<std::pair<const char*, std::span<const std::uint32_t>>, 2> forms{{{"metal", result.msl.Words()}, {"spirv", result.spirv.Words()}}};
+                for (const auto& [form, words] : forms) {
+                    if (words.empty()) continue;
+                    std::snprintf(text, sizeof(text), " %s %zu words fnv %016llx", form, words.size(), static_cast<unsigned long long>(fingerprint(words)));
+                    line += text;
+                }
+                return line;
             };
             const auto vertex = module(1);
             const auto pixel = module(2);
@@ -15565,7 +15583,15 @@ void pipelineJournalTests(bool longPath = false, bool extended = false) {
             const auto graphics = PipelineBuildStartLine(7, "graphics", shaders);
             Require(graphics == "[pipecache] build start graphics on thread 7:" + stageText(static_cast<std::uint32_t>(ShaderRecompiler::ShaderStage::Vertex), vertex) + stageText(static_cast<std::uint32_t>(ShaderRecompiler::ShaderStage::Fragment), pixel) + "\n", "the graphics build start line does not name the thread and each stage's module, size and fingerprint");
             Require(ComputePipelineBuildStartLine(9, vertex) == "[pipecache] build start compute on thread 9:" + stageText(static_cast<std::uint32_t>(ShaderRecompiler::ShaderStage::Compute), vertex) + "\n", "the compute build start line does not name the thread and the stage");
-            Require(fingerprint(vertex) != fingerprint(pixel) && graphics.find(stageText(static_cast<std::uint32_t>(ShaderRecompiler::ShaderStage::Vertex), pixel)) == std::string::npos, "two modules with different words share a build start fingerprint");
+            Require(fingerprint(vertex.spirv.Words()) != fingerprint(pixel.spirv.Words()) && graphics.find(stageText(static_cast<std::uint32_t>(ShaderRecompiler::ShaderStage::Vertex), pixel)) == std::string::npos, "two modules with different words share a build start fingerprint");
+            auto both = module(1);
+            both.msl = module(2).spirv;
+            auto metal = both;
+            metal.spirv = ShaderRecompiler::SharedSpirv{};
+            const auto line = [&](const ShaderRecompiler::RecompileResult& result) { return ComputePipelineBuildStartLine(9, result); };
+            const auto expected = [&](const ShaderRecompiler::RecompileResult& result) { return "[pipecache] build start compute on thread 9:" + stageText(static_cast<std::uint32_t>(ShaderRecompiler::ShaderStage::Compute), result) + "\n"; };
+            Require(line(both) == expected(both) && line(both).find(" metal ") != std::string::npos && line(both).find(" spirv ") != std::string::npos, "the build start line does not name both forms of a module");
+            Require(line(metal) == expected(metal) && line(metal).find(" metal ") != std::string::npos && line(metal).find(" spirv ") == std::string::npos, "the build start line of a module with only Metal text is wrong");
         }
         const auto withTable = [&](Role role, std::uint32_t elements, std::uint32_t buffers) {
             auto result = module(1);

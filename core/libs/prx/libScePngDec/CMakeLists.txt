@@ -5,19 +5,14 @@ add_library(libScePngDec SHARED EXCLUDE_FROM_ALL ${CMAKE_CURRENT_SOURCE_DIR}/Exp
 target_include_directories(libScePngDec PRIVATE ${LIBS_INCLUDE_DIR})
 set_target_properties(libScePngDec PROPERTIES CXX_EXTENSIONS OFF)
 target_link_libraries(libScePngDec PRIVATE decoder_png png_backend)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_link_options(libScePngDec PRIVATE "LINKER:--exclude-libs,$<TARGET_FILE_NAME:png_backend>")
-endif()
 
 if(BUILD_TESTING)
     set(PNG_DEC_DELETE_MODULE_DIR ${CMAKE_CURRENT_BINARY_DIR}/delete-modules)
     set(PNG_DEC_DELETE_MODULES ${PNG_DEC_DELETE_MODULE_DIR}/libScePngDec.prx ${PNG_DEC_DELETE_MODULE_DIR}/libc.prx ${PNG_DEC_DELETE_MODULE_DIR}/libkernel.prx)
     set(PNG_DEC_DELETE_UNSIGN)
     set(PNG_DEC_DELETE_SIGN)
-    if(APPLE AND CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
-        set(PNG_DEC_DELETE_UNSIGN COMMAND codesign --remove-signature ${PNG_DEC_DELETE_MODULES})
-        set(PNG_DEC_DELETE_SIGN COMMAND codesign --force --sign - ${PNG_DEC_DELETE_MODULES})
-    endif()
+    set(PNG_DEC_DELETE_UNSIGN COMMAND codesign --remove-signature ${PNG_DEC_DELETE_MODULES})
+    set(PNG_DEC_DELETE_SIGN COMMAND codesign --force --sign - ${PNG_DEC_DELETE_MODULES})
     add_custom_command(
         OUTPUT ${PNG_DEC_DELETE_MODULE_DIR}/libScePngDec.prx
                ${PNG_DEC_DELETE_MODULE_DIR}/libc.prx
@@ -44,11 +39,7 @@ if(BUILD_TESTING)
     add_test(NAME guest_png_dec_delete_nid COMMAND guest_png_dec_delete_tests ${PNG_DEC_DELETE_MODULE_DIR}/libScePngDec.prx nid)
     add_test(NAME guest_png_dec_delete_stream_nid COMMAND guest_png_dec_delete_tests ${PNG_DEC_DELETE_MODULE_DIR}/libScePngDec.prx nid continuation)
     set_tests_properties(guest_png_dec_delete guest_png_dec_delete_stream guest_png_dec_delete_nid guest_png_dec_delete_stream_nid PROPERTIES TIMEOUT 20)
-    if(APPLE)
-        set(PNG_DEC_DELETE_PATH DYLD_LIBRARY_PATH)
-    else()
-        set(PNG_DEC_DELETE_PATH LD_LIBRARY_PATH)
-    endif()
+    set(PNG_DEC_DELETE_PATH DYLD_LIBRARY_PATH)
     set_tests_properties(guest_png_dec_delete guest_png_dec_delete_stream PROPERTIES ENVIRONMENT_MODIFICATION
         "${PNG_DEC_DELETE_PATH}=path_list_prepend:$<TARGET_FILE_DIR:libScePngDec>")
     set_tests_properties(guest_png_dec_delete_nid guest_png_dec_delete_stream_nid PROPERTIES ENVIRONMENT_MODIFICATION

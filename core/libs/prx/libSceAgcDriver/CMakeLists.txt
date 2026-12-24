@@ -381,9 +381,10 @@ if(APPLE)
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanPipelines.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanCommands.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanImages.mm
+            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanLoopGuard.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanGraphics.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanPresent.mm)
-    target_sources(libSceAgcDriver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaders.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaderCache.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalMslModule.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MslDrawVerifier.cpp ${agcMetalSources})
+    target_sources(libSceAgcDriver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaders.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaderCache.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalMslModule.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MslDrawVerifier.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalLoopGuard.cpp ${agcMetalSources})
     file(GLOB agcMslTranslationInputs CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross/*.cpp ${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross/*.hpp ${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross/*.h)
     list(APPEND agcMslTranslationInputs
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaders.cpp
@@ -868,3 +869,37 @@ if(BUILD_TESTING)
 endif()
 
 target_sources(agc_driver_scattered_runs_tests PRIVATE tests/AllocationFailure.cpp)
+
+if(APPLE AND BUILD_TESTING)
+    function(agc_add_loop_guard_default agcName agcLimit)
+        add_library(${agcName} OBJECT tests/MetalLoopGuardDefault.cpp)
+        target_compile_definitions(${agcName} PRIVATE ANYPS5_TEST_LOOP_ROUNDS="${agcLimit}")
+    endfunction()
+
+    function(agc_test_loops_on_purpose agcTest agcRoundsNeeded)
+        math(EXPR agcLimit "${agcRoundsNeeded} * 4")
+        agc_add_loop_guard_default(${agcTest}_loop_guard ${agcLimit})
+        set_target_properties(${agcTest} PROPERTIES AGC_LOOP_GUARD ${agcTest}_loop_guard)
+    endfunction()
+
+    agc_add_loop_guard_default(agc_metal_loop_guard_default 65536)
+    agc_test_loops_on_purpose(agc_driver_scratch_pool_tests 100000)
+    agc_test_loops_on_purpose(agc_driver_dispatch_ahead_adopt_check_tests 1048576)
+    agc_test_loops_on_purpose(agc_driver_gated_dispatch_capture_tests 1048576)
+    agc_test_loops_on_purpose(agc_driver_indirect_arguments_pending_producer_tests 1048576)
+    agc_test_loops_on_purpose(agc_driver_same_queue_label_wait_tests 1048576)
+    agc_test_loops_on_purpose(agc_driver_submit_progress_tests 4194304)
+    agc_test_loops_on_purpose(agc_driver_cross_workgroup_buffer_flag_tests 128000000)
+
+    get_property(agcTargets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(agcTarget IN LISTS agcTargets)
+        get_target_property(agcTargetType ${agcTarget} TYPE)
+        if(agcTargetType STREQUAL "EXECUTABLE")
+            get_target_property(agcLoopGuard ${agcTarget} AGC_LOOP_GUARD)
+            if(NOT agcLoopGuard)
+                set(agcLoopGuard agc_metal_loop_guard_default)
+            endif()
+            target_sources(${agcTarget} PRIVATE $<TARGET_OBJECTS:${agcLoopGuard}>)
+        endif()
+    endforeach()
+endif()

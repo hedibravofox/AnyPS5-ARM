@@ -12,11 +12,7 @@
 #include <stdexcept>
 #include <string>
 
-#ifdef ANYPS5_ENABLE_ASAN
-static constexpr std::uintptr_t GuestArenaOffset = 0x0000100000000000ull;
-#else
 static constexpr std::uintptr_t GuestArenaOffset = 0;
-#endif
 static constexpr std::uintptr_t ConsoleMainStackTop = 0x00000007EEFFC000ull + GuestArenaOffset;
 static constexpr std::uintptr_t SmallestStack = 0x100000;
 static int marker = 0;

@@ -8,9 +8,6 @@ add_library(libpng16 SHARED EXCLUDE_FROM_ALL Errors.cpp Export.cpp Getters.cpp G
 target_include_directories(libpng16 PRIVATE ${LIBS_INCLUDE_DIR})
 target_link_libraries(libpng16 PRIVATE png_guest_backend libc)
 target_compile_options(libpng16 PRIVATE -Wno-deprecated-declarations)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_link_options(libpng16 PRIVATE "LINKER:--exclude-libs,$<TARGET_FILE_NAME:png_guest_backend>")
-endif()
 
 if(BUILD_TESTING)
     add_test_executable(guest_libpng16_integers_tests ${LIBS_INCLUDE_DIR}/tests/GuestLibPng16Integers.cpp)

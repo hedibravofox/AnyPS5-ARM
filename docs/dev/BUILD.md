@@ -18,23 +18,6 @@ The output is x86-64: Linux ELF by default or Mach-O with `--macos` ([usage](../
 
 Use a separate build directory for the full build.
 
-## Fuzzing
-
-`ANYPS5_BUILD_FUZZERS` builds `relinker_conversion_fuzzer`, a libFuzzer target that runs the whole conversion on its input, as the web converter does. It requires `ANYPS5_RELINKER_ONLY`, Clang on Linux and the compiler-rt sanitizer runtimes (`libclang-rt-18-dev` on Ubuntu 24.04). Every target is built with AddressSanitizer and UndefinedBehaviorSanitizer, without `-fsanitize=function`: that check reads a signature before the target of every indirect call and faults on the generated code the codegen tests call. The first input byte selects the target system (modulo 2: Linux, macOS), bit 2 `--to-intel` and the byte shifted right by 3, modulo 3, the `unused-filter` level; the remaining bytes are the executable. A conversion that throws a `std::exception` is a rejected input; a sanitizer report, an abort or a timeout is a finding.
-
-```sh
-cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DANYPS5_RELINKER_ONLY=ON -DANYPS5_BUILD_FUZZERS=ON -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
-cmake --build build-fuzz --target relinker_conversion_fuzzer
-python3 tools/relinker_fuzz_seeds.py build-fuzz/fuzz-corpus
-build-fuzz/tests/relinker_conversion_fuzzer build-fuzz/fuzz-corpus -fork=2 -max_total_time=1200 -timeout=20
-```
-
-`relinker_fuzz_seeds.py` writes the executables built by the relinker's Python tests as seeds, one per target system. With `BUILD_TESTING=ON`, CTest runs 20000 inputs from an empty corpus as `relinker_conversion_fuzzer`. Findings are written to the working directory as `crash-*`, `timeout-*` or `oom-*`; reproduce one with `build-fuzz/tests/relinker_conversion_fuzzer <file>`.
-
-`tools/relinker_seed_manifest.py <corpus>` describes each file of a flat fuzz corpus as one JSON object: its name, its size, the SHA-256 of its content and its first byte, which selects the target system.
-The JSON has a `seeds` array in filename order. An empty seed has a null `selector`. The corpus must be a flat directory
-of regular files. Subdirectories and symbolic links are rejected.
-
 ## Full build
 
 This fork builds the engine for macOS only: on any other system the configuration stops with a message, and only the [relinker](#relinker-only) builds there.
@@ -117,8 +100,6 @@ Project switches accept `ON` or `OFF`:
 | `-DBUILD_TESTING=ON`             | `OFF`   | Build and register tests.                        |
 | `-DANYPS5_RELINKER_ONLY=ON`      | `OFF`   | Build only the relinker and its tests, without third-party dependencies. |
 | `-DANYPS5_ENABLE_SPIRV_TOOLS=ON` | `OFF`   | Enable SPIR-V validation and optimization.       |
-| `-DANYPS5_ENABLE_ASAN=ON`       | `OFF`   | Build with AddressSanitizer. Linux only, so it applies to the relinker-only build. |
-| `-DANYPS5_ENABLE_TSAN=ON`       | `OFF`   | Build with ThreadSanitizer. Linux only, so it applies to the relinker-only build. Cannot be combined with `-DANYPS5_ENABLE_ASAN=ON` or `-DANYPS5_BUILD_FUZZERS=ON`. |
 | `-DANYPS5_USE_SYSTEM_DEPS=ON`    | `OFF`   | Resolve SDL2, freetype, Vulkan-Headers, SPIRV-Headers, glslang and SPIRV-Tools from the system instead of the submodules. |
 | `-DANYPS5_RELINKER_CLI=OFF`     | `ON`    | Skip the native relinker command line. |
 | `-DAPS5_ENABLE_TIMING_LOG=ON`    | `OFF`   | Compile frame timing logging: each flip appends a `[FrameTiming]` line to `frame-timing.log` in the game's working directory. `python3 tools/frame_timing_report.py frame-timing.log --from S --to S` ranks its stages by milliseconds per frame, with inclusive bounds in seconds after the first logged flip. |
@@ -533,7 +514,7 @@ They are x86-64 programs, so Apple silicon runs them through Rosetta. They cover
 
 ## Test selection tools
 
-Changed-test selection uses the configured CMake target sources. The Sanitizers workflow replaces AGC execution fixtures outside `ANYPS5_AGC_EXECUTION_TESTS` with stub sources, so a change to an omitted `.cpp` can pass the changed-test job without running that fixture. To run it locally, configure a full build with `-DBUILD_TESTING=ON`. Set `-DANYPS5_AGC_EXECUTION_TESTS=` to build every AGC execution fixture, or set it to the fixture's source file stem. Build the test target and run the matching CTest.
+Changed-test selection uses the configured CMake target sources. A build with `ANYPS5_AGC_EXECUTION_TESTS` set replaces the AGC execution fixtures it does not name with stub sources, so a change to an omitted `.cpp` can pass the changed-test job without running that fixture. To run it locally, configure a full build with `-DBUILD_TESTING=ON`. Set `-DANYPS5_AGC_EXECUTION_TESTS=` to build every AGC execution fixture, or set it to the fixture's source file stem. Build the test target and run the matching CTest.
 
 `ANYPS5_AGC_EXECUTION_TESTS` accepts source file stems from [tests/execution](../../core/libs/prx/libSceAgcDriver/tests/execution), not CMake target or CTest names. For example, select `BufferDescriptorRuntime`, build `agc_driver_buffer_descriptor_runtime_tests`, then run `ctest --test-dir build -R "^agc_driver_buffer_descriptor_runtime$" -V`. The filter does not select standalone fixtures such as `agc_driver_graphics_tests`, whose source is [tests/Graphics.cpp](../../core/libs/prx/libSceAgcDriver/tests/Graphics.cpp). Supplying `Graphics` as an execution source fails configuration.
 
@@ -574,9 +555,6 @@ fingerprint comparisons are null when the case was observed on only one side.
 - `tools/compare_configure_checks.py <baseline> <candidate>` compares the recognized configure checks in two CMake caches without writing anything. It prints a JSON object with `added`, `removed` and `changed` lists. Exit status 0 means the recognized checks match, 1 means they differ, and 2 means the command could not read or compare the inputs.
   Each record includes the check value and its CMake help text. A help-text-only difference also appears in `changed`,
   with both the `before` and `after` records.
-- `tools/sanitizer_report.py <junit> --json` writes structured sanitizer triage to stdout. If you also pass
-  `--summary FILE`, it appends Markdown to that file. Exit status 0 means there were no unexpected failures,
-  1 means at least one unexpected failure, and 2 means the input or output could not be processed.
 
 ## Public-header archives
 

@@ -586,11 +586,7 @@ int main() {
         std::size_t reservedBytes = 0;
         int reserveError = -1;
         GuestArena::GuestArenaMapperWindow_nid_no_patch(&windowBase, &reservedBytes, &reserveError);
-#ifdef ANYPS5_ENABLE_TSAN
-        constexpr std::uintptr_t expectedWindow = 0x7e8000000000ull;
-#else
         constexpr std::uintptr_t expectedWindow = 0x80000000000ull + GuestArena::GuestAddressOffset;
-#endif
         if (windowBase == 0) {
             std::printf("skipped: the host could not reserve the AMM window at 0x%llx (OS error %d)\n", static_cast<unsigned long long>(expectedWindow), reserveError);
             CheckPoolGiftArgumentErrors(page);

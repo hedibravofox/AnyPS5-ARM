@@ -3,6 +3,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
+#include "prx/libSceAgcDriver/tests/MslText.hpp"
 #include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <array>
@@ -139,6 +140,14 @@ Spirv Scan(std::span<const std::uint32_t> words) {
     return scan;
 }
 
+void CheckMslConversion(const ShaderRecompiler::RecompileResult& result, const std::string& name, std::string_view conversion, std::string_view other, std::size_t uses) {
+    const auto text = MslMain(MslSource(result, name), name);
+    const auto accepts = [&](const std::string& candidate) {
+        return CountText(candidate, conversion) == uses && CountText(candidate, other) == 0u && (conversion.find("half2") != std::string_view::npos || CountText(candidate, "as_type<half2>(") == 0u);
+    };
+    RequireMslText(text, ReplaceText(text, conversion, other), name + ": the Metal text does not convert with " + std::string(conversion), accepts);
+}
+
 void VerifySpirv() {
     constexpr std::array<std::uint32_t, 11> capabilities{
         spv::CapabilityShader, spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot,
@@ -167,21 +176,25 @@ void VerifySpirv() {
     target.maxWorkgroupInvocations = 1024;
     target.maxWorkgroupSharedMemoryBytes = 49152;
     target.float16DenormPreserve = true;
-    const auto scan = [&](std::span<const std::uint32_t> code, bool native) {
+    target.mslModules = true;
+    const auto scan = [&](std::span<const std::uint32_t> code, bool native, const char* name, std::string_view conversion, std::string_view other, std::size_t uses) {
         const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(code)}}};
         target.float16WidenNans = native;
         target.float16NarrowNans = native;
-        const auto words = ShaderRecompiler::Recompile(Request(code, target, userData, memory)).spirv.Copy();
-        return Scan(words);
+        const auto result = ShaderRecompiler::Recompile(Request(code, target, userData, memory));
+        CheckMslConversion(result, std::string("f16 conversion probe: ") + name + (native ? " with native NaN conversion" : " without native NaN conversion"), conversion, other, uses);
+        return Scan(result.spirv.Words());
     };
-    const auto widenEmulated = scan(WidenCode, false);
-    const auto widenNative = scan(WidenCode, true);
+    constexpr std::string_view plainWidening = " = float(as_type<half2>(";
+    constexpr std::string_view rebuiltWidening = " = (isnan(float(as_type<half2>(";
+    const auto widenEmulated = scan(WidenCode, false, "v_cvt_f32_f16", rebuiltWidening, plainWidening, 1u);
+    const auto widenNative = scan(WidenCode, true, "v_cvt_f32_f16", plainWidening, rebuiltWidening, 1u);
     Require(widenNative.selects + 1u == widenEmulated.selects, "f16 conversion probe: v_cvt_f32_f16 with float16WidenNans has " + std::to_string(widenNative.selects) + " selects, without " + std::to_string(widenEmulated.selects) + ", expected one fewer");
-    const auto narrowEmulated = scan(NarrowCode, false);
-    const auto narrowNative = scan(NarrowCode, true);
+    const auto narrowEmulated = scan(NarrowCode, false, "v_cvt_f16_f32", "aps5_f16_rte(", "aps5_f16_rte_narrow(", 1u);
+    const auto narrowNative = scan(NarrowCode, true, "v_cvt_f16_f32", "aps5_f16_rte_narrow(", "aps5_f16_rte(", 1u);
     Require(narrowEmulated.floatConverts == 1u && narrowNative.floatConverts == 1u, "f16 conversion probe: v_cvt_f16_f32 does not use one OpFConvert");
     Require(narrowNative.selects + 1u == narrowEmulated.selects, "f16 conversion probe: v_cvt_f16_f32 with float16NarrowNans has " + std::to_string(narrowNative.selects) + " selects, without " + std::to_string(narrowEmulated.selects) + ", expected one fewer");
-    const auto towardZero = scan(NarrowTowardZeroCode, true);
+    const auto towardZero = scan(NarrowTowardZeroCode, true, "v_cvt_pkrtz_f16_f32", "aps5_f16_rtz_narrow(", "aps5_f16_rtz(", 2u);
     Require(towardZero.widenings == 0u, "f16 conversion probe: v_cvt_pkrtz_f16_f32 with float16NarrowNans widens " + std::to_string(towardZero.widenings) + " f16 values to f32 with OpFConvert, which drivers fold with the narrowing");
 }
 

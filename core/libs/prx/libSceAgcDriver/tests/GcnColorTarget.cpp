@@ -64,13 +64,8 @@ std::byte* LowMemory(std::size_t bytes) {
     if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, bytes, ReadWriteProtection, bytes);
     return block;
 #else
-#ifdef ANYPS5_ENABLE_ASAN
-    constexpr std::uintptr_t FirstHint = 0x60000000;
-    constexpr std::uintptr_t MinimumStride = std::uintptr_t{1} << 12u;
-#else
     constexpr std::uintptr_t FirstHint = std::uintptr_t{1} << 32u;
     constexpr std::uintptr_t MinimumStride = std::uintptr_t{1} << 32u;
-#endif
     const std::uintptr_t rounded = (bytes + 0xfffu) & ~std::uintptr_t{0xfffu};
     const std::uintptr_t stride = rounded < MinimumStride ? MinimumStride : rounded;
     static std::uintptr_t next = FirstHint;

@@ -7,17 +7,9 @@
 
 namespace GuestArena {
 
-#ifdef ANYPS5_ENABLE_ASAN
-inline constexpr std::uintptr_t GuestAddressOffset = 0x0000100000000000ull;
-#else
 inline constexpr std::uintptr_t GuestAddressOffset = 0;
-#endif
 
-#ifdef ANYPS5_ENABLE_TSAN
-inline constexpr std::uintptr_t MapperWindowStart = 0x00007E8000000000ull;
-#else
 inline constexpr std::uintptr_t MapperWindowStart = 0x0000080000000000ull + GuestAddressOffset;
-#endif
 inline constexpr std::size_t MapperWindowBytes = std::size_t{512} << 30;
 
 using SharedBackingResolver = bool (*)(std::uintptr_t address, std::size_t bytes, int* file, std::uint64_t* offset);

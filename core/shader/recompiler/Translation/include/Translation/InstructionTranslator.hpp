@@ -41,6 +41,7 @@ struct TranslateOptions {
     bool hostInterpolationOnly = false;
     bool relaxedFloat = false;
     bool interpolationFunctions = false;
+    bool centerBarycentrics = false;
     bool nativeFloat16 = false;
     bool float32FlushToZero = false;
     bool float32FlushDeclared = false;

@@ -4,6 +4,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalCompileBudget.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalLibraryStore.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalLoopGuard.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalPipelineArchive.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanShaders.hpp"
@@ -76,6 +77,27 @@ struct ArgumentChunk {
     }
 };
 
+struct Device;
+
+struct GuardedProgram {
+    std::string name;
+    std::vector<std::uint32_t> lines;
+};
+
+struct LoopGuard {
+    std::uint32_t rounds = 0;
+    id<MTLBuffer> report = nil;
+    std::mutex mutex;
+    std::vector<GuardedProgram> programs;
+    std::unordered_map<std::string, std::string> guarded;
+    std::atomic<bool> raised{false};
+    void Open(Device& device);
+    std::string Guard(const std::string& source, const std::string& name);
+    bool Stopped();
+    void Close();
+    std::string Message();
+};
+
 struct Device {
     PhysicalDevice* physical = nullptr;
     id<MTLDevice> metal = nil;
@@ -84,6 +106,7 @@ struct Device {
     std::shared_ptr<ArgumentArena> arguments = std::make_shared<ArgumentArena>();
     PipelineArchive pipelines;
     LibraryStore store;
+    LoopGuard loopGuard;
     std::unique_ptr<Queue> queue;
     std::mutex residencyMutex;
     std::mutex libraryMutex;
@@ -422,7 +445,7 @@ void RegisterMemoryFunctions(const Register& use);
 void RegisterSubmitFunctions(const Register& use);
 void RegisterPipelineFunctions(const Register& use);
 void RegisterCommandFunctions(const Register& use);
-id<MTLLibrary> CompileLibrary(Device& device, const std::string& source);
+id<MTLLibrary> CompileLibrary(Device& device, const std::string& source, const std::string& name = "driver");
 VkResult SettleQueue(Queue& queue);
 void WriteDescriptors(const SetLayout& layout, std::uint64_t* slots, std::uint32_t* sizes, const VkWriteDescriptorSet& write);
 

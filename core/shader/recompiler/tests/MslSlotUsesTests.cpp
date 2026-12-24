@@ -68,6 +68,23 @@ void Choices() {
     Expect("z = g(a, APS5_SPEC_1 == 1u ? APS5_BUFFER_0_1(0) : APS5_SPEC_1 == 2u ? APS5_BUFFER_0_2(0) : APS5_BUFFER_0_3(0), APS5_BUFFER_0_4(0));", {{1u, 2u}}, {2u, 4u}, "nested choice");
 }
 
+void TargetMerges() {
+    const auto uses = CollectMslSlotUses("#ifdef APS5_SLOT_0_103\n#define APS5_END_0_103 (APS5_SLOT_0_103 + 1u)\n#endif\n#define APS5_MERGE_SLOT_0 (APS5_SLOT_0_104 + APS5_SPEC_21248)\n");
+    Require(ReachedMslSlots(uses, {{21248u, 0u}}).bindings == Slots{104u}, "the target of a color target merge is not a use, or a slot's own definition is one");
+}
+
+void DisabledStore() {
+    const std::string store = "if (v1 && APS5_SPEC_1 != 0u) { APS5_BUFFER_0_0(0); }";
+    Expect(store, {{1u, 0u}}, {}, "a formatted store through a disabled buffer");
+    Expect(store, {{1u, 0x16facu}}, {0u}, "a formatted store through a buffer");
+}
+
+void NoLanes() {
+    Expect("if (false) { APS5_IMAGE_0_38(0); } else { APS5_BUFFER_0_1(0); }", {}, {1u}, "an access without a lane");
+    Expect("if ((false && APS5_SPEC_1 != 0u)) { APS5_BUFFER_0_0(0); }\nAPS5_BUFFER_0_2(0);", {{1u, 1u}}, {2u}, "a store without a lane");
+    Expect("if (false || v1) { APS5_BUFFER_0_0(0); }\nz = false ? APS5_BUFFER_0_3(0) : APS5_BUFFER_0_4(0);", {}, {0u, 4u}, "a condition with one false side");
+}
+
 void Uncertain() {
     Expect("if ((APS5_SPEC_1 & 1u) != 0u) { APS5_BUFFER_0_1(0); } else { APS5_BUFFER_0_2(0); }", {{1u, 1u}}, {}, "a masked fixed value", false, {1u, 2u});
     Expect("if (APS5_SPEC_1 == 1u || v1) { APS5_BUFFER_0_1(0); }\nAPS5_BUFFER_0_2(0);", {{1u, 1u}}, {2u}, "an either-or with a fixed value", false, {1u});
@@ -113,6 +130,9 @@ int main() {
         Shapes();
         Branches();
         Choices();
+        TargetMerges();
+        DisabledStore();
+        NoLanes();
         Uncertain();
         SuppliedLater();
         Compared();

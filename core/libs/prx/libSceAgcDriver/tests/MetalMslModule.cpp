@@ -646,6 +646,16 @@ void AModuleRunsOnTheDevice() {
         return vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &built) == VK_SUCCESS && built != VK_NULL_HANDLE;
     };
     Expect(builds(false) && AgcDriver::Graphics::EmptySlotSummary().starts_with("missing 0 slots"), "a missing slot whose value nothing uses is reported");
+    if (!AgcDriver::Graphics::LogsEmptySlots()) {
+        std::string refusal;
+        try {
+            builds(true);
+        } catch (const std::exception& error) {
+            refusal = error.what();
+        }
+        Expect(refusal.ends_with("reads slots its binding list lacks: 7"), "a missing slot the text reads does not stop the pipeline by name: " + refusal);
+        return;
+    }
     Expect(builds(true) && AgcDriver::Graphics::EmptySlotSummary().starts_with("missing 1 slots in 1 uses"), "a missing slot the text reads is not reported, or its pipeline is not built");
 }
 
@@ -657,9 +667,16 @@ void CompilerMessagesNameTheirSlots() {
     Expect(MissingSlotBindings("program_source:3: error").empty(), "a compiler message without a missing slot names one");
 }
 
-int main() {
-    setenv("APS5_LOG_EMPTY_SLOTS", "1", 1);
+int main(int argc, char** argv) {
+    const bool stops = argc == 2 && std::string_view(argv[1]) == "--missing-slot-stops";
+    if (stops) unsetenv("APS5_LOG_EMPTY_SLOTS");
+    else setenv("APS5_LOG_EMPTY_SLOTS", "1", 1);
     try {
+        if (stops) {
+            AModuleRunsOnTheDevice();
+            std::puts("metal msl module: a missing slot stops its pipeline");
+            return 0;
+        }
         CompilerMessagesNameTheirSlots();
         ModulesPackAndUnpack();
         SpecializationWritesOnlyNamedConstants();

@@ -462,14 +462,15 @@ void verifyRecompilePropagation() {
     request.context.floatMode = ShaderFloatMode{0xc5};
     request.target.vulkanVersion = 0x00403000;
     request.target.spirvVersion = 0x00010600;
-    request.target.subgroupSize = 64;
+    request.target.subgroupSize = 32;
+    request.target.mslModules = true;
     request.target.bdaAbiVersion = BdaAbi::Version;
     request.target.supportedCapabilities = capabilities;
     request.target.maxWorkgroupSize = {1024, 1024, 64};
     request.target.maxWorkgroupInvocations = 1024;
     request.layout = {0, 0, 0, 128};
     request.useCache = false;
-    require(!Recompile(request).spirv.empty(), "declared MODE did not reach full recompilation");
+    require(!Recompile(request).msl.empty(), "declared MODE did not reach full recompilation");
     request.context.floatMode.reset();
     try {
         static_cast<void>(Recompile(request));

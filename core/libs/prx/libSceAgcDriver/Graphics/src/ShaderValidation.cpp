@@ -779,7 +779,7 @@ std::set<std::uint32_t> ValidateShaders(std::span<const CompiledShader> shaders,
         Require(shaders[i].stage == expected, "graphics stage order disagrees");
         for (const auto& binding : shaders[i].program->bindings) Require(binding.descriptorSet == ShaderRecompiler::RuntimeAbi::DescriptorSet || (shaders[i].stage == ShaderRecompiler::ShaderStage::Fragment && binding.descriptorSet == ShaderRecompiler::RuntimeAbi::FragmentDescriptorSet), "graphics resource uses a descriptor set other than its stage's");
         const auto inspect = [&] { return Inspect(shaders[i], state, rectCorners, subgroup, fragmentShaderBarycentric, descriptorIndexing, imageInt64Atomics, geometryShader, sampleRateShading, bufferInt64Atomics, shaderClipDistance, shaderCullDistance, viewportIndexLayer, runtimeDescriptorArray, demoteToHelperInvocation, shaderTerminateInvocation, shaderResourceMinLod, fmaFloat16, primitiveLocations); };
-        const bool written = !shaders[i].program->msl.empty() && shaders.size() == 2u && state.stages.path == ShaderPath::Vertex && !rectPatches && !state.perSampleShading;
+        const bool written = !shaders[i].program->msl.empty() && shaders.size() == 2u && state.stages.path == ShaderPath::Vertex && !rectPatches;
         const auto current = written ? InterfaceOf(shaders[i], state) : inspect();
         if (written && InstalledDrawVerifier() != nullptr) {
             const auto inspected = inspect();

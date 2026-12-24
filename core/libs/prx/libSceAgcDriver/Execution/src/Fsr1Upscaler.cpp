@@ -102,8 +102,7 @@ Fsr1Upscaler::Fsr1Upscaler(const Graphics::Context& context, VkFormat destinatio
             pipelineInfo.stage.module = modules[pass];
             pipelineInfo.stage.pName = "main";
             pipelineInfo.layout = pipelineLayout;
-            auto pipelineCacheLock = context.LockPipelineCacheForUse();
-            check(context.Function<PFN_vkCreateComputePipelines>("vkCreateComputePipelines")(context.device, context.pipelineCache, 1, &pipelineInfo, nullptr, &pipelines[pass]), "vkCreateComputePipelines");
+            check(context.Function<PFN_vkCreateComputePipelines>("vkCreateComputePipelines")(context.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipelines[pass]), "vkCreateComputePipelines");
         }
         const std::array<VkDescriptorPoolSize, 2> sizes{{{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, PassCount}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, PassCount}}};
         VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};

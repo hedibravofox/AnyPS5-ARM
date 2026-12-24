@@ -101,7 +101,6 @@
     X(vkCreateImage) \
     X(vkCreateImageView) \
     X(vkCreateInstance) \
-    X(vkCreatePipelineCache) \
     X(vkCreatePipelineLayout) \
     X(vkCreateQueryPool) \
     X(vkCreateSampler) \
@@ -118,7 +117,6 @@
     X(vkDestroyImageView) \
     X(vkDestroyInstance) \
     X(vkDestroyPipeline) \
-    X(vkDestroyPipelineCache) \
     X(vkDestroyPipelineLayout) \
     X(vkDestroyQueryPool) \
     X(vkDestroySampler) \
@@ -168,16 +166,12 @@
     X(vkGetPhysicalDeviceSurfaceFormatsKHR) \
     X(vkGetPhysicalDeviceSurfacePresentModesKHR) \
     X(vkGetPhysicalDeviceSurfaceSupportKHR) \
-    X(vkGetPipelineCacheData) \
-    X(vkGetPipelineExecutablePropertiesKHR) \
-    X(vkGetPipelineExecutableStatisticsKHR) \
     X(vkGetQueryPoolResults) \
     X(vkGetQueueCheckpointDataNV) \
     X(vkGetSemaphoreCounterValueKHR) \
     X(vkGetSwapchainImagesKHR) \
     X(vkInvalidateMappedMemoryRanges) \
     X(vkMapMemory) \
-    X(vkMergePipelineCaches) \
     X(vkQueueBindSparse) \
     X(vkQueuePresentKHR) \
     X(vkQueueSubmit) \

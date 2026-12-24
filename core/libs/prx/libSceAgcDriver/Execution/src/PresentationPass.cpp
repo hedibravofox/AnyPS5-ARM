@@ -204,7 +204,7 @@ VkPipeline PresentationPass::pipeline(VkFormat format, bool blended) {
     rendering.pColorAttachmentFormats = &format;
     pipelineInfo.pNext = &rendering;
     VkPipeline created = VK_NULL_HANDLE;
-    Graphics::Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, context.pipelineCache, 1, &pipelineInfo, nullptr, &created), "vkCreateGraphicsPipelines presentation pass");
+    Graphics::Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &created), "vkCreateGraphicsPipelines presentation pass");
     return pipelines.emplace(key, created).first->second;
 }
 

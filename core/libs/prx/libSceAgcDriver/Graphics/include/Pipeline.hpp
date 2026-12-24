@@ -12,7 +12,6 @@ namespace AgcDriver::Graphics {
 struct VertexInputLayout;
 class CommandState;
 
-void LogPipelineStatistics_nid_no_patch(const Context& context, VkPipeline pipeline, std::span<const CompiledShader> shaders = {});
 [[nodiscard]] bool PipelineBuildStartLogging();
 [[nodiscard]] std::string PipelineBuildStartLine(std::uint64_t thread, std::string_view kind, std::span<const CompiledShader> shaders);
 [[nodiscard]] std::string ComputePipelineBuildStartLine(std::uint64_t thread, const ShaderRecompiler::RecompileResult& shader);

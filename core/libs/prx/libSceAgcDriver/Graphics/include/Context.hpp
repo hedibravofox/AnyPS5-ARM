@@ -6,7 +6,6 @@
 #endif
 #include <mutex>
 #include <vulkan/vulkan.h>
-#include "prx/libc/include/PrimedSharedMutex.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalCompute.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalImages.hpp"
@@ -47,19 +46,6 @@ class VertexBufferFormats;
 
 struct UnrenderableDraw : std::runtime_error {
     using std::runtime_error::runtime_error;
-};
-
-class PipelineCacheSynchronization {
-public:
-    using PipelineUseLock = std::shared_lock<std::shared_mutex>;
-    using SnapshotLock = std::unique_lock<std::shared_mutex>;
-
-    PipelineUseLock LockForPipelineUse() const { return PipelineUseLock(mutex); }
-    SnapshotLock LockForSnapshot() const { return SnapshotLock(mutex); }
-    SnapshotLock TryLockForSnapshot() const { return SnapshotLock(mutex, std::try_to_lock); }
-
-private:
-    mutable PrimedSharedMutex mutex;
 };
 
 inline void Require(bool condition, const std::string& reason) {
@@ -245,7 +231,6 @@ struct Context {
     GpuColorTransfer* colorTransfer = nullptr;
     mutable std::shared_ptr<BufferPool> bufferPool;
     TextureCache* textureCache = nullptr;
-    VkPipelineCache pipelineCache = VK_NULL_HANDLE;
     bool depthClamp = false;
     VkDeviceSize hostImportAlignment = 0;
     mutable std::vector<std::pair<std::pair<VkFormat, std::uint32_t>, bool>> stencilShadowCopyProbes;
@@ -326,7 +311,6 @@ struct Context {
     std::uint32_t samplerTableCapacity = 0;
     bool detileWordGroupsFaulty = false;
     bool hostImportsInHeapUsage = false;
-    bool tessellationPipelineCache = true;
     bool imageTableUpdateAfterBind = false;
     bool samplerTableUpdateAfterBind = false;
     bool geometryShader = false;
@@ -355,7 +339,6 @@ struct Context {
     bool imageViewMinLod = false;
     bool shaderResourceMinLod = false;
     bool shaderImageMinLod = false;
-    bool pipelineExecutableInfo = false;
     bool maintenance8 = false;
     bool pushDescriptors = false;
     bool depthUploadImage = false;
@@ -371,12 +354,8 @@ struct Context {
     VkSampleCountFlags sampleLocationGridSampleCounts = 0;
     std::array<VkExtent2D, 4> sampleLocationGridSizes{};
     bool shaderStencilExport = false;
-    PipelineCacheSynchronization* pipelineCacheSynchronization = nullptr;
     bool shaderTerminateInvocation = false;
 
-    PipelineCacheSynchronization::PipelineUseLock LockPipelineCacheForUse() const {
-        return pipelineCacheSynchronization != nullptr ? pipelineCacheSynchronization->LockForPipelineUse() : PipelineCacheSynchronization::PipelineUseLock{};
-    }
     VertexInputCache* vertexInputs = nullptr;
     VertexBufferFormats* vertexFormats = nullptr;
 

@@ -884,4 +884,27 @@ if(BUILD_TESTING)
     if(agcTessellationTextTests)
         message(FATAL_ERROR "CI may run only the five agreed agc_driver_tessellation_text_ tests, not: ${agcTessellationTextTests}")
     endif()
+
+    set(agcOneTryTests
+            agc_driver_tessellation_text_one_patch
+            agc_driver_tessellation_text_direct
+            agc_driver_tessellation_text_depth_remap
+            agc_driver_tessellation_text_unwritten_inputs
+            agc_driver_tessellation_text_depth16)
+    foreach(agcGuardedTest IN ITEMS
+            agc_driver_lds_src2
+            agc_driver_ds_wrxchg2_b64
+            agc_driver_lds_float_atomic_modes
+            agc_driver_memory_float_atomic_modes
+            agc_driver_gpu_descriptor_atomics64_locked
+            agc_driver_lds_atomic_lane_order
+            agc_driver_lds_mixed_width_atomics
+            agc_driver_lds_beyond_device_limit
+            agc_driver_lds_lock_budget
+            agc_driver_split_table_call_run)
+        set_property(TEST ${agcGuardedTest} APPEND PROPERTY ENVIRONMENT "APS5_METAL_LOOP_GUARD=65536")
+        set_tests_properties(${agcGuardedTest} PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
+        list(APPEND agcOneTryTests ${agcGuardedTest})
+    endforeach()
+    set_tests_properties(${agcOneTryTests} PROPERTIES LABELS no_repeat)
 endif()

@@ -1,6 +1,7 @@
 #include "prx/libSceAgcDriver/Execution/include/ShaderDeviceProfile.hpp"
 #include "BdaAbi.hpp"
 #include "CacheKey.hpp"
+#include "DeviceFeature.hpp"
 #include "Optimization/BindingAllocator.hpp"
 #include <spirv/unified1/spirv.hpp>
 #include <algorithm>
@@ -14,10 +15,59 @@
 
 namespace {
 
+namespace DeviceFeature = ShaderRecompiler::DeviceFeature;
+
+static_assert(DeviceFeature::Shader == spv::CapabilityShader);
+static_assert(DeviceFeature::Geometry == spv::CapabilityGeometry);
+static_assert(DeviceFeature::Tessellation == spv::CapabilityTessellation);
+static_assert(DeviceFeature::Float16 == spv::CapabilityFloat16);
+static_assert(DeviceFeature::Float64 == spv::CapabilityFloat64);
+static_assert(DeviceFeature::Int64 == spv::CapabilityInt64);
+static_assert(DeviceFeature::Int64Atomics == spv::CapabilityInt64Atomics);
+static_assert(DeviceFeature::Int16 == spv::CapabilityInt16);
+static_assert(DeviceFeature::ImageGatherExtended == spv::CapabilityImageGatherExtended);
+static_assert(DeviceFeature::StorageImageMultisample == spv::CapabilityStorageImageMultisample);
+static_assert(DeviceFeature::SampledImageArrayDynamicIndexing == spv::CapabilitySampledImageArrayDynamicIndexing);
+static_assert(DeviceFeature::StorageImageArrayDynamicIndexing == spv::CapabilityStorageImageArrayDynamicIndexing);
+static_assert(DeviceFeature::ClipDistance == spv::CapabilityClipDistance);
+static_assert(DeviceFeature::CullDistance == spv::CapabilityCullDistance);
+static_assert(DeviceFeature::MinLod == spv::CapabilityMinLod);
+static_assert(DeviceFeature::ImageMSArray == spv::CapabilityImageMSArray);
+static_assert(DeviceFeature::InterpolationFunction == spv::CapabilityInterpolationFunction);
+static_assert(DeviceFeature::StorageImageReadWithoutFormat == spv::CapabilityStorageImageReadWithoutFormat);
+static_assert(DeviceFeature::StorageImageWriteWithoutFormat == spv::CapabilityStorageImageWriteWithoutFormat);
+static_assert(DeviceFeature::MultiViewport == spv::CapabilityMultiViewport);
+static_assert(DeviceFeature::GroupNonUniform == spv::CapabilityGroupNonUniform);
+static_assert(DeviceFeature::GroupNonUniformArithmetic == spv::CapabilityGroupNonUniformArithmetic);
+static_assert(DeviceFeature::GroupNonUniformBallot == spv::CapabilityGroupNonUniformBallot);
+static_assert(DeviceFeature::GroupNonUniformShuffle == spv::CapabilityGroupNonUniformShuffle);
+static_assert(DeviceFeature::GroupNonUniformClustered == spv::CapabilityGroupNonUniformClustered);
+static_assert(DeviceFeature::GroupNonUniformQuad == spv::CapabilityGroupNonUniformQuad);
+static_assert(DeviceFeature::DrawParameters == spv::CapabilityDrawParameters);
+static_assert(DeviceFeature::StorageBuffer8BitAccess == spv::CapabilityStorageBuffer8BitAccess);
+static_assert(DeviceFeature::DenormPreserve == spv::CapabilityDenormPreserve);
+static_assert(DeviceFeature::DenormFlushToZero == spv::CapabilityDenormFlushToZero);
+static_assert(DeviceFeature::SignedZeroInfNanPreserve == spv::CapabilitySignedZeroInfNanPreserve);
+static_assert(DeviceFeature::RoundingModeRTE == spv::CapabilityRoundingModeRTE);
+static_assert(DeviceFeature::StencilExport == spv::CapabilityStencilExportEXT);
+static_assert(DeviceFeature::Int64Image == spv::CapabilityInt64ImageEXT);
+static_assert(DeviceFeature::ShaderClock == spv::CapabilityShaderClockKHR);
+static_assert(DeviceFeature::ShaderViewportIndexLayer == spv::CapabilityShaderViewportIndexLayerEXT);
+static_assert(DeviceFeature::MeshShading == spv::CapabilityMeshShadingEXT);
+static_assert(DeviceFeature::FragmentBarycentric == spv::CapabilityFragmentBarycentricKHR);
+static_assert(DeviceFeature::ShaderNonUniform == spv::CapabilityShaderNonUniform);
+static_assert(DeviceFeature::RuntimeDescriptorArray == spv::CapabilityRuntimeDescriptorArray);
+static_assert(DeviceFeature::SampledImageArrayNonUniformIndexing == spv::CapabilitySampledImageArrayNonUniformIndexing);
+static_assert(DeviceFeature::StorageImageArrayNonUniformIndexing == spv::CapabilityStorageImageArrayNonUniformIndexing);
+static_assert(DeviceFeature::PhysicalStorageBufferAddresses == spv::CapabilityPhysicalStorageBufferAddresses);
+static_assert(DeviceFeature::FragmentShaderPixelInterlock == spv::CapabilityFragmentShaderPixelInterlockEXT);
+static_assert(DeviceFeature::DemoteToHelperInvocation == spv::CapabilityDemoteToHelperInvocation);
+static_assert(DeviceFeature::FMA == spv::CapabilityFMAKHR);
+
 using AgcDriver::Graphics::Require;
 
 struct ProfileInput {
-    std::vector<std::uint32_t> capabilities{spv::CapabilityShader, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess};
+    std::vector<std::uint32_t> capabilities{DeviceFeature::Shader, DeviceFeature::Int64, DeviceFeature::PhysicalStorageBufferAddresses, DeviceFeature::StorageBuffer8BitAccess};
     std::vector<std::string> extensionStrings{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     std::vector<std::string_view> extensions{extensionStrings[0], extensionStrings[1]};
     VkPhysicalDeviceRobustness2FeaturesEXT robustness{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT, nullptr, VK_FALSE, VK_FALSE, VK_TRUE};
@@ -82,7 +132,7 @@ void CheckProfile() {
     invalid([](auto& value) { value.bda.bufferDeviceAddress = VK_FALSE; }, "bufferDeviceAddress");
     invalid([](auto& value) { value.device.pNext = nullptr; }, "bufferDeviceAddress");
     invalid([](auto& value) { value.core.shaderInt64 = VK_FALSE; }, "shaderInt64");
-    invalid([](auto& value) { value.capabilities.push_back(spv::CapabilityGeometry); }, "geometryShader");
+    invalid([](auto& value) { value.capabilities.push_back(DeviceFeature::Geometry); }, "geometryShader");
     invalid([](auto& value) { value.bytes.storageBuffer8BitAccess = VK_FALSE; }, "storageBuffer8BitAccess");
     ProfileInput withoutNull;
     withoutNull.robustness.nullDescriptor = VK_FALSE;
@@ -96,27 +146,27 @@ void CheckProfile() {
     invalid([](auto& value) { --value.limits.maxStorageBufferRange; }, "ShaderData exceeds device limits");
     invalid([](auto& value) { value.capabilities.clear(); }, "missing runtime capabilities");
     invalid([](auto& value) { value.extensions[0] = "missing"; }, "missing runtime extensions");
-    invalid([](auto& value) { value.capabilities.push_back(spv::CapabilitySampledImageArrayDynamicIndexing); }, "shaderSampledImageArrayDynamicIndexing");
-    invalid([](auto& value) { value.capabilities.push_back(spv::CapabilityStorageImageArrayNonUniformIndexing); }, "shaderStorageImageArrayNonUniformIndexing");
-    invalid([](auto& value) { value.capabilities.push_back(spv::CapabilityStorageImageReadWithoutFormat); }, "shaderStorageImageReadWithoutFormat");
-    invalid([](auto& value) { value.capabilities.push_back(spv::CapabilityStorageImageMultisample); }, "shaderStorageImageMultisample");
-    invalid([](auto& value) { value.capabilities.push_back(spv::CapabilityFragmentBarycentricKHR); }, "fragmentShaderBarycentric");
-    invalid([](auto& value) { value.capabilities.push_back(spv::CapabilityMeshShadingEXT); }, "meshShader");
-    invalid([](auto& value) { value.capabilities.push_back(spv::CapabilityDrawParameters); }, "shaderDrawParameters");
+    invalid([](auto& value) { value.capabilities.push_back(DeviceFeature::SampledImageArrayDynamicIndexing); }, "shaderSampledImageArrayDynamicIndexing");
+    invalid([](auto& value) { value.capabilities.push_back(DeviceFeature::StorageImageArrayNonUniformIndexing); }, "shaderStorageImageArrayNonUniformIndexing");
+    invalid([](auto& value) { value.capabilities.push_back(DeviceFeature::StorageImageReadWithoutFormat); }, "shaderStorageImageReadWithoutFormat");
+    invalid([](auto& value) { value.capabilities.push_back(DeviceFeature::StorageImageMultisample); }, "shaderStorageImageMultisample");
+    invalid([](auto& value) { value.capabilities.push_back(DeviceFeature::FragmentBarycentric); }, "fragmentShaderBarycentric");
+    invalid([](auto& value) { value.capabilities.push_back(DeviceFeature::MeshShading); }, "meshShader");
+    invalid([](auto& value) { value.capabilities.push_back(DeviceFeature::DrawParameters); }, "shaderDrawParameters");
     invalid([](auto& value) { value.extensions.push_back("SPV_KHR_terminate_invocation"); }, "shaderTerminateInvocation");
     ProfileInput enabled;
-    enabled.capabilities.push_back(spv::CapabilitySampledImageArrayDynamicIndexing);
-    enabled.capabilities.push_back(spv::CapabilityStorageImageArrayNonUniformIndexing);
+    enabled.capabilities.push_back(DeviceFeature::SampledImageArrayDynamicIndexing);
+    enabled.capabilities.push_back(DeviceFeature::StorageImageArrayNonUniformIndexing);
     enabled.core.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
     enabled.indexing.shaderStorageImageArrayNonUniformIndexing = VK_TRUE;
     const AgcDriver::ShaderDeviceProfile accepted(enabled.Target(), enabled.device, enabled.limits);
     Require(accepted.Target().supportedCapabilities.size() == 6u, "enabled descriptor indexing was rejected");
     ProfileInput drawParameters;
-    drawParameters.capabilities.push_back(spv::CapabilityDrawParameters);
+    drawParameters.capabilities.push_back(DeviceFeature::DrawParameters);
     VkPhysicalDeviceShaderDrawParametersFeatures drawFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES, &drawParameters.bda, VK_TRUE};
     drawParameters.device.pNext = &drawFeatures;
     const AgcDriver::ShaderDeviceProfile drawParametersAccepted(drawParameters.Target(), drawParameters.device, drawParameters.limits);
-    Require(std::ranges::find(drawParametersAccepted.Target().supportedCapabilities, spv::CapabilityDrawParameters) != drawParametersAccepted.Target().supportedCapabilities.end(), "enabled shaderDrawParameters was rejected");
+    Require(std::ranges::find(drawParametersAccepted.Target().supportedCapabilities, DeviceFeature::DrawParameters) != drawParametersAccepted.Target().supportedCapabilities.end(), "enabled shaderDrawParameters was rejected");
     ProfileInput terminating;
     VkPhysicalDeviceShaderTerminateInvocationFeaturesKHR terminate{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_TERMINATE_INVOCATION_FEATURES_KHR, &terminating.bda, VK_TRUE};
     terminating.device.pNext = &terminate;
@@ -129,10 +179,10 @@ void CheckProfile() {
     disabled.extensions.push_back("SPV_KHR_terminate_invocation");
     Reject([&] { AgcDriver::ShaderDeviceProfile rejected(disabled.Target(), disabled.device, disabled.limits); }, "shaderTerminateInvocation");
     ProfileInput geometryEnabled;
-    geometryEnabled.capabilities.push_back(spv::CapabilityGeometry);
+    geometryEnabled.capabilities.push_back(DeviceFeature::Geometry);
     geometryEnabled.core.geometryShader = VK_TRUE;
     const AgcDriver::ShaderDeviceProfile geometryAccepted(geometryEnabled.Target(), geometryEnabled.device, geometryEnabled.limits);
-    Require(std::ranges::find(geometryAccepted.Target().supportedCapabilities, spv::CapabilityGeometry) != geometryAccepted.Target().supportedCapabilities.end(), "enabled geometry shaders were rejected");
+    Require(std::ranges::find(geometryAccepted.Target().supportedCapabilities, DeviceFeature::Geometry) != geometryAccepted.Target().supportedCapabilities.end(), "enabled geometry shaders were rejected");
 }
 
 std::vector<std::uint64_t> CacheKeyFor(const ShaderRecompiler::SpirvTarget& target) {
@@ -177,7 +227,7 @@ void CheckFeatureDigest() {
     const AgcDriver::ShaderDeviceProfile reorderedProfile(reordered.Target(), reordered.device, reordered.limits);
     Require(CacheKeyFor(reorderedProfile.Target()) == key, "two profiles with the same features gave different keys");
     ProfileInput geometry;
-    geometry.capabilities.push_back(spv::CapabilityGeometry);
+    geometry.capabilities.push_back(DeviceFeature::Geometry);
     geometry.core.geometryShader = VK_TRUE;
     const AgcDriver::ShaderDeviceProfile geometryProfile(geometry.Target(), geometry.device, geometry.limits);
     const auto geometryKey = CacheKeyFor(geometryProfile.Target());

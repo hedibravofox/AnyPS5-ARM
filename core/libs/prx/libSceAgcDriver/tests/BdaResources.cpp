@@ -2,7 +2,6 @@
 #include "BdaTests.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BdaResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/ResidentMirror.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "prx/libc/include/GuestHeap.hpp"
@@ -3952,7 +3951,7 @@ void heapMirrorTests(const Context& context, const BdaTestAccess& access) {
     const auto swept = MirrorCounters();
     Require(swept.heapMirrors == before.heapMirrors && swept.heapBytes == before.heapBytes, "the heap mirror outlived its range");
 
-    const auto writableMirror = [&](bool forceCopy) {
+    const auto writableMirror = [&] {
         std::memset(block, 0x11, bytes);
         registry(true, true);
         const auto device = build(address + 16, [&](GuestBufferMemory& leased) {
@@ -3962,10 +3961,8 @@ void heapMirrorTests(const Context& context, const BdaTestAccess& access) {
             guest[16 + 8] = 0x55;
         });
         const auto held = HeapMirrorsWithin(address, address + bytes);
-        const bool resident = held.resident != 0;
-        const std::string what = resident ? "a resident writable heap mirror" : "a copy-backed writable heap mirror";
-        Require(held.mirrors == 1 && !(forceCopy && resident), what + " was made where the address space limit forces a copy-backed one");
-        Require(!resident || held.bytes == bytes, what + " left a block of nonzero guest bytes unbound");
+        const std::string what = "a writable heap mirror";
+        Require(held.mirrors == 1, what + " was not made");
         Require(guest[16] == 0x77 && guest[16 + 8] == 0x55, what + "'s write-back lost the GPU's store or rolled back the CPU's");
         Require(build(0, {}) == device && access.addressBytes(device)[16] == std::byte{0x77} && access.addressBytes(device)[16 + 8] == std::byte{0x55}, what + " missed the stores");
         Require(build(address + 40, [&](GuestBufferMemory& leased) {
@@ -3981,11 +3978,11 @@ void heapMirrorTests(const Context& context, const BdaTestAccess& access) {
             leased.AllowAddressStores();
             leased.AddWritable(address + 16, 32);
             leased.Upload(true);
-            const auto expected = ShaderRecompiler::BdaAbi::Read | ShaderRecompiler::BdaAbi::Write | (resident ? 0u : ShaderRecompiler::BdaAbi::Masked);
+            const auto expected = ShaderRecompiler::BdaAbi::Read | ShaderRecompiler::BdaAbi::Write | ShaderRecompiler::BdaAbi::Masked;
             const auto ranges = leased.AddressRanges();
             auto cursor = address;
             for (auto part = std::find_if(ranges.begin(), ranges.end(), [&](const auto& range) { return range.begin == address; }); cursor < address + bytes && part != ranges.end(); ++part) {
-                Require(part->begin == cursor && part->deviceAddress == device + cursor - address && part->permissions == expected, what + " a program stores to through addresses is not writable in the BDA table with " + (resident ? "plain Read|Write" : "Read|Write|Masked"));
+                Require(part->begin == cursor && part->deviceAddress == device + cursor - address && part->permissions == expected, what + " a program stores to through addresses is not writable in the BDA table with " + "Read|Write|Masked");
                 cursor = part->end;
             }
             Require(cursor == address + bytes, what + " a program stores to through addresses is not wholly in the BDA table");
@@ -4054,17 +4051,7 @@ void heapMirrorTests(const Context& context, const BdaTestAccess& access) {
         sweep();
         Require(MirrorCounters().heapMirrors == before.heapMirrors, what + " outlived its range");
     };
-    struct AddressSpaceLimit {
-        explicit AddressSpaceLimit(std::uint64_t bytes) { SetResidentAddressSpaceLimit(bytes); }
-        ~AddressSpaceLimit() { SetResidentAddressSpaceLimit(0); }
-        AddressSpaceLimit(const AddressSpaceLimit&) = delete;
-        AddressSpaceLimit& operator=(const AddressSpaceLimit&) = delete;
-    };
-    {
-        const AddressSpaceLimit limit(1);
-        writableMirror(true);
-    }
-    writableMirror(false);
+    writableMirror();
 
     {
         constexpr std::size_t large = 36 * 65536;

@@ -32,7 +32,6 @@ public:
     std::vector<std::pair<std::uint64_t, std::uint64_t>> TakeWrittenPages() const;
     std::vector<GuestBufferMemory::StorePage> TakeStorePages() const;
     bool StorePages() const { return pages != nullptr; }
-    void RecordStorePageGather(Recorder& recorder) const;
     static std::uint32_t StorePageSlots();
     void CheckUse(const BdaResources* record) const;
     void NoteUse(std::uint64_t serial);
@@ -98,9 +97,7 @@ private:
     bool privateSlot = false;
     mutable std::unique_ptr<Buffer> pages;
     VkDevice poolDevice = VK_NULL_HANDLE;
-    std::unique_ptr<Buffer> targets;
     std::uint32_t pageSlots = 0;
-    std::uint32_t targetCount = 0;
     std::uint64_t pageBase = 0;
     mutable bool pagesOverflowed = false;
     mutable std::vector<GuestBufferMemory::StorePage> storePages;

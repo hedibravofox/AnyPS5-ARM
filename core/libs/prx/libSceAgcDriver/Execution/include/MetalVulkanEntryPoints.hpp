@@ -49,7 +49,6 @@
     X(vkCmdResetEvent2KHR) \
     X(vkCmdResetQueryPool) \
     X(vkCmdResolveImage) \
-    X(vkCmdSetCheckpointNV) \
     X(vkCmdSetColorWriteMaskEXT) \
     X(vkCmdSetCullMode) \
     X(vkCmdSetCullModeEXT) \
@@ -87,8 +86,6 @@
     X(vkCmdWaitEvents) \
     X(vkCmdWaitEvents2) \
     X(vkCmdWaitEvents2KHR) \
-    X(vkCmdWriteBufferMarker2AMD) \
-    X(vkCmdWriteBufferMarkerAMD) \
     X(vkCmdWriteTimestamp) \
     X(vkCreateBuffer) \
     X(vkCreateCommandPool) \
@@ -139,13 +136,11 @@
     X(vkGetCalibratedTimestampsEXT) \
     X(vkGetCalibratedTimestampsKHR) \
     X(vkGetDescriptorSetLayoutSupport) \
-    X(vkGetDeviceFaultInfoEXT) \
     X(vkGetDeviceProcAddr) \
     X(vkGetDeviceQueue) \
     X(vkGetFenceStatus) \
     X(vkGetImageMemoryRequirements) \
     X(vkGetImageMemoryRequirements2) \
-    X(vkGetImageSparseMemoryRequirements) \
     X(vkGetInstanceProcAddr) \
     X(vkGetMemoryFdPropertiesKHR) \
     X(vkGetMemoryHostPointerPropertiesEXT) \
@@ -162,8 +157,6 @@
     X(vkGetPhysicalDeviceProperties) \
     X(vkGetPhysicalDeviceProperties2) \
     X(vkGetPhysicalDeviceQueueFamilyProperties) \
-    X(vkGetPhysicalDeviceSparseImageFormatProperties) \
-    X(vkGetPhysicalDeviceSupportedFramebufferMixedSamplesCombinationsNV) \
     X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR) \
     X(vkGetPhysicalDeviceSurfaceFormatsKHR) \
     X(vkGetPhysicalDeviceSurfacePresentModesKHR) \
@@ -172,13 +165,11 @@
     X(vkGetPipelineExecutablePropertiesKHR) \
     X(vkGetPipelineExecutableStatisticsKHR) \
     X(vkGetQueryPoolResults) \
-    X(vkGetQueueCheckpointDataNV) \
     X(vkGetSemaphoreCounterValueKHR) \
     X(vkGetSwapchainImagesKHR) \
     X(vkInvalidateMappedMemoryRanges) \
     X(vkMapMemory) \
     X(vkMergePipelineCaches) \
-    X(vkQueueBindSparse) \
     X(vkQueuePresentKHR) \
     X(vkQueueSubmit) \
     X(vkQueueWaitIdle) \

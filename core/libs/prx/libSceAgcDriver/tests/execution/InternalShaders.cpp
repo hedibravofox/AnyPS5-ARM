@@ -26,7 +26,6 @@
 #include "prx/libSceAgcDriver/Graphics/shaders/SplitSelect_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/StagingCopyBackBound_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/StagingCopyBack_msl.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/StorePageGather_msl.h"
 #include "VulkanTestDevice.hpp"
 #include <algorithm>
 #include <array>
@@ -1534,95 +1533,6 @@ void stagingCopyBack(const Context& context) {
     }
 }
 
-void storePageGather(const Context& context) {
-    constexpr std::uint32_t WrittenCount = 3;
-    constexpr std::uint32_t Overflow = 5;
-    constexpr std::uint32_t Records = 16;
-    constexpr std::uint32_t List = 1024;
-    constexpr std::uint32_t Pages = 4096;
-    constexpr std::uint64_t Base = 0x210040000ull;
-    struct Case {
-        std::uint32_t slots;
-        std::uint32_t claims;
-        std::uint32_t density;
-    };
-    constexpr std::array<Case, 5> cases{{{128, 1, 1}, {128, 7, 3}, {256, 70, 4}, {128, 0, 1}, {2, 7, 1}}};
-    const PushProgram program(context, STORE_PAGE_GATHER_MSL, 56, {256, 1, 1});
-    Random random(0x6a09e667u);
-    for (std::size_t index = 0; index < cases.size(); ++index) {
-        const auto& test = cases[index];
-        const auto what = "store page gather case " + std::to_string(index);
-        const std::uint32_t targets = Pages + test.slots * 1153u + 4u;
-        const std::uint32_t source = targets + 32u;
-        constexpr std::array<std::array<std::uint64_t, 2>, 3> spans{{{Base + 0x1010, Base + 0x9004}, {Base + 0x8800, Base + 0x15000}, {Base + 0x1fff8, Base + 0x2a00c}}};
-        Buffer memory(context, (source + 0x10000u) * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
-        auto before = randomWords(random, source + 0x10000u);
-        std::fill(before.begin() + Pages, before.begin() + Pages + test.slots, 0u);
-        before[WrittenCount] = test.claims;
-        before[Overflow] = 0;
-        std::array<std::uint32_t, 3> starts{};
-        for (std::uint32_t span = 0, at = source; span < spans.size(); ++span) {
-            starts[span] = at;
-            const auto address = memory.DeviceAddress() + at * 4u;
-            const std::array<std::uint64_t, 4> target{spans[span][0], spans[span][1], address, 0};
-            std::memcpy(before.data() + targets + span * 8u, target.data(), 32);
-            at += static_cast<std::uint32_t>(spans[span][1] - spans[span][0]) / 4u;
-        }
-        std::map<std::uint32_t, Words> want;
-        for (std::uint32_t claim = 0; claim < test.claims; ++claim) {
-            const auto record = test.claims - 1u - claim;
-            const auto chunk = (Base >> 17u) + claim % 3u;
-            std::uint32_t mask = 0;
-            for (std::uint32_t page = 0; page < 32u; ++page) mask |= random.Next() % test.density == 0u ? 1u << page : 0u;
-            before[List + claim] = record;
-            before[Records + 2u * record] = static_cast<std::uint32_t>(chunk) + 1u;
-            before[Records + 2u * record + 1u] = mask;
-            for (std::uint32_t page = 0; page < 32u; ++page) {
-                const auto address = (chunk << 17u) + page * 4096u;
-                const bool covered = std::any_of(spans.begin(), spans.end(), [&](const auto& span) { return address + 4096u > span[0] && address < span[1]; });
-                if ((mask >> page & 1u) == 0u || !covered) continue;
-                Words data(1024, 0xffffffffu);
-                std::vector<bool> written(1024);
-                for (std::uint32_t span = 0; span < spans.size(); ++span) {
-                    for (std::uint32_t word = 0; word < 1024u; ++word) {
-                        const auto at = address + word * 4u;
-                        if (written[word] || at < spans[span][0] || at + 4u > spans[span][1]) continue;
-                        data[word] = before[starts[span] + (at - spans[span][0]) / 4u];
-                        written[word] = true;
-                    }
-                }
-                want[static_cast<std::uint32_t>((address - Base) >> 12u) + 1u] = data;
-            }
-        }
-        const auto data = Pages + test.slots * 129u;
-        std::fill(before.begin() + data, before.begin() + data + test.slots * 1024u, 0xffffffffu);
-        Words push;
-        for (const std::uint64_t value : {memory.DeviceAddress(), memory.DeviceAddress() + Pages * 4u, memory.DeviceAddress() + targets * 4u, Base}) {
-            push.push_back(static_cast<std::uint32_t>(value));
-            push.push_back(static_cast<std::uint32_t>(value >> 32u));
-        }
-        for (const std::uint32_t value : {3u, test.slots, WrittenCount, Records, List, Overflow}) push.push_back(value);
-        auto got = program.Run(memory, before, push, {64, 1, 1});
-        std::map<std::uint32_t, Words> found;
-        for (std::uint32_t slot = 0; slot < test.slots; ++slot) {
-            const auto page = got.begin() + data + slot * 1024u;
-            if (got[Pages + slot] != 0u) Require(found.emplace(got[Pages + slot], Words(page, page + 1024)).second, (what + " claimed a page twice").c_str());
-            else Require(std::all_of(page, page + 1024, [](std::uint32_t word) { return word == 0xffffffffu; }), (what + " wrote an unclaimed page").c_str());
-            std::copy(before.begin() + data + slot * 1024u, before.begin() + data + (slot + 1u) * 1024u, page);
-            got[Pages + slot] = 0u;
-        }
-        const bool full = want.size() > test.slots;
-        Require((got[Overflow] == 1u) == full, (what + ": the overflow word is wrong").c_str());
-        got[Overflow] = 0u;
-        same(got, before, what + ", other memory against the reference");
-        Require(found.size() == (full ? test.slots : want.size()), (what + " claimed a wrong number of pages").c_str());
-        for (const auto& [key, words] : found) {
-            Require(want.contains(key), (what + " claimed a page that was not written").c_str());
-            same(words, want[key], what + ", page " + std::to_string(key) + " against the reference");
-        }
-    }
-}
-
 void splitSelect(const Context& context) {
     constexpr std::uint32_t TargetAt = 32;
     constexpr std::uint32_t ArgumentsAt = 200;
@@ -1965,7 +1875,6 @@ int main(int argc, char** argv) {
                 cmaskClear(context);
                 htileCheck(context);
                 stagingCopyBack(context);
-                storePageGather(context);
                 splitSelect(context);
                 multisampleCopies(context);
             }

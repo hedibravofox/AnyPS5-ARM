@@ -19,14 +19,8 @@ void LogPipelineStatistics_nid_no_patch(const Context& context, VkPipeline pipel
 void LogPipelineBuildStart(std::string_view kind, std::span<const CompiledShader> shaders);
 void LogComputePipelineBuildStart(const ShaderRecompiler::RecompileResult& shader);
 
-// The shader modules, layout, target formats and VkPipeline of one draw configuration. Viewport,
-// scissor, depth bounds and depth bias are dynamic state set at Begin, so pipelines are shared by draws that differ only there
-// (see CachedPipeline).
 class Pipeline {
 public:
-    // `state` carries the blend states with the outputs the pixel shader lacks already masked and
-    // `vertexInput` the layout of the draw's vertex descriptors; the shaders were validated by the
-    // caller (ValidateShaders).
     Pipeline(const Context& context, const State& state, const VertexInputLayout& vertexInput, const ShaderResources& resources, std::span<const CompiledShader> shaders);
     Pipeline(const Context& context, const State& state, const VertexInputLayout& vertexInput, const PipelineSetLayouts& resources, std::span<const CompiledShader> shaders);
     ~Pipeline();
@@ -35,7 +29,6 @@ public:
     VkPipelineLayout Layout() const;
     void CheckTargets(std::span<const VkImageView> targets, VkExtent2D extent, std::uint32_t layers) const;
     std::vector<VkImageView> BoundViews(std::span<const VkImageView> targets) const;
-    // Begins the render pass on the targets, binds the pipeline and sets its dynamic state.
     void Begin(CommandState& recording, std::span<const VkImageView> targets, VkExtent2D extent, const State& state, const State* masked = nullptr) const;
     // The same inside a render pass another pipeline of the same attachments began (compatible by
     // construction: the attachment formats alone decide).

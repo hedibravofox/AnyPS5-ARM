@@ -668,7 +668,7 @@ struct DepthDraw {
 bool TessellationTextRequested() {
     static const bool requested = [] {
         const char* value = std::getenv("APS5_MSL_TESSELLATION");
-        return value != nullptr && std::string_view(value) == "1";
+        return value == nullptr || std::string_view(value) != "0";
     }();
     return requested;
 }

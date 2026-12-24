@@ -10682,7 +10682,7 @@ void tessellationPipelineLibraryCacheTests() {
     }
 }
 
-void tessellationStaysOnSpirvTests() {
+void tessellationTextTests(bool onText) {
     using namespace AgcDriver::Graphics;
     constexpr std::uint32_t mslMagic = 0x314c534du;
     constexpr std::uint32_t spirvMagic = 0x07230203u;
@@ -10709,11 +10709,18 @@ void tessellationStaysOnSpirvTests() {
     auto cache = std::make_unique<DescriptorCache>(context);
     context.descriptorCache = cache.get();
     const auto layouts = DescribeSetLayouts(context, shaders);
-    mock.moduleMagics.clear();
-    bool built = false;
-    Require(CachedPipeline(context, state, VertexInputLayout{}, layouts.View(), shaders, VK_IMAGE_LAYOUT_GENERAL, &built) != nullptr && built, "a tessellated pipeline whose stages all have Metal text was not built");
-    Require(mock.moduleMagics.size() == 4 && std::ranges::all_of(mock.moduleMagics, [](std::uint32_t magic) { return magic == spirvMagic; }), "a tessellated pipeline built without APS5_MSL_TESSELLATION=1 took the Metal text of a stage");
-    ClearCachedPipelines(context.device);
+    const auto textModules = [&](const char* what) {
+        mock.moduleMagics.clear();
+        bool built = false;
+        Require(CachedPipeline(context, state, VertexInputLayout{}, layouts.View(), shaders, VK_IMAGE_LAYOUT_GENERAL, &built) != nullptr && built, what);
+        Require(mock.moduleMagics.size() == 4 && std::ranges::all_of(mock.moduleMagics, [](std::uint32_t magic) { return magic == mslMagic || magic == spirvMagic; }), what);
+        ClearCachedPipelines(context.device);
+        return std::ranges::count(mock.moduleMagics, mslMagic);
+    };
+    const auto whole = textModules("a tessellated pipeline whose tessellation stages all have Metal text was not built");
+    Require(whole == (onText ? 3 : 0), onText ? "a tessellated pipeline did not take the Metal text of its three tessellation stages" : "a tessellated pipeline built with APS5_MSL_TESSELLATION=0 took the Metal text of a stage");
+    control.msl = std::vector<std::uint32_t>{};
+    Require(textModules("a tessellated pipeline whose control stage has no Metal text was not built") == 0, "a tessellated pipeline took the Metal text of some tessellation stages only");
     context.descriptorCache = nullptr;
     cache.reset();
     Require(mock.live == 0, "the tessellation route test leaked Vulkan objects");
@@ -16570,9 +16577,14 @@ extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
 
 int main(int argc, char** argv) {
     setenv("APS5_PIN_WAIT_MS", "200", 1);
-    unsetenv("APS5_MSL_TESSELLATION");
+    const bool tessellationOnSpirv = argc == 2 && std::string_view(argv[1]) == "--tessellation-on-spirv";
+    if (!tessellationOnSpirv) unsetenv("APS5_MSL_TESSELLATION");
     setenv("APS5_HEAP_MIRROR_MIB", "4", 1);
     try {
+        if (tessellationOnSpirv) {
+            tessellationTextTests(false);
+            return 0;
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--table-vram-summary") {
             tableVramSummaryTests();
             return 0;
@@ -17004,7 +17016,7 @@ int main(int argc, char** argv) {
         staticDiscardPipelineTests();
         pipelineLibraryClearWaitsForBuildTests();
         tessellationPipelineLibraryCacheTests();
-        tessellationStaysOnSpirvTests();
+        tessellationTextTests(true);
         framebufferOwnerTests();
         hdrComponentSwapTests();
         depthMaintenanceTests();

@@ -419,6 +419,7 @@ struct SpirvTarget {
     bool spannedUnreachableStays = false;
     bool spannedUnreachableVerify = false;
     bool mslModules = false;
+    bool omitSpirv = false;
 };
 
 struct BindingLayout {

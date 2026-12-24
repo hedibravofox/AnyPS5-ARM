@@ -1,5 +1,6 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/General.hpp"
+#include "prx/libc/include/GuestWriteHistory.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "prx/libc/include/HostRegionIndex.hpp"
 #include <algorithm>
@@ -651,6 +652,7 @@ bool GuestArenaBeginHostWrite_nid_postfix(void* pointer, std::size_t bytes) {
     static const bool unhooked = std::getenv("APS5_NO_HOST_WRITE_FLUSH") != nullptr;
     if (const auto hook = hostWriteHook.load(std::memory_order_acquire); hook != nullptr && !unhooked && pointer != nullptr && bytes != 0) hook(reinterpret_cast<std::uintptr_t>(pointer), bytes);
     TraceHostWrite(pointer, bytes);
+    GuestWriteHistory::Note(reinterpret_cast<std::uintptr_t>(pointer), bytes, GuestWriteHistory::Kind::Library);
     const auto first = reinterpret_cast<std::uintptr_t>(pointer);
     if (bytes != 0 && bytes <= UINTPTR_MAX - first && GuestWriteWatch::GuestWriteWatchOverlaps_nid_postfix(first, bytes)) {
         for (auto cursor = first; cursor < first + bytes;) {
@@ -670,6 +672,7 @@ bool GuestArenaBeginImportWrite_nid_postfix(void* pointer, std::size_t bytes) {
 
 bool GuestArenaTryBeginHostWrite_nid_no_patch(void* pointer, std::size_t bytes) {
     if (const auto hook = hostWriteHook.load(std::memory_order_acquire); hook != nullptr && bytes != 0) hook(reinterpret_cast<std::uintptr_t>(pointer), bytes);
+    GuestWriteHistory::Note(reinterpret_cast<std::uintptr_t>(pointer), bytes, GuestWriteHistory::Kind::Library);
     return GuestWriteWatch::GuestWriteWatchTryBeginHostWrite_nid_postfix(pointer, bytes);
 }
 

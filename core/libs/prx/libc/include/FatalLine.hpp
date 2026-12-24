@@ -21,6 +21,8 @@ namespace FatalLine {
 // The host standard error, which moves when the title points descriptor 2 elsewhere.
 inline std::atomic<int> logDescriptor{STDERR_FILENO};
 
+inline std::atomic<void (*)(std::uintptr_t, std::size_t)> describeWrites{nullptr};
+
 inline char* Append(char* out, char* end, const char* text) {
     while (*text != '\0' && out < end) *out++ = *text++;
     return out;
@@ -118,6 +120,8 @@ inline void WriteMemory(const char* name, std::uint64_t address) {
     }
     *out++ = '\n';
     Send(line, out);
+    static constexpr std::size_t Described = 64;
+    if (const auto describe = describeWrites.load(std::memory_order_acquire); describe != nullptr) describe(address & ~std::uint64_t{7}, Described);
 }
 
 inline void WriteState(const __darwin_mcontext64& state) {

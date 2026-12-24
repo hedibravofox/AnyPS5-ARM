@@ -10,6 +10,7 @@
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/GuestArena.hpp"
+#include "prx/libc/include/GuestWriteHistory.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "prx/libc/include/HostRegion.hpp"
 #include "prx/libc/include/HostThreadLocal.hpp"
@@ -2897,6 +2898,10 @@ std::uint64_t storeOwn(std::uint64_t address, std::size_t bytes, bool imaged, co
     const BreakWhenStored breakStored;
     const auto stampStored = [complete](WriteTracker& tracker, std::pair<std::uint64_t, std::uint64_t> stored) -> std::uint64_t {
         if (stored.second <= stored.first) return 0;
+        std::uint32_t word = 0;
+        const bool small = stored.second - stored.first == sizeof(word);
+        if (small) std::memcpy(&word, reinterpret_cast<const void*>(stored.first), sizeof(word));
+        GuestWriteHistory::Note(stored.first, static_cast<std::size_t>(stored.second - stored.first), GuestWriteHistory::Kind::DriverStore, small ? word : GuestWriteHistory::UnknownValue);
         ++tracker.generation;
         if (!tracker.watched || !tracker.covers(stored.first, static_cast<std::size_t>(stored.second - stored.first))) {
             tracker.noteUnstampedStore(stored.first, stored.second);
@@ -2987,6 +2992,7 @@ std::uint64_t StoreOwnBytes(std::uint64_t address, std::span<const std::byte> so
 }
 
 static std::uint64_t markWritten(std::uint64_t address, std::size_t bytes, bool complete, std::uint64_t* order = nullptr) {
+    GuestWriteHistory::Note(address, bytes, complete ? GuestWriteHistory::Kind::GpuWrite : GuestWriteHistory::Kind::GpuPossibleWrite);
     BreakProofs();
     const BreakWhenStored breakStored;
     auto& tracker = Tracker();

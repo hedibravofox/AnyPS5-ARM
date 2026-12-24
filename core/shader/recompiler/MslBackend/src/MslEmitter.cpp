@@ -6839,7 +6839,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     void UseScratch() {
         constexpr std::uint64_t ScratchBytesPerInvocation = 65536u;
-        if (static_cast<std::uint64_t>(halves) * program.Info().scratchDwords * 4u > ScratchBytesPerInvocation) throw MslNotYet("scratch larger than 64 KiB per invocation");
+        const auto bytes = static_cast<std::uint64_t>(halves) * program.Info().scratchDwords * 4u;
+        if (bytes > ScratchBytesPerInvocation) throw MslNotYet("scratch of " + std::to_string(bytes) + " bytes per invocation, the limit is " + std::to_string(ScratchBytesPerInvocation));
         scratch = true;
     }
 
@@ -9263,6 +9264,18 @@ void NoteShaderRoute(IrShaderStage stage, std::uint64_t program, std::string_vie
         std::fprintf(stderr, "[shader-route] %s program %016llx on SPIR-V: %.*s\n", RouteStage(stage), static_cast<unsigned long long>(program), static_cast<int>(refusal.size()), refusal.data());
     }
     routes.changed.store(true, std::memory_order_relaxed);
+}
+
+void RequireMetalText(IrShaderStage stage, std::uint64_t program, std::uint64_t address, std::string_view refusal) {
+    if (refusal.empty()) return;
+    char name[64];
+    std::snprintf(name, sizeof(name), " program %016llx", static_cast<unsigned long long>(program));
+    std::string text = std::string(RouteStage(stage)) + name;
+    if (address != 0u) {
+        std::snprintf(name, sizeof(name), " at 0x%llx", static_cast<unsigned long long>(address));
+        text += name;
+    }
+    throw std::runtime_error(text + " cannot run on Metal: " + std::string(refusal));
 }
 
 std::string ShaderRouteSummary() {

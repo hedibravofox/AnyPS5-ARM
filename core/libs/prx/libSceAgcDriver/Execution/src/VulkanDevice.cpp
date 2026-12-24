@@ -7391,6 +7391,7 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
     objects->destroyPipeline = state->DeviceFunction<PFN_vkDestroyPipeline>("vkDestroyPipeline");
     const auto& moduleWords = shader.msl.empty() ? shader.spirv : shader.msl;
     if (!shader.msl.empty() || !shader.mslRefusal.empty()) ShaderRecompiler::NoteShaderRoute(ShaderRecompiler::IrShaderStage::Compute, shader.ModuleHash().low, shader.mslRefusal);
+    ShaderRecompiler::RequireMetalText(ShaderRecompiler::IrShaderStage::Compute, shader.ModuleHash().low, programAddress, shader.mslRefusal);
     objects->module = Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, moduleWords.data(), moduleWords.size() * sizeof(std::uint32_t), "vkCreateShaderModule");
     objects->resourcesLayout = setLayout;
     if (VerifyMslDispatches()) Graphics::CheckModuleFacts({ShaderRecompiler::ShaderStage::Compute, &shader, 0});

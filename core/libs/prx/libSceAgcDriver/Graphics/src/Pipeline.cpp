@@ -1270,7 +1270,9 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
             Require(!rectCorners || shaders[i].stage != ShaderRecompiler::ShaderStage::Vertex || written, "a rect list drawn as two triangles per rectangle needs its MSL vertex function");
             if (!shader.msl.empty() || !shader.mslRefusal.empty()) {
                 const char* pipelineRefusal = state.stages.tessellation && !fragment ? (tessellationOnText ? "in a tessellated pipeline whose other tessellation stages have no Metal text" : "in a tessellated pipeline with APS5_MSL_TESSELLATION=0") : state.rectList && !rectCorners ? rectListRefusal.c_str() : barycentricPatches ? "with emulated barycentrics" : !patched.empty() ? "patched for this pipeline" : DrawsCompareSpirv() ? "kept for the draw checker" : "stage not written as MSL";
-                ShaderRecompiler::NoteShaderRoute(RouteStage(shaders[i].stage), shader.ModuleHash().low, written ? std::string_view{} : !shader.mslRefusal.empty() ? std::string_view(shader.mslRefusal) : std::string_view(pipelineRefusal));
+                const auto refusal = written ? std::string_view{} : !shader.mslRefusal.empty() ? std::string_view(shader.mslRefusal) : std::string_view(pipelineRefusal);
+                ShaderRecompiler::NoteShaderRoute(RouteStage(shaders[i].stage), shader.ModuleHash().low, refusal);
+                if (!DrawsCompareSpirv()) ShaderRecompiler::RequireMetalText(RouteStage(shaders[i].stage), shader.ModuleHash().low, 0u, refusal);
             }
             const auto settled = written && mslSettings ? PixelMslWithSettings(shader.msl, maskAfterEarlyTests && !quantizeDepth16, quantizeDepth16) : shader.msl;
             const auto words = written ? settled.Words() : patched.empty() ? shader.spirv.Words() : std::span<const std::uint32_t>(patched);

@@ -10717,10 +10717,21 @@ void tessellationTextTests(bool onText) {
         ClearCachedPipelines(context.device);
         return std::ranges::count(mock.moduleMagics, mslMagic);
     };
-    const auto whole = textModules("a tessellated pipeline whose tessellation stages all have Metal text was not built");
-    Require(whole == (onText ? 3 : 0), onText ? "a tessellated pipeline did not take the Metal text of its three tessellation stages" : "a tessellated pipeline built with APS5_MSL_TESSELLATION=0 took the Metal text of a stage");
-    control.msl = std::vector<std::uint32_t>{};
-    Require(textModules("a tessellated pipeline whose control stage has no Metal text was not built") == 0, "a tessellated pipeline took the Metal text of some tessellation stages only");
+    const auto refusal = [&] {
+        try {
+            static_cast<void>(textModules("a tessellated pipeline was not built"));
+        } catch (const std::runtime_error& error) {
+            return std::string(error.what());
+        }
+        return std::string();
+    };
+    if (onText) {
+        Require(textModules("a tessellated pipeline whose tessellation stages all have Metal text was not built") == 3, "a tessellated pipeline did not take the Metal text of its three tessellation stages");
+        control.msl = std::vector<std::uint32_t>{};
+        Require(refusal().ends_with("cannot run on Metal: in a tessellated pipeline whose other tessellation stages have no Metal text"), "a tessellated pipeline whose control stage has no Metal text does not stop with that reason");
+    } else {
+        Require(refusal().ends_with("cannot run on Metal: in a tessellated pipeline with APS5_MSL_TESSELLATION=0"), "a tessellated pipeline built with APS5_MSL_TESSELLATION=0 does not stop with that reason");
+    }
     context.descriptorCache = nullptr;
     cache.reset();
     Require(mock.live == 0, "the tessellation route test leaked Vulkan objects");

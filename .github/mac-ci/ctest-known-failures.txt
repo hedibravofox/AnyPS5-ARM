@@ -1,4 +1,4 @@
-# Engine tests that this fork's CI (.github/workflows/anytogether-ci.yml) leaves out of ctest.
+# Engine tests that this fork's CI (.github/workflows/mac-ci.yml) leaves out of ctest.
 #
 # Every line: <platforms> <test name, a regular expression for the whole name> <reason>
 #   platforms: all, or a comma list of

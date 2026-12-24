@@ -35,6 +35,12 @@ def logged(diagnostic):
     return STAMP + diagnostic.replace("Validation: ", "Validation\n", 1)
 
 
+def write_left_out(source):
+    path = source / gate.KNOWN_FAILURES
+    path.parent.mkdir(parents=True)
+    path.write_text("metal agc_left_out Can hang.\n", encoding="utf-8")
+
+
 class ReportTests(unittest.TestCase):
     def test_oversized_ctest_listing_retains_incomplete_report(self):
         for value in (10 ** 400, -(10 ** 400)):
@@ -42,6 +48,7 @@ class ReportTests(unittest.TestCase):
                 root = Path(temporary).resolve()
                 source, output = root / "source", root / "evidence"
                 source.mkdir()
+                write_left_out(source)
                 arguments = ["--baseline", str(source), "a" * 40, "--candidate", str(source), "a" * 40,
                              "--output", str(output), "--target", "fixture", "--tests", ".*"]
 
@@ -146,9 +153,13 @@ class ReportTests(unittest.TestCase):
     def test_tests_left_out_of_the_mac_gpu_run_are_refused(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory)
-            gate.refuse_left_out([source], ["agc_hang_8"])
             path = source / gate.KNOWN_FAILURES
+            with self.assertRaisesRegex(gate.GateError, "is missing"):
+                gate.refuse_left_out([source], ["agc_slow"])
             path.parent.mkdir(parents=True)
+            path.write_text("# metal agc_comment\nvm  agc_slow  Slow runner.\n", encoding="utf-8")
+            with self.assertRaisesRegex(gate.GateError, "names no test"):
+                gate.refuse_left_out([source], ["agc_slow"])
             path.write_text("# metal agc_comment\n\nmetal   agc_hang_[89]  Can hang.\nvm,arm64  agc_broken  Fails.\nvm  agc_slow  Slow runner.\n", encoding="utf-8")
             gate.refuse_left_out([source], ["agc_comment", "agc_slow", "agc_hang_80"])
             with self.assertRaisesRegex(gate.GateError, "agc_broken, agc_hang_8$"):
@@ -303,6 +314,7 @@ class FixtureTests(unittest.TestCase):
         else:
             program += 'print(' + repr(message) + ')\n'
         (source / "probe.py").write_text(program, encoding="utf-8")
+        write_left_out(source)
         (source / "CMakeLists.txt").write_text(
             'cmake_minimum_required(VERSION 3.20)\nproject(gate_fixture NONE)\nenable_testing()\n'
             'add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/probe.py" COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_SOURCE_DIR}/probe.py" "${CMAKE_BINARY_DIR}/probe.py" DEPENDS "${CMAKE_SOURCE_DIR}/probe.py")\n'
@@ -505,7 +517,6 @@ class SetupTests(FixtureTests):
     def test_a_left_out_test_stops_before_any_test_runs(self):
         candidate = self.source("head")
         path = candidate[0] / gate.KNOWN_FAILURES
-        path.parent.mkdir(parents=True)
         path.write_text("metal probe Can hang.\n", encoding="utf-8")
         subprocess.run(["git", "-C", str(candidate[0]), "add", "."], check=True)
         subprocess.run(["git", "-C", str(candidate[0]), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",

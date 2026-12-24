@@ -3,11 +3,6 @@
 # Docs: https://gh.io/actions-lockfile
 version: 'v0.0.3'
 workflows:
-    '.github/workflows/anytogether-ci.yml':
-        - 'actions/cache@v6.1.0'
-        - 'actions/checkout@v7.0.1'
-        - 'actions/upload-artifact@v7.0.2'
-        - 'hendrikmuhs/ccache-action@v1.2.24'
     '.github/workflows/conventions.yml':
         - 'actions/checkout@v7.0.1'
     '.github/workflows/fork-pages-refresh.yml': []
@@ -18,6 +13,11 @@ workflows:
     '.github/workflows/lockfile.yml':
         - 'actions/checkout@v7.0.1'
         - 'github/gh-actions-lock@verify/v0.5.1'
+    '.github/workflows/mac-ci.yml':
+        - 'actions/cache@v6.1.0'
+        - 'actions/checkout@v7.0.1'
+        - 'actions/upload-artifact@v7.0.2'
+        - 'hendrikmuhs/ccache-action@v1.2.24'
     '.github/workflows/macos-engine.yml':
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'

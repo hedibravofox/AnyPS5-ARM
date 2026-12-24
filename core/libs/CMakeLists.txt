@@ -22,7 +22,6 @@ add_executable(nid_patcher
         ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/NidResolver.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/ExportExclusions.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/ElfNidPatcher.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/PeNidPatcher.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/MachONidPatcher.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/BinaryPatcherFactory.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/nid/src/main.cpp
@@ -442,10 +441,6 @@ if(BUILD_TESTING)
     endif()
     add_test_executable(patched_libraries_tests tests/PatchedLibraries.cpp)
     add_dependencies(patched_libraries_tests libs)
-    if(Python3_Interpreter_FOUND)
-        add_test(NAME nid_pe_references COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/nid/tests/test_pe_references.py $<TARGET_FILE:nid_patcher>)
-    endif()
     configure_host_test_executable(patched_libraries_tests)
     add_test(NAME patched_libraries COMMAND patched_libraries_tests ${PATCHED_DIR})
     if(Python3_Interpreter_FOUND)

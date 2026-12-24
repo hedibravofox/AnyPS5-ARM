@@ -17,7 +17,12 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+extern char** environ;
 
 namespace {
 
@@ -30,10 +35,15 @@ constexpr std::uint32_t Groups = 64u;
 constexpr std::size_t SurfaceBytes = 65536u;
 alignas(256) std::array<std::uint32_t, Threads> Stored{};
 alignas(256) std::array<std::uint32_t, Threads * Groups + 1u> Claimed{};
+std::array<std::uint32_t, Threads * Groups + 1u> LeftByClaim{};
 std::array<std::byte, SurfaceBytes * 2u> Pixels{};
 
 alignas(256) constexpr std::array<std::uint32_t, 6> StoreCode{
     0x34020082u, 0x7e0402ffu, 0x12345678u, 0xe0701000u, 0x80000201u, 0xbf810000u
+};
+
+alignas(256) constexpr std::array<std::uint32_t, 6> WrongStoreCode{
+    0x34020082u, 0x7e0402ffu, 0x12345679u, 0xe0701000u, 0x80000201u, 0xbf810000u
 };
 
 alignas(256) constexpr std::array<std::uint32_t, 9> ClaimCode{
@@ -47,7 +57,7 @@ std::span<const std::byte> Bytes(std::span<const std::uint32_t> words) {
 ReferenceOrder Classify(std::span<const std::uint32_t> spirv, std::span<const std::uint32_t> again, std::span<const std::uint32_t> metal, std::vector<ReferenceRecords> records) {
     ReferenceRun run;
     run.spirv = Bytes(spirv);
-    run.again = Bytes(again);
+    run.again = {Bytes(again)};
     run.metal = Bytes(metal);
     run.targets.push_back({0u, spirv.size_bytes(), std::move(records)});
     return ClassifyReference(run);
@@ -128,7 +138,8 @@ void CheckLimit(const std::string& directory) {
     ReferenceRecorder recorder(path, "test", 30u);
     ReferenceRun run;
     run.before = run.spirv = Bytes(first);
-    run.again = run.metal = Bytes(second);
+    run.metal = Bytes(second);
+    run.again = {run.metal};
     run.targets.push_back({0u, 8u, {}});
     recorder.Record(run);
     bool refused = false;
@@ -145,6 +156,104 @@ void CheckLimit(const std::string& directory) {
         refused = true;
     }
     Require(refused, "an existing record was overwritten");
+}
+
+void CheckValues(const std::string& directory) {
+    const std::array<std::uint32_t, 40> before{};
+    std::array<std::uint32_t, 40> common{};
+    for (std::uint32_t index = 0; index < common.size(); ++index) common[index] = 100u + index;
+    auto rare = common;
+    rare[5] = 1u;
+    auto other = common;
+    other[20] = 2u;
+    auto both = rare;
+    both[20] = 2u;
+    auto unseen = common;
+    unseen[5] = 3u;
+    auto elsewhere = rare;
+    elsewhere[30] = 1u;
+    const auto record = [&](const std::string& name, const std::string& list, std::uint32_t repeats, std::span<const std::uint32_t> metal) {
+        const auto path = directory + "/" + name;
+        if (!list.empty()) std::ofstream(path + ".list") << list;
+        ReferenceRecorder recorder(path, "test", ReferenceRecorder::KeptLimit, list.empty() ? "" : path + ".list");
+        Require(recorder.Repeats(ReferenceKind::Draw, 0u, 160u) == repeats, "draw 0 runs a wrong number of times");
+        Require(recorder.Repeats(ReferenceKind::Dispatch, 0u, 160u) == 1u, "a dispatch that is not in the list is repeated");
+        Require(recorder.Repeats(ReferenceKind::Draw, 0u, ReferenceRecorder::RepeatedBytesLimit) == 1u, "a draw is repeated beyond the memory limit");
+        ReferenceRun run;
+        run.kind = ReferenceKind::Draw;
+        run.number = recorder.Next(ReferenceKind::Draw);
+        run.modules = {7u};
+        run.before = Bytes(before);
+        run.spirv = Bytes(common);
+        run.again.assign(repeats, Bytes(common));
+        run.again[0] = Bytes(rare);
+        if (repeats > 1u) run.again[30] = Bytes(other);
+        run.metal = Bytes(metal);
+        run.targets.push_back({0u, sizeof(common), {}});
+        recorder.Record(run);
+        return std::pair{path, recorder.Summary()};
+    };
+    const auto check = [&](const std::string& path, std::span<const std::uint32_t> start, std::span<const std::uint32_t> metal) {
+        ReferenceChecker checker(path, "test");
+        const auto line = checker.Next(ReferenceKind::Draw);
+        Require(line != nullptr, "the record has no draw 0");
+        ReferenceRun run;
+        run.kind = ReferenceKind::Draw;
+        run.modules = {8u};
+        run.before = Bytes(start);
+        run.metal = Bytes(metal);
+        run.targets.push_back({0u, metal.size_bytes(), {}});
+        const auto restore = checker.Restore(*line, run.targets);
+        checker.Check(*line, run);
+        return std::pair{checker.Summary(), restore};
+    };
+    const auto expect = [](const std::string& text, const std::string& part) { Require((text.find(part) != std::string::npos), "expected \"" + part + "\" in " + text); };
+    const auto [listed, summary] = record("listed", "draw 0 any other text\n", ReferenceRecorder::ListedRepeats, rare);
+    expect(summary, "1 of them with every value listed");
+    expect(summary, "Metal differs from SPIR-V in 0");
+    expect(check(listed, before, common).first, "1 equal");
+    for (const auto& result : {rare, other, both}) {
+        const auto text = check(listed, before, result).first;
+        expect(text, "1 with values several SPIR-V runs gave");
+        expect(text, "result: clean");
+    }
+    expect(check(listed, before, unseen).first, "result: fault, first at draw 0");
+    expect(check(listed, before, elsewhere).first, "result: fault, first at draw 0");
+    expect(check(listed, common, elsewhere).first, "1 from other memory");
+    expect(check(listed, before, std::span(common).first(39)).first, "result: fault, first at draw 0");
+    const auto restore = check(listed, before, common).second;
+    auto restored = before;
+    for (const auto& copy : restore.copies) std::memcpy(reinterpret_cast<std::byte*>(restored.data()) + copy.destination, restore.bytes.data() + copy.source, copy.bytes);
+    Require(restored == rare, "the kept result is not the one the recorded Metal run left");
+    expect(record("outside", "draw 0\n", ReferenceRecorder::ListedRepeats, unseen).second, "Metal differs from SPIR-V in 1");
+    const auto [unlisted, second] = record("unlisted", "", 1u, common);
+    expect(second, "0 of them with every value listed");
+    expect(check(unlisted, before, common).first, "1 equal");
+    const auto unsettled = check(unlisted, before, elsewhere).first;
+    expect(unsettled, "1 without a list of their values");
+    expect(unsettled, "result: incomplete");
+
+    std::vector<std::array<std::uint32_t, 2>> spread(5);
+    std::vector<std::span<const std::byte>> runs;
+    for (std::uint32_t index = 0; index < spread.size(); ++index) {
+        spread[index] = {index, 9u};
+        runs.push_back(Bytes(spread[index]));
+    }
+    Require(SettleReference(runs[0], std::span(runs).first(4)).has_value(), "four values of a word are not listed");
+    Require(!SettleReference(runs[0], runs).has_value(), "a word with a fifth value counts as settled");
+    std::vector<std::uint32_t> wide(4097u, 1u);
+    const std::vector<std::uint32_t> zeros(4097u, 0u);
+    const std::array<std::span<const std::byte>, 1> changed{Bytes(wide)};
+    Require(!SettleReference(Bytes(zeros), changed).has_value(), "a result that varies in 4097 words counts as settled");
+    for (const auto& [file, gpu] : {std::pair{listed, "another"}, std::pair{listed + ".list", "test"}}) {
+        bool refused = false;
+        try {
+            ReferenceChecker checker(file, gpu);
+        } catch (const std::exception&) {
+            refused = true;
+        }
+        Require(refused, "a record of another set-up or another file was accepted");
+    }
 }
 
 void Dispatch(VulkanDevice& device, std::span<const std::uint32_t> code, std::span<std::uint32_t> output, std::uint32_t groups) {
@@ -227,8 +336,8 @@ Entry Find(const std::vector<std::string>& lines, const std::string& name) {
 
 void CheckRecord(const std::string& path) {
     const auto lines = Lines(path);
-    Require(lines.size() == 9u, "the record has " + std::to_string(lines.size()) + " lines, expected 5 of its header, 3 dispatches and 1 draw");
-    Require(lines[0] == "anyps5-reference 1" && lines[1].size() > 6u && lines[2].size() > 4u && lines[3].size() == 40u && lines[4].starts_with("driver ") && lines[4].size() == 39u, "the record's header is incomplete");
+    Require(lines.size() == 10u, "the record has " + std::to_string(lines.size()) + " lines, expected 5 of its header, 4 dispatches and 1 draw");
+    Require(lines[0] == "anyps5-reference 2" && lines[1].size() > 6u && lines[2].size() > 4u && lines[3].size() == 40u && lines[4].starts_with("driver ") && lines[4].size() == 39u, "the record's header is incomplete");
     const auto first = Find(lines, "dispatch 0");
     const auto second = Find(lines, "dispatch 1");
     for (const auto* entry : {&first, &second}) Require(entry->order == "fixed" && entry->kept == "-", "a plain store does not have a fixed result");
@@ -241,7 +350,7 @@ void CheckRecord(const std::string& path) {
     } else {
         std::ifstream file(path + ".kept", std::ios::binary);
         const std::string kept((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-        const std::string left(reinterpret_cast<const char*>(Claimed.data()), sizeof(Claimed));
+        const std::string left(reinterpret_cast<const char*>(LeftByClaim.data()), sizeof(LeftByClaim));
         std::istringstream range(claim.kept);
         std::string size;
         std::getline(range, size, '+');
@@ -279,29 +388,87 @@ struct Directory {
     }
 };
 
+int Child(const std::string& mode, const std::string& path) {
+    const bool record = mode == "record" || mode == "repeat";
+    if (record) setenv("APS5_VERIFY_MSL", "1", 1);
+    else unsetenv("APS5_VERIFY_MSL");
+    setenv("APS5_SYNC_DISPATCH", "1", 1);
+    setenv(record ? "APS5_RECORD_REFERENCE" : "APS5_CHECK_REFERENCE", path.c_str(), 1);
+    if (mode == "repeat") setenv("APS5_REFERENCE_REPEAT", (path + ".list").c_str(), 1);
+    const auto device = OpenVulkanTestDevice();
+    if (!device) return VulkanTestSkipped;
+    Dispatch(*device, StoreCode, Stored, 1u);
+    Require(std::ranges::all_of(Stored, [](std::uint32_t word) { return word == StoreCode[2]; }), "the store did not run");
+    if (mode == "short") return 0;
+    Dispatch(*device, mode == "wrong" ? WrongStoreCode : StoreCode, Stored, 1u);
+    Dispatch(*device, ClaimCode, Claimed, Groups);
+    Require(Claimed[0] == Threads * Groups, "the claims did not run once: " + std::to_string(Claimed[0]));
+    for (std::uint32_t group = 0; group < Groups; ++group) Require(std::count(Claimed.begin() + 1, Claimed.end(), group) == Threads, "group " + std::to_string(group) + " did not claim one slot per thread");
+    LeftByClaim = Claimed;
+    Dispatch(*device, mode == "later" ? WrongStoreCode : StoreCode, Claimed, 1u);
+    Draw(*device, DepthFastClearHarness::Compile(*device));
+    if (mode == "record") CheckRecord(path);
+    return 0;
 }
 
-int main() {
+struct Outcome {
+    int code = 1;
+    std::string text;
+};
+
+Outcome Run(const char* self, const std::string& mode, const std::string& path) {
+    const auto output = path + "." + mode + ".txt";
+    std::array<std::string, 3> words{self, mode, path};
+    std::array<char*, 4> arguments{words[0].data(), words[1].data(), words[2].data(), nullptr};
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, output.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    pid_t child = 0;
+    const auto error = posix_spawn(&child, self, &actions, nullptr, arguments.data(), environ);
+    posix_spawn_file_actions_destroy(&actions);
+    Require(error == 0, "the test cannot start itself");
+    int status = 0;
+    Require(waitpid(child, &status, 0) == child, "the test's child is lost");
+    std::ifstream file(output);
+    Outcome outcome{WIFEXITED(status) ? WEXITSTATUS(status) : 1, std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>())};
+    std::cerr << "--- " << mode << '\n' << outcome.text;
+    Require(outcome.code == 0 || outcome.code == VulkanTestSkipped, "the " + mode + " run failed");
+    return outcome;
+}
+
+void Expect(const Outcome& outcome, const std::string& part) {
+    Require((outcome.text.find(part) != std::string::npos), "a check did not report \"" + part + "\"");
+}
+
+}
+
+int main(int argc, char** argv) {
     try {
+        if (argc == 3) return Child(argv[1], argv[2]);
         CheckHashes();
         const Directory directory;
         CheckChanges();
         CheckLimit(directory.path);
+        CheckValues(directory.path);
         const auto path = directory.path + "/record";
-        setenv("APS5_VERIFY_MSL", "1", 1);
-        setenv("APS5_SYNC_DISPATCH", "1", 1);
-        setenv("APS5_RECORD_REFERENCE", path.c_str(), 1);
-        const auto device = OpenVulkanTestDevice();
-        if (!device) return VulkanTestSkipped;
-        Dispatch(*device, StoreCode, Stored, 1u);
-        Require(std::ranges::all_of(Stored, [](std::uint32_t word) { return word == StoreCode[2]; }), "the store did not run");
-        Dispatch(*device, StoreCode, Stored, 1u);
-        Dispatch(*device, ClaimCode, Claimed, Groups);
-        Require(Claimed[0] == Threads * Groups, "the claims did not run once: " + std::to_string(Claimed[0]));
-        for (std::uint32_t group = 0; group < Groups; ++group) Require(std::count(Claimed.begin() + 1, Claimed.end(), group) == Threads, "group " + std::to_string(group) + " did not claim one slot per thread");
-        Draw(*device, DepthFastClearHarness::Compile(*device));
-        CheckRecord(path);
-        std::puts("a reference record holds every checked dispatch and draw");
+        if (Run(argv[0], "record", path).code == VulkanTestSkipped) return VulkanTestSkipped;
+        const auto unchanged = Run(argv[0], "check", path);
+        Expect(unchanged, " 0 different, 0 after a difference, 0 from other memory, ");
+        Expect(unchanged, " 0 no longer compared, 0 not in the record, 0 of the record not reached, ");
+        Expect(unchanged, (unchanged.text.find("check: 5 equal") != std::string::npos) ? "result: clean" : "check: 4 equal");
+        Expect(Run(argv[0], "wrong", path), "result: fault, first at dispatch 1");
+        const auto later = Run(argv[0], "later", path);
+        Expect(later, " 1 different, 0 after a difference, 0 from other memory, ");
+        Expect(later, "result: fault, first at dispatch 3");
+        const auto shorter = Run(argv[0], "short", path);
+        Expect(shorter, "check: 1 equal");
+        Expect(shorter, " 4 of the record not reached, ");
+        Expect(shorter, "result: incomplete");
+        const auto repeated = directory.path + "/repeated";
+        std::ofstream(repeated + ".list") << "dispatch 0\ndispatch 2\ndraw 0\n";
+        static_cast<void>(Run(argv[0], "repeat", repeated));
+        Expect(Run(argv[0], "check", repeated), " 0 different, 0 after a difference, 0 from other memory, ");
+        std::puts("a reference record holds every checked dispatch and draw, and a run with Metal text alone is checked against it");
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

@@ -16,6 +16,14 @@ std::string Function(IrOpcode opcode) {
     }
 }
 
+std::string PlainOperator(IrOpcode opcode) {
+    switch (opcode) {
+    case IrOpcode::DataAppend: return "+";
+    case IrOpcode::DataConsume: return "-";
+    default: throw std::runtime_error("MSL emitter: the data counter has no form for a pixel function's own LDS");
+    }
+}
+
 std::string FromFirstLane(const MslDataCounterOperands& operands, const std::string& value) {
     return operands.singleLane ? value : "simd_shuffle(" + value + ", ushort(" + operands.prefix + "l))";
 }
@@ -50,7 +58,10 @@ std::vector<std::string> MslDataCounter(IrOpcode opcode, const MslDataCounterOpe
     }
     lines.push_back("const uint " + p + "i = " + operands.index + ";");
     lines.push_back("uint " + p + "r = 0u;");
-    lines.push_back("if (" + operands.lane + " == " + p + "l && " + p + "c != 0u && " + p + "i < " + operands.length + (operands.condition.empty() ? std::string() : " && " + operands.condition) + ") " + p + "r = " + Function(opcode) + "(reinterpret_cast<" + operands.addressSpace + " atomic_uint*>(" + operands.words + " + " + p + "i), " + p + "m, memory_order_relaxed);");
+    const auto word = operands.words + " + " + p + "i";
+    const auto update = operands.addressSpace == "thread" ? "{ " + p + "r = *(" + word + "); *(" + word + ") = " + p + "r " + PlainOperator(opcode) + " " + p + "m; }"
+        : p + "r = " + Function(opcode) + "(reinterpret_cast<" + operands.addressSpace + " atomic_uint*>(" + word + "), " + p + "m, memory_order_relaxed);";
+    lines.push_back("if (" + operands.lane + " == " + p + "l && " + p + "c != 0u && " + p + "i < " + operands.length + (operands.condition.empty() ? std::string() : " && " + operands.condition) + ") " + update);
     return lines;
 }
 

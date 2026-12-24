@@ -2782,6 +2782,17 @@ int ColdNativeFmask(AgcDriver::VulkanDevice& device, std::uint32_t samples) {
     return 0;
 }
 
+int ImageStore(AgcDriver::VulkanDevice& device) {
+    const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(device);
+    if ((context.limits.sampledImageColorSampleCounts & Samples) == 0u) return VulkanTestSkipped;
+    const auto leftHalf = [](std::uint32_t x, std::uint32_t, std::uint32_t sample) { return x < Side / 2u && sample != 0u; };
+    Block block(BlockBytes);
+    StoreSamples(device, TargetDescriptor(block, SampleShift), SampleWrites(leftHalf));
+    CheckWritten(std::vector<std::array<float, 4>>(Side * Side * Samples), LoadSamples(device, block), leftHalf, "into zeroed color memory no draw rendered to");
+    std::puts("stores to samples of a 4x image no draw rendered to reach exactly those samples");
+    return 0;
+}
+
 }
 
 int main(int argc, char** argv) {
@@ -2863,6 +2874,7 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--initial-uniform") { UniformInitialContents(*device); return 0; }
         if (argc == 2 && std::string_view(argv[1]) == "--initial-uniform_refusals") { UniformInitialRefusals(*device); return 0; }
         if (argc == 2 && std::string_view(argv[1]) == "--initial-uniform_hook") { UniformInitialFlushHook(*device); return 0; }
+        if (argc == 2 && std::string_view(argv[1]) == "--image-store") return ImageStore(*device);
         if (argc == 2 && std::string_view(argv[1]) == "--htile-hiz-patch") { HtileHiZPatch(*device); return 0; }
         Block block(4u * BlockBytes);
         Block other(BlockBytes);

@@ -28,9 +28,11 @@ struct VerifiedDraw {
     std::uint32_t layers = 1;
     std::uint32_t samples = 1;
     std::vector<std::uint64_t> variants;
+    std::vector<std::uint64_t> modules;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> writes;
     std::vector<VkImage> storageImages;
     std::shared_ptr<void> state;
+    std::uint32_t runs = 1;
 };
 
 struct DrawVerifier {
@@ -39,6 +41,7 @@ struct DrawVerifier {
     void (*between)(VerifiedDraw& draw, VerifiedRecording& recording) = nullptr;
     void (*after)(VerifiedDraw& draw, VerifiedRecording& recording) = nullptr;
     void (*skipped)(const char* reason) = nullptr;
+    bool (*full)() = nullptr;
 };
 
 void InstallDrawVerifier(const DrawVerifier* verifier) noexcept;

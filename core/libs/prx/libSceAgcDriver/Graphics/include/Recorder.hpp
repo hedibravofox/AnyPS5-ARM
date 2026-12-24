@@ -472,6 +472,20 @@ public:
     bool QueuesSampleDumps() const;
     void PrepareSampleSlot();
     void EndPassSamples();
+    class UncountedPasses {
+    public:
+        explicit UncountedPasses(Recorder* recorder) noexcept : recorder(recorder) {
+            if (recorder != nullptr) recorder->passesUncounted = true;
+        }
+        ~UncountedPasses() {
+            if (recorder != nullptr) recorder->passesUncounted = false;
+        }
+        UncountedPasses(const UncountedPasses&) = delete;
+        UncountedPasses& operator=(const UncountedPasses&) = delete;
+
+    private:
+        Recorder* recorder;
+    };
     void RecordUncounted(const std::function<void(CommandState&)>& record);
     CommandState& GraphicsState();
     struct SampleDumpStatistics {
@@ -1045,6 +1059,7 @@ private:
     std::vector<SampleSegment> pendingSamples;
     std::uint64_t sampleBatches = 0;
     bool countingSamples = false;
+    bool passesUncounted = false;
     int meshArgumentState = 0;
     VkPipelineLayout meshArgumentLayout = VK_NULL_HANDLE;
     VkPipeline meshArgumentPipeline = VK_NULL_HANDLE;

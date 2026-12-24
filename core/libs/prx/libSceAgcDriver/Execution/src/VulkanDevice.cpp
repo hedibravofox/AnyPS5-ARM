@@ -25,6 +25,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalLoopGuard.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MslDrawVerifier.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MslReference.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Float16ConversionProbe.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Float16NanProbe.hpp"
@@ -2943,6 +2944,10 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
         std::fprintf(stderr, "[float-controls] f16 NaN results with IEEE_MODE clear and set: %s (%u of %u probe results differ from the selected NaN; operand order %s, %u of %u differ; %.0f ms)\n", state->float16HostNans ? "host" : "selected", probe.mismatches, probe.compared, state->float16HostNanOrder ? "host" : "selected", probe.orderMismatches, probe.orderCompared, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - probeStart).count());
     }
     rdnaProbeShaders.reset();
+    if (Metal::ReferenceRequested()) {
+        if (!Target().mslModules || !VerifyMslDispatches()) throw std::runtime_error("APS5_RECORD_REFERENCE needs APS5_VERIFY_MSL=1 and APS5_SHADER_BACKEND left on msl");
+        Metal::InstallReferenceRecorder(state->properties.deviceName);
+    }
     // A device without a window is usually replaced by the window's device before the title draws
     // (Driver::AttachWindow): its replay starts at its first draw or dispatch instead, so the
     // journal is replayed once, on the device the title draws with.
@@ -5740,6 +5745,10 @@ struct MslVerifyPending {
     std::vector<MslVerifyImage> images;
     std::shared_ptr<Graphics::Buffer> spirv;
     std::shared_ptr<Graphics::Buffer> msl;
+    std::shared_ptr<Graphics::Buffer> before;
+    std::shared_ptr<Graphics::Buffer> again;
+    std::uint64_t module = 0;
+    std::uint64_t number = 0;
 };
 
 struct MslVerifyCounts {
@@ -5788,6 +5797,7 @@ void ReportMslVerify(MslVerifyCounts& counts) {
 }
 
 void CountSpirvDispatch(std::uint64_t program) {
+    if (auto* reference = Metal::InstalledReferenceRecorder()) reference->Skip(Metal::ReferenceKind::Dispatch, "no Metal text");
     auto& counts = MslVerify();
     std::lock_guard lock(counts.mutex);
     ++counts.spirvDispatches;
@@ -5796,6 +5806,7 @@ void CountSpirvDispatch(std::uint64_t program) {
 }
 
 void SkipMslVerify(const char* reason) {
+    if (auto* reference = Metal::InstalledReferenceRecorder()) reference->Skip(Metal::ReferenceKind::Dispatch, reason);
     auto& counts = MslVerify();
     std::lock_guard lock(counts.mutex);
     ++counts.skipped[reason];
@@ -5868,7 +5879,7 @@ bool RecordMslVerifiedDispatch(const Graphics::Context& context, Graphics::Recor
         SkipMslVerify("image mirror");
         return false;
     }
-    MslVerifyPending pending{program, variant, MslVerifyAppends(shader), {}, {}, nullptr, nullptr};
+    MslVerifyPending pending{program, variant, MslVerifyAppends(shader), {}, {}, nullptr, nullptr, nullptr, nullptr};
     VkDeviceSize total = 0;
     for (const auto& target : guest) {
         pending.targets.push_back({target.buffer, target.offset, target.bytes, target.guest, false, total});
@@ -5942,9 +5953,23 @@ bool RecordMslVerifiedDispatch(const Graphics::Context& context, Graphics::Recor
     dispatch();
     Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT, transferAccess);
     save(pending.spirv->Handle());
-    Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, transferAccess, transferAccess);
-    restore(before->Handle());
-    Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, transferAccess, shaderAccess);
+    const auto rewind = [&] {
+        Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, transferAccess, transferAccess);
+        restore(before->Handle());
+        Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, transferAccess, shaderAccess);
+    };
+    if (auto* reference = Metal::InstalledReferenceRecorder()) {
+        pending.number = reference->Next(Metal::ReferenceKind::Dispatch);
+        pending.module = shader.ModuleHash().low;
+        pending.before = before;
+        pending.again = std::make_shared<Graphics::Buffer>(context, static_cast<std::size_t>(total), usage);
+        recorder.Keep(pending.again);
+        rewind();
+        dispatch();
+        Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT, transferAccess);
+        save(pending.again->Handle());
+    }
+    rewind();
     context.BindComputePipeline(commands, mslPipeline);
     dispatch();
     Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT, transferAccess);
@@ -5957,12 +5982,58 @@ bool RecordMslVerifiedDispatch(const Graphics::Context& context, Graphics::Recor
     return true;
 }
 
+std::vector<Metal::ReferenceRecords> AppendedRecords(const MslVerifyTarget& target, std::span<const MslVerifyAppend> appends) {
+    std::vector<Metal::ReferenceRecords> records;
+    for (const auto& append : appends) {
+        const auto low = std::max({append.anchor, append.begin, target.guest});
+        const auto high = std::min<std::uint64_t>(append.end, target.guest + target.bytes);
+        const auto begin = append.anchor + (low - append.anchor + append.record - 1u) / append.record * append.record;
+        if (begin >= high || high - begin < append.record) continue;
+        const auto end = begin + (high - begin) / append.record * append.record;
+        records.push_back({static_cast<std::size_t>(begin - target.guest), static_cast<std::size_t>(end - target.guest), static_cast<std::size_t>(append.record)});
+    }
+    std::ranges::sort(records, {}, &Metal::ReferenceRecords::begin);
+    std::size_t reach = 0;
+    std::erase_if(records, [&](const Metal::ReferenceRecords& range) {
+        if (range.begin < reach) return true;
+        reach = range.end;
+        return false;
+    });
+    return records;
+}
+
+void RecordReference(const MslVerifyPending& pending) {
+    auto* reference = Metal::InstalledReferenceRecorder();
+    if (reference == nullptr || pending.again == nullptr) return;
+    pending.before->Invalidate();
+    pending.again->Invalidate();
+    Metal::ReferenceRun run;
+    run.number = pending.number;
+    run.program = pending.program;
+    run.modules = {pending.module};
+    run.before = pending.before->Bytes();
+    run.spirv = pending.spirv->Bytes();
+    run.again = pending.again->Bytes();
+    run.metal = pending.msl->Bytes();
+    for (const auto& target : pending.targets) {
+        constexpr std::size_t faultHeaderBytes = 9u * sizeof(std::uint32_t);
+        const auto bytes = static_cast<std::size_t>(target.bytes);
+        std::vector<Metal::ReferenceRecords> records;
+        if (!target.fault) records = AppendedRecords(target, pending.appends);
+        else if (bytes > faultHeaderBytes) records.push_back({faultHeaderBytes, faultHeaderBytes + (bytes - faultHeaderBytes) / sizeof(std::uint32_t) * sizeof(std::uint32_t), sizeof(std::uint32_t)});
+        run.targets.push_back({static_cast<std::size_t>(target.staged), bytes, std::move(records)});
+    }
+    for (const auto& image : pending.images) run.targets.push_back({static_cast<std::size_t>(image.staged), static_cast<std::size_t>(image.bytes), {}});
+    reference->Record(run);
+}
+
 void FinishMslVerify() {
     if (!pendingMslVerify.has_value()) return;
     auto pending = std::move(*pendingMslVerify);
     pendingMslVerify.reset();
     pending.spirv->Invalidate();
     pending.msl->Invalidate();
+    RecordReference(pending);
     const auto spirv = pending.spirv->Bytes();
     const auto msl = pending.msl->Bytes();
     const auto word = [](std::span<std::byte> bytes, VkDeviceSize at) {

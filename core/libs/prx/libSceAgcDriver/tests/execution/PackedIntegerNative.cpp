@@ -1,6 +1,7 @@
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
+#include "prx/libSceAgcDriver/tests/MslText.hpp"
 #include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <array>
@@ -147,7 +148,24 @@ std::uint32_t Int16Declarations(std::span<const std::uint32_t> words) {
     });
 }
 
-std::size_t Run(AgcDriver::VulkanDevice& device, const std::vector<std::uint32_t>& code, bool int16) {
+struct Sizes {
+    std::size_t spirvWords = 0;
+    std::size_t mslBytes = 0;
+};
+
+std::size_t CheckMslIntegers(const ShaderRecompiler::RecompileResult& result, bool int16) {
+    const std::string name = std::string("packed integer native: the ") + (int16 ? "Int16" : "lane") + " build";
+    const auto text = MslMain(MslSource(result, name), name);
+    const auto accepts = [&](const std::string& candidate) {
+        return (CountText(candidate, "as_type<ushort2>(") != 0u) == int16 && (CountText(candidate, "as_type<short2>(") != 0u) == int16;
+    };
+    for (const std::string type : {"as_type<ushort2>(", "as_type<short2>("}) {
+        RequireMslText(text, int16 ? ReplaceText(text, type, "as_type<uint>(") : text + type, name + (int16 ? " does not use" : " uses") + " 16-bit integer pairs in the Metal text", accepts);
+    }
+    return text.size();
+}
+
+Sizes Run(AgcDriver::VulkanDevice& device, const std::vector<std::uint32_t>& code, bool int16) {
     Output.fill(0xdeadbeefu);
     std::vector<std::uint32_t> userData(8, 0u);
     const auto input = BufferDescriptor(Input.data(), static_cast<std::uint32_t>(Input.size() * 4u));
@@ -167,13 +185,15 @@ std::size_t Run(AgcDriver::VulkanDevice& device, const std::vector<std::uint32_t
     if (!int16) std::erase(capabilities, static_cast<std::uint32_t>(spv::CapabilityInt16));
     request.target.supportedCapabilities = capabilities;
     request.useCache = false;
+    request.target.mslModules = true;
     const auto result = ShaderRecompiler::Recompile(request);
     const auto words = std::span<const std::uint32_t>(result.spirv.Words());
     const auto declarations = Int16Declarations(words);
     Require(int16 ? declarations == 2u : declarations == 0u, std::string("packed integer native: the ") + (int16 ? "Int16" : "lane") + " build declares " + std::to_string(declarations) + " Int16 capabilities and 16-bit integer types");
+    const auto mslBytes = CheckMslIntegers(result, int16);
     device.Dispatch(result, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));
     device.WaitIdle();
-    return words.size();
+    return {words.size(), mslBytes};
 }
 
 void Check(const std::vector<Case>& cases, const char* build) {
@@ -208,11 +228,12 @@ int main() {
         const auto cases = Cases();
         Require(cases.size() == Results, "packed integer native: the case list does not fill the result registers");
         const auto code = Assemble(cases);
-        const auto laneWords = Run(*device, code, false);
+        const auto [laneWords, laneBytes] = Run(*device, code, false);
         Check(cases, "lane");
-        const auto nativeWords = Run(*device, code, true);
+        const auto [nativeWords, nativeBytes] = Run(*device, code, true);
         Check(cases, "Int16");
         Require(nativeWords < laneWords, "packed integer native: the Int16 module has " + std::to_string(nativeWords) + " words, not fewer than the lane module's " + std::to_string(laneWords));
+        Require(nativeBytes < laneBytes, "packed integer native: the Int16 Metal text has " + std::to_string(nativeBytes) + " bytes, not fewer than the lane text's " + std::to_string(laneBytes));
         std::printf("packed integer native tests passed (%zu SPIR-V words with Int16, %zu lane by lane)\n", nativeWords, laneWords);
         return 0;
     } catch (const std::exception& error) {

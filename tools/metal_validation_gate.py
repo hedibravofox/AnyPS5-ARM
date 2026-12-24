@@ -19,7 +19,7 @@ VALIDATION_ON = "Metal API Validation Enabled"
 LOGGED = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ .+?\[\d+:[0-9a-f]+\] (.*)")
 ASSERTED = re.compile(r"-\[\S+ \S+\]:\d+: failed assertion [`'](.*)")
 ADDRESS = re.compile(r"0x[0-9a-fA-F]{5,}")
-KNOWN_FAILURES = Path(".github/anytogether-ci/ctest-known-failures.txt")
+KNOWN_FAILURES = Path(".github/mac-ci/ctest-known-failures.txt")
 MAC_GPU_LISTS = {"all", "macos", "arm64", "metal"}
 
 
@@ -141,10 +141,13 @@ def check_timeouts(tests, limit):
 def left_out(source):
     path = source / KNOWN_FAILURES
     if not path.is_file():
-        return []
+        raise GateError(f"{path} is missing: without it the tests that can hang the GPU are not known; merge main into this checkout")
     fields = [line.split(maxsplit=2) for line in path.read_text(encoding="utf-8").splitlines()
               if line.strip() and not line.startswith("#")]
-    return [entry[1] for entry in fields if len(entry) > 1 and MAC_GPU_LISTS & set(entry[0].split(","))]
+    patterns = [entry[1] for entry in fields if len(entry) > 1 and MAC_GPU_LISTS & set(entry[0].split(","))]
+    if not patterns:
+        raise GateError(f"{path} names no test that the Mac's GPU run leaves out")
+    return patterns
 
 
 def refuse_left_out(sources, names):

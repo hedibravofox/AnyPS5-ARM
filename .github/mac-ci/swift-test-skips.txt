@@ -1,4 +1,4 @@
-# Tests AnyTogether CI leaves out of the Mac launcher's `swift test` (tools/macos/launcher), one per line:
+# Tests Mac CI leaves out of the Mac launcher's `swift test` (tools/macos/launcher), one per line:
 # <regular expression for Target.TestCase/test> <reason>
 # Only for tests that depend on the runner rather than the code (real-time timing, devices).
 

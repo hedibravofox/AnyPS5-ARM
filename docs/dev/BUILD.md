@@ -34,7 +34,7 @@ cmake --build build-arm64
 cmake --build build-arm64 --target libs
 ```
 
-CI builds and tests it in the `Engine (macOS arm64, native)` job of `.github/workflows/anytogether-ci.yml`. Tests that fail only in the arm64 build are the `arm64` lines of [ctest-known-failures.txt](../../.github/anytogether-ci/ctest-known-failures.txt). The configuration still reports `CMAKE_SYSTEM_PROCESSOR` as x86_64, so CMake conditions test `CMAKE_OSX_ARCHITECTURES`.
+CI builds and tests it in the `Engine (macOS arm64, native)` job of `.github/workflows/mac-ci.yml`. Tests that fail only in the arm64 build are the `arm64` lines of [ctest-known-failures.txt](../../.github/mac-ci/ctest-known-failures.txt). The configuration still reports `CMAKE_SYSTEM_PROCESSOR` as x86_64, so CMake conditions test `CMAKE_OSX_ARCHITECTURES`.
 
 ## Selective test builds
 
@@ -224,7 +224,7 @@ On macOS 27 some errors end the process even with `nslog`, for example a texture
 
 The tool compares the errors per test across all baseline and candidate iterations. An error is its title with one line of its text, and each line counts, with memory addresses replaced. Metal does not mark where the text ends: the next Metal message, an empty line or a line that starts with `[` ends it, so program output printed right after an error can be counted too. A new error in the candidate fails; a higher count of a known one is only reported. Errors that the baseline already has stay visible in the report. Failed, missing, disabled or skipped tests fail the gate, and so does a test whose output lacks the line `Metal API Validation Enabled`, even if CTest returns zero. Source identity and selected artifact hashes are checked again after testing.
 
-The tool refuses tests that `.github/anytogether-ci/ctest-known-failures.txt` leaves out of the Mac's GPU run, because some of them hang the GPU and restart the Mac.
+The tool refuses tests that `.github/mac-ci/ctest-known-failures.txt` leaves out of the Mac's GPU run, because some of them hang the GPU and restart the Mac.
 
 Shader validation (`MTL_SHADER_VALIDATION=1`) is not used. It rewrites every shader and changes the timing and the load on the GPU.
 

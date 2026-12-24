@@ -178,7 +178,7 @@ std::vector<std::uint32_t> OperationCode(std::uint32_t active, bool overlap) {
     return code;
 }
 
-auto Compile(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> code, std::uint32_t wave, std::uint32_t threads = Threads, bool groupId = false, bool atomics = true) {
+auto Compile(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> code, std::uint32_t wave, std::uint32_t threads = Threads, bool groupId = false) {
     Output.fill(Sentinel);
     std::vector<std::uint32_t> userData(8);
     const auto input = Descriptor(Input.data(), sizeof(Input));
@@ -195,8 +195,7 @@ auto Compile(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> cod
     request.useCache = false;
     const auto available = device.Target().supportedCapabilities;
     std::vector<std::uint32_t> capabilities(available.begin(), available.end());
-    if (!atomics) std::erase(capabilities, static_cast<std::uint32_t>(spv::CapabilityInt64Atomics));
-    else if (!TargetHasCapability(device.Target(), spv::CapabilityInt64Atomics)) capabilities.push_back(spv::CapabilityInt64Atomics);
+    if (!TargetHasCapability(device.Target(), spv::CapabilityInt64Atomics)) capabilities.push_back(spv::CapabilityInt64Atomics);
     request.target.supportedCapabilities = capabilities;
     return ShaderRecompiler::Recompile(request);
 }
@@ -460,13 +459,9 @@ void CheckExchangeBounds(AgcDriver::VulkanDevice& device, AgcDriver::QueueState&
 
 void CheckRequirements(AgcDriver::VulkanDevice& device) {
     auto code = OperationCode(Threads, false);
+    const auto result = Compile(device, code, 32);
+    Require(result.msl.empty() && result.mslRefusal.find("GDS access") != std::string::npos, "GDS qword atomics were not refused as GDS access: " + result.mslRefusal);
     bool refused = false;
-    try {
-        static_cast<void>(Compile(device, code, 32, Threads, false, false));
-    } catch (const std::exception& error) {
-        refused = std::string(error.what()).find("64-bit GDS atomics need shaderBufferInt64Atomics") != std::string::npos;
-    }
-    Require(refused, "GDS qword atomics did not reject a target without shaderBufferInt64Atomics");
     for (const auto opcode : {0x51u, 0x52u, 0x53u, 0x71u, 0x72u, 0x73u}) {
         std::vector<std::uint32_t> floating{0x7e040280, 0x7e0c0280, 0x7e0e0280, 0x7e100280, 0x7e120280};
         Ds(floating, opcode, 0);
@@ -479,7 +474,7 @@ void CheckRequirements(AgcDriver::VulkanDevice& device) {
         }
         Require(refused, "out-of-scope GDS float atomic was accepted");
     }
-    std::puts("GDS qword capabilities, native opcodes, scope and unsupported forms verified");
+    std::puts("GDS qword refusal, scope and unsupported forms verified");
 }
 
 class StderrCapture {

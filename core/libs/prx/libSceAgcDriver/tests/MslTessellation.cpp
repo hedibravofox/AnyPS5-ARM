@@ -1,6 +1,7 @@
 #include "MslText.hpp"
 #include "Recompiler.hpp"
 #include <spirv/unified1/spirv.hpp>
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <iostream>
@@ -9,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <vector>
 
 namespace {
 
@@ -43,7 +45,9 @@ alignas(256) constexpr std::array<std::uint16_t, 9> Indices{};
 constexpr std::array<std::uint32_t, 5> Capabilities{spv::CapabilityTessellation, spv::CapabilityDrawParameters, spv::CapabilityClipDistance, spv::CapabilityInt64, spv::CapabilityStorageImageWriteWithoutFormat};
 
 ShaderRecompiler::RecompileResult Compile(ShaderStage stage, std::span<const std::uint32_t> code, std::uint32_t instances) {
-    static const std::array<std::uint32_t, 16> hullData{0x1000u};
+    alignas(256) static std::array<std::uint32_t, 64> plainBuffer{};
+    static const auto plainAddress = reinterpret_cast<std::uintptr_t>(plainBuffer.data());
+    static const std::array<std::uint32_t, 16> hullData{0x1000u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, static_cast<std::uint32_t>(plainAddress), static_cast<std::uint32_t>(plainAddress >> 32u) & 0xffffu, static_cast<std::uint32_t>(sizeof(plainBuffer)), 0x00014facu};
     static const std::array<std::uint32_t, 8> domainData{};
     const bool hull = stage == ShaderStage::TessellationControl;
     const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(code)}}};
@@ -98,6 +102,46 @@ void StageTest() {
     Require(CountText(MslSource(domain, "domain"), "[[patch(triangle, 3)]]") == 1u, "the evaluation function does not take patches of 3 control points");
 }
 
+void SilentOperationTest() {
+    using ShaderRecompiler::IrOpcode;
+    constexpr std::array silent{IrOpcode::Reference, IrOpcode::ReferenceU32, IrOpcode::Waitcnt, IrOpcode::InstPrefetch, IrOpcode::Sendmsg, IrOpcode::TtraceData};
+    for (std::uint32_t index = 0; index < static_cast<std::uint32_t>(IrOpcode::Count); ++index) {
+        const auto opcode = static_cast<IrOpcode>(index);
+        if (!ShaderRecompiler::IrOpcodeHasSideEffects(opcode)) continue;
+        const bool listed = std::ranges::find(silent, opcode) != silent.end();
+        Require(ShaderRecompiler::WritesNoMslText(opcode) == listed, std::string(ShaderRecompiler::IrOpcodeName(opcode)) + (listed ? " is expected to write no Metal text" : " writes no Metal text and is not in the test's list"));
+    }
+}
+
+ShaderRecompiler::RecompileResult CompileBeforeBarrier(std::span<const std::uint32_t> words) {
+    constexpr std::uint32_t Barrier = 0xbf8a0000u;
+    std::vector<std::uint32_t> storage(HullRelativeData.size() + words.size() + 64u);
+    const auto address = reinterpret_cast<std::uintptr_t>(storage.data());
+    auto* code = storage.data() + (((address + 255u) & ~std::uintptr_t{255}) - address) / sizeof(std::uint32_t);
+    const auto barrier = std::ranges::find(HullRelativeData, Barrier);
+    auto* at = std::copy(HullRelativeData.begin(), barrier, code);
+    at = std::ranges::copy(words, at).out;
+    at = std::copy(barrier, HullRelativeData.end(), at);
+    return Compile(ShaderStage::TessellationControl, std::span<const std::uint32_t>(code, at), 1u);
+}
+
+void BeforeBarrierTest() {
+    const auto plain = MslSource(CompileBeforeBarrier({}), "the control program");
+    for (const auto& [name, word] : {std::pair{"s_inst_prefetch", 0xbfa00003u}, std::pair{"s_waitcnt", 0xbf8c3fffu}, std::pair{"s_sendmsg", 0xbf900000u}, std::pair{"s_ttracedata", 0xbf960000u}}) {
+        const std::array words{word};
+        Require(MslSource(CompileBeforeBarrier(words), name) == plain, std::string(name) + " before the barrier changes the Metal text");
+    }
+    const auto stored = CompileBeforeBarrier(std::array{0xe0700064u, 0x80030c0bu});
+    Require(stored.msl.empty(), "a buffer store before the barrier has Metal text");
+    Require(stored.mslRefusal == "a tessellation control program with StoreBufferU32 before its last barrier", "a buffer store before the barrier is refused as: " + stored.mslRefusal);
+    bool written = false;
+    try {
+        written = !CompileBeforeBarrier(std::array{0xe0c80064u, 0x80030c0bu}).msl.empty();
+    } catch (const std::runtime_error&) {
+    }
+    Require(!written, "a buffer atomic before the barrier has Metal text");
+}
+
 void ControlPointLimitTest() {
     ShaderRecompiler::MslProgram program;
     program.entryPoint = "main0";
@@ -120,6 +164,8 @@ int main() {
     try {
         InstancedPatchIndexTest();
         StageTest();
+        SilentOperationTest();
+        BeforeBarrierTest();
         ControlPointLimitTest();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

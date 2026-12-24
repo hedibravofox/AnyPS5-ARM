@@ -30,12 +30,6 @@ add_custom_command(TARGET guest_harfbuzz_lifecycle_tests POST_BUILD
 add_test(NAME guest_harfbuzz_lifecycle COMMAND guest_harfbuzz_lifecycle_tests $<TARGET_FILE:libharfbuzz> $<TARGET_FILE:libSceFreeType> unpatched)
 add_test(NAME guest_harfbuzz_lifecycle_nid COMMAND ${harfbuzzLifecycleExecutable} ${harfbuzzLifecycleModule} ${harfbuzzLifecycleFreeType} patched)
 set_tests_properties(guest_harfbuzz_lifecycle guest_harfbuzz_lifecycle_nid PROPERTIES TIMEOUT 20)
-if(APPLE)
-    set_tests_properties(guest_harfbuzz_lifecycle PROPERTIES ENVIRONMENT_MODIFICATION "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR}")
-    set_tests_properties(guest_harfbuzz_lifecycle_nid PROPERTIES ENVIRONMENT_MODIFICATION
-        "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR};DYLD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:guest_harfbuzz_lifecycle_tests>;DYLD_LIBRARY_PATH=path_list_prepend:${harfbuzzLifecycleModuleDir}")
-else()
-    set_tests_properties(guest_harfbuzz_lifecycle PROPERTIES ENVIRONMENT_MODIFICATION "LD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR}")
-    set_tests_properties(guest_harfbuzz_lifecycle_nid PROPERTIES ENVIRONMENT_MODIFICATION
-        "LD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR};LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:guest_harfbuzz_lifecycle_tests>;LD_LIBRARY_PATH=path_list_prepend:${harfbuzzLifecycleModuleDir}")
-endif()
+set_tests_properties(guest_harfbuzz_lifecycle PROPERTIES ENVIRONMENT_MODIFICATION "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR}")
+set_tests_properties(guest_harfbuzz_lifecycle_nid PROPERTIES ENVIRONMENT_MODIFICATION
+    "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR};DYLD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:guest_harfbuzz_lifecycle_tests>;DYLD_LIBRARY_PATH=path_list_prepend:${harfbuzzLifecycleModuleDir}")

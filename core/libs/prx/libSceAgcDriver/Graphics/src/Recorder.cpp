@@ -41,6 +41,7 @@
 #include "prx/libc/include/RunReport.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "prx/libc/include/GuestArena.hpp"
+#include "prx/libc/include/GuestWriteHistory.hpp"
 #include <dlfcn.h>
 #include "prx/libSceAgcDriver/Graphics/shaders/DispatchArguments_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/StorePageGather_msl.h"
@@ -4492,6 +4493,7 @@ void Recorder::OnWriteComplete(std::uint64_t address, std::size_t bytes, std::fu
 bool Recorder::noteWrite(std::uint64_t address, std::size_t bytes, bool ownLabel, int value, std::int64_t word) {
     CaptureTrace::Log("buffer-write batch=%llu address=%llx bytes=%zu label=%d", static_cast<unsigned long long>(submissions + 1), static_cast<unsigned long long>(address), bytes, ownLabel);
     if (bytes == 0) return false;
+    GuestWriteHistory::Note(address, bytes, GuestWriteHistory::Kind::GpuRecorded, word);
     GuestMemory::ForgetKnownZero(address, bytes);
     ensureOpen();
     const auto end = address + bytes;
@@ -4525,6 +4527,7 @@ void Recorder::noteWriteOn(Batch& batch, std::uint64_t address, std::size_t byte
         std::atomic_thread_fence(std::memory_order_seq_cst);
         return;
     }
+    GuestWriteHistory::Note(address, bytes, GuestWriteHistory::Kind::GpuRecorded);
     // An in-flight batch: its range joins the snapshot at once (the completion that stores it runs
     // when the batch finishes, and the hook must sync for a CPU read until then). The generation
     // moves as well, so a poller re-consults the label table for a completion label.
@@ -5044,6 +5047,7 @@ void Recorder::noteLabelOn(Batch& batch, std::uint64_t address, std::span<const 
         std::uint32_t value = 0;
         std::memcpy(&value, bytes.data() + offset, 4);
         const auto dword = address + offset;
+        GuestWriteHistory::Note(dword, 4, GuestWriteHistory::Kind::GpuLabel, value);
         labels.insert_or_assign(dword, LabelEntry{value, queue, stamp, &batch, 0, false, behindCompletion});
         batch.labelDwords.push_back(dword);
         LabelGroupDwords().emplace_back(dword, stamp);

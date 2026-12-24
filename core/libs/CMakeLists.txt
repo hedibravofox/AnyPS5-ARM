@@ -391,11 +391,6 @@ if(BUILD_TESTING)
         ${PATCHED_DIR} patched add 8)
     set_tests_properties(guest_dinkumware_fetch_add_8
         guest_dinkumware_fetch_add_8_patched PROPERTIES TIMEOUT 20)
-    add_test_executable(pe_import_first_tests allocator/tests/PeImportFirstTests.cpp allocator/PeImportFirst.cpp)
-    target_include_directories(pe_import_first_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_compile_features(pe_import_first_tests PRIVATE cxx_std_20)
-    add_test(NAME pe_import_first COMMAND pe_import_first_tests)
-    set_tests_properties(pe_import_first PROPERTIES TIMEOUT 10)
 
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)

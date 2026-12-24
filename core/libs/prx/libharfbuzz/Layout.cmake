@@ -28,13 +28,7 @@ if(BUILD_TESTING)
     add_test(NAME guest_harfbuzz_layout COMMAND guest_harfbuzz_layout_tests $<TARGET_FILE:libharfbuzz> unpatched $<TARGET_FILE:libkernel>)
     add_test(NAME guest_harfbuzz_layout_nid COMMAND ${harfbuzzLayoutExecutable} ${harfbuzzLayoutModule} patched ${harfbuzzLayoutKernel})
     set_tests_properties(guest_harfbuzz_layout guest_harfbuzz_layout_nid PROPERTIES TIMEOUT 20)
-    if(APPLE)
-        set_tests_properties(guest_harfbuzz_layout PROPERTIES ENVIRONMENT_MODIFICATION "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR}")
-        set_tests_properties(guest_harfbuzz_layout_nid PROPERTIES ENVIRONMENT_MODIFICATION
-            "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR};DYLD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:guest_harfbuzz_layout_tests>;DYLD_LIBRARY_PATH=path_list_prepend:${harfbuzzLayoutModuleDir}")
-    else()
-        set_tests_properties(guest_harfbuzz_layout PROPERTIES ENVIRONMENT_MODIFICATION "LD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR}")
-        set_tests_properties(guest_harfbuzz_layout_nid PROPERTIES ENVIRONMENT_MODIFICATION
-            "LD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR};LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:guest_harfbuzz_layout_tests>;LD_LIBRARY_PATH=path_list_prepend:${harfbuzzLayoutModuleDir}")
-    endif()
+    set_tests_properties(guest_harfbuzz_layout PROPERTIES ENVIRONMENT_MODIFICATION "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR}")
+    set_tests_properties(guest_harfbuzz_layout_nid PROPERTIES ENVIRONMENT_MODIFICATION
+        "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR};DYLD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:guest_harfbuzz_layout_tests>;DYLD_LIBRARY_PATH=path_list_prepend:${harfbuzzLayoutModuleDir}")
 endif()

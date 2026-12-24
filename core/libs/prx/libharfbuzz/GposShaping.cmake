@@ -28,13 +28,7 @@ if(BUILD_TESTING)
     add_test(NAME guest_harfbuzz_gpos COMMAND guest_harfbuzz_gpos_tests $<TARGET_FILE:libharfbuzz> unpatched)
     add_test(NAME guest_harfbuzz_gpos_nid COMMAND ${harfbuzzGposExecutable} ${harfbuzzGposModule} patched)
     set_tests_properties(guest_harfbuzz_gpos guest_harfbuzz_gpos_nid PROPERTIES TIMEOUT 20)
-    if(APPLE)
-        set_tests_properties(guest_harfbuzz_gpos PROPERTIES ENVIRONMENT_MODIFICATION "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR}")
-        set_tests_properties(guest_harfbuzz_gpos_nid PROPERTIES ENVIRONMENT_MODIFICATION
-            "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR};DYLD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:guest_harfbuzz_gpos_tests>;DYLD_LIBRARY_PATH=path_list_prepend:${harfbuzzGposModuleDir}")
-    else()
-        set_tests_properties(guest_harfbuzz_gpos PROPERTIES ENVIRONMENT_MODIFICATION "LD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR}")
-        set_tests_properties(guest_harfbuzz_gpos_nid PROPERTIES ENVIRONMENT_MODIFICATION
-            "LD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR};LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:guest_harfbuzz_gpos_tests>;LD_LIBRARY_PATH=path_list_prepend:${harfbuzzGposModuleDir}")
-    endif()
+    set_tests_properties(guest_harfbuzz_gpos PROPERTIES ENVIRONMENT_MODIFICATION "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR}")
+    set_tests_properties(guest_harfbuzz_gpos_nid PROPERTIES ENVIRONMENT_MODIFICATION
+        "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR};DYLD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:guest_harfbuzz_gpos_tests>;DYLD_LIBRARY_PATH=path_list_prepend:${harfbuzzGposModuleDir}")
 endif()

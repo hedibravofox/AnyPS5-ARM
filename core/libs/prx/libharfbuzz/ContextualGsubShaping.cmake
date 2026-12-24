@@ -28,13 +28,7 @@ if(BUILD_TESTING)
     add_test(NAME guest_harfbuzz_contextual_gsub COMMAND guest_harfbuzz_contextual_gsub_tests $<TARGET_FILE:libharfbuzz> unpatched)
     add_test(NAME guest_harfbuzz_contextual_gsub_nid COMMAND ${harfbuzzContextualGsubExecutable} ${harfbuzzContextualGsubModule} patched)
     set_tests_properties(guest_harfbuzz_contextual_gsub guest_harfbuzz_contextual_gsub_nid PROPERTIES TIMEOUT 20)
-    if(APPLE)
-        set_tests_properties(guest_harfbuzz_contextual_gsub PROPERTIES ENVIRONMENT_MODIFICATION "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR}")
-        set_tests_properties(guest_harfbuzz_contextual_gsub_nid PROPERTIES ENVIRONMENT_MODIFICATION
-            "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR};DYLD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:guest_harfbuzz_contextual_gsub_tests>;DYLD_LIBRARY_PATH=path_list_prepend:${harfbuzzContextualGsubModuleDir}")
-    else()
-        set_tests_properties(guest_harfbuzz_contextual_gsub PROPERTIES ENVIRONMENT_MODIFICATION "LD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR}")
-        set_tests_properties(guest_harfbuzz_contextual_gsub_nid PROPERTIES ENVIRONMENT_MODIFICATION
-            "LD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR};LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:guest_harfbuzz_contextual_gsub_tests>;LD_LIBRARY_PATH=path_list_prepend:${harfbuzzContextualGsubModuleDir}")
-    endif()
+    set_tests_properties(guest_harfbuzz_contextual_gsub PROPERTIES ENVIRONMENT_MODIFICATION "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR}")
+    set_tests_properties(guest_harfbuzz_contextual_gsub_nid PROPERTIES ENVIRONMENT_MODIFICATION
+        "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR};DYLD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:guest_harfbuzz_contextual_gsub_tests>;DYLD_LIBRARY_PATH=path_list_prepend:${harfbuzzContextualGsubModuleDir}")
 endif()

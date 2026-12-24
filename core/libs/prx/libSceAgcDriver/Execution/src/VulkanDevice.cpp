@@ -7324,9 +7324,7 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
 // its bindings describe): what a dispatch or its preparation builds at the first use of a module,
 // and what the journal replay builds on its own threads before that use.
 std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(const Graphics::Context& context, const ShaderRecompiler::RecompileResult& shader, VkDescriptorSetLayout setLayout, std::span<const std::uint32_t> layoutKey, VkShaderStageFlags pushStages, std::uint64_t programAddress, ComputeBuildOrigin origin) {
-#ifdef __APPLE__
     const Metal::ProgramAddressScope named(programAddress);
-#endif
     PerformanceTimer timing("Vulkan.ComputePipeline");
     static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
     const auto start = std::chrono::steady_clock::now();
@@ -7406,9 +7404,7 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
 }
 
 VkPipeline VulkanDevice::specializedComputePipeline(const Graphics::Context& context, const ShaderRecompiler::RecompileResult& shader, ComputePipelineObjects& objects, const std::array<std::uint32_t, 3>& base, bool storePages, std::uint64_t programAddress, bool spirv) {
-#ifdef __APPLE__
     const Metal::ProgramAddressScope named(programAddress);
-#endif
     std::lock_guard lock(objects.splitMutex);
     const std::array<std::uint32_t, 4> key{base[0], base[1], base[2], (storePages ? 1u : 0u) | (spirv ? 2u : 0u)};
     if (const auto found = objects.splitPipelines.find(key); found != objects.splitPipelines.end()) return found->second;

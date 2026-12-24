@@ -63,9 +63,7 @@ public:
         bool armed = false;
     };
 
-#ifdef __APPLE__
     const MockNativeProcScope routed{Resolve};
-#endif
     explicit Hooks(Context& context) : device(context.device), original(context.deviceProc) {
         Require(hooks == nullptr, "image memory: native hooks are already active");
         hooks = this;
@@ -657,11 +655,9 @@ int RunImages(std::optional<Hooks>& lifetime, bool sharing, bool lifetimesOnly, 
 
 }
 
-#ifdef __APPLE__
 extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
     return MockBufferHooks<nullptr>();
 }
-#endif
 
 int main(int argc, char** argv) {
     try {

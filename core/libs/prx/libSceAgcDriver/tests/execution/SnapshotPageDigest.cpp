@@ -286,7 +286,6 @@ void CutPageTests() {
     std::puts("page digests over released cut pages passed");
 }
 
-#ifdef __APPLE__
 void EmptySharedRangeTests() {
     constexpr std::size_t bytes = 65536;
     const auto address = FindEmptySharedRange(bytes);
@@ -300,7 +299,6 @@ void EmptySharedRangeTests() {
     for (const auto byte : read) Require(byte == std::byte{}, "a read of an empty range of the host's shared region did not return zeros");
     std::puts("reads of an empty range in the host's shared region passed");
 }
-#endif
 
 void ThreadTests() {
     constexpr std::size_t threads = 4;
@@ -344,9 +342,7 @@ int main() {
         ReleasedPageTests();
         CutPageTests();
         ThreadTests();
-#ifdef __APPLE__
         EmptySharedRangeTests();
-#endif
         std::puts("snapshot page digest tests passed");
         return 0;
     } catch (const std::exception& error) {

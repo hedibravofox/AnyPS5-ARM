@@ -18,9 +18,7 @@
 #include "CompiledVariant.hpp"
 #include "Optimization/ResourceMaterializer.hpp"
 #include "Optimization/ResourceProgram.hpp"
-#ifdef __APPLE__
 #include <sys/sysctl.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -1220,7 +1218,6 @@ void ReportTableCallSplit(std::uint64_t address, const ShaderRecompiler::RdnaPro
     std::fprintf(stderr, "[gpu] compute shader 0x%llx: its table call at program counter 0x%x cannot run its callees as their own pipelines: %s\n", static_cast<unsigned long long>(address), call.programCounter, refusal.c_str());
 }
 
-#ifdef __APPLE__
 std::optional<std::vector<std::uint32_t>> RetargetDriverBlockPointers(std::span<const std::uint32_t> code, const ShaderRecompiler::RdnaProgram& program, const std::vector<ShaderRecompiler::TableCall>& calls) {
     std::vector<std::uint32_t> words(code.begin(), code.end());
     bool retargeted = false;
@@ -1241,7 +1238,6 @@ std::optional<std::vector<std::uint32_t>> RetargetDriverBlockPointers(std::span<
     if (!retargeted) return std::nullopt;
     return words;
 }
-#endif
 
 std::shared_ptr<const PreparedShaderState::UserDataLink> LinkUserDataCallees(const ShaderRecompiler::RecompileRequest& request, const ShaderSnapshot& snapshot, std::size_t codeOffset) {
     const bool gcnVertex = ShaderRecompiler::GcnGuestShaders() && request.shader.stage == ShaderRecompiler::ShaderStage::Vertex;
@@ -1288,7 +1284,6 @@ std::shared_ptr<const PreparedShaderState::UserDataLink> LinkUserDataCallees(con
         found->program = ShaderRecompiler::RdnaInstructionDecoder{}.Decode(code);
         found->calls = ShaderRecompiler::FindUserDataCalls(found->program, swappc);
         found->tableCalls = ShaderRecompiler::FindTableCalls(found->program, swappc);
-#ifdef __APPLE__
         const auto patched = RetargetDriverBlockPointers(code, found->program, found->tableCalls);
         if (patched) {
             found->code = std::make_shared<const std::vector<std::uint32_t>>(std::move(*patched));
@@ -1296,7 +1291,6 @@ std::shared_ptr<const PreparedShaderState::UserDataLink> LinkUserDataCallees(con
             found->calls = ShaderRecompiler::FindUserDataCalls(found->program, swappc);
             found->tableCalls = ShaderRecompiler::FindTableCalls(found->program, swappc);
         }
-#endif
         sites = std::move(found);
     }
     const auto& program = sites->program;
@@ -1511,9 +1505,7 @@ std::shared_ptr<SplitTableCallParts> SplitTableCallPartsFor(const ShaderRecompil
     if (!site->call.has_value()) return nullptr;
     const auto& program = site->program;
     const auto& call = *site->call;
-#ifdef __APPLE__
     if (call.constantPointer && DriverDetail::RetargetPs5DriverMemory(*call.constantPointer) != *call.constantPointer) return nullptr;
-#endif
     PerformanceTimer reading("Shader.SplitTableCallRead");
     std::vector<ShaderRecompiler::TableCallee> callees;
     try {
@@ -2611,11 +2603,9 @@ private:
 bool RegistrationPrepareEnabled() {
     static const bool enabled = [] {
         if (const char* text = std::getenv("APS5_REGISTRATION_PREPARE")) return std::strcmp(text, "0") != 0;
-#ifdef __APPLE__
         std::uint64_t memory = 0;
         std::size_t size = sizeof(memory);
         if (sysctlbyname("hw.memsize", &memory, &size, nullptr, 0) == 0 && memory < (std::uint64_t{32} << 30u)) return false;
-#endif
         return true;
     }();
     return enabled;

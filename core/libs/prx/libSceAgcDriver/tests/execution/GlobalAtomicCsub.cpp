@@ -263,9 +263,6 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-#ifndef __APPLE__
-        if (SkipWithoutSharedMemoryStores()) return VulkanTestSkipped;
-#endif
         GuestBlock guest;
         Run(*device, guest, 32);
         Run(*device, guest, 64);

@@ -95,12 +95,10 @@ public:
             application.apiVersion = VK_API_VERSION_1_1;
             VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
             info.pApplicationInfo = &application;
-#ifdef __APPLE__
             const char* portability = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
             info.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
             info.enabledExtensionCount = 1;
             info.ppEnabledExtensionNames = &portability;
-#endif
             Check(function<PFN_vkCreateInstance>("vkCreateInstance")(&info, nullptr, &instance), "vkCreateInstance");
             std::uint32_t count = 0;
             const auto enumerate = function<PFN_vkEnumeratePhysicalDevices>("vkEnumeratePhysicalDevices");
@@ -633,11 +631,9 @@ void RunCubeArrayGather(const Context& base, const WatchedBlock& block) {
 
 }
 
-#ifdef __APPLE__
 extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
     return MockBufferHooks<nullptr>();
 }
-#endif
 
 int main() {
     try {
@@ -654,9 +650,7 @@ int main() {
             std::printf("skipped, no usable Vulkan device: %s\n", error.what());
             return Skipped;
         }
-#ifdef __APPLE__
         const MockCommandProcScope commands(&CountingDeviceProc);
-#endif
         {
             TextureDetiler detiler(device->GetContext());
             auto context = device->GetContext();

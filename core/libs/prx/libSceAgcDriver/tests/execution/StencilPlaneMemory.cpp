@@ -136,43 +136,8 @@ void CheckGuestWriteBeforeRepeatedClears(AgcDriver::VulkanDevice& device, const 
     Require(AgcDriver::Graphics::FlushDepthPlanes(stencilBase, StencilBytes).empty(), "a stencil plane the guest wrote after its last store stayed stale");
 }
 
-#ifdef __linux__
-struct SharedPlanes {
-    int file = -1;
-    std::uintptr_t begin = 0;
-    std::size_t bytes = 0;
-    std::uint64_t offset = 0;
-};
-SharedPlanes sharedPlanes;
-
-bool ResolveSharedPlanes(std::uintptr_t address, std::size_t bytes, int* file, std::uint64_t* offset) {
-    if (sharedPlanes.file < 0 || bytes == 0 || address < sharedPlanes.begin || address - sharedPlanes.begin >= sharedPlanes.bytes || bytes > sharedPlanes.bytes - (address - sharedPlanes.begin)) return false;
-    *file = fcntl(sharedPlanes.file, F_DUPFD_CLOEXEC, 0);
-    *offset = sharedPlanes.offset + (address - sharedPlanes.begin);
-    return *file >= 0;
-}
-#endif
-
 void* AllocateSharedBlocks(std::size_t bytes) {
-#ifdef __linux__
-    const int file = memfd_create("stencil-plane-memory", MFD_CLOEXEC | MFD_ALLOW_SEALING);
-    Require(file >= 0, "cannot create the shared depth and stencil planes");
-    Require(ftruncate(file, static_cast<off_t>(bytes + Block)) == 0 && fcntl(file, F_ADD_SEALS, F_SEAL_SHRINK) == 0, "cannot size the shared depth and stencil planes");
-    void* raw = mmap(nullptr, bytes + Block, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);
-    Require(raw != MAP_FAILED, "cannot map the shared depth and stencil planes");
-    const auto begin = reinterpret_cast<std::uintptr_t>(raw);
-    const auto aligned = (begin + Block - 1) & ~static_cast<std::uintptr_t>(Block - 1);
-    if (aligned != begin) munmap(raw, aligned - begin);
-    if (aligned + bytes != begin + bytes + Block) munmap(reinterpret_cast<void*>(aligned + bytes), begin + Block - aligned);
-    sharedPlanes = {file, aligned, bytes, aligned - begin};
-    GuestArena::GuestArenaSetSharedBacking_nid_postfix(ResolveSharedPlanes);
-    void* block = reinterpret_cast<void*>(aligned);
-    GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, bytes);
-    GuestAllocations::Mutation().Add(block, bytes, true, true, true);
-    return block;
-#else
     return AllocateBlocks(bytes);
-#endif
 }
 
 void CheckReusedStencilPlane(AgcDriver::VulkanDevice& device, const DepthFastClearHarness::Shaders& shaders, std::uint32_t swizzle) {

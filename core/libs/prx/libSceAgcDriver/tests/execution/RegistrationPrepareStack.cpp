@@ -31,17 +31,7 @@ struct StackUse {
 StackUse MeasureCurrentStack() {
     StackUse use;
     use.thread = std::this_thread::get_id();
-#if defined(__APPLE__)
     use.reserved = pthread_get_stacksize_np(pthread_self());
-#else
-    pthread_attr_t attributes;
-    Require(pthread_getattr_np(pthread_self(), &attributes) == 0, "pthread_getattr_np failed");
-    void* base = nullptr;
-    std::size_t size = 0;
-    pthread_attr_getstack(&attributes, &base, &size);
-    pthread_attr_destroy(&attributes);
-    use.reserved = size;
-#endif
     return use;
 }
 

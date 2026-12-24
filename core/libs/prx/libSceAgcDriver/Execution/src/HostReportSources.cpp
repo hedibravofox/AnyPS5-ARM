@@ -10,9 +10,7 @@
 #include <thread>
 #include <cerrno>
 #include <sys/utsname.h>
-#ifdef __APPLE__
 #include <crt_externs.h>
-#endif
 #include <unistd.h>
 extern char** environ;
 
@@ -42,20 +40,7 @@ std::string cpuModel() {
 }
 
 std::vector<std::string> cpuMissing() {
-#if (defined(__x86_64__) || defined(__i386__)) && !defined(__APPLE__)
-    const auto registers = ReadHostCpuRegisters_nid_no_patch();
-    const std::string joined = MissingHostCpuFeatures_nid_no_patch(&registers).value;
-    std::vector<std::string> missing;
-    for (std::size_t start = 0; start < joined.size();) {
-        auto end = joined.find(", ", start);
-        if (end == std::string::npos) end = joined.size();
-        missing.push_back(joined.substr(start, end - start));
-        start = end + 2;
-    }
-    return missing;
-#else
     throw std::runtime_error("the CPU gate runs on x86 Linux and Windows hosts only");
-#endif
 }
 
 std::string versionText(const SDL_version& version) {
@@ -80,12 +65,8 @@ HostShaderCacheFacts shaderCache() {
 
 std::vector<std::string> environmentEntries() {
     std::vector<std::string> entries;
-#if defined(__APPLE__)
     // macOS declares no environ for libraries: the crt keeps it behind _NSGetEnviron.
     char** variables = *_NSGetEnviron();
-#else
-    char** variables = environ;
-#endif
     for (; variables != nullptr && *variables != nullptr; ++variables) entries.emplace_back(*variables);
     return entries;
 }

@@ -31,7 +31,6 @@
 #include "prx/libc/include/HostThreadLocal.hpp"
 #include "prx/libc/include/general/AtomicSharedPtr.hpp"
 #include <fcntl.h>
-#ifdef __APPLE__
 struct udmabuf_create {
     std::uint32_t memfd;
     std::uint32_t flags;
@@ -55,10 +54,6 @@ constexpr unsigned long UDMABUF_CREATE = 0;
 constexpr unsigned long UDMABUF_CREATE_LIST = 0;
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
-#else
-#include <linux/fs.h>
-#include <linux/udmabuf.h>
-#endif
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -736,7 +731,6 @@ const char* createHostPointerImport(const Context& context, HostImport& entry, V
         return "VK_EXT_external_memory_host";
     }
     void* const host = entry.alias != nullptr ? entry.alias : reinterpret_cast<void*>(entry.base);
-#ifdef __APPLE__
     std::uint32_t type = 0;
     if (context.memory.memoryTypeCount != 0) {
         const auto coherent = coherentImportType(context, (1u << context.memory.memoryTypeCount) - 1u);
@@ -768,22 +762,10 @@ const char* createHostPointerImport(const Context& context, HostImport& entry, V
         return "the import's device address";
     }
     return nullptr;
-#else
-    VkMemoryHostPointerPropertiesEXT pointer{VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
-    if (const auto result = context.Function<PFN_vkGetMemoryHostPointerPropertiesEXT>("vkGetMemoryHostPointerPropertiesEXT")(context.device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, host, &pointer); result != VK_SUCCESS) {
-        failure = result;
-        return "vkGetMemoryHostPointerPropertiesEXT";
-    }
-    const VkImportMemoryHostPointerInfoEXT import{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT, nullptr, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, host};
-    bool allocated = false;
-    return bindImport(context, entry, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, &import, pointer.memoryTypeBits, allocated, failure, true);
-#endif
 }
 
 int udmabufDevice() {
-#ifdef __APPLE__
     return -1;
-#endif
     static const int device = [] {
         const int result = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
         if (result < 0) {
@@ -1189,7 +1171,6 @@ const char* settleImport(const Context& context, HostImports& state, const HostI
     std::unique_lock queueLock(*context.settleQueueMutex);
     auto& settle = settleFor(context, state);
     if (settle.settleTarget == VK_NULL_HANDLE) {
-#ifdef __APPLE__
         const auto requirements = MetalBufferRequirements(context, 256);
         VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         allocation.allocationSize = requirements.size;
@@ -1199,27 +1180,6 @@ const char* settleImport(const Context& context, HostImports& state, const HostI
             settle.settleMemory = VK_NULL_HANDLE;
             return "the settle target";
         }
-#else
-        VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        info.size = 256;
-        info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        if ((result = context.Function<PFN_vkCreateBuffer>("vkCreateBuffer")(context.device, &info, nullptr, &settle.settleTarget)) != VK_SUCCESS) {
-            settle.settleTarget = VK_NULL_HANDLE;
-            return "vkCreateBuffer (settle)";
-        }
-        VkMemoryRequirements requirements{};
-        context.Function<PFN_vkGetBufferMemoryRequirements>("vkGetBufferMemoryRequirements")(context.device, settle.settleTarget, &requirements);
-        VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        allocation.allocationSize = requirements.size;
-        allocation.memoryTypeIndex = static_cast<std::uint32_t>(std::countr_zero(requirements.memoryTypeBits));
-        if ((result = MemoryAccounting::Allocate(context, allocation, "host import settle", &settle.settleMemory)) != VK_SUCCESS || (result = context.Function<PFN_vkBindBufferMemory>("vkBindBufferMemory")(context.device, settle.settleTarget, settle.settleMemory, 0)) != VK_SUCCESS) {
-            DestroyBuffer(context, settle.settleTarget);
-            if (settle.settleMemory != VK_NULL_HANDLE) ReleaseMemory(context, settle.settleMemory);
-            settle.settleTarget = VK_NULL_HANDLE;
-            settle.settleMemory = VK_NULL_HANDLE;
-            return "the settle target";
-        }
-#endif
         VkCommandBufferAllocateInfo allocate{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
         allocate.commandPool = context.settlePool;
         allocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
@@ -1262,7 +1222,6 @@ const char* settleImport(const Context& context, HostImports& state, const HostI
 
 void decideImportWatch(const Context& context, HostImports& state) {
     if (state.watchDevice == context.device) return;
-#ifdef __APPLE__
     // Imported ranges stay watched: compared instead (APS5_WRITE_WATCH_IMPORTS=unwatch), CPU stores into
     // them are not stamped, and a later write-back of GPU results overwrote what the title wrote there
     // meanwhile (Stray's command buffers in memory a render target used before). GPU stores through
@@ -1273,7 +1232,6 @@ void decideImportWatch(const Context& context, HostImports& state) {
     state.unwatchImports = importWatchRequest() == ImportWatchRequest::Unwatch;
     state.unwatchDmaBufImports = false;
     return;
-#endif
     const auto request = importWatchRequest();
     state.watchDevice = context.device;
     state.unwatchImports = false;
@@ -2250,16 +2208,12 @@ const HostImport* importRunAt(const Context& context, HostImports& state, Import
     bool unreadable = false;
     if (!dmaBufOnly) step = readTrapped;
     if (!dmaBufOnly) GuestMemory::ImportWatched(base, bytes, [&] {
-#ifdef __APPLE__
         // MoltenVK drops GPU stores into a range imported while the write watch protects it
         // (agc_driver_srgb8_color_target): the import runs on open pages, which are re-armed right after it
         // without counting as CPU stores, so GPU results already in the range stay valid.
         GuestWriteWatch::GuestWriteWatchOpenImport_nid_postfix(reinterpret_cast<const void*>(base), static_cast<std::size_t>(bytes));
-#endif
         step = watchedDmaBuf == watchedHostPointer ? createImport(context, entry, result, state.dmaBufImportsCoherent) : createHostPointerImport(context, entry, result);
-#ifdef __APPLE__
         GuestWriteWatch::GuestWriteWatchCloseImport_nid_postfix(reinterpret_cast<const void*>(base), static_cast<std::size_t>(bytes));
-#endif
         return step == nullptr;
     }, watchedHostPointer, &unreadable);
     if (unreadable) {
@@ -3719,15 +3673,11 @@ std::shared_ptr<ImageMirror> acquireMirror(const Context& context, const std::sh
         if (refreshSparseMirror(*mirror, blocks)) return mirror;
     }
     Pieces pieces;
-#ifdef __APPLE__
     // On macOS Accessible answers memory the allocation registry holds from its ranges, without
     // asking the kernel. A heap's range is held whole while only some of its pages may be committed
     // (a sparse heap), and reading the others faults: the kernel answers for a heap.
     const bool accessible = heap ? GuestMemory::DescribeCommitted(selected.address, selected.bytes).whole
                                  : GuestMemory::Accessible(reinterpret_cast<const void*>(selected.address), selected.bytes, range->HostWritable());
-#else
-    const bool accessible = GuestMemory::Accessible(reinterpret_cast<const void*>(selected.address), selected.bytes, range->HostWritable() && !heap);
-#endif
     if (!accessible) {
         if (!heap || !sparseMirrorsEnabled()) return nullptr;
         pieces = GuestMemory::DescribeCommitted(selected.address, selected.bytes).ranges;
@@ -4471,27 +4421,11 @@ void runImportProbe(const Context& context, std::uint64_t base, std::uint64_t by
             if (!collect(probe.writtenDuringSettle)) return "the collect after the settle";
             if (!collect(probe.writtenAfterSettle)) return "the collect after a settled import";
         }
-#ifdef __APPLE__
         const auto requirements = MetalBufferRequirements(context, bytes);
         VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         allocation.allocationSize = requirements.size;
         allocation.memoryTypeIndex = static_cast<std::uint32_t>(std::countr_zero(requirements.memoryTypeBits));
         if ((probe.result = AllocateBuffer(context, allocation, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, "host import probe", &destination, &destinationMemory)) != VK_SUCCESS) return "the destination buffer";
-#else
-        VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        info.size = bytes;
-        info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        if ((probe.result = context.Function<PFN_vkCreateBuffer>("vkCreateBuffer")(context.device, &info, nullptr, &destination)) != VK_SUCCESS) return "vkCreateBuffer";
-        VkMemoryRequirements requirements{};
-        context.Function<PFN_vkGetBufferMemoryRequirements>("vkGetBufferMemoryRequirements")(context.device, destination, &requirements);
-        if (requirements.memoryTypeBits == 0) return "the destination memory type";
-        VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        allocation.allocationSize = requirements.size;
-        allocation.memoryTypeIndex = static_cast<std::uint32_t>(std::countr_zero(requirements.memoryTypeBits));
-        if ((probe.result = MemoryAccounting::Allocate(context, allocation, "host import probe", &destinationMemory)) != VK_SUCCESS) return "vkAllocateMemory";
-        if ((probe.result = context.Function<PFN_vkBindBufferMemory>("vkBindBufferMemory")(context.device, destination, destinationMemory, 0)) != VK_SUCCESS) return "vkBindBufferMemory";
-#endif
         VkCommandBufferAllocateInfo allocate{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
         allocate.commandPool = context.pool;
         allocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
@@ -4581,49 +4515,9 @@ ImportProbe ProbeImportWriteProtection(const Context& context) {
 
 ImportProbe ProbeDmaBufImportWriteProtection(const Context& context) {
     ImportProbe probe;
-#if defined(__APPLE__)
     static_cast<void>(context);
     probe.failure = "dma-buf import support";
     return probe;
-#else
-    if (!context.dmaBufImport) {
-        probe.failure = "dma-buf import support";
-        return probe;
-    }
-    constexpr std::uint64_t page = 4096;
-    const std::uint64_t alignment = std::max<std::uint64_t>(context.hostImportAlignment, page);
-    const std::uint64_t bytes = (4 * page + alignment - 1) / alignment * alignment;
-    probe.pages = static_cast<std::uint32_t>(bytes / page);
-    const int file = memfd_create("aps5-dma-buf-import-probe", MFD_CLOEXEC | MFD_ALLOW_SEALING);
-    if (file < 0) {
-        probe.failure = "memfd_create";
-        return probe;
-    }
-    void* mapped = MAP_FAILED;
-    if (ftruncate(file, static_cast<off_t>(bytes)) == 0 && fcntl(file, F_ADD_SEALS, F_SEAL_SHRINK) == 0) mapped = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);
-    if (mapped == MAP_FAILED) {
-        close(file);
-        probe.failure = "the shared scratch mapping";
-        return probe;
-    }
-    const auto base = reinterpret_cast<std::uint64_t>(mapped);
-    auto* scratch = reinterpret_cast<volatile std::uint8_t*>(base);
-    for (std::uint64_t offset = 0; offset < bytes; offset += page) scratch[offset] = 1;
-    if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(reinterpret_cast<const void*>(base), bytes);
-    runImportProbe(context, base, bytes, [&](HostImport& import, VkResult& result) -> const char* {
-        const int copy = dup(file);
-        if (copy < 0) {
-            result = VK_ERROR_INITIALIZATION_FAILED;
-            return "dup";
-        }
-        const GuestArena::SharedBackingRun whole{0, import.bytes};
-        return createDmaBufImport(context, import, copy, std::span<const GuestArena::SharedBackingRun>(&whole, 1), result);
-    }, [&](std::uint32_t& pages) { return GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix() ? collectWriteWatch(base, bytes, pages) : (pages = 0, true); }, probe);
-    if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(reinterpret_cast<const void*>(base), bytes);
-    munmap(mapped, bytes);
-    close(file);
-    return probe;
-#endif
 }
 
 ImportWatch PrepareImportWatch(const Context& context) {
@@ -4953,7 +4847,6 @@ void SettleOwnImports(const Context& context, std::uint64_t address, std::size_t
 namespace {
 
 bool privateAnonymousReadWrite(std::uint64_t begin, std::uint64_t end) {
-#ifdef __APPLE__
     const auto region = [&](vm_region_flavor_t flavor, auto& info, mach_msg_type_number_t count) {
         mach_vm_address_t address = begin;
         mach_vm_size_t size = 0;
@@ -4966,36 +4859,6 @@ bool privateAnonymousReadWrite(std::uint64_t begin, std::uint64_t end) {
     vm_region_extended_info_data_t extended{};
     if (!region(VM_REGION_BASIC_INFO_64, basic, VM_REGION_BASIC_INFO_COUNT_64) || !region(VM_REGION_EXTENDED_INFO, extended, VM_REGION_EXTENDED_INFO_COUNT)) return false;
     return basic.protection == (VM_PROT_READ | VM_PROT_WRITE) && basic.inheritance == VM_INHERIT_COPY && extended.external_pager == 0;
-#else
-#ifdef PROCMAP_QUERY
-    static const int mapsFile = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
-    if (mapsFile >= 0) {
-        procmap_query query{};
-        query.size = sizeof(query);
-        query.query_addr = begin;
-        if (ioctl(mapsFile, PROCMAP_QUERY, &query) == 0) return end <= query.vma_end && query.vma_flags == (PROCMAP_QUERY_VMA_READABLE | PROCMAP_QUERY_VMA_WRITABLE) && query.inode == 0;
-        if (errno == ENOENT) return false;
-    }
-#endif
-    std::FILE* maps = std::fopen("/proc/self/maps", "r");
-    if (maps == nullptr) return false;
-    bool covered = false;
-    char line[512];
-    while (std::fgets(line, sizeof(line), maps) != nullptr) {
-        unsigned long long first = 0;
-        unsigned long long last = 0;
-        char permissions[5] = {};
-        unsigned long long offset = 0;
-        unsigned major = 0;
-        unsigned minor = 0;
-        unsigned long long inode = 0;
-        if (std::sscanf(line, "%llx-%llx %4s %llx %x:%x %llu", &first, &last, permissions, &offset, &major, &minor, &inode) != 7 || begin < first || begin >= last) continue;
-        covered = end <= last && std::strcmp(permissions, "rw-p") == 0 && inode == 0;
-        break;
-    }
-    std::fclose(maps);
-    return covered;
-#endif
 }
 
 }

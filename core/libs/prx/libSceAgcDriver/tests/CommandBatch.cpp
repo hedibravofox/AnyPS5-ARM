@@ -6,11 +6,9 @@
 
 #include "MetalBufferDouble.hpp"
 
-#ifdef __APPLE__
 extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
     return MockBufferHooks<nullptr>();
 }
-#endif
 
 int main() {
     try {

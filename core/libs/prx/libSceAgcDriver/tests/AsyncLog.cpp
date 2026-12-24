@@ -15,9 +15,6 @@
 #include <system_error>
 #include <thread>
 #include <sys/resource.h>
-#ifdef __linux__
-#include <sys/prctl.h>
-#endif
 
 namespace {
 
@@ -226,9 +223,6 @@ constexpr int ChildLines = 50;
     Check(file != nullptr, "child output file");
     const rlimit noCore{0, 0};
     setrlimit(RLIMIT_CORE, &noCore);
-#ifdef __linux__
-    prctl(PR_SET_DUMPABLE, 0);
-#endif
     std::thread([] {
         std::this_thread::sleep_for(8s);
         std::_Exit(99);

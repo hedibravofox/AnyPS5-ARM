@@ -182,9 +182,6 @@ void DestroyMeshWindow(MeshWindowPool& pool) {
 }
 
 void DestroyPixelFunctionLds(PixelFunctionLdsPool& pool) {
-#ifndef __APPLE__
-    if (pool.header != nullptr) NativeFunction<PFN_vkUnmapMemory>(pool.context, "vkUnmapMemory")(pool.context.device, pool.memory);
-#endif
     if (pool.descriptorPool != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyDescriptorPool>(pool.context, "vkDestroyDescriptorPool")(pool.context.device, pool.descriptorPool, nullptr);
     if (pool.buffer != VK_NULL_HANDLE) DestroyBuffer(pool.context, pool.buffer);
     if (pool.memory != VK_NULL_HANDLE) MemoryAccounting::Free(pool.context, pool.memory);
@@ -232,20 +229,9 @@ void PreparePixelFunctionLds(const Context& context, VkCommandBuffer commands, s
         pool.subgroupSize = subgroupSize;
         const auto bytes = 16ull + stride * pool.slots;
         constexpr VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-#ifdef __APPLE__
         const auto requirements = MetalBufferRequirements(context, bytes);
         void* contents = nullptr;
         const auto allocate = [&](const VkMemoryAllocateInfo& allocation) { return AllocateBuffer(context, allocation, bytes, usage, "pixel function LDS", &pool.buffer, &pool.memory, &contents); };
-#else
-        VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bufferInfo.size = bytes;
-        bufferInfo.usage = usage;
-        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        Check(context.Function<PFN_vkCreateBuffer>("vkCreateBuffer")(context.device, &bufferInfo, nullptr, &pool.buffer), "vkCreateBuffer pixel function LDS");
-        VkMemoryRequirements requirements{};
-        context.Function<PFN_vkGetBufferMemoryRequirements>("vkGetBufferMemoryRequirements")(context.device, pool.buffer, &requirements);
-        const auto allocate = [&](const VkMemoryAllocateInfo& allocation) { return MemoryAccounting::Allocate(context, allocation, "pixel function LDS", &pool.memory); };
-#endif
         VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         allocation.allocationSize = requirements.size;
         constexpr auto hostCoherent = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
@@ -276,13 +262,8 @@ void PreparePixelFunctionLds(const Context& context, VkCommandBuffer commands, s
             pool.memory = VK_NULL_HANDLE;
             Check(allocated, "vkAllocateMemory pixel function LDS");
         }
-#ifdef __APPLE__
         Require(contents != nullptr, "pixel function LDS memory is not host visible");
         pool.header = static_cast<std::uint32_t*>(contents);
-#else
-        Check(context.Function<PFN_vkBindBufferMemory>("vkBindBufferMemory")(context.device, pool.buffer, pool.memory, 0), "vkBindBufferMemory pixel function LDS");
-        Check(NativeFunction<PFN_vkMapMemory>(context, "vkMapMemory")(context.device, pool.memory, 0, 16, 0, reinterpret_cast<void**>(&pool.header)), "vkMapMemory pixel function LDS");
-#endif
         pool.header[0] = 0u;
         pool.header[1] = 0u;
         pool.header[2] = pool.slots;
@@ -343,19 +324,8 @@ void PrepareMeshWindow(const Context& context) {
         const auto bytes = (static_cast<std::uint64_t>(ShaderRecompiler::MeshWindowHeaderDwords) + static_cast<std::uint64_t>(ShaderRecompiler::MeshWindowSlots) * ShaderRecompiler::MeshWindowSlotDwords) * 4ull;
         Require(bytes <= context.limits.maxStorageBufferRange, "mesh window pool does not fit in the device storage buffer range");
         constexpr VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-#ifdef __APPLE__
         const auto requirements = MetalBufferRequirements(context, bytes);
         const auto allocate = [&](const VkMemoryAllocateInfo& allocation) { return AllocateBuffer(context, allocation, bytes, usage, "mesh window", &pool.buffer, &pool.memory); };
-#else
-        VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bufferInfo.size = bytes;
-        bufferInfo.usage = usage;
-        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        Check(context.Function<PFN_vkCreateBuffer>("vkCreateBuffer")(context.device, &bufferInfo, nullptr, &pool.buffer), "vkCreateBuffer mesh window");
-        VkMemoryRequirements requirements{};
-        context.Function<PFN_vkGetBufferMemoryRequirements>("vkGetBufferMemoryRequirements")(context.device, pool.buffer, &requirements);
-        const auto allocate = [&](const VkMemoryAllocateInfo& allocation) { return MemoryAccounting::Allocate(context, allocation, "mesh window", &pool.memory); };
-#endif
         VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         allocation.allocationSize = requirements.size;
         allocation.memoryTypeIndex = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
@@ -368,9 +338,6 @@ void PrepareMeshWindow(const Context& context) {
             }
         }
         Check(allocated, "vkAllocateMemory mesh window");
-#ifndef __APPLE__
-        Check(context.Function<PFN_vkBindBufferMemory>("vkBindBufferMemory")(context.device, pool.buffer, pool.memory, 0), "vkBindBufferMemory mesh window");
-#endif
         const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1u};
         VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         poolInfo.maxSets = 1u;

@@ -46,10 +46,8 @@
 #include <spirv/unified1/spirv.hpp>
 #include <cerrno>
 #include <sys/mman.h>
-#ifdef __APPLE__
 #include <pthread.h>
 #include <sys/qos.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -7176,9 +7174,7 @@ void commandBatchFenceFailureTests() {
             batchProbe.failedFence = nonnull ? reinterpret_cast<VkFence>(std::uintptr_t{0xdeadbeef}) : VK_NULL_HANDLE;
             auto context = mockContext();
             context.deviceProc = batchFailureProc;
-#ifdef __APPLE__
             const MockCommandProcScope commandsThrough7185(batchFailureProc);
-#endif
             bool failed = false;
             try {
                 CommandBatch batch(context);
@@ -7207,9 +7203,7 @@ void commandBatchFenceFailureTests() {
         batchProbe.begin = VK_ERROR_OUT_OF_HOST_MEMORY;
         auto context = mockContext();
         context.deviceProc = batchFailureProc;
-#ifdef __APPLE__
         const MockCommandProcScope commandsThrough7213(batchFailureProc);
-#endif
         bool failed = false;
         try {
             CommandBatch batch(context);
@@ -7317,9 +7311,7 @@ void copyInputFailureLifetimeTests() {
         auto context = mockContext();
         context.device = makeHandle<VkDevice>();
         context.deviceProc = mockCopyFailureProc;
-#ifdef __APPLE__
         const MockCommandProcScope copyFailureCommands(mockCopyFailureProc);
-#endif
         context.bufferDeviceAddress = true;
         context.hostImportAlignment = piece;
         context.limits.minStorageBufferOffsetAlignment = 256;
@@ -7452,9 +7444,7 @@ void depthCopyKeptBytesTests() {
         auto sourceContext = mockContext();
         sourceContext.device = makeHandle<VkDevice>();
         sourceContext.deviceProc = mockDepthCopyProc;
-#ifdef __APPLE__
         const MockCommandProcScope commandsThrough7455(mockDepthCopyProc);
-#endif
         sourceContext.formatProperties = mockFormatProperties;
         sourceContext.memory.memoryTypes[0].propertyFlags |= properties;
         sourceContext.memory.memoryHeapCount = 1;
@@ -7799,15 +7789,11 @@ void descriptorPoolResetFailureTest() {
     const auto previous = _ZSt13set_terminatePFvvE_nid_postfix([] {
         std::_Exit(mock.descriptorResetResult == VK_SUCCESS ? 0 : 1);
     });
-#ifdef __APPLE__
     const auto previousHost = std::set_terminate([] {
         std::_Exit(mock.descriptorResetResult == VK_SUCCESS ? 0 : 1);
     });
-#endif
     cache.Free(allocation);
-#ifdef __APPLE__
     std::set_terminate(previousHost);
-#endif
     _ZSt13set_terminatePFvvE_nid_postfix(previous);
 
 }
@@ -10071,9 +10057,7 @@ void sampleLocationGridFallbackTests() {
         passSampleLocations.clear();
         auto context = mockContext();
         context.deviceProc = sampleLocationProc;
-#ifdef __APPLE__
         const MockCommandProcScope commandsThrough10099(sampleLocationProc);
-#endif
         context.device = makeHandle<VkDevice>();
         context.graphicsPipelineLibrary = libraries;
         context.sampleLocationSampleCounts = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_2_BIT;
@@ -10201,9 +10185,7 @@ PFN_vkVoidFunction VKAPI_CALL depthOrderProc(VkDevice device, const char* name) 
 }
 
 void sampleOrderTests() {
-#ifdef __APPLE__
     const MockNativeProcScope sampleOrderNatives(sampleOrderProc);
-#endif
     using namespace AgcDriver::Graphics;
     auto queue = makeState();
     queue.context[0x2f8] = 0x00100001;
@@ -10244,9 +10226,7 @@ void sampleOrderTests() {
         context.physical = makeHandle<VkPhysicalDevice>();
         context.device = makeHandle<VkDevice>();
         context.deviceProc = sampleOrderProc;
-#ifdef __APPLE__
         const MockCommandProcScope commandsThrough10340(sampleOrderProc);
-#endif
         context.imageFormatProperties = sampleOrderImageProperties;
         context.formatProperties = sampleOrderFormatProperties;
         context.sampleLocationSampleCounts = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT;
@@ -10369,14 +10349,10 @@ void sampleOrderTests() {
         auto context = capable();
         const auto stateHooks = CommandStateLog::stateFunctions();
         context.functions = &stateHooks;
-#ifdef __APPLE__
         const ObservedFunctionsScope observing(&stateHooks);
-#endif
         context.deviceProc = depthOrderProc;
-#ifdef __APPLE__
         const MockCommandProcScope commandsThrough10519(depthOrderProc);
         const MockNativeProcScope depthOrderNatives(depthOrderProc);
-#endif
         context.memory.memoryTypes[0].propertyFlags |= VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
         const auto commands = makeHandle<VkCommandBuffer>();
         const auto depthImage = makeHandle<VkImage>();
@@ -10487,9 +10463,7 @@ void staticDiscardPipelineTests() {
     context.depthBounds = true;
     const auto functions = CommandStateLog::stateFunctions();
     context.functions = &functions;
-#ifdef __APPLE__
     const ObservedFunctionsScope observing(&functions);
-#endif
     context.limits.maxColorAttachments = 1;
     context.limits.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT;
     context.limits.framebufferDepthSampleCounts = VK_SAMPLE_COUNT_1_BIT;
@@ -15317,14 +15291,11 @@ void metalTextOnlyPipelineTests() {
     Require(refuses(compute, "duplicate"), "Metal text with a value supplied twice was accepted");
 }
 
-#if defined(__APPLE__)
 int currentThreadPriority() {
-#if defined(__APPLE__)
     qos_class_t qos = QOS_CLASS_UNSPECIFIED;
     int relative = 0;
     Require(pthread_get_qos_class_np(pthread_self(), &qos, &relative) == 0, "pthread_get_qos_class_np failed");
     return static_cast<int>(qos);
-#endif
 }
 
 std::mutex replayPriorityMutex;
@@ -15365,9 +15336,7 @@ void pipelineJournalReplayPriorityTests() {
         }
         return mockProc(device, name);
     };
-#ifdef __APPLE__
     const MockNativeProcScope replayNatives(context.deviceProc);
-#endif
     ShaderRecompiler::RecompileResult vertex, fragment;
     vertex.spirv = makeModule({});
     fragment.spirv = makeModule({.fragment = true});
@@ -15388,12 +15357,10 @@ void pipelineJournalReplayPriorityTests() {
     FlushPipelineJournal();
     ClearCachedPipelines(context.device);
     Require(replayPriorities.empty(), "a pipeline built outside a replay counted as replayed");
-#if defined(__APPLE__)
     const int expected = static_cast<int>(QOS_CLASS_UTILITY);
     // A process launchd starts without a ProcessType (the GitHub macOS runner's tests) begins at the
     // utility QoS class, the replay's own: the thread is raised first so the replay's lowering shows.
     if (currentThreadPriority() == expected) Require(pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0) == 0, "the test thread could not leave the utility QoS class");
-#endif
     const int caller = currentThreadPriority();
     Require(caller != expected, "the test thread already runs at the replay's priority " + std::to_string(expected));
     auto replay = StartPipelineJournalReplay(context, fingerprint, {});
@@ -15408,7 +15375,6 @@ void pipelineJournalReplayPriorityTests() {
     cache.reset();
     Require(mock.live == 0, "pipeline journal replay priority tests leaked Vulkan objects");
 }
-#endif
 
 void pipelineJournalTests(bool longPath = false, bool extended = false) {
     using namespace AgcDriver::Graphics;
@@ -15958,9 +15924,7 @@ void recordedDrawRetentionTests() {
     mock = MockVulkan{};
     auto context = mockContext();
     context.deviceProc = retentionProc;
-#ifdef __APPLE__
     const MockCommandProcScope commandsThrough16029(retentionProc);
-#endif
     context.formatProperties = [](VkPhysicalDevice, VkFormat, VkFormatProperties* properties) {
         *properties = {};
         properties->bufferFeatures = VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT;
@@ -16103,9 +16067,7 @@ void commandStateTests() {
     const auto functions = stateFunctions();
     auto context = mockContext();
     context.functions = &functions;
-#ifdef __APPLE__
     const ObservedFunctionsScope observing(&functions);
-#endif
     stateLog.clear();
     statePipelines.clear();
     const auto commands = makeHandle<VkCommandBuffer>();
@@ -16376,9 +16338,7 @@ void commandStateTests() {
         mock = MockVulkan{};
         auto pipelineContext = mockContext();
         pipelineContext.deviceProc = sampleLocationProc;
-#ifdef __APPLE__
         const MockCommandProcScope commandsThrough16441(sampleLocationProc);
-#endif
         pipelineContext.device = makeHandle<VkDevice>();
         pipelineContext.functions = &functions;
         pipelineContext.depthBounds = true;
@@ -16546,11 +16506,9 @@ void commandStateTests() {
     statePipelines.clear();
 }
 
-#ifdef __APPLE__
 extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
     return MockBufferHooks<mockProc>();
 }
-#endif
 
 int main(int argc, char** argv) {
     setenv("APS5_PIN_WAIT_MS", "200", 1);
@@ -16622,13 +16580,11 @@ int main(int argc, char** argv) {
             std::cout << "pipeline library clear waits for active part builds\n";
             return 0;
         }
-#if defined(__APPLE__)
         if (argc == 2 && std::string_view(argv[1]) == "--pipeline-journal-replay-priority") {
             pipelineJournalReplayPriorityTests();
             std::cout << "the pipeline journal replay builds at a lower thread priority\n";
             return 0;
         }
-#endif
         if (argc == 2 && (std::string_view(argv[1]) == "--pipeline-journal-spirv-then-msl" || std::string_view(argv[1]) == "--pipeline-journal-msl-then-spirv")) {
             pipelineJournalShaderTypeTests(std::string_view(argv[1]) == "--pipeline-journal-msl-then-spirv");
             std::cout << "each shader type replays and builds its own pipelines from one journal\n";

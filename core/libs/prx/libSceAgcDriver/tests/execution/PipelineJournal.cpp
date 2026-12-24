@@ -905,11 +905,7 @@ void OversizedRecordKeepsTheJournal() {
 std::uint64_t PeakResidentBytes() {
     rusage usage{};
     Require(getrusage(RUSAGE_SELF, &usage) == 0, "the process resource usage could not be read");
-#ifdef __APPLE__
     return static_cast<std::uint64_t>(usage.ru_maxrss);
-#else
-    return static_cast<std::uint64_t>(usage.ru_maxrss) * 1024u;
-#endif
 }
 
 void UndecodableModuleIsNotExpanded() {

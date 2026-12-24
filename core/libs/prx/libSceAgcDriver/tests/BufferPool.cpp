@@ -377,32 +377,7 @@ void StagingHeadroom() {
         Expect(mock.liveBuffers.size() == buffers, "a refused staging buffer left its VkBuffer alive");
     }
     mock = MockDevice{};
-#ifdef __APPLE__
     std::printf("device-local headroom under a buffer's memory type mask: skipped, Metal buffers accept every memory type\n");
-#else
-    {
-        auto context = budgetContext();
-        context.memory.memoryHeapCount = 3;
-        context.memory.memoryHeaps[2] = {2048 * MiB, VK_MEMORY_HEAP_DEVICE_LOCAL_BIT};
-        context.memory.memoryTypeCount = 3;
-        context.memory.memoryTypes[2] = {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 2};
-        constexpr auto usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        reportedBudget = 2048 * MiB;
-        reportedSecondBudget = 2048 * MiB;
-        mock.typeBits = 6;
-        const auto make = [&](const char* what, VkDeviceSize firstUsage, VkDeviceSize secondUsage, std::size_t bytes, bool expected) {
-            reportedUsage = firstUsage;
-            reportedSecondUsage = secondUsage;
-            const auto made = mock.allocations;
-            const auto shadow = Buffer::WithinDeviceLocalHeadroom(context, bytes, usage);
-            Expect((shadow != nullptr) == expected, std::string(what) + (expected ? ": refused" : ": made"));
-            if (shadow) Expect(mock.memoryTypes.at(MemoryOf(shadow->Handle())) == 2, std::string(what) + ": not allocated from the second device-local type");
-            else Expect(mock.allocations == made, std::string(what) + ": allocated although refused");
-        };
-        make("the first device-local heap is full, the buffer's mask allows only the second", 1900 * MiB, 1000 * MiB, 24 * MiB + 4096, true);
-        make("the second device-local heap is full, the buffer's mask allows only the second", 1000 * MiB, 1900 * MiB, 40 * MiB, false);
-    }
-#endif
     reportedSecondBudget = 0;
     reportedSecondUsage = 0;
 }
@@ -1697,10 +1672,8 @@ void TableFill() {
 }
 
 void TableLookups() {
-#ifdef __APPLE__
     std::printf("buffer cycle through the device function table: skipped, Metal buffers are made, bound and destroyed without Vulkan function lookups\n");
     return;
-#endif
     mock = MockDevice{};
     auto context = mockContext();
     constexpr auto usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -1733,11 +1706,9 @@ void TableLookups() {
     Expect(mock.lookups == before, "a host and a device buffer cycle of new sizes looked up " + std::to_string(mock.lookups - before) + " Vulkan functions by name while the device's function table holds them");
 }
 
-#ifdef __APPLE__
 extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
     return MockBufferHooks<mockProc, 0b10u>();
 }
-#endif
 
 int main(int argc, char** argv) {
     try {

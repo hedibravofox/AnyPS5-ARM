@@ -1,5 +1,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalPipelineArchive.hpp"
 
+#include <mach-o/dyld.h>
+#include <signal.h>
 #include <spawn.h>
 #include <sys/sysctl.h>
 #include <sys/wait.h>
@@ -14,6 +16,7 @@
 #include <filesystem>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <future>
@@ -204,6 +207,35 @@ void FailedAddsReleaseTheirSide(id<MTLDevice> device, const std::filesystem::pat
     Expect(ClaimWithin(std::chrono::seconds(10)), "an add that fails keeps its side of the archiver lock");
 }
 
+void WaitersGetTheirTurn() {
+    constexpr std::uint32_t Turns = 20;
+    constexpr std::uint32_t Most = 2000;
+    std::atomic<std::uint32_t> claims{0};
+    std::atomic<bool> stop{false};
+    std::thread claimer([&] {
+        while (!stop.load() && claims.load() < Most) {
+            GpuArchiverClaim claim;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            claims.fetch_add(1);
+        }
+    });
+    while (claims.load() == 0) std::this_thread::yield();
+    std::uint32_t passed = 0;
+    for (std::uint32_t turn = 0; turn < Turns; ++turn) {
+        const auto before = claims.load();
+        if (turn % 2 == 0) {
+            GpuArchiverClaim claim;
+            passed += claims.load() - before;
+        } else {
+            GpuArchiverShare share;
+            passed += claims.load() - before;
+        }
+    }
+    stop.store(true);
+    claimer.join();
+    Expect(passed <= Turns * 4, std::to_string(passed) + " claims of another thread went before " + std::to_string(Turns) + " waiting archive steps");
+}
+
 std::vector<std::filesystem::path> ArchiverFoldersOf(PipelineArchive& archive, const char* start) {
     const auto recorded = RecordedArchiverFolders(archive);
     Expect(!recorded.empty(), std::string(start) + " records no Apple archiver folder");
@@ -389,6 +421,59 @@ void ConcurrentStartsRemoveTheirOwn(const std::string& self, const std::filesyst
     }
 }
 
+constexpr std::string_view Identifier = "org.anyps5.pipelinearchivetest.run";
+
+std::filesystem::path OwnExecutable() {
+    std::uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string path(size, '\0');
+    Expect(_NSGetExecutablePath(path.data(), &size) == 0, "no path of this program");
+    return std::filesystem::canonical(path.c_str());
+}
+
+std::filesystem::path CacheRoot() {
+    char cache[1024] = {};
+    Expect(confstr(_CS_DARWIN_USER_CACHE_DIR, cache, sizeof(cache)) != 0 && cache[0] != '\0', "no cache directory");
+    return cache;
+}
+
+void RemoveLeftoversOfFinishedRuns(const std::filesystem::path& directory, std::string_view extension) {
+    std::error_code failed;
+    std::vector<std::filesystem::path> finished;
+    for (std::filesystem::directory_iterator it(directory, failed), end; !failed && it != end; it.increment(failed)) {
+        const auto name = it->path().filename().string();
+        if (!name.starts_with(Identifier) || !name.ends_with(extension) || name.size() <= Identifier.size() + extension.size()) continue;
+        const auto number = name.substr(Identifier.size(), name.size() - Identifier.size() - extension.size());
+        if (number.size() > 9 || number.find_first_not_of("0123456789") != std::string::npos) continue;
+        const auto pid = static_cast<pid_t>(std::stol(number));
+        if (pid > 0 && kill(pid, 0) != 0 && errno == ESRCH) finished.push_back(it->path());
+    }
+    for (const auto& leftover : finished) std::filesystem::remove_all(leftover, failed);
+}
+
+int RunUnderOwnIdentifier() {
+    RemoveLeftoversOfFinishedRuns(CacheRoot(), "");
+    RemoveLeftoversOfFinishedRuns(std::filesystem::temp_directory_path(), ".app");
+    const auto identifier = std::string(Identifier) + std::to_string(getpid());
+    const auto bundle = std::filesystem::temp_directory_path() / (identifier + ".app");
+    const auto contents = bundle / "Contents";
+    const auto program = contents / "MacOS" / "archive-test";
+    const auto cache = CacheRoot() / identifier;
+    std::error_code ignored;
+    std::filesystem::remove_all(bundle, ignored);
+    std::filesystem::create_directories(program.parent_path());
+    std::filesystem::copy_file(OwnExecutable(), program);
+    std::ofstream(contents / "Info.plist") << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>" << identifier << "</string><key>CFBundleExecutable</key><string>archive-test</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>\n";
+    const auto result = Reap(Spawn({program.string(), "--inside", identifier}));
+    const bool used = std::filesystem::exists(cache);
+    std::filesystem::remove_all(bundle, ignored);
+    std::filesystem::remove_all(cache, ignored);
+    if (result != 0) return result;
+    Expect(used, "the run does not keep its Metal cache under its own identifier");
+    Expect(!std::filesystem::exists(cache), "the run leaves its Metal cache");
+    return 0;
+}
+
 void NoDirectoryKeepsNothing(id<MTLDevice> device) {
     Expect(PipelineArchiveDirectory(device).empty(), "the archive has a directory with ANYPS5_NO_SHADER_CACHE set");
     PipelineArchive none;
@@ -416,13 +501,23 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+    if (argc != 3 || std::string(argv[1]) != "--inside") {
+        try {
+            return RunUnderOwnIdentifier();
+        } catch (const std::exception& error) {
+            std::fprintf(stderr, "%s\n", error.what());
+            return 1;
+        }
+    }
     const auto directory = std::filesystem::temp_directory_path() / ("anyps5-metal-pipeline-archive-" + std::to_string(getpid()));
     std::error_code ignored;
     std::filesystem::remove_all(directory, ignored);
     int result = 0;
     try {
         @autoreleasepool {
+            Expect(NSBundle.mainBundle.bundleIdentifier != nil && std::string(NSBundle.mainBundle.bundleIdentifier.UTF8String) == argv[2], "the run does not have its own identifier");
             AbandonedFoldersAreReclaimed();
+            WaitersGetTheirTurn();
             PipelinesAreKeptAcrossStarts(device, directory);
             ManySegmentsKeepTheNewest(device, directory);
             EachSaveWritesANewSegment(device, directory / "each-save");

@@ -18,9 +18,6 @@ if(APPLE)
             "-framework Foundation"
     )
 
-    set(agcArchiveTestPlist ${CMAKE_CURRENT_BINARY_DIR}/agc_metal_pipeline_archive_tests.plist)
-    file(WRITE ${agcArchiveTestPlist} "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>org.anyps5.pipelinearchivetest</string></dict></plist>\n")
-    target_link_options(agc_metal_pipeline_archive_tests PRIVATE "LINKER:-sectcreate,__TEXT,__info_plist,${agcArchiveTestPlist}")
     set_target_properties(agc_metal_pipeline_archive_tests PROPERTIES CXX_EXTENSIONS OFF)
 
     if(BUILD_TESTING)

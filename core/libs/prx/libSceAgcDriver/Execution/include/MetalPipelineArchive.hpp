@@ -4,6 +4,7 @@
 #import <Metal/Metal.h>
 
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <atomic>
 #include <filesystem>
@@ -48,6 +49,18 @@ struct PipelineArchive {
     PipelineArchiveSave lastSave;
 };
 
+class TurnMutex {
+public:
+    void lock();
+    void unlock();
+
+private:
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::uint64_t next = 0;
+    std::uint64_t serving = 0;
+};
+
 class GpuArchiverShare {
 public:
     GpuArchiverShare();
@@ -67,7 +80,7 @@ public:
     std::vector<std::filesystem::path> Take();
 
 private:
-    std::unique_lock<std::mutex> turn;
+    std::unique_lock<TurnMutex> turn;
     std::unique_lock<std::shared_mutex> exclusive;
     std::filesystem::path directory;
     std::set<std::string> before;

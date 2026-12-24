@@ -12,6 +12,10 @@
 
 # shader
 
+## add Functional
+
+- [Ordered pixel shaders in Metal text](../../../core/shader/recompiler/MslBackend/src/MslEmitter.cpp) (shader recompiler) - a pixel shader with DB_SHADER_CONTROL.PRIMITIVE_ORDERED_PIXEL_SHADER has no Metal text: the emitter refuses it with `ordered pixel shader`. No test draws one on Metal.
+
 ## remove [Wave LDS ordering on AMD's proprietary driver]
 
 ## remove [LDS atomic fences on AMD's proprietary driver]

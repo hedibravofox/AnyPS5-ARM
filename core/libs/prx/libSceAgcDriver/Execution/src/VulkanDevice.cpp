@@ -150,7 +150,7 @@ std::string ComputePipelineBuildDetails(std::uint64_t program, ComputeBuildOrigi
     return text;
 }
 
-DeviceQueuePlan PlanDeviceQueues(std::span<const VkQueueFamilyProperties> families, std::uint32_t family, bool sparseBinding, bool presents) {
+DeviceQueuePlan PlanDeviceQueues(std::span<const VkQueueFamilyProperties> families, std::uint32_t family, bool presents) {
     DeviceQueuePlan plan;
     const auto count = static_cast<std::uint32_t>(families.size());
     if (presents && family < count) {
@@ -159,19 +159,6 @@ DeviceQueuePlan PlanDeviceQueues(std::span<const VkQueueFamilyProperties> famili
             plan.presentIndex = *index;
             plan.mainCount = *index + 1;
         }
-    }
-    if (!sparseBinding) return plan;
-    const auto binds = [&](std::uint32_t index) { return index != family && families[index].queueCount != 0 && (families[index].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT) != 0; };
-    for (std::uint32_t i = 0; i < count && plan.sparseFamily == VK_QUEUE_FAMILY_IGNORED; ++i) {
-        if (binds(i) && families[i].queueFlags == VK_QUEUE_SPARSE_BINDING_BIT) plan.sparseFamily = i;
-    }
-    for (std::uint32_t i = 0; i < count && plan.sparseFamily == VK_QUEUE_FAMILY_IGNORED; ++i) {
-        if (binds(i)) plan.sparseFamily = i;
-    }
-    if (plan.sparseFamily != VK_QUEUE_FAMILY_IGNORED) {
-        plan.sparseBinding = true;
-    } else {
-        plan.sparseBinding = family < count && (families[family].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT) != 0;
     }
     return plan;
 }
@@ -644,14 +631,7 @@ struct VulkanDevice::State {
     bool drawInputsInPlace = true;
     bool hostPointerImport = false;
     bool earlyLabelReapOwed = false;
-    bool sparseBinding = false;
-    bool sparseResidencyBuffer = false;
-    bool sparseResidencyAliased = false;
-    bool sparseResidencyImage2D = false;
     std::uint32_t queueFamily = 0;
-    std::uint32_t sparseFamily = VK_QUEUE_FAMILY_IGNORED;
-    VkQueue sparseQueue = VK_NULL_HANDLE;
-    std::mutex sparseQueueMutex;
     VkQueue presentQueue = VK_NULL_HANDLE;
     std::mutex presentQueueMutex;
     bool memoryBudget = false;
@@ -1944,27 +1924,11 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window) : state(std::make_u
     // Guest shaders routinely read past descriptor ranges; robust access turns that into zeros
     // instead of a GPU fault that loses the device.
     enabled.robustBufferAccess = available.robustBufferAccess;
-    const auto plan = PlanDeviceQueues(queues, family, available.sparseBinding == VK_TRUE, window != nullptr);
-    VkDeviceQueueCreateInfo queueInfos[2]{queueInfo, {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO}};
-    queueInfos[0].queueCount = plan.mainCount;
-    queueInfos[0].pQueuePriorities = plan.mainCount > 1 ? priorities : &priority;
+    const auto plan = PlanDeviceQueues(queues, family, window != nullptr);
+    queueInfo.queueCount = plan.mainCount;
+    queueInfo.pQueuePriorities = plan.mainCount > 1 ? priorities : &priority;
     deviceInfo.queueCreateInfoCount = 1;
-    if (plan.sparseFamily != VK_QUEUE_FAMILY_IGNORED) {
-        auto& sparse = queueInfos[deviceInfo.queueCreateInfoCount++];
-        sparse.queueFamilyIndex = plan.sparseFamily;
-        sparse.queueCount = 1;
-        sparse.pQueuePriorities = &priority;
-    }
-    deviceInfo.pQueueCreateInfos = queueInfos;
-    state->sparseFamily = plan.sparseFamily;
-    state->sparseBinding = plan.sparseBinding;
-    enabled.sparseBinding = state->sparseBinding ? VK_TRUE : VK_FALSE;
-    enabled.sparseResidencyBuffer = state->sparseBinding ? available.sparseResidencyBuffer : VK_FALSE;
-    enabled.sparseResidencyAliased = state->sparseBinding ? available.sparseResidencyAliased : VK_FALSE;
-    state->sparseResidencyBuffer = enabled.sparseResidencyBuffer == VK_TRUE;
-    state->sparseResidencyAliased = enabled.sparseResidencyAliased == VK_TRUE;
-    enabled.sparseResidencyImage2D = state->sparseBinding ? available.sparseResidencyImage2D : VK_FALSE;
-    state->sparseResidencyImage2D = enabled.sparseResidencyImage2D == VK_TRUE;
+    deviceInfo.pQueueCreateInfos = &queueInfo;
     // Indirect draw records with a non-zero first instance, and several records per call.
     enabled.drawIndirectFirstInstance = available.drawIndirectFirstInstance;
     enabled.multiDrawIndirect = available.multiDrawIndirect;
@@ -2308,7 +2272,6 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window) : state(std::make_u
         state->DeviceFunction<PFN_vkGetDeviceQueue>("vkGetDeviceQueue")(state->device, family, plan.presentIndex, &state->presentQueue);
         APS5_LOG_OUT("Presentation queue family=%u index=%u", family, plan.presentIndex);
     }
-    if (state->sparseFamily != VK_QUEUE_FAMILY_IGNORED) state->DeviceFunction<PFN_vkGetDeviceQueue>("vkGetDeviceQueue")(state->device, state->sparseFamily, 0, &state->sparseQueue);
     APS5_LOG_OUT("Vulkan device ready device=%p queue=%p family=%u", reinterpret_cast<void*>(state->device), reinterpret_cast<void*>(state->queue), family);
     Graphics::MetadataFillHook() = [this](std::uint64_t address, std::size_t bytes, std::uint32_t value) {
         const std::array<std::uint32_t, 4> pattern{value, value, value, value};
@@ -2764,8 +2727,6 @@ void VulkanDevice::WaitIdle() {
     }
     std::unique_lock presentQueueLock(state->presentQueueMutex, std::defer_lock);
     if (state->presentQueue != VK_NULL_HANDLE) presentQueueLock.lock();
-    std::unique_lock sparseQueueLock(state->sparseQueueMutex, std::defer_lock);
-    if (state->sparseQueue != VK_NULL_HANDLE) sparseQueueLock.lock();
     check(state->DeviceFunction<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(state->device), "vkDeviceWaitIdle");
     Graphics::CheckPixelFunctionLds(graphicsContext());
     APS5_LOG_CHARS_OUT_DEBUG("VulkanDevice::WaitIdle complete");
@@ -4921,15 +4882,7 @@ Graphics::Context VulkanDevice::buildContext() const {
     context.tessellationPipelineCache = false;
     context.hostPointerImport = state->hostPointerImport;
     context.timestampPoolLimit = Graphics::TimestampPoolLimit;
-    context.sparseBinding = state->sparseBinding;
-    context.sparseResidencyBuffer = state->sparseResidencyBuffer;
-    context.sparseResidencyAliased = state->sparseResidencyAliased;
-    context.sparseResidencyImage2D = state->sparseResidencyImage2D;
-    context.sparseImageFormatProperties = state->sparseResidencyImage2D ? state->InstanceFunction<PFN_vkGetPhysicalDeviceSparseImageFormatProperties>("vkGetPhysicalDeviceSparseImageFormatProperties") : nullptr;
     context.queueFamily = state->queueFamily;
-    context.sparseFamily = state->sparseFamily;
-    context.sparseQueue = state->sparseQueue;
-    context.sparseQueueMutex = &state->sparseQueueMutex;
     context.recorder = state->recorder.get();
     context.descriptorCache = state->descriptorCache.get();
     context.vertexInputs = state->vertexInputs.get();

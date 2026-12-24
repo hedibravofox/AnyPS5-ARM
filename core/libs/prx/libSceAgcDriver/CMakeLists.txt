@@ -130,7 +130,6 @@ agc_embed_msl(SampleDumps SAMPLE_DUMPS_MSL)
 agc_embed_msl(SplitSelect SPLIT_SELECT_MSL)
 agc_embed_msl(StagingCopyBack STAGING_COPY_BACK_MSL LIBRARY ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/StagingCopyCommon.metal)
 agc_embed_msl(StagingCopyBackBound STAGING_COPY_BACK_BOUND_MSL LIBRARY ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/StagingCopyCommon.metal)
-agc_embed_msl(StorePageGather STORE_PAGE_GATHER_MSL)
 agc_embed_msl(TextureRepack TEXTURE_REPACK_MSL)
 
 set(agcDriverSources
@@ -253,7 +252,6 @@ set(agcDriverSources
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/ShaderAddressResources.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/GuestBufferMemory.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/MapImportGate.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/ResidentMirror.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/ReferenceStorage.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/BdaResources.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/BufferAddress.cpp

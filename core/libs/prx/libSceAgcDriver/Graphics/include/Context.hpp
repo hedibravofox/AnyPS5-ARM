@@ -249,15 +249,7 @@ struct Context {
     bool hostPointerImport = true;
     bool readTrapsOverHostPointerImports = false;
     std::uint32_t timestampPoolLimit = 0;
-    bool sparseBinding = false;
-    bool sparseResidencyBuffer = false;
-    bool sparseResidencyAliased = false;
-    bool sparseResidencyImage2D = false;
-    PFN_vkGetPhysicalDeviceSparseImageFormatProperties sparseImageFormatProperties = nullptr;
     std::uint32_t queueFamily = 0;
-    std::uint32_t sparseFamily = VK_QUEUE_FAMILY_IGNORED;
-    VkQueue sparseQueue = VK_NULL_HANDLE;
-    std::mutex* sparseQueueMutex = nullptr;
     PFN_vkGetPhysicalDeviceMemoryProperties2 memoryProperties2 = nullptr;
     VkDeviceSize (*cacheReclaim)(VkDeviceSize bytes, bool newImage) = nullptr;
     RenderCache* renderCache = nullptr;

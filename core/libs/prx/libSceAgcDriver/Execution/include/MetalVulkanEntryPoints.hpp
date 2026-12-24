@@ -152,7 +152,6 @@
     X(vkGetFenceStatus) \
     X(vkGetImageMemoryRequirements) \
     X(vkGetImageMemoryRequirements2) \
-    X(vkGetImageSparseMemoryRequirements) \
     X(vkGetInstanceProcAddr) \
     X(vkGetMemoryFdPropertiesKHR) \
     X(vkGetMemoryHostPointerPropertiesEXT) \
@@ -169,7 +168,6 @@
     X(vkGetPhysicalDeviceProperties) \
     X(vkGetPhysicalDeviceProperties2) \
     X(vkGetPhysicalDeviceQueueFamilyProperties) \
-    X(vkGetPhysicalDeviceSparseImageFormatProperties) \
     X(vkGetPhysicalDeviceSupportedFramebufferMixedSamplesCombinationsNV) \
     X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR) \
     X(vkGetPhysicalDeviceSurfaceFormatsKHR) \
@@ -184,7 +182,6 @@
     X(vkInvalidateMappedMemoryRanges) \
     X(vkMapMemory) \
     X(vkMergePipelineCaches) \
-    X(vkQueueBindSparse) \
     X(vkQueuePresentKHR) \
     X(vkQueueSubmit) \
     X(vkQueueWaitIdle) \

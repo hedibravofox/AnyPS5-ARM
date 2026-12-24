@@ -18,7 +18,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RuntimeSwitches.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/ResidentMirror.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ReferenceStorage.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/UnitShadow.hpp"
@@ -88,7 +87,6 @@ struct ImageMirror {
     std::vector<std::uint64_t> generations;
     std::weak_ptr<const GuestAllocations::Range> range;
     std::shared_ptr<Buffer> buffer;
-    std::shared_ptr<ResidentBuffer> resident;
     std::uint64_t accounted = 0;
     bool listed = false;
     // Writable ranges only: the guest bytes the mirror holds, compared on refresh and at write-back.
@@ -176,7 +174,6 @@ void clearPassShadows(VkDevice device);
 struct RefreshBlock;
 static thread_local GuestBufferMemory* buildingBufferMemory = nullptr;
 static thread_local std::vector<RefreshBlock>* buildingBlocks = nullptr;
-static thread_local std::vector<MirrorPublishEntry>* publishing = nullptr;
 
 std::atomic<std::uint64_t> importSetGeneration{1};
 
@@ -2366,22 +2363,6 @@ bool releaseExpiredJoinedHeaps() {
     return !released.empty();
 }
 
-std::uint64_t blockBytes(const GuestRuns& runs) {
-    constexpr std::uint64_t block = ResidentBuffer::BlockBytes;
-    std::uint64_t blocks = 0;
-    std::uint64_t last = 0;
-    bool any = false;
-    for (const auto& [first, end] : runs) {
-        if (first >= end) continue;
-        auto index = first / block;
-        if (any && index == last) ++index;
-        if (index <= (end - 1) / block) blocks += (end - 1) / block - index + 1;
-        last = (end - 1) / block;
-        any = true;
-    }
-    return blocks * block;
-}
-
 void reserveHeapBytes(std::uint64_t address, std::uint64_t bytes, std::uint64_t need) {
     auto& state = Mirrors();
     for (int attempt = 0;; ++attempt) {
@@ -2399,52 +2380,16 @@ void reserveHeapBytes(std::uint64_t address, std::uint64_t bytes, std::uint64_t 
     }
 }
 
-void growResident(ImageMirror& mirror, const GuestRuns& runs) {
-    if (mirror.resident == nullptr) return;
-    const auto need = mirror.resident->UnboundBytes(runs);
-    if (need == 0) return;
-    auto& state = Mirrors();
-    bool counted = false;
-    for (int attempt = 0; !counted; ++attempt) {
-        {
-            std::lock_guard lock(state.mutex);
-            if (!mirror.listed) break;
-            if (state.heapBytes + need <= heapMirrorBudget()) {
-                state.heapBytes += need;
-                mirror.accounted += need;
-                counted = true;
-                break;
-            }
-            if (attempt != 0) throw std::runtime_error(heapMirrorError(mirror.base, mirror.reserved, state.heapBytes, "past the budget"));
-        }
-        sweepMirrors(need, mirror.base);
-    }
-    try {
-        mirror.resident->Bind(runs);
-    } catch (const std::runtime_error& error) {
-        std::uint64_t held = 0;
-        {
-            std::lock_guard lock(state.mutex);
-            if (counted && mirror.listed) {
-                state.heapBytes -= need;
-                mirror.accounted -= need;
-            }
-            held = state.heapBytes;
-        }
-        throw std::runtime_error(heapMirrorError(mirror.base, mirror.reserved, held, error.what()));
-    }
-}
-
 std::uint64_t mirrorStart(const ImageMirror& mirror) {
-    return mirror.resident != nullptr ? mirror.resident->Origin() : mirror.base;
+    return mirror.base;
 }
 
 VkBuffer mirrorHandle(const ImageMirror& mirror) {
-    return mirror.resident != nullptr ? mirror.resident->Handle() : mirror.buffer->Handle();
+    return mirror.buffer->Handle();
 }
 
 VkDeviceAddress mirrorAddress(const ImageMirror& mirror) {
-    return mirror.resident != nullptr ? mirror.resident->DeviceAddress() : mirror.buffer->DeviceAddress();
+    return mirror.buffer->DeviceAddress();
 }
 
 bool sameRange(const std::weak_ptr<const GuestAllocations::Range>& mirrored, const std::shared_ptr<const GuestAllocations::Range>& range) {
@@ -2458,7 +2403,6 @@ struct RefreshBlock {
     std::size_t length;
     std::uint64_t generation = 0;
     std::uint8_t fill = 0;
-    mutable bool unchanged = false;
 };
 
 constexpr std::uint8_t SparseCopy = 1;
@@ -2468,22 +2412,6 @@ constexpr std::uint8_t SparseZero = 2;
 bool compareBlock(const RefreshBlock& block) {
     const auto offset = static_cast<std::size_t>(block.address - block.mirror->base);
     const auto* guest = reinterpret_cast<const std::byte*>(block.address);
-    if (block.mirror->resident != nullptr) {
-        auto* target = block.mirror->resident->Block(block.address);
-        if (block.fill == SparseZero) {
-            if (target != nullptr) std::memset(target, 0, block.length);
-            return true;
-        }
-        const auto index = static_cast<std::size_t>(block.address / 65536 - block.mirror->base / 65536);
-        if (target != nullptr && block.fill == 0 && block.generation != 0 && std::memcmp(target, guest, block.length) == 0) {
-            block.mirror->generations[index] = block.generation;
-            block.unchanged = true;
-            return false;
-        }
-        if (target != nullptr) std::memcpy(target, guest, block.length);
-        if (block.fill == 0) block.mirror->generations[index] = block.generation;
-        return target != nullptr;
-    }
     if (block.fill != 0) {
         auto* target = block.mirror->buffer->Bytes().data() + offset;
         if (block.fill == SparseZero) std::memset(target, 0, block.length);
@@ -2628,33 +2556,6 @@ void prepareRange(std::uint64_t address, std::uint64_t bytes) {
     syncRange(address, bytes);
 }
 
-void syncHeapRange(std::uint64_t address, std::uint64_t bytes, std::span<ImageMirror* const> mirrors) {
-    const bool resident = !mirrors.empty() && std::all_of(mirrors.begin(), mirrors.end(), [](const ImageMirror* mirror) { return mirror->resident != nullptr; });
-    if (publishing == nullptr || !resident || !StorageTexture::MirrorPublishEnabled()) {
-        if (publishing != nullptr && !resident && StorageTexture::MirrorPublishEnabled() && StorageTexture::AnyPendingOverlaps(std::array<std::pair<std::uint64_t, std::uint64_t>, 1>{{{address, address + bytes}}})) StorageTexture::NoteMirrorPublishFallback(StorageTexture::MirrorFallback::Copied, bytes);
-        syncRange(address, bytes);
-        return;
-    }
-    std::vector<std::shared_ptr<StorageTexture>> deferred;
-    const auto since = GuestMemory::TrackerGeneration();
-    {
-        const StorageTexture::MirrorPublishScope scope(deferred, address, static_cast<std::size_t>(bytes));
-        syncRange(address, bytes);
-    }
-    for (auto& image : deferred) {
-        const auto imageBegin = image->Descriptor().baseAddress;
-        const auto imageEnd = imageBegin + image->GuestBytes();
-        for (auto* mirror : mirrors) {
-            if (imageBegin < mirror->base + mirror->bytes && mirror->base < imageEnd) publishing->push_back({image, mirror->base, mirror->serial, since});
-        }
-    }
-}
-
-void prepareHeapRange(std::uint64_t address, std::uint64_t bytes, std::span<ImageMirror* const> mirrors) {
-    Require(GuestMemory::Accessible(reinterpret_cast<const void*>(address), static_cast<std::size_t>(bytes)), "image mirror range became inaccessible");
-    syncHeapRange(address, bytes, mirrors);
-}
-
 bool prepareRefresh(ImageMirror& mirror, std::uint64_t address, std::uint64_t bytes) {
     if ((!mirror.writable && !mirror.heap) || bytes == 0) return false;
     prepareRange(address, bytes);
@@ -2672,33 +2573,9 @@ void appendBlocks(std::vector<RefreshBlock>& blocks, ImageMirror& mirror, std::u
 }
 
 // Compares the gathered blocks (of one or many mirrors) and counts them.
-void bindHeapBlocks(std::span<const RefreshBlock> blocks) {
-    std::vector<std::pair<ImageMirror*, GuestRuns>> wanted;
-    for (const auto& block : blocks) {
-        if (block.mirror->resident == nullptr || block.fill == SparseZero) continue;
-        if (block.mirror->resident->Block(block.address) == nullptr && GuestBytesZero(block.address, block.address + block.length)) continue;
-        if (wanted.empty() || wanted.back().first != block.mirror) {
-            const auto found = std::find_if(wanted.begin(), wanted.end(), [&](const auto& entry) { return entry.first == block.mirror; });
-            if (found == wanted.end()) wanted.emplace_back(block.mirror, GuestRuns{});
-            else std::rotate(found, std::next(found), wanted.end());
-        }
-        auto& runs = wanted.back().second;
-        if (!runs.empty() && runs.back().second == block.address) runs.back().second = block.address + block.length;
-        else runs.emplace_back(block.address, block.address + block.length);
-    }
-    for (auto& [mirror, runs] : wanted) {
-        std::sort(runs.begin(), runs.end());
-        growResident(*mirror, runs);
-    }
-}
-
 void compareBlocks(std::span<const RefreshBlock> blocks) {
     if (blocks.empty()) return;
-    bindHeapBlocks(blocks);
     const auto copied = RefreshPool::Get().Run(blocks);
-    for (const auto& block : blocks) {
-        if (!block.unchanged && block.mirror->resident != nullptr && block.mirror->resident->Block(block.address) != nullptr) block.mirror->resident->MarkChanged(block.address, block.address + block.length);
-    }
     auto& state = Mirrors();
     state.blocksCompared += blocks.size();
     state.blocksCopied += copied;
@@ -2762,7 +2639,7 @@ void refreshHeapMirrors(std::vector<ImageMirror*>& mirrors, std::vector<RefreshB
         while (last < mirrors.size() && mirrors[last]->base == mirrors[last - 1]->base + mirrors[last - 1]->bytes) ++last;
         const auto begin = mirrors[first]->base;
         const auto bytes = mirrors[last - 1]->base + mirrors[last - 1]->bytes - begin;
-        prepareHeapRange(begin, bytes, std::span<ImageMirror* const>(mirrors).subspan(first, last - first));
+        prepareRange(begin, bytes);
         const auto generation = GuestMemory::CollectWrites(begin, static_cast<std::size_t>(bytes));
         appendHeapRun(std::span<ImageMirror* const>(mirrors).subspan(first, last - first), generation, blocks);
         first = last;
@@ -2863,8 +2740,7 @@ Pieces clipPieces(const Pieces& pieces, std::uint64_t begin, std::uint64_t end) 
 bool refreshSparseMirror(ImageMirror& mirror, std::vector<RefreshBlock>& blocks) {
     auto pieces = GuestMemory::DescribeCommitted(mirror.base, static_cast<std::size_t>(mirror.reserved)).ranges;
     if (!pieces.empty() && pieces.back().second > mirror.base + mirror.bytes) return false;
-    ImageMirror* const heap[1]{&mirror};
-    syncHeapRange(mirror.base, mirror.bytes, heap);
+    syncRange(mirror.base, mirror.bytes);
     const auto generation = collectPieces(pieces);
     if (generation == 0) markUnwatched(mirror);
     appendSparseBlocks(mirror, std::move(pieces), generation, blocks);
@@ -2900,7 +2776,7 @@ std::vector<std::pair<std::size_t, std::uint64_t>> refreshHeapRuns(const GuestBu
     checked.reserve(space.heapRuns.size());
     for (std::size_t index = 0; index < space.heapRuns.size(); ++index) {
         const auto& run = space.heapRuns[index];
-        prepareHeapRange(run.begin, run.bytes, std::span<ImageMirror* const>(space.heapMirrors).subspan(run.first, run.last - run.first));
+        prepareRange(run.begin, run.bytes);
         const auto generation = GuestMemory::CollectWrites(run.begin, static_cast<std::size_t>(run.bytes));
         const auto since = space.verified[index].load(std::memory_order_relaxed);
         if (since == 0 || !GuestMemory::UnchangedSince(run.begin, static_cast<std::size_t>(run.bytes), since)) appendHeapRun(std::span<ImageMirror* const>(space.heapMirrors).subspan(run.first, run.last - run.first), generation, blocks);
@@ -2983,7 +2859,6 @@ std::shared_ptr<ImageMirror> acquireMirror(const Context& context, const std::sh
     mirror->heap = heap;
     mirror->joinedHeap = joinedHeap;
     mirror->range = range;
-    GuestRuns backed;
     if (heap) {
         std::uint64_t generation = 0;
         const auto serial = GuestMemory::UnwatchSerial();
@@ -3009,51 +2884,8 @@ std::shared_ptr<ImageMirror> acquireMirror(const Context& context, const std::sh
             return nullptr;
         }
         mirror->watchedSerial.store(serial, std::memory_order_relaxed);
-        if (context.sparseBinding && context.sparseResidencyBuffer && context.sparseResidencyAliased) backed = GuestNonzeroBlocks(sparse ? clipPieces(pieces, mirror->base, mirror->base + mirror->bytes) : GuestRuns{{mirror->base, mirror->base + mirror->bytes}});
-        auto need = blockBytes(backed);
-        reserveHeapBytes(selected.address, selected.bytes, need);
-        try {
-            mirror->resident = ResidentBuffer::Create(context, mirror->base, mirror->bytes, backed);
-        } catch (const std::runtime_error& error) {
-            std::uint64_t held = 0;
-            {
-                std::lock_guard lock(state.mutex);
-                state.heapBytes -= need;
-                held = state.heapBytes;
-            }
-            throw std::runtime_error(heapMirrorError(selected.address, selected.bytes, held, error.what()));
-        }
-        if (mirror->resident == nullptr) {
-            {
-                std::lock_guard lock(state.mutex);
-                state.heapBytes -= need;
-            }
-            need = mirror->bytes;
-            reserveHeapBytes(selected.address, selected.bytes, need);
-        }
-        mirror->accounted = need;
-    }
-    if (mirror->resident != nullptr) {
-        {
-            const GuestMemory::ReadSiteScope site(GuestMemory::ReadSite::MirrorRefresh);
-            for (const auto& [first, last] : backed) {
-                for (auto at = first; at < last;) {
-                    const auto next = std::min(last, (at / ResidentBuffer::BlockBytes + 1) * ResidentBuffer::BlockBytes);
-                    GuestMemory::Read(at, std::span<std::byte>(mirror->resident->Block(at), static_cast<std::size_t>(next - at)));
-                    at = next;
-                }
-                mirror->resident->MarkChanged(first / ResidentBuffer::BlockBytes * ResidentBuffer::BlockBytes, (last + ResidentBuffer::BlockBytes - 1) / ResidentBuffer::BlockBytes * ResidentBuffer::BlockBytes);
-            }
-        }
-        mirror->committed = std::move(pieces);
-        std::lock_guard lock(state.mutex);
-        ++state.rebuilds;
-        mirror->serial = (1ull << 63u) | ++state.serials;
-        if (const auto found = state.entries.find(selected.address); found != state.entries.end() && found->second->heap) unlistMirror(state, *found->second);
-        mirror->listed = true;
-        state.entries[selected.address] = mirror;
-        ++state.version;
-        return mirror;
+        reserveHeapBytes(selected.address, selected.bytes, mirror->bytes);
+        mirror->accounted = mirror->bytes;
     }
     try {
         mirror->buffer = std::make_shared<Buffer>(context, static_cast<std::size_t>(mirror->bytes), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | (heap ? VK_BUFFER_USAGE_TRANSFER_SRC_BIT : VkBufferUsageFlags{0}));
@@ -3600,7 +3432,6 @@ HeapMirrorHold HeapMirrorsWithin(std::uint64_t begin, std::uint64_t end) {
     for (auto it = state.entries.lower_bound(begin); it != state.entries.end() && it->first < end; ++it) {
         if (!it->second->heap || it->second->range.expired()) continue;
         ++hold.mirrors;
-        if (it->second->resident != nullptr) ++hold.resident;
         if (it->second->listed) hold.bytes += it->second->accounted;
     }
     return hold;
@@ -4289,18 +4120,6 @@ void GuestBufferMemory::CountAddressBuild(double snapshotsUs) {
     const auto space = AddressSpaceCounters();
     const auto& spaceSeen = totals.spaceSeen;
     AgcDriver::ProfilePrint_nid_no_patch("[address] %llu address-based builds (10 s), us per build: lease %.0f, imports pass %.0f, mirror prepare %.0f, compare %.0f (%.0f blocks, %.1f copied), snapshots %.0f; space hits %llu (patched after an import change %llu) / rebuilds: generation %llu, epoch %llu, growth %llu, device %llu, waiter drop %llu, first %llu; unpublished %llu, dissolved: overlap %llu, imports %llu%s; heap mirror retries %llu (imported %llu, owed %llu, %llu reuses sent to a build); [bda-table] hits %llu / misses %llu (space tables %llu), first entry: expired %llu, hash differs low %llu / heap %llu, same hash %llu, none held %llu\n", static_cast<unsigned long long>(totals.builds), per(totals.sums.leaseUs), per(totals.sums.importsUs), per(totals.sums.mirrorsUs), per(totals.sums.compareUs), per(static_cast<double>(totals.sums.blocksCompared)), per(static_cast<double>(totals.sums.blocksCopied)), per(totals.snapshotsUs), delta(space.hits, spaceSeen.hits), delta(space.patchedEpoch, spaceSeen.patchedEpoch), delta(space.rebuiltGeneration, spaceSeen.rebuiltGeneration), delta(space.rebuiltEpoch, spaceSeen.rebuiltEpoch), delta(space.rebuiltGrowth, spaceSeen.rebuiltGrowth), delta(space.rebuiltDevice, spaceSeen.rebuiltDevice), delta(space.rebuiltWaiterDrop, spaceSeen.rebuiltWaiterDrop), delta(space.rebuiltFirst, spaceSeen.rebuiltFirst), delta(space.unpublished, spaceSeen.unpublished), delta(space.dissolvedOverlap, spaceSeen.dissolvedOverlap), delta(space.dissolvedImports, spaceSeen.dissolvedImports), space.enabled ? "" : " (cache off)", delta(space.heapRetries, spaceSeen.heapRetries), delta(space.heapRetryImports, spaceSeen.heapRetryImports), delta(space.heapRetryOwed, spaceSeen.heapRetryOwed), delta(space.heapRetryRetakes, spaceSeen.heapRetryRetakes), delta(table.hits, seen.hits), delta(table.misses, seen.misses), delta(table.spaceTables, seen.spaceTables), delta(table.firstExpired, seen.firstExpired), delta(table.firstDiffersLow, seen.firstDiffersLow), delta(table.firstDiffersHeap, seen.firstDiffersHeap), delta(table.firstSameHash, seen.firstSameHash), delta(table.firstEmpty, seen.firstEmpty));
-    static StorageTexture::MirrorPublishCounts publishSeen{};
-    const auto publish = StorageTexture::MirrorPublishTotals();
-    std::string fallbackReasons;
-    for (std::size_t reason = 0; reason < StorageTexture::MirrorFallbackReasons; ++reason) {
-        const auto count = publish.reasons[reason] - publishSeen.reasons[reason];
-        if (count == 0) continue;
-        char text[96];
-        std::snprintf(text, sizeof(text), "%s%s %llu/%.1f MiB", fallbackReasons.empty() ? "" : ", ", StorageTexture::MirrorFallbackName(static_cast<StorageTexture::MirrorFallback>(reason)), static_cast<unsigned long long>(count), static_cast<double>(publish.reasonBytes[reason] - publishSeen.reasonBytes[reason]) / 1048576.0);
-        fallbackReasons += text;
-    }
-    AgcDriver::ProfilePrint_nid_no_patch("[address] mirror publish (10 s): published %llu (%.1f MiB), skipped unchanged %llu, fallbacks %llu (%s), refreshes %llu%s\n", delta(publish.published, publishSeen.published), static_cast<double>(publish.bytes - publishSeen.bytes) / 1048576.0, delta(publish.skipped, publishSeen.skipped), delta(publish.fallbacks, publishSeen.fallbacks), fallbackReasons.empty() ? "none" : fallbackReasons.c_str(), delta(publish.refreshed, publishSeen.refreshed), StorageTexture::MirrorPublishEnabled() ? "" : " (off)");
-    publishSeen = publish;
     totals.tableSeen = table;
     totals.spaceSeen = space;
     totals.builds = 0;
@@ -4374,13 +4193,10 @@ void GuestBufferMemory::AcquireRegistered() {
     struct BuildingScope {
         explicit BuildingScope(GuestBufferMemory* self) {
             buildingBufferMemory = self;
-            self->mirrorPublishes.clear();
-            publishing = &self->mirrorPublishes;
         }
         ~BuildingScope() {
             buildingBufferMemory = nullptr;
             buildingBlocks = nullptr;
-            publishing = nullptr;
         }
     };
     const BuildingScope buildingScope(this);
@@ -5025,7 +4841,6 @@ bool GuestBufferMemory::ReleaseCompletedSpace(std::uint64_t recorder, std::uint6
 
 std::shared_ptr<const void> GuestBufferMemory::ReleaseSpace() {
     GuestMemory::AssertGpuLockHeld("GuestBufferMemory::ReleaseSpace");
-    mirrorPublishes.clear();
     if (space == nullptr) return {};
     spaceHeldThrough = 0;
     spaceHeldBy = 0;
@@ -5142,12 +4957,6 @@ bool GuestBufferMemory::RetakeSpace() {
         }
         if (epochMirrors()) noteEpochMirrors(false, *space);
     }
-    mirrorPublishes.clear();
-    struct PublishingScope {
-        explicit PublishingScope(std::vector<MirrorPublishEntry>& entries) { publishing = &entries; }
-        ~PublishingScope() { publishing = nullptr; }
-    };
-    const PublishingScope publishingScope(mirrorPublishes);
     const auto checked = refreshHeapRuns(*space, blocks);
     compareBlocks(blocks);
     for (const auto& [run, collected] : checked) space->verified[run].store(collected, std::memory_order_relaxed);
@@ -5161,7 +4970,6 @@ bool GuestBufferMemory::RetakeSpace() {
         if (space->importsEpoch != state.epoch) {
             releasedSpace = space;
             space.reset();
-            mirrorPublishes.clear();
             return false;
         }
     }
@@ -6118,9 +5926,7 @@ void GuestBufferMemory::UploadFinish(bool addressable, std::optional<std::pair<s
     if (heapsEnd > heapsBegin) StorageTexture::PublishShadowsOnly(heapsBegin, static_cast<std::size_t>(heapsEnd - heapsBegin), PublishScope::Whole, "address-based heaps");
     if (!gpuCopies.empty()) recordGpuCopies(gpuCopies, addressable);
     addAddressStoreSpans();
-    publishIntoMirrors();
     takeHeapReferences();
-    ResidentBuffer::FlushChanged(context);
     recordHeapReferences();
     if (!profile) return;
     const auto loopUs = microsecondsSince(loopStart);
@@ -6902,9 +6708,6 @@ struct AddressStoreTally {
     std::atomic<std::uint64_t> comparedBytes{0};
     std::atomic<std::uint64_t> copiedReferenceBytes{0};
     std::atomic<std::uint64_t> readReferenceBytes{0};
-    std::atomic<std::uint64_t> gatheredBytes{0};
-    std::atomic<std::uint64_t> spilledBytes{0};
-    std::atomic<std::uint64_t> readbackBytes{0};
     std::atomic<std::uint64_t> maskedBytes{0};
 };
 
@@ -6930,28 +6733,6 @@ void GuestBufferMemory::RecordCopyBacks(Recorder& recorder) {
         for (const auto& range : sorted) {
             if (!merged.empty() && range.first < merged.back().second) merged.back().second = std::max(merged.back().second, range.second);
             else merged.push_back(range);
-        }
-    }
-    const auto declaredReadbacks = addressStores ? mergeWrites(Pieces(writes.begin(), writes.begin() + static_cast<std::ptrdiff_t>(declaredWrites))) : Pieces{};
-    for (const auto& [begin, end] : addressStores ? declaredReadbacks : merged) {
-        const auto* found = owner(begin, end);
-        if (found == nullptr || found->mirror == nullptr || !found->mirror->heap || !found->mirror->writable || found->mirror->resident == nullptr) continue;
-        const auto& region = *found;
-        {
-            const auto from = begin;
-            const auto to = std::min(end, servedEnd(region));
-            if (from >= to || std::any_of(heapReadbacks.begin(), heapReadbacks.end(), [&](const auto& entry) { return entry.first == from; })) continue;
-            if (!recording) {
-                commands = recorder.Commands();
-                timing = recorder.BeginGpuTiming(StagingCopyBackKey);
-                RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-                Recorder::CountBarriers(Recorder::CommandClass::StagingOut);
-                recording = true;
-            }
-            heapReadbacks.emplace_back(from, region.mirror->resident->RecordReadback(commands, from, to - from));
-            recorder.Keep(heapReadbacks.back().second);
-            copiedBytes += to - from;
-            if (addressStores) AddressStoreTallies().readbackBytes.fetch_add(to - from, std::memory_order_relaxed);
         }
     }
     for (auto& region : regions) {
@@ -7187,25 +6968,7 @@ std::vector<ShaderRecompiler::BdaAbi::Range> GuestBufferMemory::AddressRanges() 
                 const auto* region = owner(cursor, end);
                 Require(region != nullptr && region->writable && (region->mirror == nullptr || region->mirror->writable), "runtime buffer write has no writable GPU owner");
                 part.permissions |= ShaderRecompiler::BdaAbi::Write;
-                if (addressStores && region->mirror != nullptr && region->mirror->heap && region->mirror->resident == nullptr) part.permissions |= ShaderRecompiler::BdaAbi::Masked;
-                if (addressStores && region->mirror != nullptr && region->mirror->heap && region->mirror->resident != nullptr) {
-                    const auto& resident = *region->mirror->resident;
-                    constexpr auto block = ResidentBuffer::BlockBytes;
-                    for (auto at = cursor; at < end;) {
-                        const bool bound = resident.Block(at) != nullptr;
-                        auto next = std::min(end, (at / block + 1) * block);
-                        while (next < end && (resident.Block(next) != nullptr) == bound) next = std::min(end, next + block);
-                        auto piece = part;
-                        piece.begin = at;
-                        piece.end = next;
-                        piece.deviceAddress = range.deviceAddress + (at - range.begin);
-                        if (!bound) piece.permissions |= ShaderRecompiler::BdaAbi::Spill | ShaderRecompiler::BdaAbi::Masked;
-                        merged.push_back(piece);
-                        at = next;
-                    }
-                    cursor = end;
-                    return;
-                }
+                if (addressStores && region->mirror != nullptr && region->mirror->heap) part.permissions |= ShaderRecompiler::BdaAbi::Masked;
             }
             merged.push_back(part);
             cursor = end;
@@ -7237,10 +7000,6 @@ std::optional<GuestBufferMemory::CachedTable> GuestBufferMemory::CachedAddressTa
     own.reserve(regions.size());
     for (const auto& region : regions) own.push_back(addressRange(region));
     auto key = AddressTableKey(writes, own);
-    for (auto at = writes.begin() + static_cast<std::ptrdiff_t>(addressStores ? declaredWrites : writes.size()); at != writes.end(); ++at) {
-        const auto* region = owner(at->first, at->second);
-        if (region != nullptr && region->mirror != nullptr && region->mirror->resident != nullptr) key.insert(key.end(), {at->first, region->mirror->resident->BoundBytes()});
-    }
     static const bool verify = std::getenv("APS5_VERIFY_BDA_TABLES") != nullptr;
     std::lock_guard lock(space->tableMutex);
     const auto found = space->tables.find(key);
@@ -7407,7 +7166,7 @@ std::vector<std::pair<std::uint64_t, std::uint64_t>> mergeWrites(std::vector<std
 
 AddressStoreStats AddressStoreCounters() {
     const auto& tally = AddressStoreTallies();
-    return {tally.spanBytes.load(std::memory_order_relaxed), tally.comparedBytes.load(std::memory_order_relaxed), tally.copiedReferenceBytes.load(std::memory_order_relaxed), tally.readReferenceBytes.load(std::memory_order_relaxed), tally.gatheredBytes.load(std::memory_order_relaxed), tally.spilledBytes.load(std::memory_order_relaxed), tally.readbackBytes.load(std::memory_order_relaxed), tally.maskedBytes.load(std::memory_order_relaxed)};
+    return {tally.spanBytes.load(std::memory_order_relaxed), tally.comparedBytes.load(std::memory_order_relaxed), tally.copiedReferenceBytes.load(std::memory_order_relaxed), tally.readReferenceBytes.load(std::memory_order_relaxed), tally.maskedBytes.load(std::memory_order_relaxed)};
 }
 
 void GuestBufferMemory::NoteAddressStores(std::vector<std::pair<std::uint64_t, std::uint64_t>> pages) {
@@ -7425,8 +7184,7 @@ std::vector<GuestBufferMemory::StoreSpan> GuestBufferMemory::AddressStoreSpans()
     for (auto at = writes.begin() + static_cast<std::ptrdiff_t>(declaredWrites); at != writes.end(); ++at) {
         const auto* region = owner(at->first, at->second);
         if (region == nullptr || region->mirror == nullptr) continue;
-        const auto& mirror = *region->mirror;
-        spans.push_back({at->first, at->second, mirrorAddress(mirror) + (at->first - mirror.base), mirror.resident != nullptr});
+        spans.push_back({at->first, at->second});
     }
     std::sort(spans.begin(), spans.end(), [](const StoreSpan& left, const StoreSpan& right) { return left.begin < right.begin; });
     return spans;
@@ -7454,99 +7212,6 @@ void GuestBufferMemory::addAddressStoreSpans() {
 void GuestBufferMemory::releaseHeapReferences() noexcept {
     for (auto& reference : heapReferences) ReferenceStorage::Shared().Return(std::move(reference.second));
     heapReferences.clear();
-    heapReadbacks.clear();
-}
-
-namespace {
-
-void refreshResidentRange(ImageMirror& mirror, std::uint64_t begin, std::uint64_t end) {
-    constexpr std::uint64_t block = 65536;
-    const auto from = std::max(mirror.base, begin / block * block);
-    const auto to = std::min(mirror.base + mirror.bytes, (end + block - 1) / block * block);
-    if (from >= to) return;
-    std::vector<RefreshBlock> blocks;
-    appendBlocks(blocks, mirror, from, to - from);
-    const auto generation = GuestMemory::CollectWrites(from, static_cast<std::size_t>(to - from));
-    for (auto& entry : blocks) entry.generation = generation;
-    compareBlocks(blocks);
-    StorageTexture::NoteMirrorPublishRefresh();
-}
-
-}
-
-void GuestBufferMemory::publishIntoMirrors() {
-    if (mirrorPublishes.empty()) return;
-    GuestMemory::AssertGpuLockHeld("GuestBufferMemory::publishIntoMirrors");
-    auto entries = std::move(mirrorPublishes);
-    mirrorPublishes.clear();
-    struct Work {
-        StorageTexture* image;
-        std::shared_ptr<ImageMirror> mirror;
-        std::uint64_t begin;
-        std::uint64_t end;
-        std::vector<std::pair<std::uint64_t, std::uint64_t>> ranges;
-    };
-    auto& state = Mirrors();
-    const auto store = [](std::uint64_t begin, std::size_t bytes) {
-        StorageTexture::NoteMirrorPublishFallback(StorageTexture::MirrorFallback::Copied, bytes);
-        StorageTexture::FlushPending(begin, bytes, nullptr, "memory access");
-    };
-    std::vector<std::shared_ptr<ImageMirror>> held(entries.size());
-    {
-        std::lock_guard lock(state.mutex);
-        for (std::size_t index = 0; index < entries.size(); ++index) {
-            const auto found = state.entries.find(entries[index].base);
-            if (found != state.entries.end() && found->second->serial == entries[index].serial && found->second->listed && found->second->resident != nullptr) held[index] = found->second;
-        }
-    }
-    std::vector<Work> work;
-    const auto* active = Recorder::Active();
-    const bool recording = active != nullptr && active->Device() == context.device;
-    for (std::size_t index = 0; index < entries.size(); ++index) {
-        const auto& entry = entries[index];
-        if (held[index] == nullptr) {
-            store(entry.image->Descriptor().baseAddress, static_cast<std::size_t>(entry.image->GuestBytes()));
-            continue;
-        }
-        auto& mirror = *held[index];
-        const auto begin = std::max(entry.image->Descriptor().baseAddress, mirror.base);
-        const auto end = std::min(entry.image->Descriptor().baseAddress + entry.image->GuestBytes(), mirror.base + mirror.bytes);
-        if (begin >= end) continue;
-        const auto bytes = static_cast<std::size_t>(end - begin);
-        std::optional<std::vector<std::pair<std::uint64_t, std::uint64_t>>> ranges;
-        const bool written = mirror.writable && WritesOverlap(begin, bytes);
-        if (!recording) StorageTexture::NoteMirrorPublishFallback(StorageTexture::MirrorFallback::NoRecorder, bytes);
-        else if (written) StorageTexture::NoteMirrorPublishFallback(StorageTexture::MirrorFallback::Written, bytes);
-        else ranges = entry.image->MirrorPublishRanges(begin, end);
-        if (!ranges.has_value() || ranges->empty()) {
-            if (!ranges.has_value()) StorageTexture::FlushPending(begin, bytes, nullptr, "memory access");
-            if (auto* recorder = Recorder::Active(); recorder != nullptr && recorder->PendingWriteOverlaps(begin, bytes)) {
-                Recorder::CountSync(4);
-                ++state.syncs;
-                recorder->Sync();
-            }
-            refreshResidentRange(mirror, begin, end);
-            continue;
-        }
-        if (!GuestMemory::UnchangedSince(begin, bytes, entry.since)) refreshResidentRange(mirror, begin, end);
-        growResident(mirror, *ranges);
-        work.push_back({entry.image.get(), held[index], begin, end, std::move(*ranges)});
-    }
-    ResidentBuffer::FlushChanged(context);
-    for (auto& item : work) {
-        std::shared_ptr<ResidentBuffer> resident;
-        {
-            std::lock_guard lock(state.mutex);
-            if (item.mirror->listed) resident = item.mirror->resident;
-        }
-        if (resident == nullptr) {
-            store(item.begin, static_cast<std::size_t>(item.end - item.begin));
-            continue;
-        }
-        const StorageTexture::MirrorTarget target{resident->Handle(), resident->Origin(), item.mirror->serial, resident->UploadSerial(item.begin, item.end), resident};
-        if (item.image->MirrorPublishCurrent(target, item.begin, item.end)) continue;
-        static_cast<void>(item.image->PublishIntoMirror(target, item.ranges, item.begin, item.end));
-    }
 }
 
 void GuestBufferMemory::takeHeapReferences() {
@@ -7562,8 +7227,6 @@ void GuestBufferMemory::takeHeapReferences() {
         auto& mirror = *found->mirror;
         const auto served = std::min(end, servedEnd(*found));
         if (begin >= served) continue;
-        growResident(mirror, {{begin, served}});
-        if (mirror.resident != nullptr) continue;
         if (copied) {
             pendingReferenceCopies.emplace_back(begin, served);
             continue;
@@ -7589,13 +7252,8 @@ void GuestBufferMemory::recordHeapReferences() {
     for (const auto& [begin, end] : pendingReferenceCopies) {
         const auto& mirror = *owner(begin, end)->mirror;
         const auto bytes = end - begin;
-        std::shared_ptr<Buffer> reference;
-        if (mirror.resident != nullptr) {
-            reference = mirror.resident->RecordReadback(commands, begin, bytes);
-        } else {
-            reference = std::make_shared<Buffer>(context, static_cast<std::size_t>(bytes), VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-            CopyBuffer(context, commands, mirror.buffer->Handle(), begin - mirror.base, reference->Handle(), 0, bytes);
-        }
+        auto reference = std::make_shared<Buffer>(context, static_cast<std::size_t>(bytes), VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        CopyBuffer(context, commands, mirror.buffer->Handle(), begin - mirror.base, reference->Handle(), 0, bytes);
         recorder->Keep(reference, static_cast<std::size_t>(bytes));
         heapReferenceCopies.emplace_back(begin, std::move(reference));
         copiedBytes += bytes;
@@ -7664,70 +7322,25 @@ void GuestBufferMemory::WriteBack() {
                     }
                     return original;
                 };
-                if (mirror.resident != nullptr) {
-                    auto& resident = *mirror.resident;
-                    const auto exact = [&](std::uint64_t first, std::span<const std::byte> current) {
-                        std::vector<std::byte> original(current.size());
-                        resident.Read(first, original);
-                        store(first, current, original);
-                        resident.Store(first, current);
-                        if (storeRuns) tally.comparedBytes.fetch_add(current.size(), std::memory_order_relaxed);
-                    };
-                    for (const auto& [first, last] : addressStores ? clipPieces(declared, begin, served) : Pieces{{begin, served}}) {
-                        const auto readback = std::find_if(heapReadbacks.begin(), heapReadbacks.end(), [&](const auto& entry) { return entry.first <= first && last - entry.first <= entry.second->Bytes().size(); });
-                        std::vector<std::byte> current(static_cast<std::size_t>(last - first));
-                        if (readback != heapReadbacks.end()) std::memcpy(current.data(), readback->second->Bytes().data() + (first - readback->first), current.size());
-                        else resident.ReadDevice(first, current);
-                        exact(first, current);
-                    }
-                    const auto pages = storeRuns && storedPages.has_value() ? clipPieces(*storedPages, begin, served) : Pieces{};
-                    constexpr std::uint64_t page = ShaderRecompiler::BdaAbi::StorePageBytes;
-                    for (const auto& [from, to] : pages) {
-                        for (auto at = from / page * page; at < to; at += page) {
-                            const auto first = std::max(at, from);
-                            const auto last = std::min(at + page, to);
-                            const auto entry = std::lower_bound(storePageEntries.begin(), storePageEntries.end(), at, [](const StorePage& candidate, std::uint64_t address) { return candidate.address < address; });
-                            const bool found = entry != storePageEntries.end() && entry->address == at;
-                            std::vector<std::byte> current(static_cast<std::size_t>(last - first));
-                            if (found) std::memcpy(current.data(), entry->data.data() + (first - at), current.size());
-                            if (resident.Block(first) == nullptr) {
-                                Require(found, "a page stored through an address into an unbound heap mirror block has no store page");
-                                store(first, current, maskedOriginal(*entry, at, first, current));
-                                tally.spilledBytes.fetch_add(current.size(), std::memory_order_relaxed);
-                                tally.comparedBytes.fetch_add(current.size(), std::memory_order_relaxed);
-                                continue;
-                            }
-                            if (found) {
-                                tally.gatheredBytes.fetch_add(current.size(), std::memory_order_relaxed);
-                            } else {
-                                Require(!Recorder::InCompletion(), "a page stored through an address into a resident heap mirror was not gathered");
-                                resident.ReadDevice(first, current);
-                                tally.readbackBytes.fetch_add(current.size(), std::memory_order_relaxed);
-                            }
-                            exact(first, current);
-                        }
-                    }
-                } else {
-                    const auto mapped = [&](std::uint64_t first, std::uint64_t last) { return mirror.buffer->Bytes().subspan(static_cast<std::size_t>(first - mirror.base), static_cast<std::size_t>(last - first)); };
-                    for (const auto& [first, last] : addressStores ? clipPieces(declared, begin, served) : Pieces{{begin, served}}) {
-                        const auto reference = heapReference(first);
-                        Require(reference.size() == last - first, "heap mirror write-back has no reference");
-                        if (storeRuns) tally.comparedBytes.fetch_add(last - first, std::memory_order_relaxed);
-                        store(first, mapped(first, last), reference);
-                    }
-                    const auto pages = storeRuns && storedPages.has_value() ? clipPieces(*storedPages, begin, served) : Pieces{};
-                    constexpr std::uint64_t page = ShaderRecompiler::BdaAbi::StorePageBytes;
-                    for (const auto& [from, to] : pages) {
-                        for (auto at = from / page * page; at < to; at += page) {
-                            const auto first = std::max(at, from);
-                            const auto last = std::min(at + page, to);
-                            const auto entry = std::lower_bound(storePageEntries.begin(), storePageEntries.end(), at, [](const StorePage& candidate, std::uint64_t address) { return candidate.address < address; });
-                            Require(entry != storePageEntries.end() && entry->address == at, "a page stored through an address into a copy-backed heap mirror has no store mask");
-                            const auto current = mapped(first, last);
-                            store(first, current, maskedOriginal(*entry, at, first, current));
-                            tally.maskedBytes.fetch_add(current.size(), std::memory_order_relaxed);
-                            tally.comparedBytes.fetch_add(current.size(), std::memory_order_relaxed);
-                        }
+                const auto mapped = [&](std::uint64_t first, std::uint64_t last) { return mirror.buffer->Bytes().subspan(static_cast<std::size_t>(first - mirror.base), static_cast<std::size_t>(last - first)); };
+                for (const auto& [first, last] : addressStores ? clipPieces(declared, begin, served) : Pieces{{begin, served}}) {
+                    const auto reference = heapReference(first);
+                    Require(reference.size() == last - first, "heap mirror write-back has no reference");
+                    if (storeRuns) tally.comparedBytes.fetch_add(last - first, std::memory_order_relaxed);
+                    store(first, mapped(first, last), reference);
+                }
+                const auto pages = storeRuns && storedPages.has_value() ? clipPieces(*storedPages, begin, served) : Pieces{};
+                constexpr std::uint64_t page = ShaderRecompiler::BdaAbi::StorePageBytes;
+                for (const auto& [from, to] : pages) {
+                    for (auto at = from / page * page; at < to; at += page) {
+                        const auto first = std::max(at, from);
+                        const auto last = std::min(at + page, to);
+                        const auto entry = std::lower_bound(storePageEntries.begin(), storePageEntries.end(), at, [](const StorePage& candidate, std::uint64_t address) { return candidate.address < address; });
+                        Require(entry != storePageEntries.end() && entry->address == at, "a page stored through an address into a copy-backed heap mirror has no store mask");
+                        const auto current = mapped(first, last);
+                        store(first, current, maskedOriginal(*entry, at, first, current));
+                        tally.maskedBytes.fetch_add(current.size(), std::memory_order_relaxed);
+                        tally.comparedBytes.fetch_add(current.size(), std::memory_order_relaxed);
                     }
                 }
                 if (runs != nullptr) Recorder::NoteWrittenBack(outside(stored, declared));
@@ -7908,8 +7521,6 @@ void GuestBufferMemory::AddressStores(std::vector<std::pair<std::uint64_t, std::
 }
 
 void GuestBufferMemory::RecordStagingCopies(Recorder& recorder) {
-    ResidentBuffer::FlushChanged(context);
-    publishIntoMirrors();
     if (!uploaded || committed) return;
     static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
     std::vector<Region*> copies;

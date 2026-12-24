@@ -9204,6 +9204,8 @@ struct ShaderRoutes {
     std::map<IrShaderStage, std::uint64_t> written;
     std::map<std::string, std::uint64_t, std::less<>> refused;
     std::uint64_t refusals = 0;
+    std::uint64_t compiled = 0;
+    std::uint64_t spirvWritten = 0;
     std::atomic<bool> changed{false};
     std::chrono::steady_clock::time_point reported{};
 };
@@ -9225,17 +9227,30 @@ static std::string RouteSummary(const ShaderRoutes& routes) {
     std::ranges::stable_sort(reasons, [](const auto& left, const auto& right) { return left.second > right.second; });
     std::string why;
     for (const auto& [reason, count] : reasons) why += (why.empty() ? ": " : ", ") + reason + " " + std::to_string(count);
-    return "programs on MSL " + std::to_string(total) + stages + ", on SPIR-V " + std::to_string(routes.refusals) + why;
+    return "SPIR-V modules written " + std::to_string(routes.spirvWritten) + " for " + std::to_string(routes.compiled) + " compiled programs, programs on MSL " + std::to_string(total) + stages + ", on SPIR-V " + std::to_string(routes.refusals) + why;
 }
 
-void NoteShaderRoute(IrShaderStage stage, std::uint64_t program, std::string_view refusal) {
-    auto& routes = Routes();
+static void PrintRoutesAtExit() {
     static const int registered = std::atexit([] {
         auto& all = Routes();
         std::lock_guard lock(all.mutex);
         std::fprintf(stderr, "[shader-route] at exit: %s\n", RouteSummary(all).c_str());
     });
     static_cast<void>(registered);
+}
+
+void NoteCompiledProgram(bool spirvWritten) {
+    auto& routes = Routes();
+    PrintRoutesAtExit();
+    std::lock_guard lock(routes.mutex);
+    ++routes.compiled;
+    if (spirvWritten) ++routes.spirvWritten;
+    routes.changed.store(true, std::memory_order_relaxed);
+}
+
+void NoteShaderRoute(IrShaderStage stage, std::uint64_t program, std::string_view refusal) {
+    auto& routes = Routes();
+    PrintRoutesAtExit();
     std::lock_guard lock(routes.mutex);
     if (!routes.seen.emplace(program, stage, refusal.empty()).second) return;
     if (refusal.empty()) {

@@ -414,6 +414,7 @@ private:
         append(key, value.spannedUnreachableStays);
         append(key, value.spannedUnreachableVerify);
         append(key, value.mslModules);
+        append(key, value.omitSpirv);
     }
 };
 

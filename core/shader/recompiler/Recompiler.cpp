@@ -909,6 +909,19 @@ bool declaresAtomicLockTable(std::span<const std::uint32_t> words) {
     return false;
 }
 
+bool verifiesTextOrder() {
+    static const bool enabled = std::getenv("APS5_VERIFY_MSL_BINDINGS") != nullptr;
+    return enabled;
+}
+
+std::optional<std::vector<std::uint32_t>> textAlone(const IrProgram& program, const ShaderStageInputInfo& inputInfo, const CompiledBindingLayout& bindings, const ShaderTargetOptions& options) {
+    try {
+        return PackMslModuleWords(EmitMsl(program, inputInfo, bindings, options));
+    } catch (const std::exception&) {
+        return std::vector<std::uint32_t>{};
+    }
+}
+
 MslSlotUses readMslSlots(const std::string& source) {
     try {
         return CollectMslSlotUses(source);
@@ -1007,52 +1020,71 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
     CompiledShaderArtifact result;
     result.variantId = nextVariantId();
     SpirvEmitInfo emitted;
-    try {
-        result.spirv = spirvEmitter.Emit(program, inputInfo, bindings, targetOptions, &emitted);
-    } catch (const NarrowReadFirstLaneUnsupported& error) {
-        std::fprintf(stderr, "[wave-readfirstlane] 0x%llx falls back to subgroup-local shuffle: %s\n", static_cast<unsigned long long>(request.shader.codeAddress), error.what());
-        targetOptions.narrowReadFirstLaneExchange = false;
-        result.spirv = spirvEmitter.Emit(program, inputInfo, bindings, targetOptions, &emitted);
-    } catch (const SpannedWaveUnsupported& error) {
-        std::fprintf(stderr, "[spanned-wave] 0x%llx falls back to two lanes per invocation: %s\n", static_cast<unsigned long long>(request.shader.codeAddress), error.what());
-        targetOptions.spannedWaves = false;
-        result.spirv = spirvEmitter.Emit(program, inputInfo, bindings, targetOptions, &emitted);
+    const auto writeText = [&] {
+        if (!request.target.mslModules) return;
+        const char* kind = request.shader.stage == ShaderStage::Compute ? "compute" : request.shader.stage == ShaderStage::Vertex ? "vertex" : request.shader.stage == ShaderStage::Fragment ? "pixel" : request.shader.stage == ShaderStage::Local ? "local" : request.shader.stage == ShaderStage::TessellationControl ? "tessellation control" : request.shader.stage == ShaderStage::TessellationEvaluation ? "tessellation evaluation" : targetOptions.meshAsCompute ? "mesh" : nullptr;
+        if (kind == nullptr) {
+            result.mslRefusal = "stage not written as MSL";
+            return;
+        }
+        try {
+            auto emittedMsl = EmitMsl(program, inputInfo, bindings, targetOptions);
+            result.msl = PackMslModuleWords(emittedMsl);
+            result.facts = std::move(emittedMsl.facts);
+            result.mslSlots = readMslSlots(emittedMsl.source);
+            NoteMslCoverage((std::string(kind) + " shaders written as MSL").c_str());
+        } catch (const MslNotYet& error) {
+            result.mslRefusal = error.what();
+            NoteMslCoverage((std::string(kind) + " not yet, " + error.what()).c_str());
+        } catch (const std::exception& error) {
+            result.mslRefusal = std::string("emitter error, ") + error.what();
+            NoteMslCoverage((std::string(kind) + " emitter error, " + error.what()).c_str());
+        }
+    };
+    const auto writeSpirv = [&] {
+        try {
+            result.spirv = spirvEmitter.Emit(program, inputInfo, bindings, targetOptions, &emitted);
+        } catch (const NarrowReadFirstLaneUnsupported& error) {
+            std::fprintf(stderr, "[wave-readfirstlane] 0x%llx falls back to subgroup-local shuffle: %s\n", static_cast<unsigned long long>(request.shader.codeAddress), error.what());
+            targetOptions.narrowReadFirstLaneExchange = false;
+            result.spirv = spirvEmitter.Emit(program, inputInfo, bindings, targetOptions, &emitted);
+        } catch (const SpannedWaveUnsupported& error) {
+            std::fprintf(stderr, "[spanned-wave] 0x%llx falls back to two lanes per invocation: %s\n", static_cast<unsigned long long>(request.shader.codeAddress), error.what());
+            targetOptions.spannedWaves = false;
+            result.spirv = spirvEmitter.Emit(program, inputInfo, bindings, targetOptions, &emitted);
+        }
+        if (registration && result.spirv.size() > request.target.registrationWordLimit) {
+            registration = false;
+            program.Metadata().bindingLayoutComplete = false;
+            bindings = bindingAllocator.Allocate(program, request.layout, false);
+            targetOptions.registrationModules = false;
+            result.spirv = spirvEmitter.Emit(program, inputInfo, bindings, targetOptions, &emitted);
+        }
+    };
+    const bool textFirst = request.target.mslModules && request.target.omitSpirv && !registration && stage == IrShaderStage::Compute;
+    if (textFirst) {
+        writeText();
+        if (result.msl.empty()) writeSpirv();
+    } else {
+        const auto before = verifiesTextOrder() && request.target.mslModules && !registration ? textAlone(program, inputInfo, bindings, targetOptions) : std::nullopt;
+        try {
+            writeSpirv();
+        } catch (const std::exception& error) {
+            if (before.has_value() && !before->empty()) std::fprintf(stderr, "[text-first] 0x%llx stage %u: SPIR-V refused, Metal wrote: %s\n", static_cast<unsigned long long>(request.shader.codeAddress), static_cast<unsigned>(stage), error.what());
+            throw;
+        }
+        writeText();
+        if (before.has_value() && !std::ranges::equal(*before, result.msl.Words())) throw std::runtime_error("APS5_VERIFY_MSL_BINDINGS: the Metal text written before SPIR-V differs from the one written after it");
     }
-    if (registration && result.spirv.size() > request.target.registrationWordLimit) {
-        registration = false;
-        program.Metadata().bindingLayoutComplete = false;
-        bindings = bindingAllocator.Allocate(program, request.layout, false);
-        targetOptions.registrationModules = false;
-        result.spirv = spirvEmitter.Emit(program, inputInfo, bindings, targetOptions, &emitted);
-    }
+    NoteCompiledProgram(!result.spirv.empty());
     const auto computed = ComputeExecutionValues(program, inputInfo, targetOptions);
-    if (const auto differences = DescribeExecutionValueDifferences(computed, emitted); !differences.empty()) {
+    if (const auto differences = result.spirv.empty() ? std::string() : DescribeExecutionValueDifferences(computed, emitted); !differences.empty()) {
         static const bool verify = std::getenv("APS5_VERIFY_EXECUTION_VALUES") != nullptr;
         char address[24];
         std::snprintf(address, sizeof(address), "0x%llx", static_cast<unsigned long long>(request.shader.codeAddress));
         const auto text = std::string("[execution-values] ") + address + " stage " + std::to_string(static_cast<unsigned>(stage)) + ": " + differences;
         if (verify) throw std::runtime_error("APS5_VERIFY_EXECUTION_VALUES: " + text);
         std::fprintf(stderr, "%s\n", text.c_str());
-    }
-    if (request.target.mslModules) {
-        const char* kind = request.shader.stage == ShaderStage::Compute ? "compute" : request.shader.stage == ShaderStage::Vertex ? "vertex" : request.shader.stage == ShaderStage::Fragment ? "pixel" : request.shader.stage == ShaderStage::Local ? "local" : request.shader.stage == ShaderStage::TessellationControl ? "tessellation control" : request.shader.stage == ShaderStage::TessellationEvaluation ? "tessellation evaluation" : targetOptions.meshAsCompute ? "mesh" : nullptr;
-        if (kind == nullptr) {
-            result.mslRefusal = "stage not written as MSL";
-        } else {
-            try {
-                auto emittedMsl = EmitMsl(program, inputInfo, bindings, targetOptions);
-                result.msl = PackMslModuleWords(emittedMsl);
-                result.facts = std::move(emittedMsl.facts);
-                result.mslSlots = readMslSlots(emittedMsl.source);
-                NoteMslCoverage((std::string(kind) + " shaders written as MSL").c_str());
-            } catch (const MslNotYet& error) {
-                result.mslRefusal = error.what();
-                NoteMslCoverage((std::string(kind) + " not yet, " + error.what()).c_str());
-            } catch (const std::exception& error) {
-                result.mslRefusal = std::string("emitter error, ") + error.what();
-                NoteMslCoverage((std::string(kind) + " emitter error, " + error.what()).c_str());
-            }
-        }
     }
     if (emitted.missingFloat64 && result.msl.empty()) throw std::runtime_error("64-bit float instructions need the Float64 capability, which the device lacks, and the shader has no MSL module: " + result.mslRefusal);
     if (!emitted.keptPastUnreachable.empty()) std::fprintf(stderr, "[spanned-wave] 0x%llx keeps spanned waves past an OpUnreachable (APS5_SPANNED_UNREACHABLE_STAYS%s); counting it as an exit would refuse: %s\n", static_cast<unsigned long long>(request.shader.codeAddress), targetOptions.spannedUnreachableVerify ? ", verified as specialization-switch defaults" : "", emitted.keptPastUnreachable.c_str());
@@ -1112,7 +1144,7 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
     result.preparedVertexInputs = !result.vertexInputs.empty() && inputInfo.vertex != nullptr && inputInfo.vertex->fetchEmbedded;
     if (result.preparedVertexInputs) PrepareVertexInputSpecialization(result);
 #if ANYPS5_ENABLE_SPIRV_TOOLS
-    result.spirv = ValidateAndOptimizeSpirv(result.spirv, request.target.vulkanVersion, request.target.spirvVersion, request.target.nonConstantImageOffsets, !result.preparedVertexInputs);
+    if (!result.spirv.empty()) result.spirv = ValidateAndOptimizeSpirv(result.spirv, request.target.vulkanVersion, request.target.spirvVersion, request.target.nonConstantImageOffsets, !result.preparedVertexInputs);
     if (result.preparedVertexInputs) {
         std::array<std::uint32_t, ShaderVertexStageInfo::MaxResources> classes{};
         for (std::uint32_t kind = 1u; kind < 3u; ++kind) {
@@ -1364,7 +1396,7 @@ struct MslSlotReport {
 
 void verifyMslSlots(const CompiledShaderArtifact& artifact, const SpecializedModule& module, std::span<const PipelineSpecializationConstant> constants, const RecompileRequest& request) {
     static const bool enabled = std::getenv("APS5_VERIFY_MSL_BINDINGS") != nullptr;
-    if (!enabled) return;
+    if (!enabled || (artifact.spirv.empty() && !artifact.msl.empty())) return;
     static MslSlotReport report;
     std::lock_guard lock(report.mutex);
     if (artifact.msl.empty()) {
@@ -1447,8 +1479,12 @@ std::vector<PipelineSpecializationConstant> constantsFromText(const CompiledShad
 }
 
 SpecializedSpirv buildSpecializedModule(const CompiledShaderArtifact& artifact, std::span<const std::uint32_t> classes, std::span<const PipelineSpecializationConstant> constants, const SpirvTarget& target) {
-    auto materialized = cachedSpecializeWords(artifact, classes, constants, target);
     auto module = std::make_shared<SpecializedModule>();
+    if (artifact.spirv.empty()) {
+        module->specializationId = constants.empty() ? 0u : nextVariantId();
+        return {std::move(module), {}};
+    }
+    auto materialized = cachedSpecializeWords(artifact, classes, constants, target);
     std::map<std::uint32_t, std::uint32_t> supplied;
     for (const auto& constant : constants) supplied.emplace(constant.id, constant.value);
     std::map<std::uint32_t, std::uint32_t> bindingNumbers;
@@ -1670,7 +1706,7 @@ SpecializedSpirv specializeModule(const CompiledShaderArtifact& artifact, std::s
         }
     });
     if (entry->failure) std::rethrow_exception(entry->failure);
-    if (built.empty()) built = specializedWords(*entry->module, artifact, classes, constants, target);
+    if (built.empty() && !artifact.spirv.empty()) built = specializedWords(*entry->module, artifact, classes, constants, target);
     return {entry->module, std::move(built)};
 }
 
@@ -1901,8 +1937,8 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
         });
         if (entry->failure) std::rethrow_exception(entry->failure);
         const auto& module = entry->module;
-        if (built.empty()) built = lockedWords(*module);
-        if (built.empty()) built = specialize().spirv;
+        if (built.empty() && !artifact.spirv.empty()) built = lockedWords(*module);
+        if (built.empty() && !artifact.spirv.empty()) built = specialize().spirv;
         result.specializationId = module->specializationId;
         result.spirv = std::move(built);
         result.msl = entry->msl;

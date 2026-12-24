@@ -136,6 +136,7 @@ function(add_shader_recompiler target runtimeTarget)
 
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/EmitterSupport/src/BufferFormatInfo.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/EmitterSupport/src/ImageDimensions.cpp
+            ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/EmitterSupport/src/LaneReductions.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/EmitterSupport/src/ProgramRequirements.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/EmitterSupport/src/StageInputs.cpp
 

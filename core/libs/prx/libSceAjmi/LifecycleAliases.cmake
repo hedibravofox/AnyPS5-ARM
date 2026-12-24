@@ -13,13 +13,8 @@ if(BUILD_TESTING)
             add_test(NAME guest_ajmi_lifecycle_${operation}_${variant}
                 COMMAND guest_ajmi_lifecycle_aliases_tests ${ajmiLifecycleModuleDir} ${operation} ${variant})
             set_tests_properties(guest_ajmi_lifecycle_${operation}_${variant} PROPERTIES TIMEOUT 20)
-            if(APPLE)
-                set_tests_properties(guest_ajmi_lifecycle_${operation}_${variant} PROPERTIES ENVIRONMENT_MODIFICATION
-                    "DYLD_LIBRARY_PATH=path_list_prepend:${ajmiLifecycleModuleDir}")
-            else()
-                set_tests_properties(guest_ajmi_lifecycle_${operation}_${variant} PROPERTIES ENVIRONMENT_MODIFICATION
-                    "LD_LIBRARY_PATH=path_list_prepend:${ajmiLifecycleModuleDir}")
-            endif()
+            set_tests_properties(guest_ajmi_lifecycle_${operation}_${variant} PROPERTIES ENVIRONMENT_MODIFICATION
+                "DYLD_LIBRARY_PATH=path_list_prepend:${ajmiLifecycleModuleDir}")
         endforeach()
     endforeach()
 endif()

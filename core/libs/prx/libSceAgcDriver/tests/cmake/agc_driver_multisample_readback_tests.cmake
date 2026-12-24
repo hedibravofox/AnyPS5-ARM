@@ -1,28 +1,4 @@
-foreach(agcReadbackTestKind IN ITEMS Vertex Uint Depth)
-    string(TOUPPER ${agcReadbackTestKind} agcReadbackTestSymbol)
-    if(agcReadbackTestKind STREQUAL "Vertex")
-        set(agcReadbackTestStage vert)
-    else()
-        set(agcReadbackTestStage frag)
-    endif()
-    if(agcReadbackTestKind STREQUAL "Depth")
-        set(agcReadbackTestDepth 1)
-    else()
-        set(agcReadbackTestDepth 0)
-    endif()
-    set(agcReadbackTestHeader ${agcTestShaderGeneratedRoot}/MsaaReadback${agcReadbackTestKind}_spv.h)
-    set(agcReadbackTestSpv ${agcTestShaderGeneratedRoot}/MsaaReadback${agcReadbackTestKind}.spv)
-    add_custom_command(
-            OUTPUT "${agcReadbackTestHeader}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTestShaderGeneratedRoot}"
-            COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -DREAD_DEPTH=${agcReadbackTestDepth} -o "${agcReadbackTestSpv}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MultisampleReadback.${agcReadbackTestStage}"
-            COMMAND ${CMAKE_COMMAND} -DINPUT=${agcReadbackTestSpv} -DOUTPUT=${agcReadbackTestHeader}
-            -DSYMBOL=MSAA_READBACK_${agcReadbackTestSymbol}_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MultisampleReadback.${agcReadbackTestStage}" glslang-standalone
-            VERBATIM
-    )
-    target_sources(agc_driver_multisample_readback_tests PRIVATE ${agcReadbackTestHeader})
-endforeach()
+target_sources(agc_driver_multisample_readback_tests PRIVATE ${agcTestMslHeaders})
 target_include_directories(agc_driver_multisample_readback_tests PRIVATE ${agcTestShaderGeneratedRoot})
 
 if(BUILD_TESTING)

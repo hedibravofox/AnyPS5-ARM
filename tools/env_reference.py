@@ -11,7 +11,6 @@ from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from nid_names import CPP_TOKEN
-from sanitizer_report import cell
 
 NON_NEWLINE = re.compile(r"[^\r\n]")
 _CPP_TRIGGER = re.compile(r'//|/\*|"|\'')
@@ -63,6 +62,10 @@ GREP = (r'(getenv|_wgetenv|wgetenv|IsEnvironmentSet|kibSetting|MaskFromEnvironme
         r'|configured|PipelineSwitch|environmentCount|EnvironmentNumber|MebibytesFromEnvironment|addWideString)'
         r'\([[:space:]]*(u|L)?"(APS5|ANYPS5)_[A-Za-z0-9_]+"')
 GREP = GREP.replace(r"\(", r"[[:space:]]*\(")
+
+
+def cell(text):
+    return " ".join(text.split()).replace("|", "\\|")
 
 
 def _name(prefixes):

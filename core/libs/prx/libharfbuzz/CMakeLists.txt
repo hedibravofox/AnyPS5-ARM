@@ -19,11 +19,7 @@ add_library(libharfbuzz SHARED EXCLUDE_FROM_ALL Export.cpp Buffer.cpp FontFuncti
 target_include_directories(libharfbuzz PUBLIC ${LIBS_INCLUDE_DIR})
 target_link_libraries(libharfbuzz PRIVATE harfbuzz_backend freetype icu_common)
 target_sources(libharfbuzz PRIVATE Lifecycle.cpp)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_link_options(libharfbuzz PRIVATE LINKER:--exclude-libs,ALL)
-elseif(APPLE)
-    target_link_options(libharfbuzz PRIVATE "LINKER:-exported_symbol,*_nid_*")
-endif()
+target_link_options(libharfbuzz PRIVATE "LINKER:-exported_symbol,*_nid_*")
 
 include(Layout.cmake)
 

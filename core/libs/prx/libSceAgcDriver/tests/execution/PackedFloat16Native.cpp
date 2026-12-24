@@ -2,6 +2,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
+#include "prx/libSceAgcDriver/tests/MslText.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -139,6 +140,18 @@ F16x2Math FindF16x2Math(std::span<const std::uint32_t> spirv) {
     return math;
 }
 
+void CheckMslMath(const ShaderRecompiler::RecompileResult& result, const std::string& name) {
+    const auto text = MslMain(MslSource(result, name), name);
+    constexpr std::string_view add = " = as_type<uint>(spvFAdd(as_type<half2>(";
+    constexpr std::string_view fma = " = as_type<uint>(fma(as_type<half2>(";
+    const auto accepts = [&](const std::string& candidate) {
+        return CountText(candidate, add) != 0u && CountText(candidate, fma) != 0u;
+    };
+    for (const auto operation : {add, fma}) {
+        RequireMslText(text, ReplaceText(text, operation, " = as_type<uint>(float2("), name + " does not use half2 add and fma in the Metal text", accepts);
+    }
+}
+
 }
 
 int main() {
@@ -179,6 +192,7 @@ int main() {
                 {0, 0, 0, 128}
             };
             request.useCache = false;
+            request.target.mslModules = true;
             request.context.floatMode = mode.floatMode;
             return ShaderRecompiler::Recompile(request);
         };
@@ -202,6 +216,7 @@ int main() {
             Require(nativeMath.fusedFma == fused, std::string("packed f16 native: ") + mode.name + (fused ? " does not use OpFmaKHR on f16vec2 with FMAKHR" : " uses OpFmaKHR without FMAKHR"));
             Require(!unfusedMath.fusedFma, std::string("packed f16 native: ") + mode.name + " uses OpFmaKHR without FMAKHR");
             Require(!emulatedMath.add && !emulatedMath.mul && !emulatedMath.fma && !emulatedMath.fusedFma, std::string("packed f16 native: ") + mode.name + " uses f16vec2 math without Float16");
+            CheckMslMath(native, std::string("packed f16 native: ") + mode.name);
             for (std::uint32_t batch = 0; batch < Batches; ++batch) {
                 for (auto& word : Input) word = Half() | (Half() << 16u);
                 const auto emulatedOutput = run(emulated);

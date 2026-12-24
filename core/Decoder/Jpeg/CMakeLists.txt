@@ -18,12 +18,10 @@ function(add_jpeg_decoder target runtimeTarget)
         if(CMAKE_TOOLCHAIN_FILE)
             list(APPEND jpeg_turbo_platform_args "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}")
         endif()
-        if(APPLE)
-            list(APPEND jpeg_turbo_platform_args
-                -DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}
-                -DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}
-                -DCMAKE_APPLE_SILICON_PROCESSOR=${CMAKE_APPLE_SILICON_PROCESSOR})
-        endif()
+        list(APPEND jpeg_turbo_platform_args
+            -DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}
+            -DCMAKE_APPLE_SILICON_PROCESSOR=${CMAKE_APPLE_SILICON_PROCESSOR})
         ExternalProject_Add(jpeg_turbo_external
             SOURCE_DIR "${PROJECT_SOURCE_DIR}/3rdparty/libjpeg-turbo"
             BINARY_DIR "${CMAKE_BINARY_DIR}/libjpeg-turbo-build"
@@ -56,9 +54,6 @@ function(add_jpeg_decoder target runtimeTarget)
         add_library(jpeg_turbo STATIC IMPORTED GLOBAL)
         set_target_properties(jpeg_turbo PROPERTIES IMPORTED_LOCATION "${jpeg_turbo_library}")
         target_link_libraries(jpeg_turbo INTERFACE jpeg_turbo_headers)
-        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            target_link_options(jpeg_turbo INTERFACE "LINKER:--exclude-libs,$<TARGET_FILE_NAME:jpeg_turbo>")
-        endif()
         add_dependencies(jpeg_turbo jpeg_turbo_external)
     endif()
 

@@ -1,4 +1,5 @@
 #include "BdaAbi.hpp"
+#include "MslText.hpp"
 #include "Recompiler.hpp"
 #include <array>
 #include <cstdio>
@@ -56,6 +57,15 @@ std::size_t ZeroPairs(std::span<const std::uint32_t> words) {
     return count;
 }
 
+void CheckMslConversions(const RecompileResult& result) {
+    const std::string name = "f16 single convert";
+    const auto text = MslMain(MslSource(result, name), name);
+    const auto accepts = [](const std::string& candidate) { return CountText(candidate, "aps5_f16_decoded(") == 4u && CountText(candidate, "aps5_f16_rte(") == 4u; };
+    for (const std::string conversion : {"aps5_f16_decoded(", "aps5_f16_rte("}) {
+        RequireMslText(text, text + conversion, name + ": the Metal text calls " + conversion + ") " + std::to_string(CountText(text, conversion)) + " times for four v_rcp_f16", accepts);
+    }
+}
+
 std::size_t Compile(bool nativeFloat16) {
     std::vector<std::uint32_t> code{0xe0300000u, 0x80010100u, 0xbf8c3f70u};
     for (std::uint32_t op = 0; op < 4u; ++op) code.push_back(0x7e04a900u | (256u + (op == 0u ? 1u : 2u)));
@@ -73,7 +83,10 @@ std::size_t Compile(bool nativeFloat16) {
     request.context.compute = ShaderComputeStageInfo{{32u, 1u, 1u}, 0u, {false, false, false}, false, 1u};
     request.context.memory = memory;
     request.useCache = false;
-    return ZeroPairs(Recompile(request).spirv.Words());
+    request.target.mslModules = true;
+    const auto result = Recompile(request);
+    CheckMslConversions(result);
+    return ZeroPairs(result.spirv.Words());
 }
 
 }

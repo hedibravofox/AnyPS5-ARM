@@ -4,10 +4,11 @@
 #include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MultisampleTextureLayout.hpp"
 #include "VulkanTestDevice.hpp"
+#include "MultisampleReadbackFragDepth_msl.h"
+#include "MultisampleReadbackFragUint_msl.h"
+#include "MultisampleReadbackVert_msl.h"
+#include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
 #include "../MetalBufferDouble.hpp"
-#include "MsaaReadbackVertex_spv.h"
-#include "MsaaReadbackUint_spv.h"
-#include "MsaaReadbackDepth_spv.h"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -170,14 +171,8 @@ struct Surface {
                 framebuffer.layers = 1u;
                 Check(context.Function<PFN_vkCreateFramebuffer>("vkCreateFramebuffer")(context.device, &framebuffer, nullptr, &framebuffers[layer]), "readback fixture framebuffer");
             }
-            const auto makeModule = [&](std::span<const std::uint32_t> words, VkShaderModule& module) {
-                VkShaderModuleCreateInfo shader{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-                shader.codeSize = words.size_bytes();
-                shader.pCode = words.data();
-                Check(context.Function<PFN_vkCreateShaderModule>("vkCreateShaderModule")(context.device, &shader, nullptr, &module), "readback fixture shader");
-            };
-            makeModule(MSAA_READBACK_VERTEX_SPV, modules[0]);
-            makeModule(depth ? std::span<const std::uint32_t>(MSAA_READBACK_DEPTH_SPV) : std::span<const std::uint32_t>(MSAA_READBACK_UINT_SPV), modules[1]);
+            modules[0] = CreateInternalShader(context, MULTISAMPLE_READBACK_VERT_MSL, {1u, 1u, 1u}, "readback fixture vertex shader", false);
+            modules[1] = CreateInternalShader(context, depth ? MULTISAMPLE_READBACK_DEPTH_FRAG_MSL : MULTISAMPLE_READBACK_UINT_FRAG_MSL, {1u, 1u, 1u}, "readback fixture pixel shader", false);
             const VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 5u * sizeof(std::uint32_t)};
             VkPipelineLayoutCreateInfo layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
             layout.pushConstantRangeCount = 1u;
@@ -439,39 +434,36 @@ int main(int argc, char** argv) {
             std::printf("multisample retile guarded pipeline creation checks=%u passed\n", checkedPipelineCacheUses);
             return 0;
         }
-        for (const char* language : {"msl", "spirv"}) {
-            Require(setenv("APS5_INTERNAL_SHADERS", language, 1) == 0, "setenv failed");
-            TextureDetiler reader(limited);
-            std::uint32_t checked = 0u;
-            for (const auto samples : {2u, 4u, 8u}) {
-                if (!SurfaceSupported(context, format, samples)) continue;
-                Surface surface(context, format, bytes, samples);
-                surface.Render();
-                const auto elements = surface.width * surface.height * surface.layers * samples;
-                CheckReadback(reader, surface, 1u, 1u, 1u, 64u * std::max(4u, bytes));
-                CheckReadback(reader, surface, 0u, elements, samples == 4u ? 65u : 1u);
-                CheckReadback(reader, surface, 1u, elements - 3u, 1u);
-                CheckReadback(reader, surface, 0u, elements, 1u);
-                if (samples == 4u && bytes == 4u) CheckRefusals(reader, surface);
-                std::printf("multisample readback %s: samples=%u elements=%u layers=%u full/partial/sentinels/reuse/2d=passed storage-usage=0\n", mode.c_str(), samples, elements, surface.layers);
-                ++checked;
-            }
-            if (checked == 0u) return VulkanTestSkipped;
-            if (mode == "depth" && SurfaceSupported(context, format, 4u, 128u, 64u, 1u)) {
-                Surface surface(context, format, bytes, 4u, 128u, 64u, 1u);
-                surface.Render();
-                CheckReadback(reader, surface, 0u, 128u * 64u * 4u, 1u);
-                std::puts("multisample readback D32 128x64 4x: 32768 distinct D32 sample values passed");
-            }
-            if (mode == "uint32" && SurfaceSupported(context, VK_FORMAT_D32_SFLOAT, 4u) && SurfaceSupported(context, VK_FORMAT_R32_UINT, 4u)) {
-                Surface depth(context, VK_FORMAT_D32_SFLOAT, 4u, 4u);
-                depth.Render();
-                CheckReadback(reader, depth, 0u, depth.width * depth.height * depth.layers * depth.samples, 1u);
-                Surface color(context, VK_FORMAT_R32_UINT, 4u, 4u);
-                color.Render();
-                CheckReadback(reader, color, 0u, color.width * color.height * color.layers * color.samples, 1u);
-                std::puts("multisample readback uint/depth pipeline transitions passed");
-            }
+        TextureDetiler reader(limited);
+        std::uint32_t checked = 0u;
+        for (const auto samples : {2u, 4u, 8u}) {
+            if (!SurfaceSupported(context, format, samples)) continue;
+            Surface surface(context, format, bytes, samples);
+            surface.Render();
+            const auto elements = surface.width * surface.height * surface.layers * samples;
+            CheckReadback(reader, surface, 1u, 1u, 1u, 64u * std::max(4u, bytes));
+            CheckReadback(reader, surface, 0u, elements, samples == 4u ? 65u : 1u);
+            CheckReadback(reader, surface, 1u, elements - 3u, 1u);
+            CheckReadback(reader, surface, 0u, elements, 1u);
+            if (samples == 4u && bytes == 4u) CheckRefusals(reader, surface);
+            std::printf("multisample readback %s: samples=%u elements=%u layers=%u full/partial/sentinels/reuse/2d=passed storage-usage=0\n", mode.c_str(), samples, elements, surface.layers);
+            ++checked;
+        }
+        if (checked == 0u) return VulkanTestSkipped;
+        if (mode == "depth" && SurfaceSupported(context, format, 4u, 128u, 64u, 1u)) {
+            Surface surface(context, format, bytes, 4u, 128u, 64u, 1u);
+            surface.Render();
+            CheckReadback(reader, surface, 0u, 128u * 64u * 4u, 1u);
+            std::puts("multisample readback D32 128x64 4x: 32768 distinct D32 sample values passed");
+        }
+        if (mode == "uint32" && SurfaceSupported(context, VK_FORMAT_D32_SFLOAT, 4u) && SurfaceSupported(context, VK_FORMAT_R32_UINT, 4u)) {
+            Surface depth(context, VK_FORMAT_D32_SFLOAT, 4u, 4u);
+            depth.Render();
+            CheckReadback(reader, depth, 0u, depth.width * depth.height * depth.layers * depth.samples, 1u);
+            Surface color(context, VK_FORMAT_R32_UINT, 4u, 4u);
+            color.Render();
+            CheckReadback(reader, color, 0u, color.width * color.height * color.layers * color.samples, 1u);
+            std::puts("multisample readback uint/depth pipeline transitions passed");
         }
         Require(checkedPipelineCacheUses != 0u, "readback fixture did not check pipeline cache use");
         std::printf("multisample reader guarded pipeline creation checks=%u passed\n", checkedPipelineCacheUses);

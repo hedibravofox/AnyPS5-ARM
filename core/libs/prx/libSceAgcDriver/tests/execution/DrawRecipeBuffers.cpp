@@ -8,10 +8,9 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "RuntimeAbi.hpp"
 #include "VulkanTestDevice.hpp"
-#include "Cover_vert_spv.h"
-#include "DrawRecipeBorderColor_spv.h"
-#include "DrawRecipeBuffers_spv.h"
-#include "DrawRecipeData_spv.h"
+#include "CoverVert_msl.h"
+#include "DrawRecipeBuffers_msl.h"
+#include "prx/libSceAgcDriver/tests/TestShader.hpp"
 #include <sys/mman.h>
 #include <algorithm>
 #include <array>
@@ -85,14 +84,8 @@ bool CheckBindings(AgcDriver::VulkanDevice& device, const Block& block, bool dat
         return false;
     }
     Require(context.recorder != nullptr && context.descriptorCache != nullptr, "recipe tests need a recorder and descriptor cache");
-    const auto program = [](const auto& spirv, std::uint64_t variant) {
-        ShaderRecompiler::RecompileResult result;
-        result.spirv = std::vector<std::uint32_t>(std::begin(spirv), std::end(spirv));
-        result.variantId = variant;
-        return result;
-    };
-    auto vertex = program(COVER_VERT_SPV, 1);
-    auto fragment = dataWords ? program(DRAW_RECIPE_DATA_SPV, 3) : program(DRAW_RECIPE_BUFFERS_SPV, 2);
+    auto vertex = TestShader(COVER_VERT_MSL, 1, TestVertexFacts({}, {}));
+    auto fragment = TestShader(DRAW_RECIPE_BUFFERS_MSL, dataWords ? 3 : 2, TestFragmentFacts({}));
     if (dataWords) fragment.shaderDataDwords = 4;
     ShaderRecompiler::DescriptorBinding binding;
     binding.kind = ShaderRecompiler::DescriptorKind::StorageBuffer;
@@ -217,7 +210,7 @@ bool CheckBindings(AgcDriver::VulkanDevice& device, const Block& block, bool dat
     }
     if (!dataWords && context.customBorderColor) {
         select(false);
-        auto fixedColor = program(DRAW_RECIPE_BORDERCOLOR_SPV, 4);
+        auto fixedColor = TestShader(DRAW_RECIPE_BUFFERS_MSL, 4, TestFragmentFacts({}));
         fixedColor.bindings.push_back(fragment.bindings.front());
         auto& sampler = fixedColor.bindings.emplace_back();
         sampler.kind = ShaderRecompiler::DescriptorKind::Sampler;

@@ -2,11 +2,7 @@ add_test_executable(agc_driver_recorder_tests EXCLUDE_FROM_ALL
         tests/Recorder.cpp
         tests/HostImportLifetime.cpp
         tests/ResidentPresent.cpp
-        ${agcTriangleHeaders}
-        ${agcSampleLodShaderHeader}
-        ${agcSampleArrayShaderHeader}
-        ${agcCoverShaderHeaders}
-        ${agcBufferUpdateHeader}
+        ${agcTestMslHeaders}
 )
 
 target_include_directories(agc_driver_recorder_tests PRIVATE
@@ -37,18 +33,6 @@ if(BUILD_TESTING)
 endif()
 set_target_properties(agc_driver_recorder_tests PROPERTIES CXX_EXTENSIONS OFF)
 
-set(agcSampleImportOriginHeader ${agcTestShaderGeneratedRoot}/SampleImportOrigin_spv.h)
-set(agcSampleImportOriginSpv ${agcTestShaderGeneratedRoot}/SampleImportOrigin.spv)
-add_custom_command(
-        OUTPUT "${agcSampleImportOriginHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTestShaderGeneratedRoot}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcSampleImportOriginSpv}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/SampleImportOrigin.comp"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcSampleImportOriginSpv} -DOUTPUT=${agcSampleImportOriginHeader}
-        -DSYMBOL=SAMPLE_IMPORT_ORIGIN_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/SampleImportOrigin.comp" glslang-standalone
-        VERBATIM
-)
-target_sources(agc_driver_recorder_tests PRIVATE "${agcSampleImportOriginHeader}")
 if(BUILD_TESTING)
     add_test(NAME agc_sampled_import_pieces COMMAND agc_driver_recorder_tests --sampled-import-pieces)
     set_tests_properties(agc_sampled_import_pieces PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30
@@ -118,24 +102,12 @@ if(BUILD_TESTING)
     set_tests_properties(agc_storage_pending_key_refresh PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
     add_test(NAME agc_storage_pending_unmapped COMMAND agc_driver_recorder_tests --unmapped-pending-only)
     set_tests_properties(agc_storage_pending_unmapped PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
-    if(ANYPS5_ENABLE_ASAN)
-        set_tests_properties(agc_storage_pending_unmapped PROPERTIES TIMEOUT 120)
-    endif()
     add_test(NAME agc_storage_pending_partly_unmapped COMMAND agc_driver_recorder_tests --partly-unmapped-pending-only)
     set_tests_properties(agc_storage_pending_partly_unmapped PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
-    if(ANYPS5_ENABLE_ASAN)
-        set_tests_properties(agc_storage_pending_partly_unmapped PROPERTIES TIMEOUT 120)
-    endif()
     add_test(NAME agc_storage_pending_unit_part_unmapped COMMAND agc_driver_recorder_tests --unit-part-unmapped-pending-only)
     set_tests_properties(agc_storage_pending_unit_part_unmapped PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
-    if(ANYPS5_ENABLE_ASAN)
-        set_tests_properties(agc_storage_pending_unit_part_unmapped PROPERTIES TIMEOUT 120)
-    endif()
     add_test(NAME agc_storage_pending_after_unwatch COMMAND agc_driver_recorder_tests --pending-after-unwatch-only)
     set_tests_properties(agc_storage_pending_after_unwatch PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
-    if(ANYPS5_ENABLE_ASAN)
-        set_tests_properties(agc_storage_pending_after_unwatch PROPERTIES TIMEOUT 120)
-    endif()
     add_test(NAME agc_storage_refresh_after_unwatched_cpu_write COMMAND agc_driver_recorder_tests --refresh-after-unwatched-cpu-write-only)
     set_tests_properties(agc_storage_refresh_after_unwatched_cpu_write PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
     add_test(NAME agc_unwatch_hook_lock_order COMMAND agc_driver_recorder_tests --unwatch-lock-order-only)
@@ -260,9 +232,6 @@ if(BUILD_TESTING)
     set_tests_properties(agc_unit_shadow_completion_store PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
     add_test(NAME agc_driver_recorder COMMAND agc_driver_recorder_tests)
     set_tests_properties(agc_driver_recorder PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
-    if(ANYPS5_ENABLE_ASAN)
-        set_tests_properties(agc_driver_recorder PROPERTIES TIMEOUT 120)
-    endif()
     add_test(NAME agc_recorder_command_buffer_release COMMAND agc_driver_recorder_tests --command-buffer-release-only)
     set_tests_properties(agc_recorder_command_buffer_release PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
     add_test(NAME agc_descriptor_pool_recycling COMMAND agc_driver_recorder_tests --descriptor-pool-only)
@@ -362,8 +331,6 @@ if(BUILD_TESTING)
     set_property(TEST agc_driver_host_import_lifetime APPEND PROPERTY ENVIRONMENT_MODIFICATION
         "APS5_RELEASE_UNDER_LOCK=unset:" "APS5_RELEASE_ON_UNLOCK=unset:")
 endif()
-
-target_sources(agc_driver_recorder_tests PRIVATE ${agcVertexRangeHeaders})
 
 if(BUILD_TESTING)
     add_test(NAME agc_driver_vertex_target_range_copied COMMAND agc_driver_recorder_tests --vertex-target-range-copied)

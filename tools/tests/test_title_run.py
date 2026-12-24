@@ -1547,14 +1547,6 @@ class NativeRuntimePreparationTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Missing or ambiguous Tracy"):
             self.prepare("linux", "APS5_ENABLE_TRACY:BOOL=ON\n")
 
-    def test_prepare_does_not_stage_an_allocator_for_linux_sanitizer_builds(self):
-        for name in ("ANYPS5_ENABLE_ASAN", "ANYPS5_ENABLE_TSAN"):
-            with self.subTest(option=name):
-                staged = self.prepare("linux", f"{name}:BOOL=ON\n")
-                self.assertEqual(staged, {"libc.prx": b"libc.prx"})
-        staged = self.prepare("linux", "ANYPS5_ENABLE_ASAN:BOOL=OFF\nANYPS5_ENABLE_TSAN:BOOL=FALSE\n")
-        self.assertEqual(staged.get("libmimalloc.so"), b"libmimalloc.so")
-
     def test_prepare_refuses_a_missing_target_allocator(self):
         (self.libraries / "libmimalloc.so").unlink()
         with self.assertRaises(FileNotFoundError):

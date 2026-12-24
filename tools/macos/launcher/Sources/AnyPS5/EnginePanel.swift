@@ -57,6 +57,28 @@ extension AppModel {
         return used
     }
 
+    func choseOlderEngine(_ choice: EngineChoice) -> Bool {
+        Toolkit.isOlder(choice.toolkit(builtIn: builtInToolkit, custom: customToolkit, installed: installedToolkits), than: builtInToolkit)
+    }
+
+    func canMakeNative(_ game: Game) -> Bool { copyKind(of: game) == .rosetta && (olderKind(game) || choseOlderEngine(engineChoice(for: game))) }
+
+    func makeNative(_ game: Game) {
+        if choseOlderEngine(engineChoice(for: game)) { update(game) { $0.engine = EngineChoice.builtIn.gameStored } }
+        unlock(game)
+    }
+
+    func useNativeEngine() {
+        preferences.engine = EngineChoice.builtIn.stored
+        show(TNative.text(.usesNative), symbol: "cpu")
+    }
+
+    func tellOlderEngine() {
+        guard choseOlderEngine(defaultEngine), let version = engineVersion(of: defaultEngine), preferences.olderEngineTold != version else { return }
+        preferences.olderEngineTold = version
+        show(TNative.text(.olderEngine), symbol: "cpu")
+    }
+
     // MARK: Loading and downloading
 
     /// The downloaded toolkits, the catalogue as last seen and the custom folder, from disk.
@@ -67,6 +89,7 @@ extension AppModel {
             engineChecked = cached.checked
         }
         loadCustomToolkit()
+        tellOlderEngine()
     }
 
     /// A folder without version.txt is named by hashing it, so it is read off the main thread.
@@ -75,7 +98,11 @@ extension AppModel {
         Task.detached(priority: .utility) {
             let root = URL(fileURLWithPath: path)
             let toolkit = Toolkit.layoutProblem(at: root) == nil ? Toolkit(root: root) : nil
-            await MainActor.run { if self.preferences.customToolkit == path { self.customToolkit = toolkit } }
+            await MainActor.run {
+                guard self.preferences.customToolkit == path else { return }
+                self.customToolkit = toolkit
+                self.tellOlderEngine()
+            }
         }
     }
 
@@ -154,7 +181,10 @@ extension AppModel {
         guard panel.ask() == .OK, let url = panel.url else { return }
         if let problem = Toolkit.layoutProblem(at: url) {
             // A checkout of the engine's source: Update from Git builds it (EngineGitPanel.swift).
-            if let checkout = EngineCheckout.at(url) { return useEngineCheckout(checkout) }
+            if let checkout = EngineCheckout.at(url) {
+                guard makesGitEngines else { return show(TNative.text(.noGitEngine), symbol: "exclamationmark.triangle.fill") }
+                return useEngineCheckout(checkout)
+            }
             return show(TE.format(.engineFolderInvalid, problem), symbol: "exclamationmark.triangle.fill")
         }
         preferences.engineCheckout = nil
@@ -184,6 +214,10 @@ extension AppModel {
             // Windows and Linux offer upstream's own engine: here it is said why the Mac does not.
             PanelRow(id: "engineUpstreamNotOnMac", title: TE.text(.engineUpstreamNotOnMac), detail: TE.text(.engineUpstreamNotOnMacDetail), symbol: "info.circle", kind: .info("")),
         ]
+        if choseOlderEngine(defaultEngine) {
+            rows.insert(PanelRow(id: "engineUseNative", title: TNative.text(.useNative), detail: TNative.text(.useNativeDetail), symbol: "cpu",
+                                 kind: .action(destructive: false) { [weak self] in self?.useNativeEngine() }, wraps: true), at: 0)
+        }
         let used = enginesInUse
         let notes = Dictionary(engineCatalogue.map { ($0.release, $0) }, uniquingKeysWith: { first, _ in first })
         if !installedToolkits.isEmpty {

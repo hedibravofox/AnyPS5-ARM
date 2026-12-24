@@ -11,5 +11,9 @@ enum TNative {
         case makeNative = "nativeMake", makeNativeDetail = "nativeMakeDetail"
         case savesStay = "nativeSavesStay", savesStayDetail = "nativeSavesStayDetail"
         case closeFirst = "nativeCloseFirst", toolsMissing = "nativeToolsMissing"
+        case olderEngine = "nativeOlderEngine"
+        case useNative = "nativeUseEngine", useNativeDetail = "nativeUseEngineDetail"
+        case usesNative = "nativeEngineUsed"
+        case noGitEngine = "nativeNoGitEngine", noGitEngineDetail = "nativeNoGitEngineDetail"
     }
 }

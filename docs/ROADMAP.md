@@ -40,7 +40,8 @@ A game's x86-64 code is translated once, when its app is made. Design: [NATIVE_A
 | | Step |
 |---|---|
 | ✅ | The launcher makes native apps when its engine folder contains the translator. |
-| 🔧 | A game from install to play in the launcher. So far only small test programs have gone through it. |
+| ✅ | A first game from install to play in the launcher, then a new start and its save again. |
+| 🔧 | More games, and the app in daily use. |
 | ⏭️ | The launcher's Rosetta route goes. |
 
 ## 4. Remove Linux and Windows code 🔧

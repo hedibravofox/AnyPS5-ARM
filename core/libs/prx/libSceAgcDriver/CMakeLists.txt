@@ -14,30 +14,6 @@ if(BUILD_TESTING)
     endforeach()
 endif()
 
-function(ensure_agc_glslang)
-    if(TARGET glslang-standalone)
-        return()
-    endif()
-
-    set(BUILD_SHARED_LIBS OFF)
-    set(BUILD_EXTERNAL OFF)
-    set(GLSLANG_TESTS OFF)
-    set(GLSLANG_ENABLE_INSTALL OFF)
-    set(ENABLE_GLSLANG_BINARIES ON)
-    set(ENABLE_SPIRV ON)
-    set(ENABLE_SPVREMAPPER OFF)
-    set(ENABLE_OPT OFF)
-
-    add_subdirectory(
-            "${CMAKE_SOURCE_DIR}/3rdparty/glslang"
-            "${CMAKE_BINARY_DIR}/3rdparty/glslang"
-            EXCLUDE_FROM_ALL
-    )
-endfunction()
-
-ensure_agc_glslang()
-
-
 if(BUILD_TESTING)
     add_test_executable(agc_aspect_fit_tests tests/AspectFit.cpp Execution/src/AspectFit.cpp)
     target_include_directories(agc_aspect_fit_tests PRIVATE ${LIBS_INCLUDE_DIR})

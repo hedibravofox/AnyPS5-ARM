@@ -1,5 +1,3 @@
-**English** · [Türkçe](tr/ROADMAP.md)
-
 # Roadmap
 
 The goal is to translate PS5 games to the Mac with the fewest layers between the game and the Mac. The five steps below are in order: when two of them compete, the earlier one comes first. How far each one is, counted from the source: [progress page](https://hedibravofox.github.io/AnyPS5-ARM-native/).

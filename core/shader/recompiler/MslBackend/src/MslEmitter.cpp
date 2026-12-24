@@ -3164,6 +3164,12 @@ static inline uint aps5_integer_half(uint value) {
         FoldStop(instruction);
     }
 
+    std::string FormattedAccess(const IrValue& instruction, const MemoryInfo& memory) const {
+        const auto active = Arg(instruction, instruction.ArgumentCount() - 1u);
+        if (memory.typed) return active;
+        return active + " && " + Spec(PipelineSpecialization::BufferBase + memory.resource * PipelineSpecialization::BufferWords + 1u) + " != 0u";
+    }
+
     void FormattedLoad(const IrValue& instruction, const MemoryInfo& memory, std::uint32_t components) {
         CheckBuffer(instruction, memory, false, true);
         halfComponents |= memory.d16;
@@ -3171,7 +3177,7 @@ static inline uint aps5_integer_half(uint value) {
         const auto name = Name(instruction);
         const auto prefix = name + "_";
         Line(Declare(instruction) + " = " + Zero(instruction.Type()) + ";");
-        Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
+        Line("if (" + FormattedAccess(instruction, memory) + ") {");
         ++indent;
         Line(BufferSetup(instruction, memory, prefix));
         Line("if (" + prefix + "d.valid) {");
@@ -5679,9 +5685,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         storesImages = true;
         const auto prefix = "s" + Name(instruction) + "_";
         const auto data = Arg(instruction, instruction.ArgumentCount() - 2u);
-        const auto active = Arg(instruction, instruction.ArgumentCount() - 1u);
-        const auto word3 = Spec(PipelineSpecialization::BufferBase + memory.resource * PipelineSpecialization::BufferWords + 1u);
-        Line("if (" + (memory.typed ? active : active + " && " + word3 + " != 0u") + ") {");
+        Line("if (" + FormattedAccess(instruction, memory) + ") {");
         ++indent;
         Line(BufferSetup(instruction, memory, prefix));
         Line("if (" + prefix + "d.valid) {");

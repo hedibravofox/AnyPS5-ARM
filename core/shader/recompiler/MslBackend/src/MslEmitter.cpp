@@ -1968,7 +1968,7 @@ private:
             hostWorkgroup = {(total + 63u) / 64u * 32u, 1u, 1u};
         }
         waveLdsBarrier = WaveLdsBarrier();
-        masksWrites = faults && (WaveOperations() || waveLdsBarrier != nullptr);
+        masksWrites = faults && (WaveOperations() || waveLdsBarrier != nullptr || GuestBarrier());
         for (std::size_t index = 0; index < order.size(); ++index) {
             const auto kind = blocks[index].terminator.kind;
             if (kind != TerminatorKind::Branch && kind != TerminatorKind::ConditionalBranch && kind != TerminatorKind::Return) throw MslNotYet("indirect or unsupported branch");
@@ -2097,6 +2097,11 @@ private:
         if (loopLimit == 0u) return;
         const auto hash = program.Resources().shaderHash;
         FaultWords("aps5_loop_pc != 0u", Hex(static_cast<std::uint32_t>(hash)), Hex(static_cast<std::uint32_t>(hash >> 32u)), Decimal(loopLimit) + "u", "aps5_loop_pc - 1u", BdaAbi::FaultReason::LoopLimit);
+    }
+
+    bool GuestBarrier() const {
+        if (program.Resources().stage != IrShaderStage::Compute && program.Resources().stage != IrShaderStage::Mesh) return false;
+        return std::ranges::any_of(program.BlockOrder(), [](const IrBlock* block) { return std::ranges::any_of(block->Instructions(), [](const IrValue* value) { return value->Opcode() == IrOpcode::Barrier; }); });
     }
 
     bool WaveOperations() const {

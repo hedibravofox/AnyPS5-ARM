@@ -35,6 +35,8 @@ constexpr std::array<std::uint32_t, 17> LdsLoads{
 constexpr std::array<std::uint32_t, 7> BufferLoad{0x34040082u, 0xe0301000u, 0x80000302u, 0xbf8c3f70u, 0xd8340000u, 0x00000302u, 0xbf810000u};
 constexpr std::array<std::uint32_t, 5> BufferAtomic{0x34040082u, 0x7e020281u, 0xe0c81000u, 0x80000102u, 0xbf810000u};
 constexpr std::array<std::uint32_t, 7> GlobalLoad{0x34040082u, 0xdc308000u, 0x03000002u, 0xbf8c3f70u, 0xd8340000u, 0x00000302u, 0xbf810000u};
+constexpr std::array<std::uint32_t, 7> LoadThenStore{0x34040082u, 0xdc308000u, 0x03000002u, 0xbf8c3f70u, 0xdc708000u, 0x00000302u, 0xbf810000u};
+constexpr std::array<std::uint32_t, 8> LoadBarrierStore{0x34040082u, 0xdc308000u, 0x03000002u, 0xbf8c3f70u, 0xbf8a0000u, 0xdc708000u, 0x00000302u, 0xbf810000u};
 constexpr std::array<std::uint32_t, 4> GlobalStore{0x34040082u, 0xdc708000u, 0x00000202u, 0xbf810000u};
 
 void Check(bool condition, const std::string& message) {
@@ -205,6 +207,17 @@ void CheckReportedStores() {
     }
 }
 
+void CheckStops() {
+    constexpr std::string_view Leave = "if (aps5_stop) return;";
+    constexpr std::string_view Barrier = "threadgroup_barrier(";
+    const auto plain = MainText(LoadThenStore, true, "a load and a store");
+    Check(plain.find(Leave) != std::string::npos, "a faulting invocation of a program without a barrier no longer leaves");
+    const auto barrier = MainText(LoadBarrierStore, true, "a load, a barrier and a store");
+    Check(barrier.find(Barrier) != std::string::npos, "the barrier is missing");
+    Check(barrier.find(Leave) == std::string::npos, "a faulting invocation leaves before a barrier the others wait at");
+    Check(barrier.find("aps5_faulted_h0 = aps5_faulted_h0 || aps5_stop;") != std::string::npos, "a faulting invocation does not mask its later writes");
+}
+
 }
 
 int main() {
@@ -214,6 +227,7 @@ int main() {
         CheckLdsBounds();
         CheckVectorSpans();
         CheckReportedStores();
+        CheckStops();
         std::puts("Metal memory access tests passed");
         return 0;
     } catch (const std::exception& error) {

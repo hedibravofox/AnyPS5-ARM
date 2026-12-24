@@ -10022,6 +10022,49 @@ PFN_vkVoidFunction VKAPI_CALL sampleLocationProc(VkDevice device, const char* na
     return it != table.end() ? it->second : mockProc(device, name);
 }
 
+constexpr char StandInVertexSource[] = R"(#include <metal_stdlib>
+using namespace metal;
+
+struct Corner {
+    float4 position [[position]];
+};
+
+vertex Corner standInVertex(uint corner [[vertex_id]]) {
+    return {float4(corner == 1u ? 3.0 : -1.0, corner == 2u ? 3.0 : -1.0, 0.0, 1.0)};
+}
+)";
+
+constexpr char StandInPixelSource[] = R"(#include <metal_stdlib>
+using namespace metal;
+
+fragment float4 standInPixel() {
+    return float4(0.0);
+}
+)";
+
+ShaderRecompiler::RecompileResult standInStage(const char* source, const char* entryPoint, std::uint32_t variant) {
+    ShaderRecompiler::MslProgram program;
+    program.source = source;
+    program.entryPoint = entryPoint;
+    program.storesMemory = false;
+    ShaderRecompiler::RecompileResult result;
+    result.msl = ShaderRecompiler::PackMslModuleWords(program);
+    result.variantId = variant;
+    return result;
+}
+
+ShaderRecompiler::RecompileResult standInVertex(std::uint32_t variant = 0) {
+    auto result = standInStage(StandInVertexSource, "standInVertex", variant);
+    result.facts.exportsPosition = true;
+    return result;
+}
+
+ShaderRecompiler::RecompileResult standInPixel(std::uint32_t variant = 0) {
+    auto result = standInStage(StandInPixelSource, "standInPixel", variant);
+    result.facts.outputs = {0u};
+    return result;
+}
+
 void sampleLocationGridFallbackTests() {
     using namespace AgcDriver::Graphics;
     auto queue = makeState();
@@ -10043,11 +10086,8 @@ void sampleLocationGridFallbackTests() {
     const auto previousDepthSamples = depthSampleCounts;
     const bool previousWide = RuntimeSwitches::Set(RuntimeSwitch::WideLibraryKeys);
     depthSampleCounts = VK_SAMPLE_COUNT_2_BIT;
-    ShaderRecompiler::RecompileResult vertex, fragment;
-    vertex.spirv = makeModule({});
-    fragment.spirv = makeModule({.fragment = true});
-    vertex.variantId = 1;
-    fragment.variantId = 2;
+    auto vertex = standInVertex(1);
+    auto fragment = standInPixel(2);
     const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
     const std::array<std::uint32_t, 1> mainKey{41};
     bool wide = false;
@@ -10286,9 +10326,8 @@ void sampleOrderTests() {
         earlyTested.quadSampleMask = {1, 1, 1, 1};
         earlyTested.pixelEarlyZ = true;
         earlyTested.depthTest = true;
-        ShaderRecompiler::RecompileResult memoryWriter, memoryKeeper;
-        memoryWriter.spirv = makeModule({.fragment = true});
-        memoryKeeper.spirv = memoryWriter.spirv;
+        auto memoryWriter = standInPixel();
+        const auto memoryKeeper = memoryWriter;
         ShaderRecompiler::DescriptorBinding written{};
         written.kind = ShaderRecompiler::DescriptorKind::StorageBuffer;
         written.role = ShaderRecompiler::DescriptorRole::GuestBuffers;
@@ -10305,11 +10344,8 @@ void sampleOrderTests() {
         ValidateSampleMask(gridded, earlyTested, writing);
     }
 
-    ShaderRecompiler::RecompileResult vertex, fragment;
-    vertex.spirv = makeModule({});
-    fragment.spirv = makeModule({.fragment = true});
-    vertex.variantId = 1;
-    fragment.variantId = 2;
+    auto vertex = standInVertex(1);
+    auto fragment = standInPixel(2);
     const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
     const std::array<std::uint32_t, 1> mainKey{41};
     const std::array<VkSampleLocationEXT, 2> pixelZero{{{0.75f, 0.5f}, {0.25f, 0.5f}}};
@@ -10407,11 +10443,8 @@ void pipelineLibrarySetTests() {
         context.graphicsPipelineLibrary = true;
         context.limits.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT;
         State state{};
-        ShaderRecompiler::RecompileResult vertex, fragment;
-        vertex.spirv = makeModule({});
-        fragment.spirv = makeModule({.fragment = true});
-        vertex.variantId = 1;
-        fragment.variantId = 2;
+        auto vertex = standInVertex(1);
+        auto fragment = standInPixel(2);
         for (std::uint32_t set = 0; set < 2; ++set) {
             ShaderRecompiler::DescriptorBinding binding{};
             binding.descriptorSet = set;
@@ -10471,11 +10504,8 @@ void staticDiscardPipelineTests() {
     context.limits.maxFramebufferWidth = 64;
     context.limits.maxFramebufferHeight = 64;
     context.limits.maxFramebufferLayers = 1;
-    ShaderRecompiler::RecompileResult vertex, fragment;
-    vertex.spirv = makeModule({});
-    fragment.spirv = makeModule({.fragment = true});
-    vertex.variantId = 341;
-    fragment.variantId = 342;
+    auto vertex = standInVertex(341);
+    auto fragment = standInPixel(342);
     const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
     const PipelineSetLayouts resources{makeHandle<VkDescriptorSetLayout>(), VK_NULL_HANDLE, false, {}, {}};
     State state{};
@@ -10516,28 +10546,16 @@ void staticDiscardPipelineTests() {
 void pipelineLibraryNarrowKeyTests() {
     using namespace AgcDriver::Graphics;
     for (const bool wide : {false, true}) {
-        for (const auto shading : {0u, 1u, 2u}) {
-            const bool perSample = shading != 0u;
+        for (const bool perSample : {false, true}) {
             mock = MockVulkan{};
             RuntimeSwitches::Assign(RuntimeSwitch::WideLibraryKeys, wide);
             auto context = mockContext();
             context.graphicsPipelineLibrary = true;
             context.limits.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT;
             context.limits.framebufferDepthSampleCounts = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT;
-            ShaderRecompiler::RecompileResult vertex, fragment;
-            vertex.spirv = makeModule({});
-            auto fragmentWords = makeModule({.fragment = true, .rectParameters = true, .sampleId = shading == 1u});
-            if (shading == 2u) {
-                for (std::size_t at = 5; at < fragmentWords.size(); at += fragmentWords[at] >> 16u) {
-                    if (static_cast<spv::Op>(fragmentWords[at] & 0xffffu) != spv::OpDecorate || fragmentWords[at + 2] != spv::DecorationLocation) continue;
-                    const std::array<std::uint32_t, 3> sampled{(3u << 16u) | spv::OpDecorate, fragmentWords[at + 1], spv::DecorationSample};
-                    fragmentWords.insert(fragmentWords.begin() + static_cast<std::ptrdiff_t>(at), sampled.begin(), sampled.end());
-                    break;
-                }
-            }
-            fragment.spirv = fragmentWords;
-            vertex.variantId = 301;
-            fragment.variantId = 302;
+            const auto vertex = standInVertex(301);
+            auto fragment = standInPixel(302);
+            fragment.facts.perSampleShading = perSample;
             const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
             const PipelineSetLayouts resources{makeHandle<VkDescriptorSetLayout>(), VK_NULL_HANDLE, false, {}, {}};
             State guessed{};
@@ -10574,11 +10592,8 @@ void pipelineLibraryDynamicDepthBiasTests() {
             context.graphicsPipelineLibrary = true;
             context.dynamicDepthBiasEnable = dynamic;
             context.limits.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT;
-            ShaderRecompiler::RecompileResult vertex, fragment;
-            vertex.spirv = makeModule({});
-            fragment.spirv = makeModule({.fragment = true});
-            vertex.variantId = 311;
-            fragment.variantId = 312;
+            auto vertex = standInVertex(311);
+            auto fragment = standInPixel(312);
             const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
             const PipelineSetLayouts resources{makeHandle<VkDescriptorSetLayout>(), VK_NULL_HANDLE, false, {}, {}};
             State flat{};
@@ -10608,11 +10623,8 @@ void pipelineLibraryClearWaitsForBuildTests() {
     context.graphicsPipelineLibrary = true;
     context.limits.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT;
     State state{};
-    ShaderRecompiler::RecompileResult vertex, fragment;
-    vertex.spirv = makeModule({});
-    fragment.spirv = makeModule({.fragment = true});
-    vertex.variantId = 101;
-    fragment.variantId = 102;
+    auto vertex = standInVertex(101);
+    auto fragment = standInPixel(102);
     const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
     std::array<std::uint32_t, 1> mainKey{1}, fragmentKey{2};
     PipelineSetLayouts resources{};
@@ -10748,9 +10760,8 @@ void framebufferOwnerTests() {
         state.colors[0].format = VK_FORMAT_R8G8B8A8_UNORM;
         state.colors[0].samples = 2;
         state.blends.resize(1);
-        ShaderRecompiler::RecompileResult vertex, fragment;
-        vertex.spirv = makeModule({});
-        fragment.spirv = makeModule({.fragment = true});
+        auto vertex = standInVertex();
+        auto fragment = standInPixel();
         const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
         Pipeline pipeline(context, state, VertexInputLayout{}, PipelineSetLayouts{}, shaders);
         const std::array<VkImageView, 1> views{makeHandle<VkImageView>()};
@@ -14979,11 +14990,8 @@ void pipelineStoreLazyBufferPoolTests() {
     context.graphicsPipelineLibrary = true;
     context.pipelineLinkTimeOptimization = false;
     context.limits.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT;
-    ShaderRecompiler::RecompileResult vertex, fragment;
-    vertex.spirv = makeModule({});
-    fragment.spirv = makeModule({.fragment = true});
-    vertex.variantId = 201;
-    fragment.variantId = 202;
+    auto vertex = standInVertex(201);
+    auto fragment = standInPixel(202);
     const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
     std::array<std::uint32_t, 1> mainKey{31}, fragmentKey{32};
     const PipelineSetLayouts resources{makeHandle<VkDescriptorSetLayout>(), makeHandle<VkDescriptorSetLayout>(), true, mainKey, fragmentKey};
@@ -15002,12 +15010,8 @@ void pipelineStoreLazyBufferPoolTests() {
 
 void pipelineDeferredBuildCacheOffTests() {
     using namespace AgcDriver::Graphics;
-    auto vertex = std::make_unique<ShaderRecompiler::RecompileResult>();
-    ShaderRecompiler::RecompileResult fragment;
-    vertex->spirv = makeModule({});
-    fragment.spirv = makeModule({.fragment = true});
-    vertex->variantId = 401;
-    fragment.variantId = 402;
+    auto vertex = std::make_unique<ShaderRecompiler::RecompileResult>(standInVertex(401));
+    auto fragment = standInPixel(402);
     std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, vertex.get(), 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
     Require(!DefersPipelineBuild(shaders), "APS5_NO_PIPELINE_CACHE=1 builds every pipeline on the draw thread, so DefersPipelineBuild must not report a deferral that would skip the first-visit library prebuild");
 }
@@ -15020,28 +15024,14 @@ void pipelineDeferredBuildTests() {
     context.graphicsPipelineLibrary = true;
     context.pipelineLinkTimeOptimization = false;
     context.limits.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT;
-    auto vertex = std::make_unique<ShaderRecompiler::RecompileResult>();
-    ShaderRecompiler::RecompileResult fragment;
-    vertex->spirv = makeModule({});
-    fragment.spirv = makeModule({.fragment = true});
-    vertex->variantId = 401;
-    fragment.variantId = 402;
+    auto vertex = std::make_unique<ShaderRecompiler::RecompileResult>(standInVertex(401));
+    auto fragment = standInPixel(402);
     std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, vertex.get(), 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
     auto mainKey = std::make_unique<std::array<std::uint32_t, 1>>(std::array<std::uint32_t, 1>{51});
     std::array<std::uint32_t, 1> fragmentKey{52};
     const auto mainLayout = makeHandle<VkDescriptorSetLayout>();
     const auto fragmentLayout = makeHandle<VkDescriptorSetLayout>();
-    Require(DefersPipelineBuild(shaders), "APS5_ASYNC_PIPELINE_WORDS=1 did not defer a pipeline with SPIR-V");
-    {
-        auto textVertex = *vertex;
-        auto textFragment = fragment;
-        for (auto* shader : {&textVertex, &textFragment}) {
-            shader->msl = shader->spirv;
-            shader->spirv = ShaderRecompiler::SharedSpirv{};
-        }
-        const std::array<CompiledShader, 2> text{{{ShaderRecompiler::ShaderStage::Vertex, &textVertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &textFragment, PipelinePushSlotBytes}}};
-        Require(DefersPipelineBuild(text), "APS5_ASYNC_PIPELINE_WORDS=1 did not defer a pipeline with only Metal text");
-    }
+    Require(DefersPipelineBuild(shaders), "APS5_ASYNC_PIPELINE_WORDS=1 did not defer a pipeline with Metal text");
     const auto created = mock.pipelineCreateCount;
     std::uint64_t hash = 1;
     {
@@ -15082,11 +15072,8 @@ void pipelineStoreGrowthTests(bool fixed) {
     context.graphicsPipelineLibrary = true;
     context.pipelineLinkTimeOptimization = false;
     context.limits.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT;
-    ShaderRecompiler::RecompileResult vertex, fragment;
-    vertex.spirv = makeModule({});
-    fragment.spirv = makeModule({.fragment = true});
-    vertex.variantId = 301;
-    fragment.variantId = 302;
+    auto vertex = standInVertex(301);
+    auto fragment = standInPixel(302);
     const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
     std::array<std::uint32_t, 1> mainKey{41}, fragmentKey{42};
     const PipelineSetLayouts resources{makeHandle<VkDescriptorSetLayout>(), makeHandle<VkDescriptorSetLayout>(), true, mainKey, fragmentKey};
@@ -15124,11 +15111,8 @@ void pipelineStoreTouchTests() {
     context.graphicsPipelineLibrary = true;
     context.pipelineLinkTimeOptimization = false;
     context.limits.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT;
-    ShaderRecompiler::RecompileResult vertex, fragment;
-    vertex.spirv = makeModule({});
-    fragment.spirv = makeModule({.fragment = true});
-    vertex.variantId = 401;
-    fragment.variantId = 402;
+    auto vertex = standInVertex(401);
+    auto fragment = standInPixel(402);
     const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
     std::array<std::uint32_t, 1> mainKey{51}, fragmentKey{52};
     const PipelineSetLayouts resources{makeHandle<VkDescriptorSetLayout>(), makeHandle<VkDescriptorSetLayout>(), true, mainKey, fragmentKey};
@@ -15191,11 +15175,8 @@ void pipelineStoreReplayGrowthTests() {
     context.graphicsPipelineLibrary = true;
     context.pipelineLinkTimeOptimization = false;
     context.limits.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT;
-    ShaderRecompiler::RecompileResult vertex, fragment;
-    vertex.spirv = makeModule({});
-    fragment.spirv = makeModule({.fragment = true});
-    vertex.variantId = 401;
-    fragment.variantId = 402;
+    auto vertex = standInVertex(401);
+    auto fragment = standInPixel(402);
     const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
     auto cache = std::make_unique<DescriptorCache>(context);
     context.descriptorCache = cache.get();
@@ -15395,11 +15376,8 @@ void pipelineJournalReplayPriorityTests() {
         return mockProc(device, name);
     };
     const MockNativeProcScope replayNatives(context.deviceProc);
-    ShaderRecompiler::RecompileResult vertex, fragment;
-    vertex.spirv = makeModule({});
-    fragment.spirv = makeModule({.fragment = true});
-    vertex.variantId = 501;
-    fragment.variantId = 502;
+    auto vertex = standInVertex(501);
+    auto fragment = standInPixel(502);
     const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
     auto cache = std::make_unique<DescriptorCache>(context);
     context.descriptorCache = cache.get();
@@ -16006,11 +15984,9 @@ void recordedDrawRetentionTests() {
     state.renderExtent = {16, 16};
     state.scissor = {{0, 0}, {16, 16}};
     state.viewport = {0, 0, 16, 16, 0, 1};
-    ShaderRecompiler::RecompileResult vertex, fragment;
-    vertex.spirv = makeModule({.vertexInput = true});
-    fragment.spirv = makeModule({.fragment = true});
-    vertex.variantId = 5001;
-    fragment.variantId = 5002;
+    auto vertex = standInVertex(5001);
+    vertex.facts.inputs = {0u};
+    auto fragment = standInPixel(5002);
     const std::array shaders{CompiledShader{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, CompiledShader{ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}};
     std::array<std::uint16_t, 3> indices{0, 1, 2};
     std::array<float, 12> vertices{};
@@ -16415,11 +16391,8 @@ void commandStateTests() {
         state.maxDepthBounds = 0.75f;
         state.viewport = {0.0f, 0.0f, 64.0f, 64.0f, 0.0f, 1.0f};
         state.scissor = {{0, 0}, {64, 64}};
-        ShaderRecompiler::RecompileResult vertex, fragment;
-        vertex.spirv = makeModule({});
-        fragment.spirv = makeModule({.fragment = true});
-        vertex.variantId = 1;
-        fragment.variantId = 2;
+        auto vertex = standInVertex(1);
+        auto fragment = standInPixel(2);
         const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
         const std::array<std::uint32_t, 1> mainKey{41};
         const PipelineSetLayouts resources{makeHandle<VkDescriptorSetLayout>(), VK_NULL_HANDLE, false, mainKey, {}};

@@ -1,4 +1,3 @@
-#include "prx/libSceAgcDriver/Execution/include/SubgroupBarrier.hpp"
 #include "MslText.hpp"
 #include "Recompiler.hpp"
 #include <spirv/unified1/spirv.hpp>
@@ -15,38 +14,6 @@
 #include <utility>
 
 namespace {
-
-struct Case {
-    VkDriverId driver;
-    std::uint32_t driverVersion;
-    bool controlBarrier;
-    bool workgroupFence;
-};
-
-constexpr std::uint32_t NvidiaVersion(std::uint32_t major, std::uint32_t minor) {
-    return major << 22u | minor << 14u;
-}
-
-constexpr Case Cases[]{
-    {VK_DRIVER_ID_AMD_PROPRIETARY, 0u, false, false},
-    {VK_DRIVER_ID_AMD_PROPRIETARY, 0xffffffffu, false, false},
-    {VK_DRIVER_ID_AMD_OPEN_SOURCE, 0u, true, true},
-    {VK_DRIVER_ID_MESA_RADV, 0u, true, true},
-    {VK_DRIVER_ID_NVIDIA_PROPRIETARY, NvidiaVersion(560, 94), false, true},
-    {VK_DRIVER_ID_NVIDIA_PROPRIETARY, NvidiaVersion(572, 16), false, true},
-    {VK_DRIVER_ID_NVIDIA_PROPRIETARY, NvidiaVersion(580, 178), false, true},
-    {VK_DRIVER_ID_NVIDIA_PROPRIETARY, NvidiaVersion(596, 0) - 1u, false, true},
-    {VK_DRIVER_ID_NVIDIA_PROPRIETARY, NvidiaVersion(596, 0), true, true},
-    {VK_DRIVER_ID_NVIDIA_PROPRIETARY, NvidiaVersion(596, 36), true, true},
-    {VK_DRIVER_ID_NVIDIA_PROPRIETARY, NvidiaVersion(610, 88), true, true},
-    {VK_DRIVER_ID_NVIDIA_PROPRIETARY, NvidiaVersion(617, 42), true, true},
-    {VK_DRIVER_ID_MESA_NVK, VK_MAKE_API_VERSION(0, 25, 2, 0), true, true},
-    {VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS, 0u, true, true},
-    {VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA, 0u, true, true},
-    {VK_DRIVER_ID_MESA_LLVMPIPE, 0u, true, true},
-    {VK_DRIVER_ID_MOLTENVK, 0u, false, true},
-    {AgcDriver::MetalDriverId, 0u, false, true},
-};
 
 constexpr std::array<std::uint32_t, 19> BranchedLdsStep{
     0x34040082u, 0x4a020081u, 0xd8340000u, 0x00000102u, 0xbf8cc07fu, 0xbf8a0000u, 0x7da800ffu, 0x00000080u,
@@ -142,13 +109,6 @@ Barriers recompile(std::uint32_t threads, bool waveLdsMemoryBarriers) {
     return barriers;
 }
 
-void verifyDriverQuirk() {
-    for (const auto& item : Cases) {
-        require(AgcDriver::SubgroupControlBarrierUsable(item.driver, item.driverVersion) == item.controlBarrier, "driver " + std::to_string(static_cast<int>(item.driver)) + " version " + std::to_string(item.driverVersion) + ": expected subgroup control barriers to be " + (item.controlBarrier ? "usable" : "unusable"));
-        require(AgcDriver::WorkgroupScopeFenceUsable(item.driver) == item.workgroupFence, "driver " + std::to_string(static_cast<int>(item.driver)) + ": expected workgroup-scope fences to be " + (item.workgroupFence ? "usable" : "unusable"));
-    }
-}
-
 void verifyLdsMemoryBarrierScope() {
     const std::array<std::pair<const char*, std::span<const std::uint32_t>>, 3> programs{{{"ds_write_b16", LdsHalfStore}, {"ds_add_u32", LdsAtomicAdd}, {"ds_max_f32", LdsAtomicMax}}};
     for (const auto& [name, code] : programs) {
@@ -232,14 +192,6 @@ void verifyMetalDeviceAtomicFence() {
     }
 }
 
-void verifyLdsLockFenceDrivers() {
-    for (const auto& item : Cases) {
-        require(AgcDriver::LdsLockFencesRequired(item.driver) == AgcDriver::MetalBackedDriver(item.driver), "driver " + std::to_string(static_cast<int>(item.driver)) + ": expected LDS lock fences only on Metal");
-        require(AgcDriver::LdsAtomicLaneOrderRequired(item.driver) == AgcDriver::MetalBackedDriver(item.driver), "driver " + std::to_string(static_cast<int>(item.driver)) + ": expected lane-ordered LDS atomic returns only on Metal");
-        require(AgcDriver::DeviceAtomicWorkgroupMemoryBarriersRequired(item.driver) == (item.driver == VK_DRIVER_ID_AMD_PROPRIETARY), "driver " + std::to_string(static_cast<int>(item.driver)) + ": expected workgroup-memory device atomic barriers only on AMD proprietary");
-    }
-}
-
 void verifyDeviceAtomicMemoryBarrierSemantics() {
     const std::array<std::uint32_t, 4> descriptor{0x1000u, 0u, 256u, 0x31016facu};
     const std::array<std::pair<const char*, std::span<const std::uint32_t>>, 2> programs{{{"buffer_atomic_add", BufferAtomicAdd}, {"buffer_atomic_fmin", BufferAtomicFMin}}};
@@ -268,19 +220,10 @@ void verifyDeviceAtomicMemoryBarrierSemantics() {
     }
 }
 
-void verifyCoherentBufferAtomicLoadDrivers() {
-    for (const auto& item : Cases) {
-        require(AgcDriver::CoherentBufferAtomicsRequired(item.driver) == AgcDriver::MetalBackedDriver(item.driver), "driver " + std::to_string(static_cast<int>(item.driver)) + ": expected atomic coherent buffer loads only on Metal");
-    }
-}
-
 }
 
 int main() {
     try {
-        verifyDriverQuirk();
-        verifyLdsLockFenceDrivers();
-        verifyCoherentBufferAtomicLoadDrivers();
         verifyEmittedBarriers();
         verifyLdsMemoryBarrierScope();
         verifyDeviceAtomicMemoryBarrierSemantics();

@@ -1,10 +1,13 @@
 #include "prx/libSceAgcDriver/Execution/include/ShaderDeviceProfile.hpp"
 #include "BdaAbi.hpp"
 #include "CacheKey.hpp"
-#include <spirv/unified1/spirv.hpp>
+#include "DeviceFeature.hpp"
 #include <algorithm>
 
 namespace AgcDriver {
+
+namespace DeviceFeature = ShaderRecompiler::DeviceFeature;
+
 namespace {
 
 template<typename TFeatures>
@@ -42,36 +45,36 @@ ShaderDeviceProfile::ShaderDeviceProfile(const ShaderRecompiler::SpirvTarget& ta
     Require(limits.maxStorageBufferRange >= sizeof(ShaderRecompiler::RuntimeAbi::ShaderData), "shader runtime ShaderData exceeds device limits");
     std::ranges::sort(capabilities);
     capabilities.erase(std::unique(capabilities.begin(), capabilities.end()), capabilities.end());
-    const auto hasCapability = [&](spv::Capability capability) { return std::ranges::binary_search(capabilities, static_cast<std::uint32_t>(capability)); };
-    Require(hasCapability(spv::CapabilityShader) && hasCapability(spv::CapabilityInt64) && hasCapability(spv::CapabilityPhysicalStorageBufferAddresses) && hasCapability(spv::CapabilityStorageBuffer8BitAccess), "shader device profile is missing runtime capabilities");
-    const auto checkFeature = [&](spv::Capability capability, bool enabled, const char* name) {
+    const auto hasCapability = [&](std::uint32_t capability) { return std::ranges::binary_search(capabilities, capability); };
+    Require(hasCapability(DeviceFeature::Shader) && hasCapability(DeviceFeature::Int64) && hasCapability(DeviceFeature::PhysicalStorageBufferAddresses) && hasCapability(DeviceFeature::StorageBuffer8BitAccess), "shader device profile is missing runtime capabilities");
+    const auto checkFeature = [&](std::uint32_t capability, bool enabled, const char* name) {
         Require(!hasCapability(capability) || enabled, std::string("shader device profile advertises a disabled feature: ") + name);
     };
-    checkFeature(spv::CapabilityFloat64, core.shaderFloat64 == VK_TRUE, "shaderFloat64");
-    checkFeature(spv::CapabilityInt16, core.shaderInt16 == VK_TRUE, "shaderInt16");
-    checkFeature(spv::CapabilityGeometry, core.geometryShader == VK_TRUE, "geometryShader");
-    checkFeature(spv::CapabilityTessellation, core.tessellationShader == VK_TRUE, "tessellationShader");
-    checkFeature(spv::CapabilityImageGatherExtended, core.shaderImageGatherExtended == VK_TRUE, "shaderImageGatherExtended");
-    checkFeature(spv::CapabilityClipDistance, core.shaderClipDistance == VK_TRUE, "shaderClipDistance");
-    checkFeature(spv::CapabilityMinLod, core.shaderResourceMinLod == VK_TRUE, "shaderResourceMinLod");
-    checkFeature(spv::CapabilityInterpolationFunction, core.sampleRateShading == VK_TRUE, "sampleRateShading");
-    checkFeature(spv::CapabilityStorageImageMultisample, core.shaderStorageImageMultisample == VK_TRUE, "shaderStorageImageMultisample");
-    checkFeature(spv::CapabilityStorageImageReadWithoutFormat, core.shaderStorageImageReadWithoutFormat == VK_TRUE, "shaderStorageImageReadWithoutFormat");
-    checkFeature(spv::CapabilityStorageImageWriteWithoutFormat, core.shaderStorageImageWriteWithoutFormat == VK_TRUE, "shaderStorageImageWriteWithoutFormat");
-    checkFeature(spv::CapabilitySampledImageArrayDynamicIndexing, core.shaderSampledImageArrayDynamicIndexing == VK_TRUE, "shaderSampledImageArrayDynamicIndexing");
-    checkFeature(spv::CapabilityStorageImageArrayDynamicIndexing, core.shaderStorageImageArrayDynamicIndexing == VK_TRUE, "shaderStorageImageArrayDynamicIndexing");
+    checkFeature(DeviceFeature::Float64, core.shaderFloat64 == VK_TRUE, "shaderFloat64");
+    checkFeature(DeviceFeature::Int16, core.shaderInt16 == VK_TRUE, "shaderInt16");
+    checkFeature(DeviceFeature::Geometry, core.geometryShader == VK_TRUE, "geometryShader");
+    checkFeature(DeviceFeature::Tessellation, core.tessellationShader == VK_TRUE, "tessellationShader");
+    checkFeature(DeviceFeature::ImageGatherExtended, core.shaderImageGatherExtended == VK_TRUE, "shaderImageGatherExtended");
+    checkFeature(DeviceFeature::ClipDistance, core.shaderClipDistance == VK_TRUE, "shaderClipDistance");
+    checkFeature(DeviceFeature::MinLod, core.shaderResourceMinLod == VK_TRUE, "shaderResourceMinLod");
+    checkFeature(DeviceFeature::InterpolationFunction, core.sampleRateShading == VK_TRUE, "sampleRateShading");
+    checkFeature(DeviceFeature::StorageImageMultisample, core.shaderStorageImageMultisample == VK_TRUE, "shaderStorageImageMultisample");
+    checkFeature(DeviceFeature::StorageImageReadWithoutFormat, core.shaderStorageImageReadWithoutFormat == VK_TRUE, "shaderStorageImageReadWithoutFormat");
+    checkFeature(DeviceFeature::StorageImageWriteWithoutFormat, core.shaderStorageImageWriteWithoutFormat == VK_TRUE, "shaderStorageImageWriteWithoutFormat");
+    checkFeature(DeviceFeature::SampledImageArrayDynamicIndexing, core.shaderSampledImageArrayDynamicIndexing == VK_TRUE, "shaderSampledImageArrayDynamicIndexing");
+    checkFeature(DeviceFeature::StorageImageArrayDynamicIndexing, core.shaderStorageImageArrayDynamicIndexing == VK_TRUE, "shaderStorageImageArrayDynamicIndexing");
     const bool sampledNonUniform = indexing != nullptr && indexing->shaderSampledImageArrayNonUniformIndexing == VK_TRUE;
     const bool storageNonUniform = indexing != nullptr && indexing->shaderStorageImageArrayNonUniformIndexing == VK_TRUE;
-    checkFeature(spv::CapabilitySampledImageArrayNonUniformIndexing, sampledNonUniform, "shaderSampledImageArrayNonUniformIndexing");
-    checkFeature(spv::CapabilityStorageImageArrayNonUniformIndexing, storageNonUniform, "shaderStorageImageArrayNonUniformIndexing");
-    checkFeature(spv::CapabilityShaderNonUniform, sampledNonUniform || storageNonUniform, "descriptor indexing");
-    checkFeature(spv::CapabilityRuntimeDescriptorArray, indexing != nullptr && indexing->runtimeDescriptorArray == VK_TRUE, "runtimeDescriptorArray");
+    checkFeature(DeviceFeature::SampledImageArrayNonUniformIndexing, sampledNonUniform, "shaderSampledImageArrayNonUniformIndexing");
+    checkFeature(DeviceFeature::StorageImageArrayNonUniformIndexing, storageNonUniform, "shaderStorageImageArrayNonUniformIndexing");
+    checkFeature(DeviceFeature::ShaderNonUniform, sampledNonUniform || storageNonUniform, "descriptor indexing");
+    checkFeature(DeviceFeature::RuntimeDescriptorArray, indexing != nullptr && indexing->runtimeDescriptorArray == VK_TRUE, "runtimeDescriptorArray");
     const bool barycentricEnabled = barycentric != nullptr && barycentric->fragmentShaderBarycentric == VK_TRUE;
     const bool meshEnabled = mesh != nullptr && mesh->meshShader == VK_TRUE;
-    checkFeature(spv::CapabilityFragmentBarycentricKHR, barycentricEnabled, "fragmentShaderBarycentric");
-    checkFeature(spv::CapabilityMeshShadingEXT, meshEnabled, "meshShader");
-    checkFeature(spv::CapabilityDrawParameters, drawParameters != nullptr && drawParameters->shaderDrawParameters == VK_TRUE, "shaderDrawParameters");
-    checkFeature(spv::CapabilityShaderClockKHR, clock != nullptr && clock->shaderSubgroupClock == VK_TRUE && clock->shaderDeviceClock == VK_TRUE, "shader clock");
+    checkFeature(DeviceFeature::FragmentBarycentric, barycentricEnabled, "fragmentShaderBarycentric");
+    checkFeature(DeviceFeature::MeshShading, meshEnabled, "meshShader");
+    checkFeature(DeviceFeature::DrawParameters, drawParameters != nullptr && drawParameters->shaderDrawParameters == VK_TRUE, "shaderDrawParameters");
+    checkFeature(DeviceFeature::ShaderClock, clock != nullptr && clock->shaderSubgroupClock == VK_TRUE && clock->shaderDeviceClock == VK_TRUE, "shader clock");
     Require(!target.fragmentShaderBarycentricEnabled || barycentricEnabled, "shader device profile exposes disabled barycentrics");
     Require(!target.fragmentBarycentricBuiltins || barycentricEnabled, "shader device profile exposes disabled barycentric built-ins");
     Require(!target.mesh || meshEnabled, "shader device profile exposes disabled mesh shaders");

@@ -2,6 +2,7 @@
 #include "MslText.hpp"
 #include "Recompiler.hpp"
 #include <spirv/unified1/spirv.hpp>
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <iostream>
@@ -107,6 +108,25 @@ void VerifyQuadKeys() {
     RequireMslText(text, ReplaceText(text, "quad_min(", "("), name + ": the keys are not combined across each quad first", [](const std::string& body) { return CountText(body, "simd_min(quad_min(") == 1u; });
 }
 
+void VerifyFourRowsAreRefused() {
+    for (const auto& reduction : Reductions) {
+        std::vector<std::uint32_t> code{0xbe98047eu, 0x7e160f00u, 0x8786187eu, 0xbeea287eu, 0xd501000du};
+        AppendScan(code, reduction);
+        code.insert(code.end(), {0xbefe046au, 0xd760000au, 0x00011f0du, 0xd760000bu, 0x00013f0du, reduction.scalar | 0x000c0b0au, 0xd760000au, 0x00015f0du, reduction.scalar | 0x000c0a0cu, 0xd760000au, 0x00017f0du, reduction.scalar | 0x000c0a0cu, 0x7e02020cu, 0xf800180fu, 0x01010101u, 0xbf810000u});
+        const auto name = std::string("wave64 ") + reduction.name + " scan of four rows on 32 lanes";
+        std::string given;
+        try {
+            static_cast<void>(PixelText(code, 64u, name));
+        } catch (const std::exception& error) {
+            given = error.what();
+        }
+        if (given.empty()) throw std::runtime_error(name + ": was written, but no host lane holds lanes 47 and 63");
+        given.resize(std::min(given.size(), given.find("RecompileRequest:")));
+        if (given.find("lane") == std::string::npos) throw std::runtime_error(name + ": refused without naming the lane access: " + given);
+        std::cout << name << ": " << given << '\n';
+    }
+}
+
 void VerifyUnknownScan() {
     auto code = HalfWaveScan(Reductions[0]);
     code.erase(code.begin() + 12, code.begin() + 14);
@@ -155,6 +175,7 @@ int main() {
         VerifyHalfWaves();
         VerifyRows();
         VerifyQuadKeys();
+        VerifyFourRowsAreRefused();
         VerifyUnknownScan();
         VerifyElectedMaximum();
         std::cout << "Metal lane reduction tests passed\n";

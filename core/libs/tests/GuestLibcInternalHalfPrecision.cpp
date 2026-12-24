@@ -13,7 +13,6 @@
 #include <source_location>
 #include <vector>
 
-#if defined(__aarch64__)
 namespace {
 
 std::uint32_t TruncateThroughXmm_nid_no_patch(double value) {
@@ -21,20 +20,6 @@ std::uint32_t TruncateThroughXmm_nid_no_patch(double value) {
 }
 
 }
-#else
-extern "C" std::uint32_t APS5_VABI TruncateThroughXmm_nid_no_patch(double value);
-
-#define APS5_TEST_ASM_CALL(name) "    call " APS5_ASM_SYMBOL(name) "\n"
-
-asm(".text\n"
-    APS5_ASM_FUNCTION("TruncateThroughXmm_nid_no_patch")
-    "    subq $8, %rsp\n"
-    APS5_TEST_ASM_CALL("__truncdfhf2_nid_postfix")
-    "    addq $8, %rsp\n"
-    "    movd %xmm0, %eax\n"
-    "    ret\n"
-    APS5_ASM_FUNCTION_END("TruncateThroughXmm_nid_no_patch"));
-#endif
 
 namespace {
 

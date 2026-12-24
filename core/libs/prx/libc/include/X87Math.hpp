@@ -64,25 +64,6 @@ using std::tanh;
 using std::tgamma;
 using std::trunc;
 
-#if defined(__x86_64__)
-
-using std::fenv_t;
-using std::strtold;
-using std::fexcept_t;
-using std::feclearexcept;
-using std::fegetenv;
-using std::fegetexceptflag;
-using std::fegetround;
-using std::feholdexcept;
-using std::feraiseexcept;
-using std::fesetenv;
-using std::fesetexceptflag;
-using std::fesetround;
-using std::fetestexcept;
-using std::feupdateenv;
-
-#elif defined(__aarch64__)
-
 struct fenv_t {
     std::fenv_t host;
     std::uint16_t control;
@@ -162,8 +143,6 @@ X87LongDouble erf(X87LongDouble x);
 X87LongDouble erfc(X87LongDouble x);
 X87LongDouble lgamma(X87LongDouble x);
 X87LongDouble tgamma(X87LongDouble x);
-
-#endif
 
 }
 

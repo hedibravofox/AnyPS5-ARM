@@ -10,9 +10,7 @@
 #include <limits>
 #include <type_traits>
 #include "prx/libc/include/X87Math.hpp"
-#if defined(__aarch64__)
 #include "prx/libc/include/GuestCpu.hpp"
-#endif
 
 namespace LibcDetail {
 
@@ -27,24 +25,14 @@ inline constexpr X87LongDouble LogPolynomial[] = {
 template<typename T>
 T Sum(T left, T right) {
     if constexpr (std::is_same_v<T, X87LongDouble>) return left + right;
-#if defined(__x86_64__)
-    else if constexpr (std::is_same_v<T, double>) asm volatile("addsd %1, %0" : "+x"(left) : "x"(right));
-    else asm volatile("addss %1, %0" : "+x"(left) : "x"(right));
-#else
     else return GuestCpu::SseArithmetic([](const T a, const T b) { return a + b; }, left, right);
-#endif
     return left;
 }
 
 template<typename T>
 T Product(T left, T right) {
     if constexpr (std::is_same_v<T, X87LongDouble>) return left * right;
-#if defined(__x86_64__)
-    else if constexpr (std::is_same_v<T, double>) asm volatile("mulsd %1, %0" : "+x"(left) : "x"(right));
-    else asm volatile("mulss %1, %0" : "+x"(left) : "x"(right));
-#else
     else return GuestCpu::SseArithmetic([](const T a, const T b) { return a * b; }, left, right);
-#endif
     return left;
 }
 

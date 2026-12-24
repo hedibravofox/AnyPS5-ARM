@@ -7,19 +7,11 @@
 #include <cstdlib>
 #include <cstring>
 
-#if defined(__aarch64__)
 #define CALLEE_SAVED_0 "x19"
 #define CALLEE_SAVED_1 "x20"
 #define CALLEE_SAVED_2 "x21"
 #define CALLEE_SAVED_3 "x22"
 #define CALLEE_SAVED_4 "x23"
-#else
-#define CALLEE_SAVED_0 "rbx"
-#define CALLEE_SAVED_1 "r12"
-#define CALLEE_SAVED_2 "r13"
-#define CALLEE_SAVED_3 "r14"
-#define CALLEE_SAVED_4 "r15"
-#endif
 #define Require(expr) \
     do { \
         if (!(expr)) { \
@@ -122,28 +114,11 @@ void APS5_VABI PingPongFiberAEntry(std::uint64_t argOnInitialize, std::uint64_t 
     volatile std::uint64_t localData[8] = {1, 2, 3, 4, 5, 6, 7, 8};
     volatile std::uint64_t localCanaryTail = CanaryPattern2;
 
-#if defined(__x86_64__) || defined(_M_X64)
-    register std::uint64_t regRbx asm(CALLEE_SAVED_0) = 0x1111222233334444ull;
-    register std::uint64_t regR12 asm(CALLEE_SAVED_1) = 0x2222333344445555ull;
-    register std::uint64_t regR13 asm(CALLEE_SAVED_2) = 0x3333444455556666ull;
-    register std::uint64_t regR14 asm(CALLEE_SAVED_3) = 0x4444555566667777ull;
-    register std::uint64_t regR15 asm(CALLEE_SAVED_4) = 0x5555666677778888ull;
-    asm volatile("" : "+r"(regRbx), "+r"(regR12), "+r"(regR13), "+r"(regR14), "+r"(regR15));
-#endif
-
     for (std::uint64_t cycle = 0; cycle < 5; ++cycle) {
         std::uint64_t received = 0;
         Require(sceFiberSwitch(g_fiberB, 1000 + cycle, &received) == SCE_OK);
         Require(received == 2000 + cycle);
 
-#if defined(__x86_64__) || defined(_M_X64)
-        asm volatile("" : "+r"(regRbx), "+r"(regR12), "+r"(regR13), "+r"(regR14), "+r"(regR15) : : "memory");
-        Require(regRbx == 0x1111222233334444ull);
-        Require(regR12 == 0x2222333344445555ull);
-        Require(regR13 == 0x3333444455556666ull);
-        Require(regR14 == 0x4444555566667777ull);
-        Require(regR15 == 0x5555666677778888ull);
-#endif
         Require(localCanaryHead == CanaryPattern1);
         Require(localCanaryTail == CanaryPattern2);
         for (std::size_t i = 0; i < 8; ++i) {
@@ -155,14 +130,6 @@ void APS5_VABI PingPongFiberAEntry(std::uint64_t argOnInitialize, std::uint64_t 
     Require(sceFiberReturnToThread(3000, &fromHost) == SCE_OK);
     Require(fromHost == 3001);
 
-#if defined(__x86_64__) || defined(_M_X64)
-    asm volatile("" : "+r"(regRbx), "+r"(regR12), "+r"(regR13), "+r"(regR14), "+r"(regR15) : : "memory");
-    Require(regRbx == 0x1111222233334444ull);
-    Require(regR12 == 0x2222333344445555ull);
-    Require(regR13 == 0x3333444455556666ull);
-    Require(regR14 == 0x4444555566667777ull);
-    Require(regR15 == 0x5555666677778888ull);
-#endif
     Require(localCanaryHead == CanaryPattern1);
     Require(localCanaryTail == CanaryPattern2);
 
@@ -176,15 +143,6 @@ void APS5_VABI PingPongFiberBEntry(std::uint64_t argOnInitialize, std::uint64_t 
     volatile std::uint64_t localCanaryHead = CanaryPattern3;
     volatile std::uint64_t localCanaryTail = CanaryPattern4;
 
-#if defined(__x86_64__) || defined(_M_X64)
-    register std::uint64_t regRbx asm(CALLEE_SAVED_0) = 0xaaaaaaaa11111111ull;
-    register std::uint64_t regR12 asm(CALLEE_SAVED_1) = 0xbbbbbbbb22222222ull;
-    register std::uint64_t regR13 asm(CALLEE_SAVED_2) = 0xcccccccc33333333ull;
-    register std::uint64_t regR14 asm(CALLEE_SAVED_3) = 0xdddddddd44444444ull;
-    register std::uint64_t regR15 asm(CALLEE_SAVED_4) = 0xeeeeeeee55555555ull;
-    asm volatile("" : "+r"(regRbx), "+r"(regR12), "+r"(regR13), "+r"(regR14), "+r"(regR15));
-#endif
-
     for (std::uint64_t cycle = 0; cycle < 5; ++cycle) {
         Require(current == 1000 + cycle);
 
@@ -192,14 +150,6 @@ void APS5_VABI PingPongFiberBEntry(std::uint64_t argOnInitialize, std::uint64_t 
         Require(sceFiberSwitch(g_fiberC, 5000 + cycle, &fromLarge) == SCE_OK);
         Require(fromLarge == 6000 + cycle);
 
-#if defined(__x86_64__) || defined(_M_X64)
-        asm volatile("" : "+r"(regRbx), "+r"(regR12), "+r"(regR13), "+r"(regR14), "+r"(regR15) : : "memory");
-        Require(regRbx == 0xaaaaaaaa11111111ull);
-        Require(regR12 == 0xbbbbbbbb22222222ull);
-        Require(regR13 == 0xcccccccc33333333ull);
-        Require(regR14 == 0xdddddddd44444444ull);
-        Require(regR15 == 0xeeeeeeee55555555ull);
-#endif
         Require(localCanaryHead == CanaryPattern3);
         Require(localCanaryTail == CanaryPattern4);
 
@@ -273,40 +223,13 @@ void TestRegisterAndCanaryPreservationMultiFiber() {
     Require(_sceFiberInitializeImpl_nid_postfix(g_fiberB, "fiber_b", PingPongFiberBEntry, 200, g_stackB.stack, sizeof(g_stackB.stack), nullptr, 0) == SCE_OK);
     Require(_sceFiberInitializeImpl_nid_postfix(g_fiberC, "fiber_c", LargeStackFiberCEntry, 300, g_stackC.stack, sizeof(g_stackC.stack), nullptr, 0) == SCE_OK);
 
-#if defined(__x86_64__) || defined(_M_X64)
-    register std::uint64_t callerRbx asm(CALLEE_SAVED_0) = 0x9999888877776666ull;
-    register std::uint64_t callerR12 asm(CALLEE_SAVED_1) = 0x8888777766665555ull;
-    register std::uint64_t callerR13 asm(CALLEE_SAVED_2) = 0x7777666655554444ull;
-    register std::uint64_t callerR14 asm(CALLEE_SAVED_3) = 0x6666555544443333ull;
-    register std::uint64_t callerR15 asm(CALLEE_SAVED_4) = 0x5555444433332222ull;
-    asm volatile("" : "+r"(callerRbx), "+r"(callerR12), "+r"(callerR13), "+r"(callerR14), "+r"(callerR15));
-#endif
-
     std::uint64_t returned = 0;
     Require(sceFiberRun_nid_postfix(g_fiberA, 101, &returned) == SCE_OK);
     Require(returned == 3000);
 
-#if defined(__x86_64__) || defined(_M_X64)
-    asm volatile("" : "+r"(callerRbx), "+r"(callerR12), "+r"(callerR13), "+r"(callerR14), "+r"(callerR15) : : "memory");
-    Require(callerRbx == 0x9999888877776666ull);
-    Require(callerR12 == 0x8888777766665555ull);
-    Require(callerR13 == 0x7777666655554444ull);
-    Require(callerR14 == 0x6666555544443333ull);
-    Require(callerR15 == 0x5555444433332222ull);
-#endif
-
     returned = 0;
     Require(sceFiberRun_nid_postfix(g_fiberA, 3001, &returned) == SCE_OK);
     Require(returned == 3002);
-
-#if defined(__x86_64__) || defined(_M_X64)
-    asm volatile("" : "+r"(callerRbx), "+r"(callerR12), "+r"(callerR13), "+r"(callerR14), "+r"(callerR15) : : "memory");
-    Require(callerRbx == 0x9999888877776666ull);
-    Require(callerR12 == 0x8888777766665555ull);
-    Require(callerR13 == 0x7777666655554444ull);
-    Require(callerR14 == 0x6666555544443333ull);
-    Require(callerR15 == 0x5555444433332222ull);
-#endif
 
     VerifyStackCanaries(g_stackA, 0xaaaa0000);
     VerifyStackCanaries(g_stackB, 0xbbbb0000);

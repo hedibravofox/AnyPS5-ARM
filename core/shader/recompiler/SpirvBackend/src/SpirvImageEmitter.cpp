@@ -28,11 +28,7 @@ namespace ShaderRecompiler {
 namespace {
 
 void EmitImageAtomicOrdering(SpirvEmitterState& state) {
-#ifdef __APPLE__
     state.module.AddFunction(spv::OpMemoryBarrier, ConstantU32(state, spv::ScopeDevice), ConstantU32(state, spv::MemorySemanticsAcquireReleaseMask | spv::MemorySemanticsImageMemoryMask));
-#else
-    static_cast<void>(state);
-#endif
 }
 
 struct ImageEmitAccess {

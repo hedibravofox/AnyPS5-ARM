@@ -1,5 +1,6 @@
 #include "prx/libSceAgcDriver/Execution/include/MslDrawVerifier.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MslReference.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DrawVerifier.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
@@ -7,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -71,6 +73,7 @@ void Report(Counts& counts) {
 }
 
 void Skip(const char* reason) {
+    if (auto* reference = InstalledReferenceRecorder()) reference->Skip(ReferenceKind::Draw, reason);
     auto& counts = DrawCounts();
     std::lock_guard lock(counts.mutex);
     ++counts.skipped[reason];
@@ -111,13 +114,27 @@ struct Plane {
     VkDeviceSize bytes = 0;
 };
 
+constexpr std::uint64_t HeldCopyLimit = std::uint64_t{4} << 30u;
+std::atomic<std::uint64_t> heldCopyBytes{0};
+std::atomic<std::uint64_t> heldCopyPeak{0};
+
 struct Copies {
+    Copies() = default;
+    Copies(const Copies&) = delete;
+    Copies& operator=(const Copies&) = delete;
+    ~Copies() { heldCopyBytes.fetch_sub(held, std::memory_order_relaxed); }
+
+    std::uint64_t held = 0;
     std::vector<Plane> planes;
     std::shared_ptr<Buffer> pre;
     std::shared_ptr<Buffer> spirv;
+    std::shared_ptr<Buffer> again;
     std::shared_ptr<Buffer> msl;
     std::uint64_t program = 0;
     std::vector<std::uint64_t> variants;
+    std::vector<std::uint64_t> modules;
+    std::uint64_t number = 0;
+    bool ran = false;
 };
 
 void Barrier(const Context& context, VkCommandBuffer commands) {
@@ -292,22 +309,50 @@ bool Before(VerifiedDraw& draw, VerifiedRecording& recording) {
     recording.Keep(copies->pre);
     recording.Keep(copies->spirv);
     recording.Keep(copies->msl);
+    if (auto* reference = InstalledReferenceRecorder()) {
+        copies->number = reference->Next(ReferenceKind::Draw);
+        copies->again = std::make_shared<Buffer>(draw.context, static_cast<std::size_t>(total), usage);
+        recording.Keep(copies->again);
+    }
+    copies->held = total * (copies->again != nullptr ? 4u : 3u);
+    const auto held = heldCopyBytes.fetch_add(copies->held, std::memory_order_relaxed) + copies->held;
+    if (held > heldCopyPeak.load(std::memory_order_relaxed)) heldCopyPeak.store(held, std::memory_order_relaxed);
     copies->variants = draw.variants;
+    copies->modules = draw.modules;
     copies->program = draw.variants.empty() ? 0u : draw.variants.front();
     ToBuffer(draw, recording, *copies, *copies->pre);
     draw.state = copies;
+    draw.runs = copies->again != nullptr ? 2u : 1u;
     return true;
 }
 
 void Between(VerifiedDraw& draw, VerifiedRecording& recording) {
     auto& copies = *static_cast<Copies*>(draw.state.get());
-    ToBuffer(draw, recording, copies, *copies.spirv);
+    ToBuffer(draw, recording, copies, std::exchange(copies.ran, true) ? *copies.again : *copies.spirv);
     FromBuffer(draw, recording, copies, *copies.pre);
+}
+
+void RecordReference(const Copies& copies) {
+    auto* reference = InstalledReferenceRecorder();
+    if (reference == nullptr) return;
+    copies.pre->Invalidate();
+    copies.again->Invalidate();
+    ReferenceRun run;
+    run.kind = ReferenceKind::Draw;
+    run.number = copies.number;
+    run.modules = copies.modules;
+    run.before = copies.pre->Bytes();
+    run.spirv = copies.spirv->Bytes();
+    run.again = copies.again->Bytes();
+    run.metal = copies.msl->Bytes();
+    for (const auto& plane : copies.planes) run.targets.push_back({static_cast<std::size_t>(plane.offset), static_cast<std::size_t>(plane.bytes), {}});
+    reference->Record(run);
 }
 
 void Compare(const std::shared_ptr<Copies>& copies) {
     copies->spirv->Invalidate();
     copies->msl->Invalidate();
+    RecordReference(*copies);
     const auto spirvBytes = copies->spirv->Bytes();
     const auto mslBytes = copies->msl->Bytes();
     struct Difference {
@@ -368,7 +413,11 @@ void After(VerifiedDraw& draw, VerifiedRecording& recording) {
     recording.OnComplete([copies] { Compare(copies); });
 }
 
-constexpr DrawVerifier Verifier{&Twin, &Before, &Between, &After, &Skip};
+bool Full() {
+    return heldCopyBytes.load(std::memory_order_relaxed) >= HeldCopyLimit;
+}
+
+constexpr DrawVerifier Verifier{&Twin, &Before, &Between, &After, &Skip, &Full};
 
 }
 
@@ -379,6 +428,7 @@ void InstallMslDrawVerifier() noexcept {
             auto& counts = DrawCounts();
             std::lock_guard lock(counts.mutex);
             Print(counts);
+            std::fprintf(stderr, "[msl-verify] copies of checked draws held at once: at most %llu MiB, limit %llu MiB\n", static_cast<unsigned long long>(heldCopyPeak.load(std::memory_order_relaxed) >> 20u), static_cast<unsigned long long>(HeldCopyLimit >> 20u));
         });
         return true;
     }();

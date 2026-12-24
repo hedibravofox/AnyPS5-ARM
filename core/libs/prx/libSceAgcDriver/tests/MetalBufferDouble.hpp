@@ -529,6 +529,7 @@ const AgcDriver::Metal::TestHooks* MockBufferHooks() {
         },
         .beginPass = +[](VkCommandBuffer commands, const AgcDriver::Metal::PassTargets& targets, VkSubpassContents contents) {
             if (BegunPassObserver() != nullptr) BegunPassObserver()(targets, contents);
+            if (!IsMockHandle(commands)) return false;
             VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
             begin.renderArea.extent = {targets.width, targets.height};
             return RouteUnobservedCommand<PFN_vkCmdBeginRenderPass>(Proc, "vkCmdBeginRenderPass", commands, &begin, contents);

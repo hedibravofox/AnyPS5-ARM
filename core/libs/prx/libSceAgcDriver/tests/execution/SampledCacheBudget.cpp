@@ -171,16 +171,10 @@ public:
             while (family < count && (families[family].queueFlags & VK_QUEUE_COMPUTE_BIT) == 0) ++family;
             Require(family < count, "no Vulkan compute queue");
             const float priority = 1;
-            const float priorities[2]{1, 1};
             VkDeviceQueueCreateInfo queue{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
             queue.queueFamilyIndex = family;
             queue.queueCount = 1;
             queue.pQueuePriorities = &priority;
-            VkDeviceQueueCreateInfo settle{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
-            settle.queueCount = 1;
-            settle.pQueuePriorities = &priority;
-            constexpr std::uint32_t noSettleFamily = UINT32_MAX;
-            std::uint32_t settleFamily = noSettleFamily;
             VkPhysicalDeviceFeatures supported{};
             function<PFN_vkGetPhysicalDeviceFeatures>("vkGetPhysicalDeviceFeatures")(context.physical, &supported);
             VkPhysicalDeviceFeatures enabled{};
@@ -199,9 +193,8 @@ public:
                 context.hostImportAlignment = hostProperties.minImportedHostPointerAlignment;
             }
             VkDeviceCreateInfo device{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &address};
-            const std::array<VkDeviceQueueCreateInfo, 2> queueInfos{queue, settle};
-            device.queueCreateInfoCount = settleFamily != noSettleFamily && settleFamily != family ? 2 : 1;
-            device.pQueueCreateInfos = queueInfos.data();
+            device.queueCreateInfoCount = 1;
+            device.pQueueCreateInfos = &queue;
             AgcDriver::Tests::PortabilitySubset subset;
             subset.Enable(context.physical, function<PFN_vkEnumerateDeviceExtensionProperties>("vkEnumerateDeviceExtensionProperties"),
                 function<PFN_vkGetPhysicalDeviceFeatures2>("vkGetPhysicalDeviceFeatures2"), extensionsEnabled, device);
@@ -250,7 +243,6 @@ private:
 
     void release() noexcept {
         if (context.device != VK_NULL_HANDLE) ClearHostImports(context.device);
-        if (context.settlePool != VK_NULL_HANDLE) context.Function<PFN_vkDestroyCommandPool>("vkDestroyCommandPool")(context.device, context.settlePool, nullptr);
         if (context.pool != VK_NULL_HANDLE) context.Function<PFN_vkDestroyCommandPool>("vkDestroyCommandPool")(context.device, context.pool, nullptr);
         context.bufferPool.reset();
         if (context.device != VK_NULL_HANDLE) function<PFN_vkDestroyDevice>("vkDestroyDevice")(context.device, nullptr);

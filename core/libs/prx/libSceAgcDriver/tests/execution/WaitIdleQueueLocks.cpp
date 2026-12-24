@@ -43,16 +43,12 @@ int main() {
         if (!device) return VulkanTestSkipped;
         const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(*device);
         std::size_t checked = 0;
-        if (context.settleQueue != VK_NULL_HANDLE && context.settleQueueMutex != nullptr) {
-            Require(WaitIdleWaitsFor(*device, *context.settleQueueMutex), "vkDeviceWaitIdle ran while another thread held the settle queue");
-            ++checked;
-        }
         if (context.sparseQueue != VK_NULL_HANDLE && context.sparseQueueMutex != nullptr) {
             Require(WaitIdleWaitsFor(*device, *context.sparseQueueMutex), "vkDeviceWaitIdle ran while another thread held the sparse queue");
             ++checked;
         }
         if (checked == 0) {
-            std::cout << "skipped, the device has no settle or sparse queue; nothing to check\n";
+            std::cout << "skipped, the device has no sparse queue; nothing to check\n";
             return VulkanTestSkipped;
         }
         std::cout << "wait idle queue lock tests passed\n";

@@ -47,13 +47,9 @@ struct HostImport {
     // Identity for the life of this import (see HostImportSerial); 0 until first asked for.
     std::uint64_t serial = 0;
     bool unwatched = false;
-    bool settleOnDemand = false;
-    bool dmaBuf = false;
     bool joined = false;
     bool label = false;
-    std::shared_ptr<void> chunk;
     mutable std::uint64_t lastUse = 0;
-    std::uint64_t lead = 0;
     std::uint64_t memoryBase = 0;
     std::uint64_t pinnedBytes = 0;
     std::uint32_t memoryType = std::numeric_limits<std::uint32_t>::max();
@@ -62,7 +58,7 @@ struct HostImport {
 };
 
 inline VkDeviceSize HostImportOffset(const HostImport& import, std::uint64_t address) {
-    return address - import.base + import.lead;
+    return address - import.base;
 }
 
 inline bool HostImportDeviceLocal(const Context& context, const HostImport& import) {
@@ -75,7 +71,7 @@ struct HostImportStart {
 };
 
 inline HostImportStart HostImportBufferStart(const HostImport& import) {
-    return {import.base - import.lead, import.address - import.lead};
+    return {import.base, import.address};
 }
 
 enum class ImportWatch : std::uint8_t { Watch, Unwatch };
@@ -88,18 +84,14 @@ struct ImportProbe {
     std::uint32_t writtenAtImport = 0;
     std::uint32_t writtenAfterSubmit = 0;
     std::uint32_t writtenAfterSecondSubmit = 0;
-    std::uint32_t writtenDuringSettle = 0;
-    std::uint32_t writtenAfterSettle = 0;
     std::uint32_t writtenByCpu = 0;
     std::uint32_t writtenAfterFill = 0;
     std::uint32_t staleAfterFill = 0;
 };
 
 ImportProbe ProbeImportWriteProtection(const Context& context);
-ImportProbe ProbeDmaBufImportWriteProtection(const Context& context);
 ImportWatch PrepareImportWatch(const Context& context);
 void SetImportWatch(const Context& context, ImportWatch watch);
-bool DmaBufImportSelected(const Context& context);
 
 enum class ImportRequester : std::uint8_t { Map, Build, Access, Join, Segment, ColorTarget, Label };
 inline constexpr std::size_t ImportRequesterCount = 7;
@@ -136,7 +128,6 @@ void ReportHostImports();
 // (alignment and budget permitting), or null. Bytes at `address` are at `HostImportOffset(*import,
 // address)` in the import's buffer.
 const HostImport* HostImportFor(const Context& context, std::uint64_t address, std::size_t bytes, ImportRequester requester = ImportRequester::Access);
-bool HostImportUsesDmaBuf(const Context& context, std::uint64_t address, std::size_t bytes);
 const HostImport* ExistingHostImportFor(const Context& context, std::uint64_t address, std::size_t bytes);
 const HostImport* HostImportJoinedFor(const Context& context, std::uint64_t address, std::size_t bytes);
 struct HostImportCopy {
@@ -147,8 +138,6 @@ struct HostImportCopy {
 std::vector<HostImportCopy> ExistingHostImportCopies(const Context& context, std::uint64_t address, std::size_t bytes);
 void RequireGpuLockBeforeImports(const char* where);
 bool ImportsHeldByThisThread();
-bool WatchedAfterSettle(const Context& context, std::uint64_t address, std::size_t bytes);
-void SettleOwnImports(const Context& context, std::uint64_t address, std::size_t bytes);
 std::shared_ptr<HostImport> UnregisteredHostImport(const Context& context, std::uint64_t address, std::size_t bytes);
 void SetHostImportWindow(std::uint64_t bytes);
 // Tests: the window of one large registered range (64 MiB) and the import budget (0: the configured one).
@@ -158,7 +147,6 @@ std::uint64_t HostImportBudgetFor(const VkPhysicalDeviceMemoryProperties& memory
 VkPhysicalDeviceMemoryBudgetPropertiesEXT UsageWithoutHostImports(const VkPhysicalDeviceMemoryProperties& memory, VkPhysicalDeviceMemoryBudgetPropertiesEXT reported, std::uint64_t liveBytes, bool importsInUsage);
 std::uint64_t HostImportBudgetWith(std::uint64_t configured, bool set, std::uint64_t reported, bool allocationFailed, std::uint64_t ceiling);
 void SetAddressCopyLimit(std::uint64_t bytes);
-void SetHostImportDeferredSettles(bool enabled);
 void SetHeapMirrorRetry(bool enabled);
 void SetImportRetireCredit(bool enabled);
 // The larger of 6 GiB and half the physical memory, at most the largest host heap less the larger of 2 GiB and half
@@ -171,17 +159,6 @@ void NoteHostImportFrame();
 std::uint64_t HostImportFramesEnded();
 std::uint64_t HostImportEpoch();
 std::uint64_t HostImportBudgetRemaining(const Context& context);
-struct HostImportSettleCounts {
-    std::uint64_t submitted = 0;
-    std::uint64_t waited = 0;
-    std::uint64_t rewatched = 0;
-    std::uint64_t parked = 0;
-    std::uint64_t unmapWaits = 0;
-    std::uint64_t keptCompared = 0;
-};
-HostImportSettleCounts HostImportSettles();
-// Tests: how many imports settleImport has used on the settle queue.
-std::uint64_t HostImportsSettled();
 bool ImportMappedRanges(const Context& context, const GuestAllocations::Mapped& ranges, std::uint64_t generation, bool adoptDevice);
 // Whether an existing import covers [address, address + bytes), without reconciling the imports
 // with the registry or making one (HostImportFor may take a registry lease): a hint for choices

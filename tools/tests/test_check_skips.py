@@ -237,24 +237,6 @@ class CtestSkipPolicyTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                     self.assertIn(f"error: guest_probe skipped: {expected}", result.stdout)
 
-    def test_worker_affinity_without_a_reserved_core_is_expected_on_linux(self):
-        banner = "[src/HostCpu.cpp:220 operator()] host CPU AMD Ryzen 9 7950X3D 16-Core Processor: has SSE, SSE2, AVX2; lacks none"
-        cases = (
-            ("agc_worker_affinity", f"{banner}\nthis host reserves no committer core", 0),
-            ("agc_worker_affinity_explicit", f"{banner}\n[time] scheduler tick raised to 0.5 ms\nthis host reserves no committer core", 0),
-            ("agc_worker_affinity", "this host reserves no committer core\nanother line", 1),
-            ("agc_worker_affinity", banner, 1),
-            ("guest_probe", f"{banner}\nthis host reserves no committer core", 1),
-        )
-        with tempfile.TemporaryDirectory() as directory:
-            junit = Path(directory) / "junit.xml"
-            for name, output, code in cases:
-                with self.subTest(name=name, output=output):
-                    junit.write_text(f'<testsuite><testcase name="{name}"><skipped message="SKIP_RETURN_CODE=77"/><system-out>{output}</system-out></testcase></testsuite>', encoding="utf-8")
-                    result = subprocess.run([sys.executable, "-I", str(TOOL), str(junit), "--job", "linux"],
-                                            capture_output=True, encoding="utf-8")
-                    self.assertEqual(result.returncode, code, result.stdout + result.stderr)
-
     def test_stated_reason_is_quoted_unchanged(self):
         reports = (
             ('<skipped message="SKIP_RETURN_CODE=77"/><system-out>host CPU has SSE2\nskipped, flaky</system-out>', "skipped, flaky"),
@@ -412,7 +394,7 @@ class DeviceSkipPolicyTests(unittest.TestCase):
             "[src/HostCpu.cpp:220 operator()] host CPU has SSE2 AVX AVX2",
             "[src/VulkanDevice.cpp:2666 VulkanDevice] Vulkan device ready device=0x2 queue=0x3 family=0",
             "[write-watch] host imports resolve write protection: yes",
-            "[gpu] open /dev/udmabuf: No such file or directory; using a fallback",
+            "[gpu] host import budget lowered to the 512.0 MiB pinned after vkAllocateMemory failed 3 times in a row",
             "[src/VulkanDevice.cpp:2758 VulkanDevice] Swapchain created swapchain=0x4 extent=1152x648 images=4",
             "[shader-disk-cache] cache (source version 5110620204023565, format 60)",
             "[videoout] HDR output available: peak 1000.0 nits, full frame 600.0 nits, black 0.0050 nits",

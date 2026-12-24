@@ -128,8 +128,9 @@ private:
             uses.defaults.emplace(*id, *value);
             return;
         }
+        const bool merge = words[1].starts_with("APS5_MERGE_SLOT_");
         for (std::size_t index = 2; index < words.size(); ++index) {
-            if (const auto binding = SlotBinding(words[index])) Use(*binding, {});
+            if (const auto binding = merge ? Suffix(words[index], "APS5_SLOT_0_") : SlotBinding(words[index])) Use(*binding, {});
         }
     }
 

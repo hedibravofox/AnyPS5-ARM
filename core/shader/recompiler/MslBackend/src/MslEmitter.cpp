@@ -5679,7 +5679,9 @@ static inline float aps5_quantize(float texel, uint4 words) {
         storesImages = true;
         const auto prefix = "s" + Name(instruction) + "_";
         const auto data = Arg(instruction, instruction.ArgumentCount() - 2u);
-        Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
+        const auto active = Arg(instruction, instruction.ArgumentCount() - 1u);
+        const auto word3 = Spec(PipelineSpecialization::BufferBase + memory.resource * PipelineSpecialization::BufferWords + 1u);
+        Line("if (" + (memory.typed ? active : active + " && " + word3 + " != 0u") + ") {");
         ++indent;
         Line(BufferSetup(instruction, memory, prefix));
         Line("if (" + prefix + "d.valid) {");

@@ -85,6 +85,7 @@ inline constexpr std::uint32_t MslModuleMaxControlPoints = 32u;
 
 MslProgram EmitMsl(const IrProgram& program, const ShaderStageInputInfo& inputInfo, const CompiledBindingLayout& bindings, const ShaderTargetOptions& target);
 bool WritesNoMslText(IrOpcode opcode);
+std::string_view MslInterpolationText();
 bool IsMslModuleWords(std::span<const std::uint32_t> words);
 std::vector<std::uint32_t> PackMslModuleWords(const MslProgram& program);
 MslProgram UnpackMslModuleWords(std::span<const std::uint32_t> words);

@@ -5,6 +5,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "RuntimeAbi.hpp"
 #include "VulkanTestDevice.hpp"
+#include "prx/libSceAgcDriver/tests/TestShader.hpp"
 #include <array>
 #include <chrono>
 #include <cstdio>
@@ -104,7 +105,7 @@ void CheckFailedBuildAhead() {
     auto device = OpenVulkanTestDevice();
     if (!device) return;
     ShaderRecompiler::RecompileResult failing;
-    failing.spirv = std::vector<std::uint32_t>{0x07230203u, 0x00010300u, 0u, 16u, 0u};
+    failing.msl = TestShaderText("", 1u);
     failing.runtimeAbiVersion = ShaderRecompiler::RuntimeAbi::Version + 1u;
     const auto first = device->ComputePipelineAhead(failing);
     if (first == Ahead::Unavailable) return;
@@ -121,7 +122,7 @@ void CheckFailedBuildAhead() {
     Require(device->ComputePipelineAhead(failing) == Ahead::Unavailable, "a build ahead that failed left its compute pipeline queued, so every dispatch of it would be skipped");
     Require(device->AwaitComputePipelineAhead(failing, std::chrono::steady_clock::now()), "a dispatch waiting for a build ahead that failed was skipped instead of building the pipeline itself");
     ShaderRecompiler::RecompileResult abandoned;
-    abandoned.spirv = std::vector<std::uint32_t>{0x07230203u, 0x00010300u, 0u, 17u, 0u};
+    abandoned.msl = TestShaderText("", 2u);
     Require(device->ComputePipelineAhead(abandoned) == Ahead::Start, "a second compute pipeline was not handed out for a build ahead");
     device->AbandonComputePipelineAhead(abandoned);
     Require(device->ComputePipelineAhead(abandoned) == Ahead::Unavailable, "an abandoned build ahead left its compute pipeline queued");

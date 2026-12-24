@@ -5,6 +5,8 @@
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "VulkanTestDevice.hpp"
 #include "FixtureDeviceSelection.hpp"
+#include "ReadPastEnd_msl.h"
+#include "prx/libSceAgcDriver/tests/TestShader.hpp"
 #include "../AllocationFailure.hpp"
 #include "../SlabReturn.hpp"
 #include "FixtureVulkanLoader.hpp"
@@ -364,48 +366,6 @@ void DeviceBindingFailures(const Context& context) {
     Require(failures == 0, "a failed device buffer bind retained or reused an unbound buffer");
 }
 
-void Emit(std::vector<std::uint32_t>& words, std::uint32_t opcode, std::initializer_list<std::uint32_t> operands) {
-    words.push_back(static_cast<std::uint32_t>((operands.size() + 1u) << 16u) | opcode);
-    words.insert(words.end(), operands);
-}
-
-std::vector<std::uint32_t> CopyPastEndModule() {
-    enum : std::uint32_t { Void = 1, FunctionType, Uint, Words, Block, BlockPointer, Source, Destination, UintPointer, Zero, Index, Main, Label, SourcePointer, Value, DestinationPointer, Bound };
-    constexpr std::uint32_t storageBuffer = 12;
-    std::vector<std::uint32_t> words{0x07230203u, 0x00010300u, 0u, Bound, 0u};
-    Emit(words, 17, {1});
-    Emit(words, 14, {0, 1});
-    Emit(words, 15, {5, Main, 0x6e69616du, 0u});
-    Emit(words, 16, {Main, 17, 1, 1, 1});
-    Emit(words, 71, {Words, 6, 4});
-    Emit(words, 71, {Block, 2});
-    Emit(words, 72, {Block, 0, 35, 0});
-    Emit(words, 71, {Source, 34, 0});
-    Emit(words, 71, {Source, 33, 0});
-    Emit(words, 71, {Destination, 34, 0});
-    Emit(words, 71, {Destination, 33, 1});
-    Emit(words, 19, {Void});
-    Emit(words, 33, {FunctionType, Void});
-    Emit(words, 21, {Uint, 32, 0});
-    Emit(words, 29, {Words, Uint});
-    Emit(words, 30, {Block, Words});
-    Emit(words, 32, {BlockPointer, storageBuffer, Block});
-    Emit(words, 59, {BlockPointer, Source, storageBuffer});
-    Emit(words, 59, {BlockPointer, Destination, storageBuffer});
-    Emit(words, 32, {UintPointer, storageBuffer, Uint});
-    Emit(words, 43, {Uint, Zero, 0});
-    Emit(words, 43, {Uint, Index, PastEnd});
-    Emit(words, 54, {Void, Main, 0, FunctionType});
-    Emit(words, 248, {Label});
-    Emit(words, 65, {UintPointer, SourcePointer, Source, Zero, Index});
-    Emit(words, 61, {Uint, Value, SourcePointer});
-    Emit(words, 65, {UintPointer, DestinationPointer, Destination, Zero, Zero});
-    Emit(words, 62, {DestinationPointer, Value});
-    Emit(words, 253, {});
-    Emit(words, 56, {});
-    return words;
-}
-
 std::uint32_t ReadPastEnd(const Context& context, AgcDriver::Graphics::Buffer& source, AgcDriver::Graphics::Buffer& destination) {
     const std::array<VkDescriptorSetLayoutBinding, 2> bindings{{{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}}};
     VkDescriptorSetLayoutCreateInfo setLayoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
@@ -438,7 +398,7 @@ std::uint32_t ReadPastEnd(const Context& context, AgcDriver::Graphics::Buffer& s
     }
     context.Function<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets")(context.device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
 
-    const auto module = CopyPastEndModule();
+    const auto module = TestShaderText("#define PAST_END " + std::to_string(PastEnd) + "u\n" + READ_PAST_END_MSL);
     VkShaderModuleCreateInfo moduleInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     moduleInfo.codeSize = module.size() * sizeof(std::uint32_t);
     moduleInfo.pCode = module.data();

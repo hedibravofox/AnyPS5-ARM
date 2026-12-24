@@ -1,0 +1,2 @@
+target_sources(agc_driver_oversized_descriptor_sets_tests PRIVATE ${agcTestMslHeaders})
+target_include_directories(agc_driver_oversized_descriptor_sets_tests PRIVATE ${agcTestShaderGeneratedRoot})

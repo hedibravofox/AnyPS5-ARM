@@ -530,13 +530,13 @@ void verifyPrebuiltPackOwnership(const std::filesystem::path& directory) {
         require(!first.artifact.msl.empty() && first.artifact.msl.Mapped() && first.artifact.msl.StoredBytes().data() == second.artifact.msl.StoredBytes().data(), "packed MSL was copied instead of sharing its mapping");
     }
     requireSameVariant(variant, first, "packed variant outlives its pack");
-    auto edited = first.artifact.spirv;
+    auto edited = first.artifact.msl;
     edited[0] ^= 1u;
-    require(edited.Words().data() != first.artifact.spirv.Words().data() && edited.Words()[0] != first.artifact.spirv.Words()[0], "editing packed SPIR-V modified the shared mapping");
+    require(edited.Words().data() != first.artifact.msl.Words().data() && edited.Words()[0] != first.artifact.msl.Words()[0], "editing packed MSL modified the shared mapping");
     first = {};
     requireSameVariant(variant, second, "last packed variant retains its mapping");
     std::vector<std::byte> published;
-    require(ReadWholeFile(path, published) && published == packBytes({{key, EncodeEntry(key, variant)}}), "editing packed SPIR-V modified the cache file");
+    require(ReadWholeFile(path, published) && published == packBytes({{key, EncodeEntry(key, variant)}}), "editing packed MSL modified the cache file");
     second = {};
     const auto offset = sizeof(PackHeader) + sizeof(PackRecord);
     published.insert(published.begin() + offset, std::byte{});
@@ -554,9 +554,9 @@ void verifyPrebuiltPackOwnership(const std::filesystem::path& directory) {
         CachePack pack(path);
         require(pack.Valid(), "an unaligned packed entry was rejected");
         require(pack.Load(key, first, timings) == LoadStatus::Loaded && pack.Load(key, second, timings) == LoadStatus::Loaded, "an unaligned packed entry did not load");
-        const auto stored = first.artifact.spirv.StoredBytes().data();
-        require(first.artifact.spirv.Mapped() && stored == second.artifact.spirv.StoredBytes().data(), "an unaligned packed module was copied instead of sharing its mapping");
-        require(reinterpret_cast<std::uintptr_t>(first.artifact.spirv.Words().data()) % alignof(std::uint32_t) == 0u, "an unaligned packed module did not unpack into aligned storage");
+        const auto stored = first.artifact.msl.StoredBytes().data();
+        require(first.artifact.msl.Mapped() && stored == second.artifact.msl.StoredBytes().data(), "an unaligned packed module was copied instead of sharing its mapping");
+        require(reinterpret_cast<std::uintptr_t>(first.artifact.msl.Words().data()) % alignof(std::uint32_t) == 0u, "an unaligned packed module did not unpack into aligned storage");
     }
     requireSameVariant(variant, first, "unaligned packed variant outlives its pack");
     requireSameVariant(variant, second, "second unaligned packed variant outlives its pack");
@@ -1180,9 +1180,9 @@ void verifyPersist() {
     require(persisted != nullptr, "a persisted entry was not read back");
     const auto path = ShaderDiskCache::EntryDirectory() / ShaderDiskCache::EntryName(key);
     requireSameVariant(variant, *persisted, "persist round trip");
-    auto detached = persisted->artifact.spirv;
+    auto detached = persisted->artifact.msl;
     detached[0] ^= 1u;
-    require(detached[0] != persisted->artifact.spirv[0], "changing a copied mapped module changed its owner");
+    require(detached[0] != persisted->artifact.msl[0], "changing a copied mapped module changed its owner");
     require(WriteFileAtomically(path, std::vector<std::byte>(64, std::byte{0x5a})), "cannot replace the persisted entry");
     std::error_code error;
     std::filesystem::remove(path, error);
@@ -1196,9 +1196,9 @@ void verifyPackedModules() {
     auto variant = sampleVariant();
     std::vector<std::uint32_t> words(20000u);
     for (std::size_t index = 0; index < words.size(); ++index) words[index] = static_cast<std::uint32_t>(index % 97u) * 0x01010101u;
-    const auto text = std::vector<std::uint32_t>(words.rbegin(), words.rend());
-    variant.artifact.spirv = words;
-    variant.artifact.msl = text;
+    const auto other = std::vector<std::uint32_t>(words.rbegin(), words.rend());
+    variant.artifact.spirv = other;
+    variant.artifact.msl = words;
     const auto file = ShaderDiskCache::EncodeEntry(key, variant);
     require(!file.empty() && file.size() < words.size() * sizeof(std::uint32_t) / 2u, "an entry with repetitive modules is not packed");
 
@@ -1208,32 +1208,32 @@ void verifyPackedModules() {
     const auto before = ShaderDiskCache::Totals();
     CompiledVariant loaded;
     require(load(loaded), "a packed entry does not load");
-    const auto& spirv = loaded.artifact.spirv;
-    require(spirv.Mapped() && loaded.artifact.msl.Mapped(), "a loaded entry does not keep its modules in the file");
-    require(spirv.size() == words.size() && !spirv.empty() && spirv.ContentHash() == SharedSpirv(words).ContentHash() && loaded.artifact.ModuleHash() == SharedSpirv(text).ContentHash(), "a packed module's size or hash differs");
+    const auto& msl = loaded.artifact.msl;
+    require(msl.Mapped() && loaded.artifact.spirv.Mapped(), "a loaded entry does not keep its modules in the file");
+    require(msl.size() == words.size() && !msl.empty() && msl.ContentHash() == SharedSpirv(words).ContentHash() && loaded.artifact.ModuleHash() == SharedSpirv(words).ContentHash(), "a packed module's size or hash differs");
     require(ShaderDiskCache::Totals().unpacks == before.unpacks, "loading an entry or reading its hashes unpacked a module");
     {
-        const auto first = spirv.Unpacked();
-        const auto second = spirv.Unpacked();
+        const auto first = msl.Unpacked();
+        const auto second = msl.Unpacked();
         require(std::ranges::equal(first.Words(), words) && first.Words().data() == second.Words().data(), "two users of a packed module do not share its words");
-        require(first.ContentHash() == spirv.ContentHash() && ShaderDiskCache::Totals().unpacks == before.unpacks + 1u, "a shared module was unpacked twice or lost its hash");
+        require(first.ContentHash() == msl.ContentHash() && ShaderDiskCache::Totals().unpacks == before.unpacks + 1u, "a shared module was unpacked twice or lost its hash");
         auto edited = first;
         edited[0] ^= 1u;
-        require(first[0] == words[0] && spirv.Copy()[0] == words[0], "editing an unpacked module changed its source");
+        require(first[0] == words[0] && msl.Copy()[0] == words[0], "editing an unpacked module changed its source");
     }
-    require(ShaderDiskCache::Totals().unpacks == before.unpacks + 1u && std::ranges::equal(spirv.Unpacked().Words(), words) && ShaderDiskCache::Totals().unpacks == before.unpacks + 2u, "a module nobody uses stayed unpacked");
+    require(ShaderDiskCache::Totals().unpacks == before.unpacks + 1u && std::ranges::equal(msl.Unpacked().Words(), words) && ShaderDiskCache::Totals().unpacks == before.unpacks + 2u, "a module nobody uses stayed unpacked");
     {
-        auto sole = spirv.Unpacked();
+        auto sole = msl.Unpacked();
         sole[0] ^= 1u;
-        require(sole[0] != words[0] && spirv.Unpacked()[0] == words[0] && spirv[0] == words[0], "a write by the only user of an unpacked module changed its source");
+        require(sole[0] != words[0] && msl.Unpacked()[0] == words[0] && msl[0] == words[0], "a write by the only user of an unpacked module changed its source");
     }
-    ShaderDiskCache::ReleaseMapped(spirv);
-    ShaderDiskCache::ReleaseMapped(loaded.artifact.msl);
+    ShaderDiskCache::ReleaseMapped(msl);
+    ShaderDiskCache::ReleaseMapped(loaded.artifact.spirv);
     requireSameArtifact(variant.artifact, loaded.artifact, "a packed entry whose pages were released");
 
     CompiledVariant unmapped;
-    require(ShaderDiskCache::DecodeEntry(file, key, unmapped) == ShaderDiskCache::LoadStatus::Loaded && !unmapped.artifact.spirv.Mapped(), "an entry decoded from memory claims to be mapped");
-    ShaderDiskCache::ReleaseMapped(unmapped.artifact.spirv);
+    require(ShaderDiskCache::DecodeEntry(file, key, unmapped) == ShaderDiskCache::LoadStatus::Loaded && !unmapped.artifact.msl.Mapped(), "an entry decoded from memory claims to be mapped");
+    ShaderDiskCache::ReleaseMapped(unmapped.artifact.msl);
     requireSameArtifact(variant.artifact, unmapped.artifact, "a packed entry decoded from memory");
 
     auto damaged = file;
@@ -1244,10 +1244,17 @@ void verifyPackedModules() {
         require(WriteFileAtomically(path, broken), "cannot write the broken entry");
         const auto failures = ShaderDiskCache::Totals().loadFailures;
         CompiledVariant rejected;
-        require(!load(rejected) && rejected.artifact.spirv.empty() && ShaderDiskCache::Totals().loadFailures == failures + 1u, "a cut-off, damaged or older entry was used");
+        require(!load(rejected) && rejected.artifact.msl.empty() && ShaderDiskCache::Totals().loadFailures == failures + 1u, "a cut-off, damaged or older entry was used");
         require(ShaderDiskCache::Persist(key, variant) != nullptr && load(rejected), "a broken entry was not replaced");
         requireSameArtifact(variant.artifact, rejected.artifact, "an entry written over a broken one");
     }
+    variant.artifact.spirv = SharedSpirv{};
+    CompiledVariant textAlone;
+    require(ShaderDiskCache::Persist(key, variant) != nullptr && load(textAlone), "an entry without SPIR-V does not load");
+    require(textAlone.artifact.spirv.empty() && textAlone.artifact.msl.Mapped(), "an entry without SPIR-V does not keep its MSL module in the file");
+    ShaderDiskCache::ReleaseMapped(textAlone.artifact.spirv);
+    ShaderDiskCache::ReleaseMapped(textAlone.artifact.msl);
+    requireSameArtifact(variant.artifact, textAlone.artifact, "an entry without SPIR-V whose pages were released");
     std::error_code error;
     std::filesystem::remove(path, error);
 }
@@ -1262,8 +1269,8 @@ void verifyReleaseMapped() {
     const auto variant = sampleVariant();
     const auto persisted = ShaderDiskCache::Persist(key, variant);
     require(persisted != nullptr, "a persisted entry was not read back");
-    ShaderDiskCache::ReleaseMapped(persisted->artifact.spirv);
-    ShaderDiskCache::ReleaseMapped(persisted->artifact.spirv);
+    ShaderDiskCache::ReleaseMapped(persisted->artifact.msl);
+    ShaderDiskCache::ReleaseMapped(persisted->artifact.msl);
     requireSameArtifact(variant.artifact, persisted->artifact, "a mapped entry whose pages were released");
 }
 
@@ -1287,6 +1294,7 @@ struct ComputeRequest {
         request.target.supportedCapabilities = capabilities;
         request.target.supportedExtensions = extensions;
         request.target.bdaAbiVersion = 1u;
+        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = useCache;
     }
@@ -1300,8 +1308,8 @@ int runLoadingProcess() {
     ComputeRequest fresh(false);
     const auto compiled = Recompile(fresh.request);
     requireSameResult(compiled, loaded, "loaded against compiled");
-    require(!loaded.spirv.empty(), "the loaded SPIR-V is empty");
-    std::cout << "second process loaded " << loaded.spirv.size() << " SPIR-V words from the disk cache\n";
+    require(!loaded.msl.empty(), "the loaded MSL is empty: " + loaded.mslRefusal);
+    std::cout << "second process loaded " << loaded.msl.size() << " MSL words from the disk cache\n";
     return 0;
 }
 
@@ -1312,7 +1320,7 @@ void verifyAcrossProcesses(const std::filesystem::path& self) {
     ShaderDiskCache::Flush();
     const auto after = ShaderDiskCache::Totals();
     require(after.misses == before.misses + 1 && after.writes == before.writes + 1, "the first compile was not looked up and stored");
-    require(!compiled.spirv.empty(), "the compile produced no SPIR-V");
+    require(!compiled.msl.empty(), "the compile produced no MSL: " + compiled.mslRefusal);
     require(RunSelf(self, "--load") == 0, "the loading process failed");
 }
 
@@ -1337,7 +1345,7 @@ void requireImageAtomicModules(bool useCache) {
     for (const auto format : {ImageAtomicRequest::Format32UInt, ImageAtomicRequest::Format8UInt}) {
         ImageAtomicRequest atomic(useCache, format);
         const auto written = Recompile(atomic.base.request);
-        require(!written.spirv.empty() && !written.msl.empty() && written.mslRefusal.empty(), "an image atomic on format " + std::to_string(format) + " has no MSL module: " + written.mslRefusal);
+        require(!written.msl.empty() && written.mslRefusal.empty(), "an image atomic on format " + std::to_string(format) + " has no MSL module: " + written.mslRefusal);
     }
 }
 
@@ -1461,7 +1469,7 @@ void verifyInvocationIsolation() {
     require(first.variantId != 0 && first.variantId == second.variantId, "a buffer address change did not reuse the artifact");
     require(second.cacheHit, "the second invocation missed the compiled cache");
     requireSameArtifact(first, second, "invocations sharing an artifact");
-    require(first.spirv.data() == second.spirv.data(), "invocations duplicated SPIR-V storage");
+    require(first.msl.data() == second.msl.data(), "invocations duplicated MSL storage");
     require(!sameBindings(first.bindings, second.bindings) || first.pushConstants != second.pushConstants, "the second invocation reused stale resource data");
     request.userData[0] -= 0x10000u;
     const auto restored = Recompile(request.request);
@@ -1484,17 +1492,17 @@ void verifyInvocationIsolation() {
         const auto changed = Recompile(request.request);
         require(changed.cacheHit && first.variantId == changed.variantId, "buffer metadata changed the compiled variant");
         if ((descriptor[0] & 3u) == (original[0] & 3u) && (descriptor[1] & 0xffff0000u) == (original[1] & 0xffff0000u) && descriptor[3] == original[3] && (descriptor[0] != 0u || (descriptor[1] & 0xffffu) != 0u)) {
-            require(first.spirv.data() == changed.spirv.data() && first.PipelineVariantId() == changed.PipelineVariantId(), "buffer address or size rebuilt the specialized module");
+            require(first.msl.data() == changed.msl.data() && first.PipelineVariantId() == changed.PipelineVariantId(), "buffer address or size rebuilt the specialized module");
         }
         if (descriptor[2] == 0u) {
-            require(first.spirv.data() == changed.spirv.data() && first.PipelineVariantId() == changed.PipelineVariantId(), "a null V# did not specialize with the bound slot's substitute");
+            require(first.msl.data() == changed.msl.data() && first.PipelineVariantId() == changed.PipelineVariantId(), "a null V# did not specialize with the bound slot's substitute");
             continue;
         }
         ComputeRequest fresh(false);
         fresh.userData = descriptor;
         requireSameResult(Recompile(fresh.request), changed, "reused binding plan against fresh compilation");
         const auto repeated = Recompile(request.request);
-        require(changed.spirv.data() == repeated.spirv.data() && changed.PipelineVariantId() == repeated.PipelineVariantId(), "buffer specialization did not reuse its module");
+        require(changed.msl.data() == repeated.msl.data() && changed.PipelineVariantId() == repeated.PipelineVariantId(), "buffer specialization did not reuse its module");
     }
     request.userData = original;
     request.userData[3] |= 0x40000000u;
@@ -1513,28 +1521,39 @@ void verifyBufferAlignmentSpecialization() {
     const auto misses = diskMisses();
     const auto aligned = Recompile(request.request);
     const auto countAtomics = [](const RecompileResult& result) {
+        const auto text = UnpackMslModuleWords(result.msl.Words()).source;
+        constexpr std::string_view field = "b.misalignment = ";
+        const auto use = text.find(field);
+        require(use != std::string::npos, "the buffer store takes no misalignment constant");
+        const auto name = text.substr(use + field.size(), text.find(';', use) - use - field.size());
+        const auto define = "#define " + name + " ";
+        const auto definition = text.find(define);
+        require(definition != std::string::npos, "the misalignment constant has no value");
+        const auto misalignment = static_cast<std::uint32_t>(std::stoul(text.substr(definition + define.size()), nullptr, 0));
+        const auto store = text.find("static inline void aps5_write_dword(");
+        const auto direct = text.find("if (!unaligned) {", store);
+        const auto split = text.find("\n    }\n", direct);
+        const auto end = text.find("\n}\n", store);
+        require(store != std::string::npos && direct < split && split < end, "the DWORD store has no separate aligned path");
+        const auto path = std::string_view(text).substr(misalignment == 0u ? direct : split, misalignment == 0u ? split - direct : end - split);
         std::size_t atomics = 0;
-        for (std::size_t cursor = 5; cursor < result.spirv.size();) {
-            const auto count = result.spirv[cursor] >> 16u;
-            require(count != 0u && count <= result.spirv.size() - cursor, "invalid specialized buffer instruction");
-            if ((result.spirv[cursor] & 0xffffu) == spv::OpAtomicCompareExchange) ++atomics;
-            cursor += count;
-        }
-        return atomics;
+        for (auto at = path.find("aps5_update("); at != std::string_view::npos; at = path.find("aps5_update(", at + 1u)) ++atomics;
+        return std::pair(misalignment, atomics);
     };
-    require(countAtomics(aligned) == 0u, "aligned DWORD store retained unaligned atomic updates");
+    require(countAtomics(aligned) == std::pair(0u, std::size_t{0}), "aligned DWORD store retained unaligned atomic updates");
     for (std::uint32_t offset = 1; offset < 4u; ++offset) {
         request.userData[0] = 0x10000000u + offset;
         const auto unaligned = Recompile(request.request);
         require(unaligned.variantId == aligned.variantId && diskMisses() == misses, "base alignment repeated static shader preparation");
-        require(countAtomics(unaligned) == 2u, "unaligned DWORD store did not split into two atomic updates");
+        require(unaligned.PipelineVariantId() != aligned.PipelineVariantId(), "an unaligned buffer shares the pipeline of the aligned one");
+        require(countAtomics(unaligned) == std::pair(offset, std::size_t{2}), "unaligned DWORD store did not split into two atomic updates");
         request.userData[0] += 0x10000u;
         const auto relocated = Recompile(request.request);
-        require(unaligned.spirv.data() == relocated.spirv.data(), "relocation with unchanged alignment rebuilt the buffer specialization");
+        require(unaligned.msl.data() == relocated.msl.data() && unaligned.PipelineVariantId() == relocated.PipelineVariantId(), "relocation with unchanged alignment rebuilt the buffer specialization");
     }
     request.userData[0] = 0x10000000u;
     const auto restored = Recompile(request.request);
-    require(restored.spirv.data() == aligned.spirv.data(), "unaligned buffers replaced the aligned specialization");
+    require(restored.msl.data() == aligned.msl.data() && restored.PipelineVariantId() == aligned.PipelineVariantId(), "unaligned buffers replaced the aligned specialization");
 }
 
 void verifyBindingPlanSelection() {
@@ -1850,6 +1869,7 @@ struct PlanFixture {
         request.target.supportedCapabilities = capabilities;
         request.target.supportedExtensions = extensions;
         request.target.bdaAbiVersion = 1u;
+        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = useCache;
         return request;
@@ -2847,7 +2867,7 @@ std::vector<std::vector<std::byte>> preparedOutputs(std::vector<PlanFixture>& fi
         const auto capture = CaptureResources(request, view.MakeRuntime(request.context.userData, request.shader.codeAddress), *handle);
         const auto result = MaterializeShader(request, *capture, *handle);
         std::vector<std::byte> bytes;
-        appendWords(bytes, GetPreparedArtifact(*handle).spirv.Words());
+        appendWords(bytes, GetPreparedArtifact(*handle).msl.Words());
         ShaderDiskCache::EncodeResult(*result, bytes);
         appendSnapshot(bytes, *capture);
         require(ShaderDiskCache::EncodePlan(*capture->plan, bytes), fixture.name + ": the captured plan does not encode");

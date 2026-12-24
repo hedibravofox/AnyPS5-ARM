@@ -1,3 +1,4 @@
+#include "prx/libc/include/GuestWriteHistory.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 
 #include <algorithm>
@@ -443,7 +444,7 @@ void CheckChain() {
 
 constexpr std::uint64_t FatalMark = 0xfa7a11ed5eedf00du;
 
-void CheckFatal() {
+void CheckFatal(bool history) {
     int pipe[2];
     Require(::pipe(pipe) == 0, "cannot make a pipe");
     const pid_t child = ::fork();
@@ -455,6 +456,13 @@ void CheckFatal() {
         Region foreign(1);
         const std::uint64_t mark = FatalMark;
         std::memcpy(foreign.base, &mark, sizeof(mark));
+        if (history) {
+            ::setenv("APS5_GUEST_WRITE_HISTORY", "4", 1);
+            const auto base = reinterpret_cast<std::uintptr_t>(foreign.base);
+            GuestWriteHistory::Note(base + 4, 4, GuestWriteHistory::Kind::GpuPossibleWrite);
+            for (std::size_t index = 0; index < 3; ++index) GuestWriteHistory::Note(base + 1024, 8, GuestWriteHistory::Kind::GpuWrite);
+            GuestWriteHistory::Note(base + 20, 4, GuestWriteHistory::Kind::DriverStore, 0xffffffff);
+        }
         ::mprotect(foreign.base, foreign.bytes, PROT_READ);
         foreign.base[0] = 1;
         ::_exit(0);
@@ -472,6 +480,9 @@ void CheckFatal() {
     Require(output.find("[fatal] thread \"") != std::string::npos && output.find(" x28=0x") != std::string::npos && output.find(" sp=0x") != std::string::npos, "the registers are missing");
     Require(output.find("[fatal] caller 1: 0x") != std::string::npos, "the callers are missing");
     Require(output.find(" 0xfa7a11ed5eedf00d") != std::string::npos, "the memory a register points to is missing");
+    Require((output.find("[fatal] driver store 0x") != std::string::npos && output.find("+0x4 of 0xffffffff, ") != std::string::npos) == history, "the last driver write is missing, or shown without a history");
+    Require(output.find("[fatal] GPU write 0x") == std::string::npos, "a write elsewhere is shown");
+    Require(output.find("[fatal] possible GPU write 0x") == std::string::npos, "a write older than the history is shown");
     std::printf("%s", output.c_str());
 }
 
@@ -1411,7 +1422,7 @@ void CheckReadTrapStop() {
 
 int main(int argc, char** argv) {
     try {
-        Require(argc == 2, "expected collect, fresh, armed, register, mapped, host, empty, protection, overlaps, threads, rearm, paused-writer, host-partial, chain, fatal, fatal-trap, fatal-illegal, raised, fault-ahead, fault-ahead-off, read-trap, read-trap-threads, read-trap-holder, read-trap-held-open, read-trap-untrapped, read-trap-fault, read-trap-late, read-trap-stop, read-trap-fault-bound, alias, alias-many, chunks or chunks-random");
+        Require(argc == 2, "expected collect, fresh, armed, register, mapped, host, empty, protection, overlaps, threads, rearm, paused-writer, host-partial, chain, fatal, fatal-history, fatal-trap, fatal-illegal, raised, fault-ahead, fault-ahead-off, read-trap, read-trap-threads, read-trap-holder, read-trap-held-open, read-trap-untrapped, read-trap-fault, read-trap-late, read-trap-stop, read-trap-fault-bound, alias, alias-many, chunks or chunks-random");
         const std::string_view mode(argv[1]);
         if (mode == "collect") CheckCollect();
         else if (mode == "fresh") CheckFresh();
@@ -1432,7 +1443,8 @@ int main(int argc, char** argv) {
         else if (mode == "paused-writer") CheckPausedWriter();
         else if (mode == "host-partial") CheckHostPartial();
         else if (mode == "chain") CheckChain();
-        else if (mode == "fatal") CheckFatal();
+        else if (mode == "fatal") CheckFatal(false);
+        else if (mode == "fatal-history") CheckFatal(true);
         else if (mode == "fatal-trap") CheckLastLine(SIGTRAP);
         else if (mode == "fatal-illegal") CheckLastLine(SIGILL);
         else if (mode == "raised") CheckRaisedSignals();

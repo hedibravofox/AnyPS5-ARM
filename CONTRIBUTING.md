@@ -15,7 +15,7 @@
 - Avoid non-standard extensions (`__attribute__`, etc.) where standard C++ is enough. Helper symbols that must not become NIDs use the `_nid_no_patch` or `_nid_no_patch_cut` suffix.
 - `alignas` takes at most 8192; `tools/check_conventions.py` reports a larger one. A larger block is aligned at run time inside a bigger buffer.
 - The relinker uses only the C++20 standard library.
-- Third-party code is added as a submodule under `3rdparty/` and built from source, not found on the system. With `ANYPS5_USE_SYSTEM_DEPS=ON` some packages (SDL2, freetype, Vulkan-Headers, SPIRV-Headers and glslang) come from the system instead; that resolution lives in [cmake/SystemDeps.cmake](cmake/SystemDeps.cmake) and the default build never reads the system.
+- Third-party code is added as a submodule under `3rdparty/` and built from source, not found on the system. With `ANYPS5_USE_SYSTEM_DEPS=ON` some packages (SDL2, freetype, Vulkan-Headers and SPIRV-Headers) come from the system instead; that resolution lives in [cmake/SystemDeps.cmake](cmake/SystemDeps.cmake) and the default build never reads the system.
 - Don't add tests that only check that a symbol is exported: a missing export already fails at startup.
 - Each test finishes in 30 s on the CI runners, GPU tests included, counting the first run with no shader cache. ctest runs in parallel there, so a slow test competes for the cores and times out on some runs and not others. Split or shrink a test that gets close instead of raising its timeout. CI reports every test over 30 s as a warning on the pull request.
 
@@ -35,13 +35,13 @@ ctest --test-dir build --output-on-failure
 
 Python 3 is optional; without it some relinker tests are not registered.
 
-[CI](.github/workflows/anytogether-ci.yml) builds the engine for macOS arm64 and tests it:
+[CI](.github/workflows/mac-ci.yml) builds the engine for macOS arm64 and tests it:
 
 - **Pull request:** when it changes the engine or its build files, CI builds everything and runs the tests the change reaches, plus a fixed core set. A change to GPU code runs every GPU test. The GPU tests run in a step of their own on the Mac's Metal device. A pull request from another fork runs on GitHub's Macs.
 - **Push to `main`:** CI builds everything and runs no tests.
 - **Every night:** CI builds `main` and runs every test, and the tests that open a window.
 
-`ci-ok` sums up these jobs. CI leaves out the tests listed in [ctest-known-failures.txt](.github/anytogether-ci/ctest-known-failures.txt), each with its reason. A change to the translator also runs the [translator tests](.github/workflows/translator-tests.yml). Every test runs up to three times until it passes.
+`ci-ok` sums up these jobs. CI leaves out the tests listed in [ctest-known-failures.txt](.github/mac-ci/ctest-known-failures.txt), each with its reason. A change to the translator also runs the [translator tests](.github/workflows/translator-tests.yml). Every test runs up to three times until it passes.
 
 A new pull request job needs a file filter: `paths` or `paths-ignore` on the `pull_request` trigger, or `needs: eligibility` with an `if` on one of its outputs. The Conventions check fails a workflow change that adds a job without one.
 
@@ -72,7 +72,7 @@ The [pull request template](.github/pull_request_template.md) is the checklist f
 - `tools/pr_overlap.py` reads this fork's repository; `--repo owner/name` names another one. It lists the open pull requests through the GitHub CLI, so `gh` must be on `PATH` and signed in (`gh auth login`) or given a `GH_TOKEN`. It merges them with `git merge-tree --write-tree`, which needs Git 2.38 or newer.
 - Run the tests before opening the pull request and describe what was tested (OS, title or homebrew).
 - A pull request that claims a change in speed shows the summary lines of `main` and of the change, from the same machine and scene, and attaches the traces, captured as [Performance trace](docs/dev/BUILD.md#performance-trace) describes. A `perf(tools)`, `perf(ci)` or `perf(build)` pull request has no title to capture, so it reports its own before and after timings.
-- Changes to the AGC driver, the shader recompiler or VideoOut run the same focused tests on `main` and the change under Metal API validation, on the same Mac, with [`tools/metal_validation_gate.py`](docs/dev/BUILD.md#metal-api-validation). Confirm that the change adds no validation error compared with `main`, and name each GPU the GPU tests ran on (chip and macOS version) on the `GPUs tested` checklist line. CI runs the GPU tests without validation. Never run a test that `.github/anytogether-ci/ctest-known-failures.txt` lists for `metal`: some of them hang the GPU and restart the Mac.
+- Changes to the AGC driver, the shader recompiler or VideoOut run the same focused tests on `main` and the change under Metal API validation, on the same Mac, with [`tools/metal_validation_gate.py`](docs/dev/BUILD.md#metal-api-validation). Confirm that the change adds no validation error compared with `main`, and name each GPU the GPU tests ran on (chip and macOS version) on the `GPUs tested` checklist line. CI runs the GPU tests without validation. Never run a test that `.github/mac-ci/ctest-known-failures.txt` lists for `metal`: some of them hang the GPU and restart the Mac.
 - Investigation notes, reports, screenshots and logs go in the pull request, not in the repository. Images are not added to the repository.
 - Say whether the change was written with AI assistance. The author of the pull request is responsible for every line of it.
 

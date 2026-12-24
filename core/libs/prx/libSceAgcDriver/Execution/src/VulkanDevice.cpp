@@ -14,7 +14,6 @@
 #include "DeviceFeature.hpp"
 #include "SplitStateAbi.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PipelineJournal.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/CommandCheckpoints.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PipelineLibrary.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
@@ -35,7 +34,6 @@
 #include "prx/libSceAgcDriver/Execution/include/BdaFeatures.hpp"
 #include "prx/libSceAgcDriver/Execution/include/HostReportSources.hpp"
 #include "prx/libSceAgcDriver/Execution/include/HostReportVulkan.hpp"
-#include "prx/libSceAgcDriver/Execution/include/DeviceFault.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ShaderDeviceProfile.hpp"
 #include "prx/libSceAgcDriver/Execution/include/FrameGeneration.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Fsr1Upscaler.hpp"
@@ -51,7 +49,6 @@
 #include "prx/libSceAgcDriver/Execution/include/PresentationScaler.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PresentationUpscaler.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Screenshot.hpp"
-#include "prx/libSceAgcDriver/Execution/include/SubmissionSnapshots.hpp"
 #include "prx/libSceAgcDriver/TraceRevision.hpp"
 #include "prx/libSceAgcDriver/Execution/include/UpscaleMode.hpp"
 #include "prx/libkernel/AppMetadata/include/AppMetadata.hpp"
@@ -104,12 +101,6 @@
 #include <functional>
 #include <set>
 
-namespace AgcDriver::Graphics {
-std::uint32_t LastCheckpointMarkerSerial() noexcept;
-std::uint32_t LastCheckpointMarkerToken() noexcept;
-void TeardownCheckpointMarkers() noexcept;
-void ResetCheckpointSnapshots() noexcept;
-}
 #include <limits>
 #include <list>
 #include <stdexcept>
@@ -159,7 +150,7 @@ std::string ComputePipelineBuildDetails(std::uint64_t program, ComputeBuildOrigi
     return text;
 }
 
-DeviceQueuePlan PlanDeviceQueues(std::span<const VkQueueFamilyProperties> families, std::uint32_t family, bool sparseBinding, bool presents) {
+DeviceQueuePlan PlanDeviceQueues(std::span<const VkQueueFamilyProperties> families, std::uint32_t family, bool presents) {
     DeviceQueuePlan plan;
     const auto count = static_cast<std::uint32_t>(families.size());
     if (presents && family < count) {
@@ -169,74 +160,7 @@ DeviceQueuePlan PlanDeviceQueues(std::span<const VkQueueFamilyProperties> famili
             plan.mainCount = *index + 1;
         }
     }
-    if (!sparseBinding) return plan;
-    const auto binds = [&](std::uint32_t index) { return index != family && families[index].queueCount != 0 && (families[index].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT) != 0; };
-    for (std::uint32_t i = 0; i < count && plan.sparseFamily == VK_QUEUE_FAMILY_IGNORED; ++i) {
-        if (binds(i) && families[i].queueFlags == VK_QUEUE_SPARSE_BINDING_BIT) plan.sparseFamily = i;
-    }
-    for (std::uint32_t i = 0; i < count && plan.sparseFamily == VK_QUEUE_FAMILY_IGNORED; ++i) {
-        if (binds(i)) plan.sparseFamily = i;
-    }
-    if (plan.sparseFamily != VK_QUEUE_FAMILY_IGNORED) {
-        plan.sparseBinding = true;
-    } else {
-        plan.sparseBinding = family < count && (families[family].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT) != 0;
-    }
     return plan;
-}
-
-bool ChooseDeviceFaultVendorBinary(bool requested, bool faultSupported, bool vendorBinarySupported) noexcept {
-    return requested && faultSupported && vendorBinarySupported;
-}
-
-const char* DeviceFaultVendorDumpPath() noexcept {
-    const char* path = std::getenv("APS5_DUMP_DEVICE_FAULT");
-    return path != nullptr && *path != '\0' ? path : nullptr;
-}
-
-bool WriteDeviceFaultVendorBinary(const char* path, const void* data, std::size_t size) noexcept {
-    try {
-        if (path == nullptr || *path == '\0' || (data == nullptr && size != 0)) return false;
-        std::ofstream dump(path, std::ios::binary | std::ios::trunc);
-        if (!dump) return false;
-        if (size != 0) {
-            dump.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
-            if (!dump) return false;
-        }
-        dump.close();
-        return static_cast<bool>(dump);
-    } catch (...) {
-        return false;
-    }
-}
-
-void DumpDeviceFaultVendorBinary(VkDevice device, PFN_vkGetDeviceFaultInfoEXT faultInfo, const char* path) noexcept {
-    try {
-        constexpr VkDeviceSize DeviceFaultVendorBinaryLimit = 64u * 1024u * 1024u;
-        if (device == VK_NULL_HANDLE || faultInfo == nullptr || path == nullptr || *path == '\0') return;
-        VkDeviceFaultCountsEXT counts{VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT};
-        if (faultInfo(device, &counts, nullptr) != VK_SUCCESS) return;
-        if (counts.vendorBinarySize == 0) return;
-        if (counts.vendorBinarySize > DeviceFaultVendorBinaryLimit) {
-            std::fprintf(stderr, "[device-fault] vendor binary of %llu bytes exceeds the 64 MiB dump bound\n", static_cast<unsigned long long>(counts.vendorBinarySize));
-            return;
-        }
-        std::vector<std::byte> binary(static_cast<std::size_t>(counts.vendorBinarySize));
-        VkDeviceFaultInfoEXT info{VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT};
-        info.pVendorBinaryData = binary.data();
-        counts.addressInfoCount = 0;
-        counts.vendorInfoCount = 0;
-        counts.vendorBinarySize = static_cast<VkDeviceSize>(binary.size());
-        const auto result = faultInfo(device, &counts, &info);
-        if (result != VK_SUCCESS && result != VK_INCOMPLETE) return;
-        const auto bytes = static_cast<std::size_t>(std::min<VkDeviceSize>(counts.vendorBinarySize, binary.size()));
-        if (!WriteDeviceFaultVendorBinary(path, binary.data(), bytes)) {
-            std::fprintf(stderr, "[device-fault] vendor binary dump to %s failed\n", path);
-            return;
-        }
-        std::fprintf(stderr, "[device-fault] vendor binary: %zu bytes written to %s\n", bytes, path);
-    } catch (...) {
-    }
 }
 
 APS5_RUN_REPORT_COMPONENT("libSceAgcDriver")
@@ -276,7 +200,6 @@ const ShaderRecompiler::DiagnosticSink runReportSink{
 std::uint64_t fillCompletionSyncs = 0;
 
 void check(VkResult result, const char* operation) {
-    if (result == VK_ERROR_DEVICE_LOST) Graphics::ReportDeviceLost();
     if (result != VK_SUCCESS) {
         throw std::runtime_error(std::string(operation) + ": Vulkan result " + std::to_string(result));
     }
@@ -624,14 +547,6 @@ struct VulkanDevice::State {
     VkPhysicalDeviceProperties properties{};
     std::string driverInfo;
     PFN_vkGetCalibratedTimestampsKHR calibratedTimestamps = nullptr;
-    PFN_vkCmdSetCheckpointNV checkpointMarker = nullptr;
-    PFN_vkCmdWriteBufferMarkerAMD bufferMarker = nullptr;
-    VkBuffer markerBuffer = VK_NULL_HANDLE;
-    VkDeviceMemory markerMemory = VK_NULL_HANDLE;
-    void* markerMapping = nullptr;
-    bool deviceLostHook = false;
-    std::atomic<bool> hookRetired{false};
-    std::atomic<unsigned> hookActive{0};
     bool deferDestruction = false;
     PFN_vkGetDeviceProcAddr contextDeviceProc = nullptr;
     VkTimeDomainKHR hostTimeDomain = VK_TIME_DOMAIN_DEVICE_KHR;
@@ -716,14 +631,7 @@ struct VulkanDevice::State {
     bool drawInputsInPlace = true;
     bool hostPointerImport = false;
     bool earlyLabelReapOwed = false;
-    bool sparseBinding = false;
-    bool sparseResidencyBuffer = false;
-    bool sparseResidencyAliased = false;
-    bool sparseResidencyImage2D = false;
     std::uint32_t queueFamily = 0;
-    std::uint32_t sparseFamily = VK_QUEUE_FAMILY_IGNORED;
-    VkQueue sparseQueue = VK_NULL_HANDLE;
-    std::mutex sparseQueueMutex;
     VkQueue presentQueue = VK_NULL_HANDLE;
     std::mutex presentQueueMutex;
     bool memoryBudget = false;
@@ -735,12 +643,9 @@ struct VulkanDevice::State {
     bool nonSeamlessCubeMap = false;
     bool borderColorSwizzle = false;
     bool borderColorSwizzleFromImage = false;
-    VkSampleCountFlags mergedCoverageSampleCounts = 0;
     bool customBorderColor = false;
     std::uint32_t maxCustomBorderColorSamplers = 0;
     std::atomic<std::uint32_t> customBorderColorSamplers{0};
-    VkSampleCountFlags truncatedCoverageSampleCounts = 0;
-    bool mixedAttachmentSamples = false;
     bool fragmentShaderPixelInterlock = false;
     bool conservativeRasterization = false;
     bool provokingVertexLast = false;
@@ -1038,34 +943,6 @@ struct VulkanDevice::State {
         }
     }
 
-    void CreateMarkerBuffer() {
-        bufferMarker = DeviceFunction<PFN_vkCmdWriteBufferMarkerAMD>("vkCmdWriteBufferMarkerAMD");
-        VkBufferCreateInfo buffer{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        buffer.size = 2 * sizeof(std::uint32_t);
-        buffer.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        check(DeviceFunction<PFN_vkCreateBuffer>("vkCreateBuffer")(device, &buffer, nullptr, &markerBuffer), "vkCreateBuffer buffer markers");
-        VkMemoryRequirements requirements{};
-        DeviceFunction<PFN_vkGetBufferMemoryRequirements>("vkGetBufferMemoryRequirements")(device, markerBuffer, &requirements);
-        std::uint32_t memoryType = memoryProperties.memoryTypeCount;
-        const auto flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        for (std::uint32_t i = 0; i < memoryProperties.memoryTypeCount; ++i) {
-            if ((requirements.memoryTypeBits & (1u << i)) != 0 && (memoryProperties.memoryTypes[i].propertyFlags & flags) == flags) {
-                memoryType = i;
-                break;
-            }
-        }
-        require(memoryType < memoryProperties.memoryTypeCount, "coherent host memory for buffer markers is unavailable");
-        VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        allocation.allocationSize = requirements.size;
-        allocation.memoryTypeIndex = memoryType;
-        check(DeviceFunction<PFN_vkAllocateMemory>("vkAllocateMemory")(device, &allocation, nullptr, &markerMemory), "vkAllocateMemory buffer markers");
-        Graphics::MemoryAccounting::Record(device, markerMemory, allocation, memoryProperties, "buffer markers");
-        check(DeviceFunction<PFN_vkBindBufferMemory>("vkBindBufferMemory")(device, markerBuffer, markerMemory, 0), "vkBindBufferMemory buffer markers");
-        check(DeviceFunction<PFN_vkMapMemory>("vkMapMemory")(device, markerMemory, 0, buffer.size, 0, &markerMapping), "vkMapMemory buffer markers");
-        std::memset(markerMapping, 0, buffer.size);
-    }
-
     void ReleaseUpload() {
         uploadMapping = nullptr;
         if (uploadBuffer) Metal::DestroyBuffer(device, uploadBuffer);
@@ -1247,13 +1124,6 @@ struct VulkanDevice::State {
 
     ~State() {
         contextReady = false;
-        if (deviceLostHook && Graphics::DeviceLostOwner() == this) {
-            Graphics::DeviceLostHook() = nullptr;
-            Graphics::DeviceLostOwner() = nullptr;
-            hookRetired.store(true, std::memory_order_release);
-            while (hookActive.load(std::memory_order_acquire) != 0) std::this_thread::yield();
-        }
-        Graphics::ResetCheckpointSnapshots();
         if (device != VK_NULL_HANDLE) {
             const auto idle = reinterpret_cast<PFN_vkDeviceWaitIdle>(deviceProc(device, "vkDeviceWaitIdle"))(device);
             if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) std::terminate();
@@ -1351,10 +1221,6 @@ struct VulkanDevice::State {
             }
             DestroyRetiredSwapchains();
             ReleaseUpload();
-            if (markerMapping) reinterpret_cast<PFN_vkUnmapMemory>(deviceProc(device, "vkUnmapMemory"))(device, markerMemory);
-            if (markerBuffer) reinterpret_cast<PFN_vkDestroyBuffer>(deviceProc(device, "vkDestroyBuffer"))(device, markerBuffer, nullptr);
-            if (markerMemory) Graphics::MemoryAccounting::Free(reinterpret_cast<PFN_vkFreeMemory>(deviceProc(device, "vkFreeMemory")), device, markerMemory);
-            Graphics::TeardownCheckpointMarkers();
             if (swapchain) reinterpret_cast<PFN_vkDestroySwapchainKHR>(deviceProc(device, "vkDestroySwapchainKHR"))(device, swapchain, nullptr);
             const auto destroyPool = reinterpret_cast<PFN_vkDestroyCommandPool>(deviceProc(device, "vkDestroyCommandPool"));
             const auto destroyDevice = reinterpret_cast<PFN_vkDestroyDevice>(deviceProc(device, "vkDestroyDevice"));
@@ -1912,32 +1778,6 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window) : state(std::make_u
         deviceExtensions.push_back(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
     }
     nonSeamlessCubeFeatures.nonSeamlessCubeMap = VK_TRUE;
-    VkPhysicalDeviceCoverageReductionModeFeaturesNV coverageReductionFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COVERAGE_REDUCTION_MODE_FEATURES_NV};
-    if (hasExtension(VK_NV_FRAMEBUFFER_MIXED_SAMPLES_EXTENSION_NAME) && hasExtension(VK_NV_COVERAGE_REDUCTION_MODE_EXTENSION_NAME)) {
-        VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &coverageReductionFeatures};
-        state->InstanceFunction<PFN_vkGetPhysicalDeviceFeatures2>("vkGetPhysicalDeviceFeatures2")(selected, &features);
-        if (coverageReductionFeatures.coverageReductionMode == VK_TRUE) {
-            const auto combinations = state->InstanceFunction<PFN_vkGetPhysicalDeviceSupportedFramebufferMixedSamplesCombinationsNV>("vkGetPhysicalDeviceSupportedFramebufferMixedSamplesCombinationsNV");
-            std::uint32_t count = 0;
-            check(combinations(selected, &count, nullptr), "vkGetPhysicalDeviceSupportedFramebufferMixedSamplesCombinationsNV");
-            std::vector<VkFramebufferMixedSamplesCombinationNV> supported(count, {VK_STRUCTURE_TYPE_FRAMEBUFFER_MIXED_SAMPLES_COMBINATION_NV});
-            check(combinations(selected, &count, supported.data()), "vkGetPhysicalDeviceSupportedFramebufferMixedSamplesCombinationsNV");
-            for (const auto& combination : supported) {
-                if (combination.coverageReductionMode == VK_COVERAGE_REDUCTION_MODE_MERGE_NV && combination.colorSamples == VK_SAMPLE_COUNT_1_BIT && combination.depthStencilSamples == 0) state->mergedCoverageSampleCounts |= combination.rasterizationSamples;
-                if (combination.coverageReductionMode == VK_COVERAGE_REDUCTION_MODE_TRUNCATE_NV && combination.colorSamples == VK_SAMPLE_COUNT_1_BIT && combination.depthStencilSamples == combination.rasterizationSamples) state->truncatedCoverageSampleCounts |= combination.rasterizationSamples;
-            }
-        }
-        if (state->mergedCoverageSampleCounts != 0 || state->truncatedCoverageSampleCounts != 0) {
-            deviceExtensions.push_back(VK_NV_FRAMEBUFFER_MIXED_SAMPLES_EXTENSION_NAME);
-            deviceExtensions.push_back(VK_NV_COVERAGE_REDUCTION_MODE_EXTENSION_NAME);
-        }
-    } else if (hasExtension(VK_AMD_MIXED_ATTACHMENT_SAMPLES_EXTENSION_NAME)) {
-        state->mixedAttachmentSamples = true;
-        state->truncatedCoverageSampleCounts = state->properties.limits.framebufferDepthSampleCounts & state->properties.limits.framebufferColorSampleCounts & ~static_cast<VkSampleCountFlags>(VK_SAMPLE_COUNT_1_BIT);
-        deviceExtensions.push_back(VK_AMD_MIXED_ATTACHMENT_SAMPLES_EXTENSION_NAME);
-    }
-    coverageReductionFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COVERAGE_REDUCTION_MODE_FEATURES_NV};
-    coverageReductionFeatures.coverageReductionMode = VK_TRUE;
     VkPhysicalDeviceCustomBorderColorFeaturesEXT customBorderFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
     if (hasExtension(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME)) {
         VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &customBorderFeatures};
@@ -2055,27 +1895,11 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window) : state(std::make_u
     // Guest shaders routinely read past descriptor ranges; robust access turns that into zeros
     // instead of a GPU fault that loses the device.
     enabled.robustBufferAccess = available.robustBufferAccess;
-    const auto plan = PlanDeviceQueues(queues, family, available.sparseBinding == VK_TRUE, window != nullptr);
-    VkDeviceQueueCreateInfo queueInfos[2]{queueInfo, {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO}};
-    queueInfos[0].queueCount = plan.mainCount;
-    queueInfos[0].pQueuePriorities = plan.mainCount > 1 ? priorities : &priority;
+    const auto plan = PlanDeviceQueues(queues, family, window != nullptr);
+    queueInfo.queueCount = plan.mainCount;
+    queueInfo.pQueuePriorities = plan.mainCount > 1 ? priorities : &priority;
     deviceInfo.queueCreateInfoCount = 1;
-    if (plan.sparseFamily != VK_QUEUE_FAMILY_IGNORED) {
-        auto& sparse = queueInfos[deviceInfo.queueCreateInfoCount++];
-        sparse.queueFamilyIndex = plan.sparseFamily;
-        sparse.queueCount = 1;
-        sparse.pQueuePriorities = &priority;
-    }
-    deviceInfo.pQueueCreateInfos = queueInfos;
-    state->sparseFamily = plan.sparseFamily;
-    state->sparseBinding = plan.sparseBinding;
-    enabled.sparseBinding = state->sparseBinding ? VK_TRUE : VK_FALSE;
-    enabled.sparseResidencyBuffer = state->sparseBinding ? available.sparseResidencyBuffer : VK_FALSE;
-    enabled.sparseResidencyAliased = state->sparseBinding ? available.sparseResidencyAliased : VK_FALSE;
-    state->sparseResidencyBuffer = enabled.sparseResidencyBuffer == VK_TRUE;
-    state->sparseResidencyAliased = enabled.sparseResidencyAliased == VK_TRUE;
-    enabled.sparseResidencyImage2D = state->sparseBinding ? available.sparseResidencyImage2D : VK_FALSE;
-    state->sparseResidencyImage2D = enabled.sparseResidencyImage2D == VK_TRUE;
+    deviceInfo.pQueueCreateInfos = &queueInfo;
     // Indirect draw records with a non-zero first instance, and several records per call.
     enabled.drawIndirectFirstInstance = available.drawIndirectFirstInstance;
     enabled.multiDrawIndirect = available.multiDrawIndirect;
@@ -2239,10 +2063,6 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window) : state(std::make_u
         portabilityFeatures.pNext = const_cast<void*>(deviceInfo.pNext);
         deviceInfo.pNext = &portabilityFeatures;
     }
-    if (!state->mixedAttachmentSamples && (state->mergedCoverageSampleCounts != 0 || state->truncatedCoverageSampleCounts != 0)) {
-        coverageReductionFeatures.pNext = const_cast<void*>(deviceInfo.pNext);
-        deviceInfo.pNext = &coverageReductionFeatures;
-    }
     if (state->customBorderColor) {
         customBorderFeatures.pNext = const_cast<void*>(deviceInfo.pNext);
         deviceInfo.pNext = &customBorderFeatures;
@@ -2365,60 +2185,6 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window) : state(std::make_u
         pipelineFeatures.pNext = byteFeatures.pNext;
         byteFeatures.pNext = &pipelineFeatures;
     }
-    VkPhysicalDeviceFaultFeaturesEXT faultFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
-    if (hasExtension(VK_EXT_DEVICE_FAULT_EXTENSION_NAME)) {
-        VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &faultFeatures};
-        state->InstanceFunction<PFN_vkGetPhysicalDeviceFeatures2>("vkGetPhysicalDeviceFeatures2")(selected, &features);
-    }
-    const char* vendorDumpPath = DeviceFaultVendorDumpPath();
-    const bool vendorDumpRequested = vendorDumpPath != nullptr;
-    const bool vendorBinarySupported = faultFeatures.deviceFaultVendorBinary == VK_TRUE;
-    const bool deviceFault = faultFeatures.deviceFault == VK_TRUE;
-    const bool vendorBinary = ChooseDeviceFaultVendorBinary(vendorDumpRequested, deviceFault, vendorBinarySupported);
-    if (deviceFault) {
-        faultFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
-        faultFeatures.deviceFault = VK_TRUE;
-        faultFeatures.deviceFaultVendorBinary = vendorBinary ? VK_TRUE : VK_FALSE;
-        deviceExtensions.push_back(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
-        deviceInfo.enabledExtensionCount = static_cast<std::uint32_t>(deviceExtensions.size());
-        deviceInfo.ppEnabledExtensionNames = deviceExtensions.data();
-        faultFeatures.pNext = byteFeatures.pNext;
-        byteFeatures.pNext = &faultFeatures;
-    }
-    if (vendorBinary) std::fprintf(stderr, "[gpu] APS5_DUMP_DEVICE_FAULT: deviceFaultVendorBinary enabled, vendor binary will be written to %s\n", vendorDumpPath);
-    else if (vendorDumpRequested) std::fprintf(stderr, "[gpu] APS5_DUMP_DEVICE_FAULT: the device does not support deviceFaultVendorBinary, no vendor binary will be written\n");
-    const bool checkpointsRequested = std::getenv("APS5_GPU_CHECKPOINTS") != nullptr;
-    const bool checkpoints = checkpointsRequested && hasExtension(VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
-    const bool bufferMarkers = checkpointsRequested && !checkpoints && hasExtension(VK_AMD_BUFFER_MARKER_EXTENSION_NAME);
-    if (checkpoints || bufferMarkers) {
-        deviceExtensions.push_back(checkpoints ? VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME : VK_AMD_BUFFER_MARKER_EXTENSION_NAME);
-        deviceInfo.enabledExtensionCount = static_cast<std::uint32_t>(deviceExtensions.size());
-        deviceInfo.ppEnabledExtensionNames = deviceExtensions.data();
-    }
-    const bool diagnosticsRequested = std::getenv("APS5_NV_DIAGNOSTICS") != nullptr;
-    VkPhysicalDeviceDiagnosticsConfigFeaturesNV diagnosticsFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DIAGNOSTICS_CONFIG_FEATURES_NV};
-    if (diagnosticsRequested && hasExtension(VK_NV_DEVICE_DIAGNOSTICS_CONFIG_EXTENSION_NAME)) {
-        VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &diagnosticsFeatures};
-        state->InstanceFunction<PFN_vkGetPhysicalDeviceFeatures2>("vkGetPhysicalDeviceFeatures2")(selected, &features);
-    }
-    const auto diagnostics = ChooseDeviceDiagnostics(diagnosticsRequested, diagnosticsFeatures.diagnosticsConfig == VK_TRUE, hasExtension(VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME));
-    VkDeviceDiagnosticsConfigCreateInfoNV diagnosticsConfig{VK_STRUCTURE_TYPE_DEVICE_DIAGNOSTICS_CONFIG_CREATE_INFO_NV};
-    if (diagnostics.config) {
-        diagnosticsFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DIAGNOSTICS_CONFIG_FEATURES_NV};
-        diagnosticsFeatures.diagnosticsConfig = VK_TRUE;
-        diagnosticsConfig.flags = diagnostics.flags;
-        deviceExtensions.push_back(VK_NV_DEVICE_DIAGNOSTICS_CONFIG_EXTENSION_NAME);
-        if (diagnostics.checkpoints && !checkpoints) deviceExtensions.push_back(VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
-        deviceInfo.enabledExtensionCount = static_cast<std::uint32_t>(deviceExtensions.size());
-        deviceInfo.ppEnabledExtensionNames = deviceExtensions.data();
-        diagnosticsConfig.pNext = byteFeatures.pNext;
-        diagnosticsFeatures.pNext = &diagnosticsConfig;
-        byteFeatures.pNext = &diagnosticsFeatures;
-        std::fprintf(stderr, "[gpu] APS5_NV_DIAGNOSTICS: VK_NV_device_diagnostics_config enabled (shader debug info, resource tracking, automatic checkpoints, shader error reporting)\n");
-    } else if (diagnosticsRequested) {
-        std::fprintf(stderr, "[gpu] APS5_NV_DIAGNOSTICS: the device does not support VK_NV_device_diagnostics_config\n");
-    }
-    const bool diagnosticCheckpoints = diagnostics.config && diagnostics.checkpoints;
     bdaFeatures.pNext = &byteFeatures;
     VkPhysicalDeviceRobustness2FeaturesEXT robustness2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT};
     if (hasExtension(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME)) {
@@ -2447,7 +2213,6 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window) : state(std::make_u
     auto shaderProfile = std::make_unique<const ShaderDeviceProfile>(buildTarget(), deviceInfo, state->properties.limits);
     check(state->InstanceFunction<PFN_vkCreateDevice>("vkCreateDevice")(selected, &deviceInfo, nullptr, &state->device), "vkCreateDevice");
     state->shaderProfile = std::move(shaderProfile);
-    if (checkpoints) state->deviceProc = Graphics::CheckpointCommandKinds(state->device, state->deviceProc);
     if (state->deferDestruction) {
         state->contextDeviceProc = Graphics::DeferDestructionToIdle(state->device, state->deviceProc);
         state->deviceProc = Graphics::TrackSubmissionsForDeferredDestruction();
@@ -2473,111 +2238,6 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window) : state(std::make_u
     if (plan.present && std::getenv("APS5_NO_PRESENT_QUEUE") == nullptr) {
         state->DeviceFunction<PFN_vkGetDeviceQueue>("vkGetDeviceQueue")(state->device, family, plan.presentIndex, &state->presentQueue);
         APS5_LOG_OUT("Presentation queue family=%u index=%u", family, plan.presentIndex);
-    }
-    if (state->sparseFamily != VK_QUEUE_FAMILY_IGNORED) state->DeviceFunction<PFN_vkGetDeviceQueue>("vkGetDeviceQueue")(state->device, state->sparseFamily, 0, &state->sparseQueue);
-    if (checkpoints) state->checkpointMarker = state->DeviceFunction<PFN_vkCmdSetCheckpointNV>("vkCmdSetCheckpointNV");
-    if (bufferMarkers) state->CreateMarkerBuffer();
-    const bool queueCheckpoints = checkpoints || diagnosticCheckpoints;
-    if (deviceFault || queueCheckpoints || bufferMarkers) {
-        const auto faultInfo = deviceFault ? state->DeviceFunction<PFN_vkGetDeviceFaultInfoEXT>("vkGetDeviceFaultInfoEXT") : nullptr;
-        const auto checkpointData = queueCheckpoints ? state->DeviceFunction<PFN_vkGetQueueCheckpointDataNV>("vkGetQueueCheckpointDataNV") : nullptr;
-        Graphics::DeviceLostHook() = [device = state->device, queue = state->queue, present = state->presentQueue, sparse = state->sparseQueue, faultInfo, checkpointData, vendorDump = vendorBinary, owner = state.get(), reportResidency = checkpointsRequested]() noexcept {
-            owner->hookActive.fetch_add(1, std::memory_order_acq_rel);
-            try {
-                if (!owner->hookRetired.load(std::memory_order_acquire)) {
-                    bool stateZero = owner->markerMapping == nullptr;
-                    if (owner->markerMapping != nullptr) {
-                        std::uint32_t words[2];
-                        std::memcpy(words, owner->markerMapping, sizeof(words));
-                        stateZero = words[0] == 0 && words[1] == 0;
-                        if (stateZero) {
-                            std::fprintf(stderr, "[device-fault] no buffer marker reached\n");
-                        } else {
-                            const AgcDriver::FaultTokenRing& ring = AgcDriver::FaultTokenRing::Instance();
-                            for (std::size_t i = 0; i < 2; ++i) {
-                                if (words[i] == 0) {
-                                    if (i == 1) std::fprintf(stderr, "[device-fault] no dispatch finished\n");
-                                    continue;
-                                }
-                                char tokenLine[192];
-                                if (const auto found = ring.Find(static_cast<AgcDriver::FaultToken>(words[i]))) {
-                                    std::snprintf(tokenLine, sizeof(tokenLine), "[device-fault] last dispatch %s: token %u, batch %llu, program 0x%llx, variant 0x%llx (%.47s)", i == 0 ? "reached" : "finished", static_cast<unsigned>(found->token), static_cast<unsigned long long>(found->submitSerial), static_cast<unsigned long long>(found->programAddress), static_cast<unsigned long long>(found->variantId), found->desc);
-                                } else {
-                                    std::snprintf(tokenLine, sizeof(tokenLine), "[device-fault] last dispatch %s: token %u not in the ring", i == 0 ? "reached" : "finished", static_cast<unsigned>(words[i]));
-                                }
-                                std::fprintf(stderr, "%s\n", tokenLine);
-                            }
-                        }
-                    }
-                    if (stateZero) {
-                        const std::uint32_t recorderToken = Graphics::LastCheckpointMarkerToken();
-                        if (recorderToken != 0) {
-                            const AgcDriver::FaultTokenRing& ring = AgcDriver::FaultTokenRing::Instance();
-                            char tokenLine[192];
-                            if (const auto found = ring.Find(static_cast<AgcDriver::FaultToken>(recorderToken))) {
-                                std::snprintf(tokenLine, sizeof(tokenLine), "[device-fault] last dispatch %s: token %u, batch %llu, program 0x%llx, variant 0x%llx (%.47s)", "reached", static_cast<unsigned>(found->token), static_cast<unsigned long long>(found->submitSerial), static_cast<unsigned long long>(found->programAddress), static_cast<unsigned long long>(found->variantId), found->desc);
-                            } else {
-                                std::snprintf(tokenLine, sizeof(tokenLine), "[device-fault] last dispatch %s: token %u not in the ring", "reached", static_cast<unsigned>(recorderToken));
-                            }
-                            std::fprintf(stderr, "%s\n", tokenLine);
-                        }
-                    }
-                    std::fprintf(stderr, "[device-fault] gpu %.256s vendor 0x%x device 0x%x driver %.256s commit %.12s%s\n", owner->properties.deviceName, static_cast<unsigned>(owner->properties.vendorID), static_cast<unsigned>(owner->properties.deviceID), owner->driverInfo.c_str(), APS5_TRACE_COMMIT, APS5_TRACE_DIRTY != 0 ? " dirty" : "");
-                    {
-                        std::uint32_t printedEnvs = 0;
-                        const std::uint32_t maxEnvs = 32;
-                        std::uint32_t scannedEnvs = 0;
-                        const std::uint32_t maxScannedEnvs = 512;
-                        char** entries = *_NSGetEnviron();
-                        for (; entries != nullptr && *entries != nullptr && printedEnvs < maxEnvs && scannedEnvs < maxScannedEnvs; ++entries) {
-                            ++scannedEnvs;
-                            const char* entry = *entries;
-                            if (std::strncmp(entry, "APS5_", 5) != 0) continue;
-                            std::fprintf(stderr, "[device-fault] env %.256s\n", entry);
-                            ++printedEnvs;
-                        }
-                    }
-                    const std::uint64_t submitSerial = Graphics::LastCheckpointMarkerSerial();
-                    AgcDriver::SubmitBracket bracket{};
-                    if (submitSerial != 0) {
-                        if (const auto found = AgcDriver::SubmissionSnapshots::DeviceSnapshots().FindBracket(submitSerial)) {
-                            bracket = *found;
-                        }
-                    }
-                    std::fprintf(stderr, "[device-fault] queue main\n");
-                    if (reportResidency) {
-                        const std::uint64_t shadowRefused = Graphics::StagingShadowsRefused();
-                        if (shadowRefused != 0) std::fprintf(stderr, "[device-fault] staging shadow copies refused: %llu (process-wide total)\n", static_cast<unsigned long long>(shadowRefused));
-                        for (const auto& line : DeviceFaultReport(device, faultInfo, queue, checkpointData, submitSerial, &AgcDriver::SubmissionSnapshots::DeviceSnapshots(), bracket, AgcDriver::FaultTokenRing::Instance(), [](std::uint64_t va) noexcept {
-                            AgcDriver::DeviceFaultResidencyProbe probe{};
-                            try {
-                                if (const auto space = Graphics::GuestBufferMemory::TrySnapshotAddressSpace(); space.has_value() && space->second != nullptr) {
-                                    for (const auto& range : *space->second) {
-                                        if (range.begin <= va && va < range.end) { probe.boundNow = true; break; }
-                                    }
-                                }
-                            } catch (...) {
-                            }
-                            return probe;
-                        })) std::fprintf(stderr, "%s\n", line.c_str());
-                    } else {
-                        for (const auto& line : DeviceFaultReport(device, faultInfo, queue, checkpointData, submitSerial, &AgcDriver::SubmissionSnapshots::DeviceSnapshots(), bracket, AgcDriver::FaultTokenRing::Instance())) std::fprintf(stderr, "%s\n", line.c_str());
-                    }
-                    const VkQueue extraQueues[] = {present, sparse};
-                    for (VkQueue extra : extraQueues) {
-                        if (extra == VK_NULL_HANDLE || extra == queue) continue;
-                        const char* role = extra == present ? "present" : "sparse";
-                        std::fprintf(stderr, "[device-fault] queue %s\n", role);
-                        for (const auto& line : DeviceFaultReport(VK_NULL_HANDLE, nullptr, extra, checkpointData, 0, nullptr, AgcDriver::SubmitBracket{}, AgcDriver::FaultTokenRing::Instance())) std::fprintf(stderr, "%s\n", line.c_str());
-                    }
-                    if (vendorDump) DumpDeviceFaultVendorBinary(device, faultInfo, DeviceFaultVendorDumpPath());
-                }
-            } catch (...) {
-            }
-            owner->hookActive.fetch_sub(1, std::memory_order_acq_rel);
-        };
-        Graphics::DeviceLostOwner() = state.get();
-        state->deviceLostHook = true;
     }
     APS5_LOG_OUT("Vulkan device ready device=%p queue=%p family=%u", reinterpret_cast<void*>(state->device), reinterpret_cast<void*>(state->queue), family);
     Graphics::MetadataFillHook() = [this](std::uint64_t address, std::size_t bytes, std::uint32_t value) {
@@ -3034,8 +2694,6 @@ void VulkanDevice::WaitIdle() {
     }
     std::unique_lock presentQueueLock(state->presentQueueMutex, std::defer_lock);
     if (state->presentQueue != VK_NULL_HANDLE) presentQueueLock.lock();
-    std::unique_lock sparseQueueLock(state->sparseQueueMutex, std::defer_lock);
-    if (state->sparseQueue != VK_NULL_HANDLE) sparseQueueLock.lock();
     check(state->DeviceFunction<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(state->device), "vkDeviceWaitIdle");
     Graphics::CheckPixelFunctionLds(graphicsContext());
     APS5_LOG_CHARS_OUT_DEBUG("VulkanDevice::WaitIdle complete");
@@ -5191,15 +4849,7 @@ Graphics::Context VulkanDevice::buildContext() const {
     context.tessellationPipelineCache = false;
     context.hostPointerImport = state->hostPointerImport;
     context.timestampPoolLimit = Graphics::TimestampPoolLimit;
-    context.sparseBinding = state->sparseBinding;
-    context.sparseResidencyBuffer = state->sparseResidencyBuffer;
-    context.sparseResidencyAliased = state->sparseResidencyAliased;
-    context.sparseResidencyImage2D = state->sparseResidencyImage2D;
-    context.sparseImageFormatProperties = state->sparseResidencyImage2D ? state->InstanceFunction<PFN_vkGetPhysicalDeviceSparseImageFormatProperties>("vkGetPhysicalDeviceSparseImageFormatProperties") : nullptr;
     context.queueFamily = state->queueFamily;
-    context.sparseFamily = state->sparseFamily;
-    context.sparseQueue = state->sparseQueue;
-    context.sparseQueueMutex = &state->sparseQueueMutex;
     context.recorder = state->recorder.get();
     context.descriptorCache = state->descriptorCache.get();
     context.vertexInputs = state->vertexInputs.get();
@@ -5217,12 +4867,9 @@ Graphics::Context VulkanDevice::buildContext() const {
     context.nonSeamlessCubeMap = state->nonSeamlessCubeMap;
     context.borderColorSwizzle = state->borderColorSwizzle;
     context.borderColorSwizzleFromImage = state->borderColorSwizzleFromImage;
-    context.mergedCoverageSampleCounts = state->mergedCoverageSampleCounts;
     context.customBorderColor = state->customBorderColor;
     context.maxCustomBorderColorSamplers = state->maxCustomBorderColorSamplers;
     context.customBorderColorSamplers = &state->customBorderColorSamplers;
-    context.truncatedCoverageSampleCounts = state->truncatedCoverageSampleCounts;
-    context.mixedAttachmentSamples = state->mixedAttachmentSamples;
     context.conservativeRasterization = state->conservativeRasterization;
     context.meshWave32 = state->meshWave32;
     context.pushDescriptor = state->pushDescriptor;
@@ -6860,7 +6507,7 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
     const auto overlapQueue = Graphics::Recorder::TakeDispatchOrder(unordered);
     const auto* groupLimit = state->properties.limits.maxComputeWorkGroupCount;
     const bool compareDispatch = Metal::InstalledReferenceChecker() != nullptr ? !record.shader->program->msl.empty() : VerifyMslDispatches() && record.objects->spirvPipeline != VK_NULL_HANDLE;
-    const bool overlapCapable = !split && overlapQueue != 0 && !compareDispatch && Graphics::Recorder::DispatchOverlapEnabled() && arguments == 0 && argumentImport == nullptr && record.threadGroup == std::array<std::uint32_t, 3>{} && record.shader->program->workgroupMemoryDwords == 0 && state->checkpointMarker == nullptr && state->bufferMarker == nullptr && record.x <= groupLimit[0] && record.y <= groupLimit[1] && record.z <= groupLimit[2] && !resources.HasHostGpuCopies();
+    const bool overlapCapable = !split && overlapQueue != 0 && !compareDispatch && Graphics::Recorder::DispatchOverlapEnabled() && arguments == 0 && argumentImport == nullptr && record.threadGroup == std::array<std::uint32_t, 3>{} && record.shader->program->workgroupMemoryDwords == 0 && record.x <= groupLimit[0] && record.y <= groupLimit[1] && record.z <= groupLimit[2] && !resources.HasHostGpuCopies();
     std::vector<Graphics::Recorder::RunAccess> runAccesses;
     if (overlapCapable) resources.RunAccesses(runAccesses, record.dataRefresh != RecordedDispatch::DataRefresh::None);
     VkAccessFlags covered = 0;
@@ -7014,57 +6661,6 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
     static const bool reportingDispatch = LibcRunReportEnabled_nid_no_patch();
     if (reportingDispatch) recorder.NoteGuestWork(commands);
     const auto gpuTiming = recorder.BeginGpuTiming(record.programAddress != 0 ? record.programAddress : record.shader->program->variantId);
-    AgcDriver::FaultToken faultToken = 0;
-    if (state->checkpointMarker != nullptr || state->bufferMarker != nullptr) {
-        faultToken = AgcDriver::FaultTokenRing::Instance().Claim();
-        if (faultToken != 0) {
-            if (auto* entry = AgcDriver::FaultTokenRing::Instance().Mutable(faultToken)) {
-                entry->submitSerial = recorder.OpenSerial();
-                entry->programAddress = record.programAddress;
-                entry->variantId = record.shader != nullptr && record.shader->program != nullptr ? record.shader->program->variantId : 0;
-                entry->stage = static_cast<std::uint32_t>(AgcDriver::FaultStage::compute);
-                entry->argBuffer = 0;
-                entry->argOffset = 0;
-                entry->argStride = 0;
-                entry->argCount = 0;
-                for (auto& word : entry->argWords) word = 0;
-                if (record.arguments != 0) {
-                    entry->argBuffer = record.arguments;
-                    entry->argOffset = 0;
-                    std::array<std::uint32_t, 3> groups{};
-                    entry->argStride = static_cast<std::uint32_t>(sizeof(groups));
-                    try {
-                        GuestMemory::ReadCommittedUnsynced(record.arguments, std::as_writable_bytes(std::span(groups)));
-                        entry->argWords[0] = groups[0];
-                        entry->argWords[1] = groups[1];
-                        entry->argWords[2] = groups[2];
-                        entry->argCount = static_cast<std::uint32_t>(groups.size());
-                    } catch (...) {
-                        entry->argCount = 0;
-                    }
-                } else if (record.cpuArguments != 0) {
-                    constexpr std::uint32_t groupDwords = 3;
-                    entry->argBuffer = record.cpuArguments;
-                    entry->argOffset = 0;
-                    entry->argStride = static_cast<std::uint32_t>(sizeof(std::uint32_t) * groupDwords);
-                    entry->argWords[0] = record.x;
-                    entry->argWords[1] = record.y;
-                    entry->argWords[2] = record.z;
-                    entry->argCount = groupDwords;
-                }
-                if (split) std::snprintf(entry->desc, sizeof(entry->desc), "split part, slice at group %u", splitSlice->groupBase);
-                else if (record.arguments != 0) std::snprintf(entry->desc, sizeof(entry->desc), "dispatch indirect");
-                else std::snprintf(entry->desc, sizeof(entry->desc), "dispatch %ux%ux%u", record.x, record.y, record.z);
-                recorder.NoteFaultToken(faultToken);
-                std::atomic_ref<AgcDriver::FaultToken>(entry->token).store(faultToken, std::memory_order_release);
-            }
-        }
-    }
-    if (state->checkpointMarker != nullptr) {
-        state->checkpointMarker(commands, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(faultToken)));
-        if (faultToken != 0) Graphics::NoteRecordedCheckpoint(commands, faultToken);
-    }
-    if (faultToken != 0 && state->bufferMarker != nullptr) state->bufferMarker(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, state->markerBuffer, 0, faultToken);
     if (record.shader != nullptr && record.shader->program != nullptr && record.shader->program->windowSelects) windowSelectDispatches.fetch_add(1, std::memory_order_relaxed);
     const auto verifyMslDispatch = [&](const std::function<void()>& dispatch) {
         if (!compareDispatch) return false;
@@ -7135,7 +6731,6 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
         }
     }
     if (overlapCapable) recorder.EndGpuTiming(gpuTiming);
-    if (faultToken != 0 && state->bufferMarker != nullptr) state->bufferMarker(commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, state->markerBuffer, sizeof(std::uint32_t), faultToken);
     if (overlapCapable) {
         recorder.DeferDispatchBarrier(overlapQueue, runOwners, runAccesses);
         resources.CopyBacksAfterRun(record.resources);

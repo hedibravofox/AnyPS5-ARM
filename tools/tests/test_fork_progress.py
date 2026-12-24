@@ -18,8 +18,8 @@ METAL = "core/libs/prx/libSceAgcDriver/Execution/src/MetalDraw.mm"
 MSL = "core/shader/recompiler/MslBackend/src/MslEmitter.cpp"
 DEVICE = "core/libs/prx/libSceAgcDriver/Execution/src/VulkanDevice.cpp"
 RECOMPILER = "core/shader/recompiler/Recompiler.cpp"
-WORKFLOW = ".github/workflows/anytogether-ci.yml"
-KNOWN = ".github/anytogether-ci/ctest-known-failures.txt"
+WORKFLOW = ".github/workflows/mac-ci.yml"
+KNOWN = ".github/mac-ci/ctest-known-failures.txt"
 DEFAULT = 'static const bool mslModules = [] {\n const char* backend = std::getenv("APS5_SHADER_BACKEND");\n const std::string_view chosen = backend == nullptr || *backend == \'\\0\' ? "msl" : backend;\n return chosen == "msl";\n}();\n'
 GATE = 'if (request.target.mslModules) {\n const char* kind = request.shader.stage == ShaderStage::Compute ? "compute" : nullptr;\n}\n'
 

@@ -1393,6 +1393,15 @@ void verifyMslSlots(const CompiledShaderArtifact& artifact, const SpecializedMod
     std::fprintf(stderr, "%s, program 0x%llx\n", line.c_str(), static_cast<unsigned long long>(request.shader.codeAddress));
 }
 
+std::optional<MslReachedSlots> slotsFromText(const CompiledShaderArtifact& artifact, std::span<const PipelineSpecializationConstant> constants) {
+    if (artifact.msl.empty() || !artifact.mslSlots.complete) return std::nullopt;
+    std::map<std::uint32_t, std::uint32_t> values;
+    for (const auto& constant : constants) values.insert_or_assign(constant.id, constant.value);
+    auto reached = ReachedMslSlots(artifact.mslSlots, values);
+    if (!reached.uncertain.empty()) return std::nullopt;
+    return reached;
+}
+
 SpecializedSpirv buildSpecializedModule(const CompiledShaderArtifact& artifact, std::span<const std::uint32_t> classes, std::span<const PipelineSpecializationConstant> constants, const SpirvTarget& target) {
     auto materialized = cachedSpecializeWords(artifact, classes, constants, target);
     auto module = std::make_shared<SpecializedModule>();
@@ -1827,8 +1836,11 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
             auto specialized = specialize();
             const auto& module = specialized.module;
             verifyMslSlots(artifact, *module, constantsOf(), request);
-            if (variant.bindings.layout.UsesPushData() && !module->pushData && variant.bindings.layout.ImageKindDword() != 0u) throw std::runtime_error("specialization removed the prepared push constant interface");
-            auto selected = DescriptorBindingBuilder{}.Select(plan->bindings, module->bindings);
+            const auto fromText = slotsFromText(artifact, constantsOf());
+            const auto& slots = fromText.has_value() ? fromText->bindings : module->bindings;
+            const bool pushData = fromText.has_value() ? fromText->readsPushData : module->pushData;
+            if (variant.bindings.layout.UsesPushData() && !pushData && variant.bindings.layout.ImageKindDword() != 0u) throw std::runtime_error("specialization removed the prepared push constant interface");
+            auto selected = DescriptorBindingBuilder{}.Select(plan->bindings, slots);
             entry->bindings = std::move(selected);
             entry->module = module;
             if (!artifact.msl.empty()) entry->msl = SpecializeMslModule(artifact.msl.Unpacked().Words(), constantsOf());

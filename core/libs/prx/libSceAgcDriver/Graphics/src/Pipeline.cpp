@@ -1271,6 +1271,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
             }
             const auto settled = written && mslSettings ? PixelMslWithSettings(shader.msl, maskAfterEarlyTests && !quantizeDepth16, quantizeDepth16) : shader.msl;
             const auto words = written ? settled.Words() : patched.empty() ? shader.spirv.Words() : std::span<const std::uint32_t>(patched);
+            Require(!words.empty(), "stage " + std::to_string(static_cast<unsigned>(shaders[i].stage)) + " of this pipeline is drawn from SPIR-V, but program variant " + std::to_string(shader.variantId) + " has only Metal text");
             _modules[i] = CreateShaderModule(context, words.data(), words.size() * sizeof(std::uint32_t), "vkCreateShaderModule graphics");
             const auto stage = VulkanStage(shaders[i]);
             stages[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -2391,7 +2392,7 @@ bool DefersPipelineBuild(std::span<const CompiledShader> shaders) {
     std::size_t words = 0;
     for (const auto& shader : shaders) {
         if (shader.program == nullptr || shader.program->Identity().Empty()) return false;
-        words += shader.program->SpirvWords();
+        words += shader.program->ModuleWords().size();
     }
     return words >= threshold;
 }

@@ -200,20 +200,20 @@ void Dispatches() {
 
 void Oversized() {
     Require(setenv("APS5_SKIP_REFUSED_DISPATCHES", "1", 1) == 0, "cannot set APS5_SKIP_REFUSED_DISPATCHES");
-    Require(setenv("APS5_MAX_COMPUTE_SPIRV_WORDS", "1", 1) == 0, "cannot set APS5_MAX_COMPUTE_SPIRV_WORDS");
-    Require(AgcDriver::DriverDetail::SkipRefusedDispatches() && AgcDriver::DriverDetail::MaxComputeSpirvWords() == 1u, "the oversized check runs with an earlier APS5_MAX_COMPUTE_SPIRV_WORDS");
+    Require(setenv("APS5_MAX_COMPUTE_WORDS", "1", 1) == 0, "cannot set APS5_MAX_COMPUTE_WORDS");
+    Require(AgcDriver::DriverDetail::SkipRefusedDispatches() && AgcDriver::DriverDetail::MaxComputeWords() == 1u, "the oversized check runs with an earlier APS5_MAX_COMPUTE_WORDS");
     auto output = GuestOutput();
     AgcDriver::Graphics::RuntimeSwitches::Assign(RuntimeSwitch::WindowSelects, false);
-    Same(Run(output, {LineCode, 256, 4}), std::vector<std::uint32_t>(OutputWords, Untouched), "a refused dispatch above APS5_MAX_COMPUTE_SPIRV_WORDS");
+    Same(Run(output, {LineCode, 256, 4}), std::vector<std::uint32_t>(OutputWords, Untouched), "a refused dispatch above APS5_MAX_COMPUTE_WORDS");
     AgcDriver::DriverDetail::AwaitLibraryPrebuilds();
     const auto ahead = AgcDriver::VulkanDevice::ComputePipelineCounts().ahead;
     const auto selects = AgcDriver::VulkanDevice::WindowSelectDispatches();
     AgcDriver::Graphics::RuntimeSwitches::Assign(RuntimeSwitch::WindowSelects, true);
-    Same(Run(output, {WindowCode, 128, 4}), std::vector<std::uint32_t>(OutputWords, Untouched), "a refused register-window dispatch above APS5_MAX_COMPUTE_SPIRV_WORDS");
+    Same(Run(output, {WindowCode, 128, 4}), std::vector<std::uint32_t>(OutputWords, Untouched), "a refused register-window dispatch above APS5_MAX_COMPUTE_WORDS");
     AgcDriver::DriverDetail::AwaitLibraryPrebuilds();
     AgcDriver::Graphics::RuntimeSwitches::Assign(RuntimeSwitch::WindowSelects, false);
-    Require(AgcDriver::VulkanDevice::ComputePipelineCounts().ahead == ahead, "a window-select form above APS5_MAX_COMPUTE_SPIRV_WORDS was built in the background");
-    Require(AgcDriver::VulkanDevice::WindowSelectDispatches() == selects, "a window-select form above APS5_MAX_COMPUTE_SPIRV_WORDS was dispatched");
+    Require(AgcDriver::VulkanDevice::ComputePipelineCounts().ahead == ahead, "a window-select form above APS5_MAX_COMPUTE_WORDS was built in the background");
+    Require(AgcDriver::VulkanDevice::WindowSelectDispatches() == selects, "a window-select form above APS5_MAX_COMPUTE_WORDS was dispatched");
 }
 
 }

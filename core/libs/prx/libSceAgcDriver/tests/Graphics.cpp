@@ -14977,7 +14977,6 @@ void pipelineDeferredBuildTests() {
         auto textVertex = *vertex;
         auto textFragment = fragment;
         for (auto* shader : {&textVertex, &textFragment}) {
-            shader->emittedSpirvWords = static_cast<std::uint32_t>(shader->spirv.size());
             shader->msl = shader->spirv;
             shader->spirv = ShaderRecompiler::SharedSpirv{};
         }

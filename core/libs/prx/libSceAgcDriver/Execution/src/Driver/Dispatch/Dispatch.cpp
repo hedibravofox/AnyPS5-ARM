@@ -49,7 +49,7 @@ void NotePipelineSkip(std::uint64_t address, std::size_t words) {
     auto& skips = pipelineSkips();
     std::lock_guard lock(skips.mutex);
     skips.any.store(true, std::memory_order_relaxed);
-    if (skips.skipped[address]++ == 0) std::fprintf(stderr, "[dispatch] skipping the dispatches of compute shader 0x%llx while its pipeline builds (%zu SPIR-V words)\n", static_cast<unsigned long long>(address), words);
+    if (skips.skipped[address]++ == 0) std::fprintf(stderr, "[dispatch] skipping the dispatches of compute shader 0x%llx while its pipeline builds (%zu module words)\n", static_cast<unsigned long long>(address), words);
 }
 
 void NotePipelineReady(std::uint64_t address) {
@@ -102,7 +102,7 @@ bool DispatchMissItemsEnabled() {
 
 bool StartStagedBuild(const std::shared_ptr<VulkanDevice>& device, const std::shared_ptr<const ShaderRecompiler::RecompileResult>& staged, std::uint64_t address) {
     if (device == nullptr) return false;
-    if (const auto limit = MaxComputeSpirvWords(); limit != 0 && staged->SpirvWords() > limit) return false;
+    if (const auto limit = MaxComputeWords(); limit != 0 && staged->ModuleWords().size() > limit) return false;
     const auto ahead = device->ComputePipelineAhead(*staged);
     if (ahead != VulkanDevice::PipelineAhead::Start) return ahead == VulkanDevice::PipelineAhead::Building || ahead == VulkanDevice::PipelineAhead::Built;
     std::fprintf(stderr, "[staged-form] 0x%llx: building the window-select form in the background; its dispatches run the array form until it is built\n", static_cast<unsigned long long>(address));
@@ -203,7 +203,7 @@ void Driver::dispatchSplitTableCall(QueueState& queue, std::span<const std::uint
             for (std::size_t index = 0; index < which.size(); ++index) {
                 const auto part = which[index];
                 const auto& result = *compiled[index].result;
-                if (reported.insert(result.variantId).second) std::fprintf(stderr, "[gpu] compute shader 0x%llx: split part %zu of %zu (%s) is variant 0x%llx, %zu SPIR-V words\n", static_cast<unsigned long long>(address), part, partCount, part == 0 ? "entry" : part + 1 == partCount ? "resume" : "callee", static_cast<unsigned long long>(result.variantId), result.SpirvWords());
+                if (reported.insert(result.variantId).second) std::fprintf(stderr, "[gpu] compute shader 0x%llx: split part %zu of %zu (%s) is variant 0x%llx, %zu module words\n", static_cast<unsigned long long>(address), part, partCount, part == 0 ? "entry" : part + 1 == partCount ? "resume" : "callee", static_cast<unsigned long long>(result.variantId), result.ModuleWords().size());
                 parts[part] = std::move(compiled[index]);
                 for (const auto& region : partMemories[part]->Regions()) partSnapshots[part].push_back({region.guestAddress, region.bytes});
             }
@@ -795,10 +795,10 @@ void Driver::dispatch(QueueState& queue, std::span<const std::uint32_t> packet, 
             static std::atomic<double> totalMs{0};
             if (profile) {
                 const auto total = totalMs.fetch_add(elapsed, std::memory_order_relaxed) + elapsed;
-                if (elapsed > 200) AgcDriver::ProfilePrint_nid_no_patch("[gpu] compute shader 0x%llx recompile took %.0f ms (%zu SPIR-V words, %zu captured regions, total %.1f s)\n", static_cast<unsigned long long>(address), elapsed, compiledResult->SpirvWords(), captured.size(), total / 1000);
+                if (elapsed > 200) AgcDriver::ProfilePrint_nid_no_patch("[gpu] compute shader 0x%llx recompile took %.0f ms (%zu module words, %zu captured regions, total %.1f s)\n", static_cast<unsigned long long>(address), elapsed, compiledResult->ModuleWords().size(), captured.size(), total / 1000);
             }
-            if (const auto limit = MaxComputeSpirvWords(); limit != 0 && compiledResult->SpirvWords() > limit)
-                throw std::runtime_error(std::to_string(compiledResult->SpirvWords()) + " SPIR-V words, above APS5_MAX_COMPUTE_SPIRV_WORDS (" + std::to_string(limit) + ")");
+            if (const auto limit = MaxComputeWords(); limit != 0 && compiledResult->ModuleWords().size() > limit)
+                throw std::runtime_error(std::to_string(compiledResult->ModuleWords().size()) + " module words, above APS5_MAX_COMPUTE_WORDS (" + std::to_string(limit) + ")");
         } catch (const DrawCompilePending&) {
             NoteDispatchDropped(address);
             return;
@@ -864,7 +864,7 @@ void Driver::dispatch(QueueState& queue, std::span<const std::uint32_t> packet, 
         return;
     }
     if (verifyDataHits() && dataHit) verifyDataHit(snapshot, codeOffset, request, memory, address, *keepVariant, liveWords, *compiledResult);
-    if (AsyncDrawCompile() && compiledResult != nullptr && localDevice != nullptr && compiledResult->SpirvWords() >= AsyncComputePipelineWords()) {
+    if (AsyncDrawCompile() && compiledResult != nullptr && localDevice != nullptr && compiledResult->ModuleWords().size() >= AsyncComputePipelineWords()) {
         const auto ahead = localDevice->ComputePipelineAhead(*compiledResult);
         if (ahead == VulkanDevice::PipelineAhead::Start) {
             try {
@@ -877,7 +877,7 @@ void Driver::dispatch(QueueState& queue, std::span<const std::uint32_t> packet, 
             }
         }
         if ((ahead == VulkanDevice::PipelineAhead::Start || ahead == VulkanDevice::PipelineAhead::Building) && !AwaitPipelineAhead(*localDevice, *compiledResult)) {
-            NotePipelineSkip(address, compiledResult->SpirvWords());
+            NotePipelineSkip(address, compiledResult->ModuleWords().size());
             return;
         }
         NotePipelineReady(address);

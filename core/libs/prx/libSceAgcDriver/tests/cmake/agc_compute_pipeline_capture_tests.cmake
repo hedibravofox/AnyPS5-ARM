@@ -11,12 +11,3 @@ if(BUILD_TESTING)
         set_tests_properties(agc_compute_pipeline_capture_optional_${name} PROPERTIES TIMEOUT 30)
     endforeach()
 endif()
-
-if(BUILD_TESTING AND ANYPS5_ENABLE_SPIRV_TOOLS)
-    add_test(NAME agc_compute_pipeline_capture_run COMMAND ${CMAKE_COMMAND}
-            -DFIXTURE=$<TARGET_FILE:agc_driver_branch_past_endpgm_tests>
-            -DREPLAY=$<TARGET_FILE:agc_compute_pipeline_replay>
-            -DOUTPUT_ROOT=${CMAKE_CURRENT_BINARY_DIR}/capture-tests
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/ComputePipelineCaptureRun.cmake)
-    set_tests_properties(agc_compute_pipeline_capture_run PROPERTIES TIMEOUT 30 SKIP_REGULAR_EXPRESSION "compute pipeline capture run: skipped, no usable Vulkan device")
-endif()

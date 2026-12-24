@@ -25,7 +25,7 @@ else:
 
 
 class Fixture:
-    def __init__(self, root, spirv_tools=False):
+    def __init__(self, root):
         self.root = root
         self.recompiler = root / 'core/shader/recompiler'
         self.build = root / 'build'
@@ -53,7 +53,6 @@ class Fixture:
         self.compiler = compiler
         compiler.write_text('#!/bin/sh\nif [ "$#" -eq 1 ]; then case "$1" in -print-sysroot|--version|-Wl,--help|-Wl,--version) exit 0;; esac; fi\nif [ "$#" -eq 2 ] && [ "$1" = "-v" ] && [ "$2" = "--help" ]; then exit 0; fi\nprintf "%s\\n" "$*" >> "$(dirname "$0")/compiler-invoked"\nexit 99\n', encoding='utf-8')
         compiler.chmod(0o755)
-        mode = 'ON' if spirv_tools else 'OFF'
         (root / 'CMakeLists.txt').write_text(f'''cmake_minimum_required(VERSION 3.20)
 set(CMAKE_CXX_COMPILER "{compiler.as_posix()}")
 set(CMAKE_CXX_COMPILER_ID GNU)
@@ -67,14 +66,9 @@ set(CMAKE_CXX_EXTENSIONS_COMPUTED_DEFAULT ON)
 set(CMAKE_CXX_COMPILE_FEATURES cxx_std_20)
 project(ShaderCacheSourceFixture LANGUAGES CXX)
 set(CMAKE_BUILD_TYPE Release)
-set(ANYPS5_ENABLE_SPIRV_TOOLS {mode})
 set(ANYPS5_USE_SYSTEM_DEPS ON)
 set(ANYPS5_SYSTEM_DEPS_STAMP fixture)
 add_library(fixture_runtime INTERFACE)
-add_library(glslang INTERFACE)
-add_library(SPIRV INTERFACE)
-add_library(SPIRV-Tools-opt INTERFACE)
-add_library(SPIRV-Tools-static INTERFACE)
 include("${{CMAKE_CURRENT_SOURCE_DIR}}/core/shader/recompiler/CMakeLists.txt")
 add_shader_recompiler(shader_recompiler_probe fixture_runtime GUARD_SOURCES "${{CMAKE_CURRENT_SOURCE_DIR}}/driver.cpp")
 get_target_property(runtimeSources shader_recompiler_probe SOURCES)
@@ -123,10 +117,10 @@ file(WRITE "${{CMAKE_CURRENT_BINARY_DIR}}/runtime-sources.txt" "${{runtimeSource
 
 @unittest.skipUnless(EXPLICIT_ARGS or (shutil.which('ninja') and shutil.which(CMAKE) and SOURCE.is_dir()), 'ninja, cmake, and shader recompiler source required')
 class ShaderCacheRuntimeSourceTests(unittest.TestCase):
-    def fixture(self, spirv_tools=False):
+    def fixture(self):
         temporary = tempfile.TemporaryDirectory(prefix='shader_cache_sources_')
         self.addCleanup(temporary.cleanup)
-        return Fixture(Path(temporary.name), spirv_tools)
+        return Fixture(Path(temporary.name))
 
     def test_compiler_metadata_queries_and_compilation_guard(self):
         fixture = self.fixture()
@@ -158,17 +152,14 @@ class ShaderCacheRuntimeSourceTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(len(marker.read_text(encoding='utf-8').splitlines()), len(rejected))
 
-    def test_runtime_source_graph_off_and_on(self):
-        for enabled in (False, True):
-            with self.subTest(spirv_tools=enabled):
-                fixture = self.fixture(enabled)
-                generated = fixture.generated / 'ShaderCacheVersion.cpp'
-                selected = {Path(line) for line in (fixture.build / 'runtime-sources.txt').read_text(encoding='utf-8').splitlines()}
-                self.assertEqual(set(fixture.compiled), selected)
-                self.assertNotIn(generated, fixture.sources())
-                self.assertEqual({path for path in fixture.sources() if path.suffix in ('.cpp', '.cc', '.cxx')}, selected - {generated})
-                self.assertEqual(fixture.recompiler / 'SpirvBackend/src/SpirvOptimizer.cpp' in fixture.sources(), enabled)
-                fixture.version()
+    def test_runtime_source_graph(self):
+        fixture = self.fixture()
+        generated = fixture.generated / 'ShaderCacheVersion.cpp'
+        selected = {Path(line) for line in (fixture.build / 'runtime-sources.txt').read_text(encoding='utf-8').splitlines()}
+        self.assertEqual(set(fixture.compiled), selected)
+        self.assertNotIn(generated, fixture.sources())
+        self.assertEqual({path for path in fixture.sources() if path.suffix in ('.cpp', '.cc', '.cxx')}, selected - {generated})
+        fixture.version()
 
     def test_uncompiled_test_sources_do_not_change_version(self):
         fixture = self.fixture()
@@ -209,15 +200,6 @@ class ShaderCacheRuntimeSourceTests(unittest.TestCase):
         previous = fixture.version()
         fixture.configure('-DSHADER_CACHE_FIXTURE=1')
         self.assertNotEqual(fixture.version(), previous)
-
-    def test_optimizer_content_only_changes_enabled_version(self):
-        for enabled in (False, True):
-            with self.subTest(spirv_tools=enabled):
-                fixture = self.fixture(enabled)
-                previous = fixture.version()
-                optimizer = fixture.recompiler / 'SpirvBackend/src/SpirvOptimizer.cpp'
-                optimizer.write_bytes(optimizer.read_bytes() + b'\n')
-                self.assertEqual(fixture.version() == previous, not enabled)
 
     def test_uncompiled_internal_include_is_rejected(self):
         fixture = self.fixture()

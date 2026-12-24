@@ -61,9 +61,6 @@
 #include "MslBackend/include/MslBackend/MslEmitter.hpp"
 #include "SpirvBackend/include/SpirvBackend/SpirvEmitter.hpp"
 #include "SpirvBackend/include/SpirvBackend/SpirvEmitterHelpers.hpp"
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-#include "SpirvBackend/SpirvOptimizer.hpp"
-#endif
 #include "SpirvBackend/SpirvMemory/SpirvInputOutput.hpp"
 #include "Translation/include/Translation/InstructionTranslator.hpp"
 #include "Translation/include/Translation/ShaderInputInfoBuilder.hpp"
@@ -1143,17 +1140,6 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
 
     result.preparedVertexInputs = !result.vertexInputs.empty() && inputInfo.vertex != nullptr && inputInfo.vertex->fetchEmbedded;
     if (result.preparedVertexInputs) PrepareVertexInputSpecialization(result);
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-    if (!result.spirv.empty()) result.spirv = ValidateAndOptimizeSpirv(result.spirv, request.target.vulkanVersion, request.target.spirvVersion, request.target.nonConstantImageOffsets, !result.preparedVertexInputs);
-    if (result.preparedVertexInputs) {
-        std::array<std::uint32_t, ShaderVertexStageInfo::MaxResources> classes{};
-        for (std::uint32_t kind = 1u; kind < 3u; ++kind) {
-            classes.fill(kind);
-            const auto specialized = SpecializeVertexInputTypes(result, classes);
-            static_cast<void>(ValidateAndOptimizeSpirv(specialized, request.target.vulkanVersion, request.target.spirvVersion, request.target.nonConstantImageOffsets, false));
-        }
-    }
-#endif
     result.atomicLockTable = result.facts.declaresAtomicLockTable || declaresAtomicLockTable(result.spirv.Words());
     result.emittedSpirvWords = static_cast<std::uint32_t>(result.spirv.size());
     return {request.layout, {}, std::move(static_cast<CompiledBindingLayout&>(bindings)), std::move(result)};
@@ -1259,9 +1245,6 @@ std::vector<std::uint32_t> specializeWords(const CompiledShaderArtifact& artifac
         cursor += count;
     }
     materialized = SpecializeFragmentOutputs(SpecializeSpirv(materialized), constants, specializedIds);
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-    materialized = ValidateAndOptimizeSpirv(materialized, target.vulkanVersion, target.spirvVersion, target.nonConstantImageOffsets, true, retained.empty());
-#endif
     std::map<std::uint32_t, std::uint32_t> descriptorVariables;
     std::set<std::uint32_t> usedDescriptors;
     for (std::size_t cursor = 5; cursor < materialized.size();) {
@@ -1292,9 +1275,6 @@ std::vector<std::uint32_t> specializeWords(const CompiledShaderArtifact& artifac
         cursor += count;
     }
     materialized = std::move(compact);
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-    materialized = ValidateAndOptimizeSpirv(materialized, target.vulkanVersion, target.spirvVersion, target.nonConstantImageOffsets, false);
-#endif
     return materialized;
 }
 

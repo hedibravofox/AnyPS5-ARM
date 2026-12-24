@@ -12,9 +12,6 @@
 #include <string>
 #include <vector>
 #include <spirv/unified1/spirv.hpp>
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-#include <spirv-tools/libspirv.hpp>
-#endif
 
 namespace {
 
@@ -56,10 +53,6 @@ void CheckDump(const std::string& path, const RecompileResult& result) {
     const auto expected = result.spirv.Words();
     Check(!expected.empty(), "the compiled module is empty");
     Check(std::ranges::equal(words, expected), "the dump file differs from the final compiled module");
-#if ANYPS5_ENABLE_SPIRV_TOOLS
-    spvtools::SpirvTools validator(SPV_ENV_VULKAN_1_1);
-    Check(validator.Validate(words.data(), words.size()), "the dump file is not valid SPIR-V");
-#endif
 }
 
 }

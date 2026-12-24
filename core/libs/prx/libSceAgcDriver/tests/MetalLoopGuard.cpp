@@ -71,6 +71,10 @@ void Loops() {
 
     const auto value = Guard("int find() { while (true) { return 1; } }\n");
     Require(Holds(value.text, "return {};\n}"), "a function whose loop is given up returns nothing");
+    const auto copied = Guard("template<typename T, uint A>\ninline enable_if_t<!spvIsArray<T>::value> copy(thread T (&dst)[A], device const T (&src)[A])\n{\n    for (uint i = 0; i < A; i++) dst[i] = src[i];\n}\n");
+    Require(copied.lines.size() == 1 && !Holds(copied.text, "return {};"), "a void template function returns a value");
+    const auto chosen = Guard("template<typename T>\ninline enable_if_t<spvIsArray<T>::value, int> find(T value)\n{\n    while (true) { return 1; }\n}\n");
+    Require(Holds(chosen.text, "return {};\n}"), "a template function with a result returns nothing");
 
     Require(Refuses("#define SPIN while (true) {}\nkernel void main0() { SPIN }\n"), "a loop in a macro passes unguarded");
     Require(Refuses("kernel void main0() { while (true) {}\n"), "an unclosed function passes");

@@ -91,7 +91,24 @@ char Before(const std::string& text, std::size_t at) {
     return '\0';
 }
 
-bool HeadNames(const std::string& text, std::size_t body, std::string_view word) {
+bool NamesVoid(std::string_view head) {
+    constexpr std::string_view Word = "void";
+    for (auto found = head.find(Word); found != std::string_view::npos; found = head.find(Word, found + 1)) {
+        if ((found == 0 || !IsWord(head[found - 1])) && (found + Word.size() == head.size() || !IsWord(head[found + Word.size()]))) return true;
+    }
+    constexpr std::string_view Condition = "enable_if_t<";
+    const auto condition = head.rfind(Condition);
+    if (condition == std::string_view::npos) return false;
+    std::uint32_t depth = 1;
+    for (auto at = condition + Condition.size(); at < head.size() && depth != 0; ++at) {
+        if (head[at] == '<') ++depth;
+        if (head[at] == '>') --depth;
+        if (head[at] == ',' && depth == 1) return false;
+    }
+    return true;
+}
+
+bool ReturnsNothing(const std::string& text, std::size_t body) {
     std::size_t depth = 0;
     auto at = body;
     while (at != 0) {
@@ -101,10 +118,7 @@ bool HeadNames(const std::string& text, std::size_t body, std::string_view word)
     }
     const auto start = text.find_last_of(";{}", at);
     const auto head = std::string_view(text).substr(start == std::string::npos ? 0 : start + 1, at - (start == std::string::npos ? 0 : start + 1));
-    for (auto found = head.find(word); found != std::string_view::npos; found = head.find(word, found + 1)) {
-        if ((found == 0 || !IsWord(head[found - 1])) && (found + word.size() == head.size() || !IsWord(head[found + word.size()]))) return true;
-    }
-    return false;
+    return NamesVoid(head);
 }
 
 std::string FunctionName(const std::string& text, std::size_t body) {
@@ -243,7 +257,7 @@ GuardedSource GuardLoops(const std::string& source, std::uint32_t rounds, std::u
         if (text[at] == '}') {
             if (functions.empty()) Refuse("a closing brace without its partner");
             if (body != std::string::npos && functions.size() == bodyDepth) {
-                if (counted && !HeadNames(text, body, "void")) inserts.emplace(at, "    return {};\n");
+                if (counted && !ReturnsNothing(text, body)) inserts.emplace(at, "    return {};\n");
                 body = std::string::npos;
             }
             functions.pop_back();

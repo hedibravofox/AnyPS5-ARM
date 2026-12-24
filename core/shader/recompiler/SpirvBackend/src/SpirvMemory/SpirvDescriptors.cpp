@@ -11,21 +11,6 @@
 
 namespace ShaderRecompiler
 {
-namespace {
-
-constexpr RdnaImageDimensionInfo ImageDimensions[] = {
-    {RdnaImageDimension::Dim1D, spv::Dim1D, 1, 1, 0, 0},
-    {RdnaImageDimension::Dim2D, spv::Dim2D, 2, 2, 0, 0},
-    {RdnaImageDimension::Dim3D, spv::Dim3D, 3, 3, 0, 0},
-    //{RdnaImageDimension::DimCube, spv::DimCube, 3, 2, 0, 0},
-    {RdnaImageDimension::Dim1DArray, spv::Dim1D, 2, 1, 1, 0},
-    {RdnaImageDimension::Dim2DArray, spv::Dim2D, 3, 2, 1, 0},
-    {RdnaImageDimension::Dim2DMsaa, spv::Dim2D, 2, 2, 0, 1},
-    {RdnaImageDimension::Dim2DMsaaArray, spv::Dim2D, 3, 2, 1, 1},
-};
-
-}
-
 [[noreturn]] void ExitDescriptorBindingFailure(const SpirvEmitterState& state, DescriptorBindingKind kind, std::uint32_t resource, const char* reason) {
     throw std::runtime_error("shader binding resolution failed during SPIR-V emit: hash=" + std::to_string(state.program.Resources().shaderHash) + " stage=" + std::to_string(static_cast<std::uint32_t>(StageOf(state))) + " resource=" + std::to_string(resource) + " binding_kind=" + std::to_string(static_cast<std::uint32_t>(kind)) + " reason=" + reason);
 }
@@ -351,15 +336,6 @@ void EmitStorageImageWrite(SpirvEmitterState& state, std::uint32_t resource, std
         state.module.AddFunction(spv::OpBranch, mergeLabel);
     }
     EmitLabel(state, mergeLabel);
-}
-
-const RdnaImageDimensionInfo& RdnaImageDimensionInfoFor(RdnaImageDimension dimension) {
-    for (const auto& info : ImageDimensions) {
-        if (info.dimension == dimension) {
-            return info;
-        }
-    }
-    FailEmit("image dimension " + std::to_string(static_cast<std::uint32_t>(dimension)) + " is invalid");
 }
 
 }

@@ -1,4 +1,4 @@
-#include "SpirvBackend/SpirvAnalysis.hpp"
+#include "EmitterSupport/ProgramRequirements.hpp"
 #include "RdnaDecoder/RdnaInstruction.hpp"
 #include <algorithm>
 #include <optional>
@@ -422,9 +422,9 @@ bool IsSplittableBufferAtomic64(const IrValue* inst) {
     }
 }
 
-SpirvRequirements AnalyzeProgramRequirements(const IrProgram& program) {
+ProgramRequirements AnalyzeProgramRequirements(const IrProgram& program) {
     bool storageWrites = false;
-    SpirvRequirements requirements {};
+    ProgramRequirements requirements {};
     std::optional<IrOpcode> splitOpcode;
     for (const IrBlock* block : program.BlockOrder()) {
         for (const IrValue* inst : block->Instructions()) {

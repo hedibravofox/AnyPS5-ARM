@@ -355,7 +355,7 @@ std::uint32_t EmittedControlPoint(IrShaderStage stage, TessellationAttribute kin
     inputs.vertex = &vertex;
     CompiledBindingLayout bindings;
     bindings.layout = program.Metadata().bindings;
-    SpirvTargetOptions target{};
+    ShaderTargetOptions target{};
     target.vulkanVersion = 0x00401000;
     target.spirvVersion = 0x00010300;
     target.subgroupSize = 64;

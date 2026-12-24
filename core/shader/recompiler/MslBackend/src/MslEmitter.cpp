@@ -13,12 +13,10 @@
 #include "BdaAbi.hpp"
 #include "ImageTableAbi.hpp"
 #include "PipelineSpecialization.hpp"
-#include "SpirvBackend/SpirvAnalysis.hpp"
-#include "SpirvBackend/SpirvMemory/SpirvDescriptors.hpp"
-#include "SpirvBackend/SpirvBufferFormat.hpp"
-#include "SpirvBackend/SpirvMemory/SpirvFormatConvert.hpp"
-#include "SpirvBackend/SrgbToLinear.hpp"
-#include "SpirvBackend/SpirvEmitterState.hpp"
+#include "EmitterSupport/ProgramRequirements.hpp"
+#include "EmitterSupport/ImageDimensions.hpp"
+#include "EmitterSupport/BufferFormatInfo.hpp"
+#include "EmitterSupport/SrgbToLinear.hpp"
 #include <cmath>
 #include "Optimization/ResourceMaterializer.hpp"
 #include "RdnaDecoder/RdnaImageOpDecoder.hpp"
@@ -45,6 +43,7 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
+#include <spirv/unified1/spirv.hpp>
 
 namespace ShaderRecompiler {
 
@@ -1429,13 +1428,127 @@ static inline aps5_rect aps5_rectangle(float4 a, float4 b, float4 c)
 
 )MSL";
 
+constexpr std::string_view VertexFetch = R"MSL(
+template<uint N, typename T>
+static inline vec<T, 4> aps5_fetch_filled(vec<T, 4> value)
+{
+    for (uint i = N; i < 4u; ++i) value[i] = T(i == 3u ? 1 : 0);
+    return value;
+}
+
+template<typename S, uint N>
+static inline uint aps5_fetch_packed(device const uchar* data, uint first)
+{
+    const auto elements = reinterpret_cast<device const S*>(data);
+    uint packed = 0u;
+    for (uint i = first; i < N && (i - first) * sizeof(S) < 4u; ++i) packed |= uint(elements[i]) << ((i - first) * sizeof(S) * 8u);
+    return packed;
+}
+
+template<typename S, typename T, uint N>
+static inline vec<T, 4> aps5_fetch(device const uchar* data)
+{
+    const auto elements = reinterpret_cast<device const S*>(data);
+    vec<T, 4> value(T(0), T(0), T(0), T(1));
+    for (uint i = 0u; i < N; ++i) value[i] = T(elements[i]);
+    return value;
+}
+
+template<uint N>
+static inline float4 aps5_fetch_float32(device const uchar* data)
+{
+    const auto elements = reinterpret_cast<device const uint*>(data);
+    uint4 value(0u, 0u, 0u, 0x3f800000u);
+    for (uint i = 0u; i < N; ++i) value[i] = elements[i];
+    return as_type<float4>(value);
+}
+
+template<uint N>
+static inline float4 aps5_fetch_unorm8(device const uchar* data)
+{
+    return aps5_fetch_filled<N>(unpack_unorm4x8_to_float(aps5_fetch_packed<uchar, N>(data, 0u)));
+}
+
+template<uint N>
+static inline float4 aps5_fetch_snorm8(device const uchar* data)
+{
+    return aps5_fetch_filled<N>(unpack_snorm4x8_to_float(aps5_fetch_packed<uchar, N>(data, 0u)));
+}
+
+template<uint N>
+static inline float4 aps5_fetch_unorm16(device const uchar* data)
+{
+    return aps5_fetch_filled<N>(float4(unpack_unorm2x16_to_float(aps5_fetch_packed<ushort, N>(data, 0u)), unpack_unorm2x16_to_float(aps5_fetch_packed<ushort, N>(data, 2u))));
+}
+
+template<uint N>
+static inline float4 aps5_fetch_snorm16(device const uchar* data)
+{
+    return aps5_fetch_filled<N>(float4(unpack_snorm2x16_to_float(aps5_fetch_packed<ushort, N>(data, 0u)), unpack_snorm2x16_to_float(aps5_fetch_packed<ushort, N>(data, 2u))));
+}
+
+static inline float4 aps5_fetch_unorm8_bgra(device const uchar* data)
+{
+    return aps5_fetch_unorm8<4u>(data).zyxw;
+}
+
+static inline float4 aps5_fetch_unorm10a2(device const uchar* data)
+{
+    return unpack_unorm10a2_to_float(*reinterpret_cast<device const uint*>(data));
+}
+
+static inline float4 aps5_fetch_snorm10a2(device const uchar* data)
+{
+    const int packed = *reinterpret_cast<device const int*>(data);
+    return max(float4(float(extract_bits(packed, 0u, 10u)), float(extract_bits(packed, 10u, 10u)), float(extract_bits(packed, 20u, 10u)), float(packed >> 30)) / float4(511.0f, 511.0f, 511.0f, 1.0f), -1.0f);
+}
+
+static inline float4 aps5_fetch_float11_11_10(device const uchar* data)
+{
+    const uint packed = *reinterpret_cast<device const uint*>(data);
+    return float4(float(as_type<half>(ushort((packed & 0x7ffu) << 4u))), float(as_type<half>(ushort(((packed >> 11u) & 0x7ffu) << 4u))), float(as_type<half>(ushort((packed >> 22u) << 5u))), 1.0f);
+}
+
+static inline float4 aps5_fetch_float9_9_9_5(device const uchar* data)
+{
+    const uint packed = *reinterpret_cast<device const uint*>(data);
+    const float scale = as_type<float>(((packed >> 27u) + 103u) << 23u);
+    return float4(float3(float(packed & 0x1ffu), float((packed >> 9u) & 0x1ffu), float((packed >> 18u) & 0x1ffu)) * scale, 1.0f);
+}
+
+template<typename T>
+static inline void aps5_attribute(thread T& member, vec<T, 4> value)
+{
+    member = value.x;
+}
+
+template<typename T>
+static inline void aps5_attribute(thread vec<T, 2>& member, vec<T, 4> value)
+{
+    member = value.xy;
+}
+
+template<typename T>
+static inline void aps5_attribute(thread vec<T, 3>& member, vec<T, 4> value)
+{
+    member = value.xyz;
+}
+
+template<typename T>
+static inline void aps5_attribute(thread vec<T, 4>& member, vec<T, 4> value)
+{
+    member = value;
+}
+
+)MSL";
+
 std::string Zero(IrType type) {
     return TypeName(type) + "(0)";
 }
 
 class Emitter {
 public:
-    Emitter(const IrProgram& program, const ShaderStageInputInfo& inputInfo, const CompiledBindingLayout& bindings, const SpirvTargetOptions& target) : program(program), inputInfo(inputInfo), bindings(bindings), target(target) {}
+    Emitter(const IrProgram& program, const ShaderStageInputInfo& inputInfo, const CompiledBindingLayout& bindings, const ShaderTargetOptions& target) : program(program), inputInfo(inputInfo), bindings(bindings), target(target) {}
 
     MslProgram Emit() {
         CheckProgram();
@@ -1469,6 +1582,7 @@ public:
         if (vertexStage) {
             result.source += VertexInterface();
             result.expandsRectLists = ExpandsRectLists();
+            result.rectListRefusal = RectListRefusal();
             if (result.expandsRectLists) result.source += "#if APS5_MSL_RECT_LIST\nstatic aps5_vertex_out aps5_guest_vertex(" + Parameters(ParameterUse::GuestVertex) + ")\n#else\n";
             result.source += "APS5_VERTEX_RESULT main0(";
             result.source += Parameters();
@@ -1526,7 +1640,7 @@ private:
     const IrProgram& program;
     const ShaderStageInputInfo& inputInfo;
     const CompiledBindingLayout& bindings;
-    const SpirvTargetOptions& target;
+    const ShaderTargetOptions& target;
     std::array<std::uint32_t, 3> workgroup{1, 1, 1};
     std::string body;
     std::vector<std::string> declarations;
@@ -1556,7 +1670,7 @@ private:
     };
     std::vector<LoopScope> loops;
     std::map<std::uint32_t, std::uint32_t> dispatchSpecs;
-    SpirvRequirements requirements{};
+    ProgramRequirements requirements{};
     bool locksLds = false;
     bool atomicLocks = false;
     bool atomics64 = false;
@@ -2620,21 +2734,21 @@ private:
         return "as_type<uint>(isnan(" + hardware + ") ? as_type<float>((as_type<uint>(as_type<int>(" + raw + " << 16u) >> 3)) | 0x7f800000u) : " + hardware + ")";
     }
 
-    std::string BufferComponent(const SpirvBufferFormatInfo& info, std::uint32_t component, const std::string& raw) const {
+    std::string BufferComponent(const BufferFormatInfo& info, std::uint32_t component, const std::string& raw) const {
         const auto bits = info.componentBits[component];
         if (info.format == IrBufferFormat::Format6E4Float) return component < 3u ? "aps5_ufloat6e4_bits(" + raw + ", " + FloatLiteral(std::ldexp(1.0f, 1 - 7 - 6)) + ")" : "aps5_unorm_bits(" + raw + ", " + Hex(bits) + ")";
         switch (info.type) {
-        case SpirvFormatComponentType::Uint:
-        case SpirvFormatComponentType::Sint: return raw;
-        case SpirvFormatComponentType::Uscaled: return "as_type<uint>(float(" + raw + "))";
-        case SpirvFormatComponentType::Sscaled: return "as_type<uint>(float(as_type<int>(" + raw + ")))";
-        case SpirvFormatComponentType::Unorm: return "aps5_unorm_bits(" + raw + ", " + Hex(bits) + ")";
-        case SpirvFormatComponentType::Snorm: {
+        case FormatComponentType::Uint:
+        case FormatComponentType::Sint: return raw;
+        case FormatComponentType::Uscaled: return "as_type<uint>(float(" + raw + "))";
+        case FormatComponentType::Sscaled: return "as_type<uint>(float(as_type<int>(" + raw + ")))";
+        case FormatComponentType::Unorm: return "aps5_unorm_bits(" + raw + ", " + Hex(bits) + ")";
+        case FormatComponentType::Snorm: {
             const auto negative = "(as_type<int>(" + raw + ") < 0)";
             const auto magnitude = "min(" + negative + " ? (0u - " + raw + ") : " + raw + ", " + Hex((1u << (bits - 1u)) - 1u) + ")";
             return "((" + negative + " ? 0x80000000u : 0u) | aps5_unorm_bits(" + magnitude + ", " + Hex(bits - 1u) + "))";
         }
-        case SpirvFormatComponentType::Float: {
+        case FormatComponentType::Float: {
             if (bits == 32u) return raw;
             if (bits == 16u) return HalfBitsToFloatBits(raw);
             const auto mantissaBits = bits == 11u ? 6u : 5u;
@@ -2650,7 +2764,7 @@ private:
         std::string probe;
     };
 
-    void FormattedComponents(const IrValue& instruction, const MemoryInfo& memory, const SpirvBufferFormatInfo& info, std::uint32_t components, const std::string& base, const std::string& prefix, const std::string& target, const GpuRead* gpu = nullptr) {
+    void FormattedComponents(const IrValue& instruction, const MemoryInfo& memory, const BufferFormatInfo& info, std::uint32_t components, const std::string& base, const std::string& prefix, const std::string& target, const GpuRead* gpu = nullptr) {
         if (info.componentCount == 0u || info.componentCount > 4u) throw std::runtime_error("MSL emitter: a buffer format has no components");
         std::string selectors[4];
         std::string selected[4];
@@ -2706,7 +2820,7 @@ private:
             Line("}");
             values[component] = value;
         }
-        const bool integer = info.type == SpirvFormatComponentType::Uint || info.type == SpirvFormatComponentType::Sint;
+        const bool integer = info.type == FormatComponentType::Uint || info.type == FormatComponentType::Sint;
         const auto one = Hex(integer ? 1u : 0x3f800000u);
         for (std::uint32_t output = 0; output < components; ++output) {
             auto value = values[0];
@@ -2797,7 +2911,7 @@ private:
         Line("const uint " + prefix + "word3 = " + prefix + "w3;");
         if (memory.typed) {
             const auto info = GetFormatInfo(DecodeTBufferFormat(memory.dataFormat, memory.numberFormat));
-            if (info.type == SpirvFormatComponentType::Unknown) throw std::runtime_error("MSL emitter: a typed buffer access has an invalid format");
+            if (info.type == FormatComponentType::Unknown) throw std::runtime_error("MSL emitter: a typed buffer access has an invalid format");
             FormattedComponents(instruction, memory, info, components, prefix, prefix, name, &read);
         } else {
             std::string selectorFault = "false";
@@ -2927,7 +3041,7 @@ private:
         ++indent;
         if (memory.typed) {
             const auto info = GetFormatInfo(DecodeTBufferFormat(memory.dataFormat, memory.numberFormat));
-            if (info.type == SpirvFormatComponentType::Unknown) throw std::runtime_error("MSL emitter: a typed buffer access has an invalid format");
+            if (info.type == FormatComponentType::Unknown) throw std::runtime_error("MSL emitter: a typed buffer access has an invalid format");
             FormattedComponents(instruction, memory, info, components, prefix, prefix, name);
         } else {
             constexpr auto count = static_cast<std::uint32_t>(IrBufferFormat::Format32_32_32_32Float);
@@ -3495,7 +3609,7 @@ private:
         auto valueClass = image.srgbDecode ? IrTextureNumericClass::Float : image.numericClass;
         if (!image.srgbDecode && image.conversionFormat != FmaskExpansion && image.conversionFormat != IrBufferFormat::Invalid) {
             const auto info = GetImageFormatInfo(image.conversionFormat);
-            if (info.type == SpirvFormatComponentType::Unorm || info.type == SpirvFormatComponentType::Float) {
+            if (info.type == FormatComponentType::Unorm || info.type == FormatComponentType::Float) {
                 vector = "as_type<float4>(" + vector + ")";
                 valueClass = IrTextureNumericClass::Float;
             }
@@ -3554,8 +3668,8 @@ private:
 
     std::string ConvertedTexel(const MemoryInfo& memory, const ImageResource& image, const std::string& texel) {
         const auto info = GetImageFormatInfo(image.conversionFormat);
-        if ((info.type != SpirvFormatComponentType::Uint && info.type != SpirvFormatComponentType::Unorm && info.type != SpirvFormatComponentType::Float) || !info.packedBitfield || (info.byteSize != 2u && info.byteSize != 4u) || info.componentCount == 0u || info.componentCount > 4u) throw std::runtime_error("MSL emitter: an image conversion format is not a packed 16-bit or 32-bit unsigned integer, unorm or float format");
-        const bool unorm = info.type == SpirvFormatComponentType::Unorm || info.type == SpirvFormatComponentType::Float;
+        if ((info.type != FormatComponentType::Uint && info.type != FormatComponentType::Unorm && info.type != FormatComponentType::Float) || !info.packedBitfield || (info.byteSize != 2u && info.byteSize != 4u) || info.componentCount == 0u || info.componentCount > 4u) throw std::runtime_error("MSL emitter: an image conversion format is not a packed 16-bit or 32-bit unsigned integer, unorm or float format");
+        const bool unorm = info.type == FormatComponentType::Unorm || info.type == FormatComponentType::Float;
         if (unorm) {
             for (std::uint32_t component = 0; component < 4u; component++) {
                 const auto selector = (image.shaderSwizzle >> (component * 3u)) & 7u;
@@ -3568,7 +3682,7 @@ private:
             components[component] = unorm ? NormalizedComponent(info, component, raw) : raw;
         }
         for (std::uint32_t component = info.componentCount; component < 4u; component++) components[component] = components[component % info.componentCount];
-        const auto one = Hex(info.type == SpirvFormatComponentType::Uint || info.type == SpirvFormatComponentType::Sint ? 1u : 0x3f800000u);
+        const auto one = Hex(info.type == FormatComponentType::Uint || info.type == FormatComponentType::Sint ? 1u : 0x3f800000u);
         const auto all = "uint4(" + components[0] + ", " + components[1] + ", " + components[2] + ", " + components[3] + ")";
         const auto selectors = "uint4(" + ImageSwizzle(memory.resource, 0u) + ", " + ImageSwizzle(memory.resource, 1u) + ", " + ImageSwizzle(memory.resource, 2u) + ", " + ImageSwizzle(memory.resource, 3u) + ")";
         return "aps5_swizzle_texel(" + selectors + ", " + all + ", " + one + ")";
@@ -3578,14 +3692,14 @@ private:
         return "as_type<float>(" + Hex(std::bit_cast<std::uint32_t>(value)) + ")";
     }
 
-    std::string NormalizedComponent(const SpirvBufferFormatInfo& info, std::uint32_t component, const std::string& raw) const {
+    std::string NormalizedComponent(const BufferFormatInfo& info, std::uint32_t component, const std::string& raw) const {
         const auto bits = info.componentBits[component];
         if (info.format == IrBufferFormat::Format6E4Float) return component < 3u ? "aps5_ufloat6e4_bits(" + raw + ", " + FloatLiteral(std::ldexp(1.0f, 1 - 7 - 6)) + ")" : "aps5_unorm_bits(" + raw + ", " + Hex(bits) + ")";
         switch (info.type) {
-        case SpirvFormatComponentType::Uint:
-        case SpirvFormatComponentType::Sint: return raw;
-        case SpirvFormatComponentType::Unorm: return "aps5_unorm_bits(" + raw + ", " + Hex(bits) + ")";
-        case SpirvFormatComponentType::Float: {
+        case FormatComponentType::Uint:
+        case FormatComponentType::Sint: return raw;
+        case FormatComponentType::Unorm: return "aps5_unorm_bits(" + raw + ", " + Hex(bits) + ")";
+        case FormatComponentType::Float: {
             if (bits == 32u) return raw;
             if (bits == 16u) throw MslNotYet("16-bit float image component");
             const auto mantissaBits = bits == 11u ? 6u : 5u;
@@ -3680,22 +3794,22 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return text;
     }
 
-    std::string FormatStoreComponent(const SpirvBufferFormatInfo& info, std::uint32_t component, const std::string& data) const {
+    std::string FormatStoreComponent(const BufferFormatInfo& info, std::uint32_t component, const std::string& data) const {
         if (info.format == IrBufferFormat::Format6E4Float) throw std::runtime_error("MSL emitter: stores a 10_10_10_2 float format, which is not implemented");
         const auto bits = info.componentBits[component];
         const std::uint32_t mask = bits >= 32u ? 0xffffffffu : (1u << bits) - 1u;
         switch (info.type) {
-        case SpirvFormatComponentType::Uint: return bits >= 32u ? data : "min(" + data + ", " + Hex(mask) + ")";
-        case SpirvFormatComponentType::Sint:
+        case FormatComponentType::Uint: return bits >= 32u ? data : "min(" + data + ", " + Hex(mask) + ")";
+        case FormatComponentType::Sint:
             if (bits >= 32u) return data;
             return "(as_type<uint>(min(max(as_type<int>(" + data + "), as_type<int>(" + Hex(~(mask >> 1u)) + ")), as_type<int>(" + Hex(mask >> 1u) + "))) & " + Hex(mask) + ")";
-        case SpirvFormatComponentType::Unorm:
-        case SpirvFormatComponentType::Uscaled: return "aps5_norm_store(" + data + ", " + Hex(mask) + ", false)";
-        case SpirvFormatComponentType::Snorm:
+        case FormatComponentType::Unorm:
+        case FormatComponentType::Uscaled: return "aps5_norm_store(" + data + ", " + Hex(mask) + ", false)";
+        case FormatComponentType::Snorm:
             if (bits == 2u) return "aps5_two_bit_snorm_store(" + data + ")";
             return "(aps5_norm_store(" + data + ", " + Hex(mask >> 1u) + ", true) & " + Hex(mask) + ")";
-        case SpirvFormatComponentType::Sscaled: return "(aps5_norm_store(" + data + ", " + Hex(mask >> 1u) + ", true) & " + Hex(mask) + ")";
-        case SpirvFormatComponentType::Float:
+        case FormatComponentType::Sscaled: return "(aps5_norm_store(" + data + ", " + Hex(mask >> 1u) + ", true) & " + Hex(mask) + ")";
+        case FormatComponentType::Float:
             if (bits == 32u) return data;
             if (bits == 16u) return "aps5_small_float_rtz(" + data + ", 10u, true)";
             if (bits == 11u || bits == 10u) return "aps5_small_float_rtz(" + data + ", " + Hex(bits - 5u) + ", false)";
@@ -3858,13 +3972,13 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const bool uintImage = image.numericClass == IrTextureNumericClass::Uint;
         const auto data = Arg(instruction, 2);
         const bool narrowUint = NarrowImageAtomicBits(image) != 0u && !NarrowImageAtomicSigned(image);
-        SpirvBufferFormatInfo sint{};
+        BufferFormatInfo sint{};
         if (narrowUint) sint = GetImageFormatInfo(image.conversionFormat);
         else if (image.conversionFormat != IrBufferFormat::Invalid && SampledTextureNumericClass(image.conversionFormat) == IrTextureNumericClass::Sint) {
             sint = GetImageFormatInfo(image.conversionFormat);
-            if (image.numericClass != IrTextureNumericClass::Uint || sint.type != SpirvFormatComponentType::Sint || sint.packedBitfield || sint.componentCount == 0u || sint.byteSize == 12u) throw std::runtime_error("MSL emitter: storage image conversion format is not a SINT format written through a UINT view");
+            if (image.numericClass != IrTextureNumericClass::Uint || sint.type != FormatComponentType::Sint || sint.packedBitfield || sint.componentCount == 0u || sint.byteSize == 12u) throw std::runtime_error("MSL emitter: storage image conversion format is not a SINT format written through a UINT view");
         }
-        const auto storageFormat = image.conversionFormat != IrBufferFormat::Invalid ? GetImageFormatInfo(image.conversionFormat) : SpirvBufferFormatInfo{};
+        const auto storageFormat = image.conversionFormat != IrBufferFormat::Invalid ? GetImageFormatInfo(image.conversionFormat) : BufferFormatInfo{};
         const bool float16 = uintImage && (image.conversionFormat == IrBufferFormat::Format16Float || image.conversionFormat == IrBufferFormat::Format16_16Float || image.conversionFormat == IrBufferFormat::Format16_16_16_16Float);
         const auto dmask = memory.dmask != 0u ? memory.dmask : 1u;
         std::string values[4];
@@ -3935,11 +4049,11 @@ static inline float aps5_quantize(float texel, uint4 words) {
         Line("}");
     }
 
-    std::string D16StoreComponent(const SpirvBufferFormatInfo& info, std::uint32_t component, const std::string& half) const {
+    std::string D16StoreComponent(const BufferFormatInfo& info, std::uint32_t component, const std::string& half) const {
         switch (info.type) {
-        case SpirvFormatComponentType::Uint: return FormatStoreComponent(info, component, half);
-        case SpirvFormatComponentType::Sint: return FormatStoreComponent(info, component, "as_type<uint>(as_type<int>(" + half + " << 16u) >> 16)");
-        case SpirvFormatComponentType::Float:
+        case FormatComponentType::Uint: return FormatStoreComponent(info, component, half);
+        case FormatComponentType::Sint: return FormatStoreComponent(info, component, "as_type<uint>(as_type<int>(" + half + " << 16u) >> 16)");
+        case FormatComponentType::Float:
             if (info.componentBits[component] == 16u) return half;
             break;
         default: break;
@@ -3951,9 +4065,9 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto info = GetImageFormatInfo(image.conversionFormat);
         const auto remapped = RemapStorageTextureFormat(image.conversionFormat);
         if (image.numericClass != IrTextureNumericClass::Uint) throw std::runtime_error("MSL emitter: a converted image store goes through a float view");
-        if (SampledTextureNumericClass(remapped) != IrTextureNumericClass::Uint || remapped == image.conversionFormat || (info.type != SpirvFormatComponentType::Uint && info.type != SpirvFormatComponentType::Unorm && info.type != SpirvFormatComponentType::Float) || !info.packedBitfield || (info.byteSize != 2u && info.byteSize != 4u) || info.componentCount == 0u || info.componentCount > 4u) throw std::runtime_error("MSL emitter: an image conversion format is not a packed 16-bit or 32-bit unsigned integer, unorm or float format");
+        if (SampledTextureNumericClass(remapped) != IrTextureNumericClass::Uint || remapped == image.conversionFormat || (info.type != FormatComponentType::Uint && info.type != FormatComponentType::Unorm && info.type != FormatComponentType::Float) || !info.packedBitfield || (info.byteSize != 2u && info.byteSize != 4u) || info.componentCount == 0u || info.componentCount > 4u) throw std::runtime_error("MSL emitter: an image conversion format is not a packed 16-bit or 32-bit unsigned integer, unorm or float format");
         if (info.format == IrBufferFormat::Format6E4Float) throw std::runtime_error("MSL emitter: stores a 10_10_10_2 float image, which is not implemented");
-        const bool unorm = info.type == SpirvFormatComponentType::Unorm || info.type == SpirvFormatComponentType::Float;
+        const bool unorm = info.type == FormatComponentType::Unorm || info.type == FormatComponentType::Float;
         if (unorm) {
             for (std::uint32_t component = 0; component < 4u; component++) {
                 const auto selector = (image.shaderSwizzle >> (component * 3u)) & 7u;
@@ -4339,7 +4453,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             if (converted) {
                 const auto info = GetImageFormatInfo(image.conversionFormat);
                 const bool packed = info.packedBitfield && (info.byteSize == 2u || info.byteSize == 4u) && info.componentCount != 0u && info.componentCount <= 4u;
-                const bool kind = info.type == SpirvFormatComponentType::Uint || info.type == SpirvFormatComponentType::Unorm || info.type == SpirvFormatComponentType::Float;
+                const bool kind = info.type == FormatComponentType::Uint || info.type == FormatComponentType::Unorm || info.type == FormatComponentType::Float;
                 if (!packed || !kind) throw MslNotYet("gather of a converted image that is not a packed 16-bit or 32-bit format");
             }
             if (layout.clamp != NoImageComponent) throw std::runtime_error("MSL emitter: a gather has an LOD clamp");
@@ -5300,7 +5414,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return "aps5_write_bits(" + prefix + "b, " + address + ", " + value + ", " + Decimal(bits) + "u, " + (ByteStores(memory) ? "true" : "false") + ");";
     }
 
-    void FormattedStoreComponents(const IrValue& instruction, const MemoryInfo& memory, const SpirvBufferFormatInfo& info, std::uint32_t components, const std::string& base, const std::string& prefix, const std::string& data) {
+    void FormattedStoreComponents(const IrValue& instruction, const MemoryInfo& memory, const BufferFormatInfo& info, std::uint32_t components, const std::string& base, const std::string& prefix, const std::string& data) {
         if (info.componentCount == 0u || info.componentCount > 4u) throw std::runtime_error("MSL emitter: a buffer format has no components");
         std::string inBounds = "true";
         std::string addresses[4];
@@ -5340,7 +5454,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         ++indent;
         if (memory.typed) {
             const auto info = GetFormatInfo(DecodeTBufferFormat(memory.dataFormat, memory.numberFormat));
-            if (info.type == SpirvFormatComponentType::Unknown) throw std::runtime_error("MSL emitter: a typed buffer access has an invalid format");
+            if (info.type == FormatComponentType::Unknown) throw std::runtime_error("MSL emitter: a typed buffer access has an invalid format");
             FormattedStoreComponents(instruction, memory, info, components, prefix, prefix, data);
         } else {
             constexpr auto count = static_cast<std::uint32_t>(IrBufferFormat::Format32_32_32_32Float);
@@ -7481,7 +7595,29 @@ static inline float aps5_quantize(float texel, uint4 words) {
     enum class ParameterUse { Entry, GuestVertex, GuestCall, RectListEntry };
 
     bool ExpandsRectLists() const {
-        return vertexStage && vertexAttributes.empty() && !writesLayer && !writesViewport && !WritesResources();
+        return RectListRefusal() == MslRectListRefusal::Unrecorded;
+    }
+
+    MslRectListRefusal RectListRefusal() const {
+        if (!vertexStage) return MslRectListRefusal::NotVertex;
+        if (writesLayer) return MslRectListRefusal::Layer;
+        if (writesViewport) return MslRectListRefusal::ViewportIndex;
+        if (WritesResources()) return MslRectListRefusal::Resources;
+        return MslRectListRefusal::Unrecorded;
+    }
+
+    std::string PulledAttributes() const {
+        std::string text(VertexFetch);
+        std::string parameters = "uint aps5_vertex, uint aps5_instance";
+        std::string fetches;
+        for (const auto& [location, attribute] : vertexAttributes) {
+            const auto name = "APS5_MSL_ATTRIBUTE_" + Decimal(location);
+            text += "#ifndef " + name + "_FETCH\n#error a rect list needs the layout of vertex attribute " + Decimal(location) + "\n#endif\n";
+            parameters += ", device const uchar* aps5_attribute_" + Decimal(location);
+            fetches += "    aps5_attribute(aps5_in.a" + Decimal(location) + ", " + name + "_FETCH(aps5_attribute_" + Decimal(location) + " + " + name + "_OFFSET + ulong(" + name + "_STRIDE) * (" + name + "_PER_INSTANCE != 0u ? aps5_instance : aps5_vertex)));\n";
+        }
+        text += "static inline aps5_vertex_in aps5_pull_attributes(" + parameters + ")\n{\n    aps5_vertex_in aps5_in;\n" + fetches + "    return aps5_in;\n}\n";
+        return text;
     }
 
     std::string RectListEntry() const {
@@ -7498,6 +7634,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         text += "    for (uint index = 2u; index < 7u; ++index) fault[index] = 0u;\n";
         text += "    fault[0] = " + Decimal(static_cast<std::uint32_t>(BdaAbi::FaultState::Ready)) + "u;\n}\n";
         text += RectangleVertex;
+        if (!vertexAttributes.empty()) text += PulledAttributes();
         std::string fourth;
         std::string flat;
         if (clipDistances != 0u) fourth += "        for (uint plane = 0u; plane < " + Decimal(clipDistances) + "u; ++plane) aps5_out.clip[plane] = aps5_rect_mix(aps5_v[0].clip[plane], aps5_v[1].clip[plane], aps5_v[2].clip[plane], aps5_r.weight);\n";
@@ -7526,7 +7663,10 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     std::string Parameters(ParameterUse use = ParameterUse::Entry) const {
         std::vector<std::string> parameters;
-        if (vertexStage && !vertexAttributes.empty()) parameters.push_back("aps5_vertex_in aps5_in [[stage_in]]");
+        if (vertexStage && !vertexAttributes.empty() && use != ParameterUse::RectListEntry) parameters.push_back("aps5_vertex_in aps5_in [[stage_in]]");
+        if (use == ParameterUse::RectListEntry) {
+            for (const auto& [location, attribute] : vertexAttributes) parameters.push_back("device const uchar* aps5_attribute_" + Decimal(location) + " [[buffer(APS5_MSL_ATTRIBUTE_" + Decimal(location) + "_BUFFER)]]");
+        }
         if (pixelStage && !pixelInputs.empty()) parameters.push_back("aps5_pixel_in aps5_in [[stage_in]]");
         if (usesPosition) parameters.push_back("float4 aps5_position [[position]]");
         if (usesFrontFacing) parameters.push_back("bool aps5_front_facing [[front_facing]]");
@@ -7536,7 +7676,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (usesLinearBarycentric) parameters.push_back("float3 aps5_linear_barycentric [[barycentric_coord, center_no_perspective]]");
         if (use == ParameterUse::RectListEntry) parameters.push_back("uint aps5_base_vertex [[base_vertex]]");
         if (usesVertexId || use == ParameterUse::RectListEntry) parameters.push_back("uint aps5_vertex_id [[vertex_id]]");
-        if (usesInstanceId) parameters.push_back("uint aps5_instance_id [[instance_id]]");
+        if (usesInstanceId || (use == ParameterUse::RectListEntry && !vertexAttributes.empty())) parameters.push_back("uint aps5_instance_id [[instance_id]]");
         if (usesBaseInstance) parameters.push_back("uint aps5_base_instance [[base_instance]]");
         if (!usesSet && use == ParameterUse::RectListEntry) parameters.push_back("constant aps5_rect_slots& aps5_set0 [[buffer(" + Decimal(RuntimeAbi::DescriptorSet) + ")]]");
         if (usesSet) parameters.push_back("constant aps5_set0_slots& aps5_set0 [[buffer(" + Decimal(RuntimeAbi::DescriptorSet) + ")]]");
@@ -7552,6 +7692,11 @@ static inline float aps5_quantize(float texel, uint4 words) {
                 parameter.resize(parameter.find(" [["));
                 if (use == ParameterUse::GuestCall) parameter.erase(0, parameter.rfind(' ') + 1u);
                 if (parameter == "aps5_vertex_id") parameter = "aps5_first + aps5_i";
+                if (use == ParameterUse::GuestCall && parameter == "aps5_in") {
+                    parameter = "aps5_pull_attributes(aps5_first + aps5_i, aps5_instance_id";
+                    for (const auto& [location, attribute] : vertexAttributes) parameter += ", aps5_attribute_" + Decimal(location);
+                    parameter += ")";
+                }
             }
         }
         std::string text;
@@ -7569,7 +7714,7 @@ std::uint32_t WordsFor(std::size_t bytes) {
 
 }
 
-MslProgram EmitMsl(const IrProgram& program, const ShaderStageInputInfo& inputInfo, const CompiledBindingLayout& bindings, const SpirvTargetOptions& target) {
+MslProgram EmitMsl(const IrProgram& program, const ShaderStageInputInfo& inputInfo, const CompiledBindingLayout& bindings, const ShaderTargetOptions& target) {
     return Emitter(program, inputInfo, bindings, target).Emit();
 }
 
@@ -7657,7 +7802,7 @@ std::vector<std::uint32_t> PackMslModuleWords(const MslProgram& program) {
     words[5] = program.workgroup[2];
     words[6] = static_cast<std::uint32_t>(program.entryPoint.size());
     words[7] = static_cast<std::uint32_t>(program.source.size());
-    words[8] = (program.storesMemory ? MslModuleStoresMemoryFlag : 0u) | (program.expandsRectLists ? MslModuleExpandsRectListsFlag : 0u) | (program.readsBarycentrics ? MslModuleReadsBarycentricsFlag : 0u);
+    words[8] = (program.storesMemory ? MslModuleStoresMemoryFlag : 0u) | (program.expandsRectLists ? MslModuleExpandsRectListsFlag : 0u) | (program.readsBarycentrics ? MslModuleReadsBarycentricsFlag : 0u) | (program.pullsVertexAttributes ? MslModulePullsVertexAttributesFlag : 0u) | (static_cast<std::uint32_t>(program.rectListRefusal) << MslModuleRectListRefusalShift);
     std::memcpy(words.data() + MslModuleHeaderWords, program.entryPoint.data(), program.entryPoint.size());
     std::memcpy(words.data() + MslModuleHeaderWords + entryWords, program.source.data(), program.source.size());
     auto tail = words.begin() + static_cast<std::ptrdiff_t>(MslModuleHeaderWords + entryWords + sourceWords);
@@ -7673,6 +7818,8 @@ MslProgram UnpackMslModuleWords(std::span<const std::uint32_t> words) {
     program.storesMemory = (words[8] & MslModuleStoresMemoryFlag) != 0u;
     program.expandsRectLists = (words[8] & MslModuleExpandsRectListsFlag) != 0u;
     program.readsBarycentrics = (words[8] & MslModuleReadsBarycentricsFlag) != 0u;
+    program.pullsVertexAttributes = (words[8] & MslModulePullsVertexAttributesFlag) != 0u;
+    program.rectListRefusal = static_cast<MslRectListRefusal>((words[8] >> MslModuleRectListRefusalShift) & 0xffu);
     program.entryPoint.assign(reinterpret_cast<const char*>(words.data() + MslModuleHeaderWords), layout.entryBytes);
     program.source.assign(reinterpret_cast<const char*>(words.data() + MslModuleHeaderWords + layout.entryWords), layout.sourceBytes);
     program.appends = ParseAppends(words.subspan(layout.Appends()));
@@ -7694,9 +7841,27 @@ bool MslModuleExpandsRectLists(std::span<const std::uint32_t> words) {
     return (words[8] & MslModuleExpandsRectListsFlag) != 0u;
 }
 
+std::string_view MslModuleRectListRefusal(std::span<const std::uint32_t> words) {
+    ModuleLayout(words);
+    if ((words[8] & MslModuleExpandsRectListsFlag) != 0u) return {};
+    switch (static_cast<MslRectListRefusal>((words[8] >> MslModuleRectListRefusalShift) & 0xffu)) {
+    case MslRectListRefusal::NotVertex: return "its program is not a vertex function";
+    case MslRectListRefusal::Layer: return "its vertex function writes the layer";
+    case MslRectListRefusal::ViewportIndex: return "its vertex function writes the viewport index";
+    case MslRectListRefusal::Resources: return "its vertex function writes memory or images";
+    case MslRectListRefusal::Unrecorded: break;
+    }
+    return "its vertex function cannot expand rect lists";
+}
+
 bool MslModuleReadsBarycentrics(std::span<const std::uint32_t> words) {
     ModuleLayout(words);
     return (words[8] & MslModuleReadsBarycentricsFlag) != 0u;
+}
+
+bool MslModulePullsVertexAttributes(std::span<const std::uint32_t> words) {
+    ModuleLayout(words);
+    return (words[8] & MslModulePullsVertexAttributesFlag) != 0u;
 }
 
 std::uint32_t MslBufferFormatBytes(std::uint32_t format) {

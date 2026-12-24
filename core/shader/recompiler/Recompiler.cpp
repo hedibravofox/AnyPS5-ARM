@@ -915,7 +915,7 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
     const bool stencilReplay = request.shader.stage == ShaderStage::Fragment && std::ranges::any_of(program.Info().outputs, [](const StageOutput& output) { return output.kind == StageOutputKind::StencilRef; }) && std::ranges::find(request.target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityStencilExportEXT)) == request.target.supportedCapabilities.end();
     auto bindings = bindingAllocator.Allocate(program, request.layout, registration, stencilReplay);
 
-    SpirvTargetOptions targetOptions {};
+    ShaderTargetOptions targetOptions {};
     targetOptions.vulkanVersion = request.target.vulkanVersion;
     targetOptions.spirvVersion = request.target.spirvVersion;
     targetOptions.subgroupSize = HostSubgroupSize(request) == 1u ? 1u : PixelWave32Subgroups(request) ? 32u : request.target.subgroupSize;
@@ -1106,7 +1106,8 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
         }
     }
 #endif
-    result.atomicLockTable = declaresAtomicLockTable(result.spirv.Words());
+    result.atomicLockTable = result.facts.declaresAtomicLockTable || declaresAtomicLockTable(result.spirv.Words());
+    result.emittedSpirvWords = static_cast<std::uint32_t>(result.spirv.size());
     return {request.layout, {}, std::move(static_cast<CompiledBindingLayout&>(bindings)), std::move(result)};
 }
 
@@ -1811,6 +1812,7 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
         result.msl = artifact.msl;
     }
     result.mslRefusal = artifact.mslRefusal;
+    result.emittedSpirvWords = artifact.emittedSpirvWords;
     result.facts = artifact.facts;
     const auto resolved = ResourceMaterializer::ResolveImageTablesShared(variant.info.info, snapshot, artifact.variantId);
     const auto& tables = *resolved;

@@ -1,3 +1,4 @@
+#include "MslText.hpp"
 #include "Recompiler.hpp"
 #include "ControlFlow/GraphBuilder.hpp"
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
@@ -9,7 +10,9 @@
 #include <cstdio>
 #include <exception>
 #include <initializer_list>
+#include <regex>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -63,7 +66,7 @@ void Require(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-std::vector<std::uint32_t> RecompileProgram(std::span<const std::uint32_t> code, std::span<const std::uint32_t> userData) {
+RecompileResult CompileProgram(std::span<const std::uint32_t> code, std::span<const std::uint32_t> userData) {
     const std::array<std::uint32_t, 7> capabilities{spv::CapabilityShader, spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformVote, spv::CapabilityGroupNonUniformShuffle, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses};
     const std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     RecompileRequest request{};
@@ -81,16 +84,70 @@ std::vector<std::uint32_t> RecompileProgram(std::span<const std::uint32_t> code,
     request.target.maxWorkgroupSize = {1024u, 1024u, 64u};
     request.target.maxWorkgroupInvocations = 1024;
     request.target.maxWorkgroupSharedMemoryBytes = 49152;
+    request.target.mslModules = true;
     request.layout = {0, 0, 0, 128};
     request.useCache = false;
-    auto result = Recompile(request);
+    return Recompile(request);
+}
+
+std::vector<std::uint32_t> RecompileProgram(std::span<const std::uint32_t> code, std::span<const std::uint32_t> userData) {
+    const auto result = CompileProgram(code, userData);
     Require(!result.spirv.empty(), "the relative-addressing program did not recompile");
     return std::vector<std::uint32_t>(result.spirv.Words().begin(), result.spirv.Words().end());
 }
 
+constexpr std::array<std::uint32_t, 4> OutputBuffer{0x10000000u, 0u, 0x40u, 0x31016facu};
+
 std::vector<std::uint32_t> RecompileProgram(std::span<const std::uint32_t> code) {
-    const std::array<std::uint32_t, 4> userData{0x10000000u, 0u, 0x40u, 0x31016facu};
-    return RecompileProgram(code, userData);
+    return RecompileProgram(code, OutputBuffer);
+}
+
+struct MetalWindow {
+    std::size_t arrays = 0;
+    std::uint32_t length = 0;
+    std::size_t constantLoads = 0;
+    std::size_t constantStores = 0;
+    std::size_t relativeLoads = 0;
+    std::size_t relativeStores = 0;
+    bool bounded = true;
+};
+
+MetalWindow ScanMetal(const std::string& text) {
+    static const std::regex declaration("uint aps5_window_h\\d+\\[(\\d+)\\] = \\{\\};");
+    static const std::regex load("v\\d+ = aps5_window_h\\d+\\[(\\d+)\\];");
+    static const std::regex store("aps5_window_h\\d+\\[(\\d+)\\] = .+;");
+    static const std::regex relativeLoad("v\\d+ = \\((v\\d+) < (0x[0-9a-f]+)u \\? aps5_window_h\\d+\\[\\1\\] : 0u\\);");
+    static const std::regex relativeStore("if \\((v\\d+) < (0x[0-9a-f]+)u\\) aps5_window_h\\d+\\[\\1\\] = .+;");
+    MetalWindow window;
+    std::istringstream stream(text);
+    for (std::string line; std::getline(stream, line);) {
+        line.erase(0, line.find_first_not_of(' '));
+        if (line.find("aps5_window") == std::string::npos) continue;
+        std::smatch match;
+        if (std::regex_match(line, match, declaration)) {
+            ++window.arrays;
+            window.length = static_cast<std::uint32_t>(std::stoul(match[1]));
+        } else if (std::regex_match(line, match, relativeLoad)) {
+            ++window.relativeLoads;
+            window.bounded &= std::stoul(match[2], nullptr, 16) == window.length;
+        } else if (std::regex_match(line, match, relativeStore)) {
+            ++window.relativeStores;
+            window.bounded &= std::stoul(match[2], nullptr, 16) == window.length;
+        } else if (std::regex_match(line, match, load)) {
+            ++window.constantLoads;
+            window.bounded &= std::stoul(match[1]) < window.length;
+        } else if (std::regex_match(line, match, store)) {
+            ++window.constantStores;
+            window.bounded &= std::stoul(match[1]) < window.length;
+        } else {
+            throw std::runtime_error("unexpected window access in the Metal text: " + line);
+        }
+    }
+    return window;
+}
+
+std::string MetalProgram(std::span<const std::uint32_t> code, std::span<const std::uint32_t> userData = OutputBuffer) {
+    return MslMain(MslSource(CompileProgram(code, userData), "vector window"), "vector window");
 }
 
 Shape Scan(std::span<const std::uint32_t> words) {
@@ -202,9 +259,10 @@ std::vector<std::uint32_t> NarrowingProgram(std::uint32_t unbounded) {
     return code;
 }
 
+constexpr std::array<std::uint32_t, 10> NarrowingUserData{0u, 0u, 0u, 0u, 0x10000000u, 0u, 0x40u, 0x31016facu, 3u, 5u};
+
 std::vector<std::uint32_t> RecompileNarrowing(std::uint32_t unbounded) {
-    std::array<std::uint32_t, 10> userData{0u, 0u, 0u, 0u, 0x10000000u, 0u, 0x40u, 0x31016facu, 3u, 5u};
-    return RecompileProgram(NarrowingProgram(unbounded), userData);
+    return RecompileProgram(NarrowingProgram(unbounded), NarrowingUserData);
 }
 
 struct Narrowing {
@@ -540,6 +598,67 @@ int main(int argc, char** argv) {
         if (!metadata.vectorWindowIndexedWrites || metadata.vectorWindowIndexedWriteSlot != 2u || !loopSsaRead)
             std::fprintf(stderr, "  indexed write slot %u, ssa read of v5 in the relative block: %d\n", metadata.vectorWindowIndexedWriteSlot, loopSsaRead);
         return metadata.vectorWindowIndexedWrites && metadata.vectorWindowIndexedWriteSlot == 2u && loopSsaRead;
+    });
+
+    passed &= run("the Metal text keeps observable relative accesses inside one bounded window", [] {
+        const std::array<std::uint32_t, 12> code{MoveM0GroupX, MoveV4One, MoveV5Two, MoveV6Four, MovrelsV1V4,
+            0xe0700000u, 0x80000100u, MovreldV4V0, MoveV1V5, 0xe0700004u, 0x80000100u, EndProgram};
+        const auto text = MetalProgram(code);
+        const auto bounded = [](const std::string& main) {
+            const auto window = ScanMetal(main);
+            return window.arrays == 1u && window.length == 3u && window.bounded && window.constantStores == 3u && window.constantLoads == 1u && window.relativeLoads != 0u && window.relativeStores == 1u;
+        };
+        RequireMslText(text, ReplaceText(text, "[3] = {};", "[2] = {};"), "the Metal window does not hold v4 to v6", bounded);
+        RequireMslText(text, ReplaceText(text, " < 0x3u", " < 0x4u"), "a relative access of the Metal text is not limited to the window", bounded);
+
+        const std::array<std::uint32_t, 7> direct{MoveV4One, MoveV5Two, MoveV6Four, MoveV1V5, 0xe0700000u, 0x80000100u, EndProgram};
+        RequireMslText(MetalProgram(direct), text, "a program without relative addressing got a window in the Metal text", [](const std::string& main) { return main.find("aps5_window") == std::string::npos; });
+        return true;
+    });
+
+    passed &= run("the Metal text stores a window register written twice only once", [] {
+        const std::array<std::uint32_t, 9> overwritten{MoveM0GroupX, MoveV4One, MoveV4Two, MoveV5Two, MoveV6Four, MovrelsV1V4, 0xe0700000u, 0x80000100u, EndProgram};
+        const std::array<std::uint32_t, 8> once{MoveM0GroupX, MoveV4Two, MoveV5Two, MoveV6Four, MovrelsV1V4, 0xe0700000u, 0x80000100u, EndProgram};
+        const std::string store = "aps5_window_h0[0] = 0x40000000u;";
+        const auto text = MetalProgram(overwritten);
+        const auto single = ScanMetal(MetalProgram(once)).constantStores;
+        RequireMslText(text, ReplaceText(text, store, "aps5_window_h0[0] = 0x3f800000u;\n    " + store), "the Metal text keeps an overwritten window store", [&](const std::string& main) {
+            return single == 3u && ScanMetal(main).constantStores == single && CountText(main, store) == 1u;
+        });
+        return true;
+    });
+
+    passed &= run("the Metal text reads only constant slots when each relative read takes one of a few indexes", [] {
+        RequireMslText(MetalProgram(NarrowingProgram(0), NarrowingUserData), MetalProgram(NarrowingProgram(2), NarrowingUserData), "a masked index became a relative access in the Metal text", [](const std::string& main) {
+            const auto window = ScanMetal(main);
+            return window.arrays == 1u && window.bounded && window.constantLoads == 4u && window.relativeLoads == 0u && window.relativeStores == 0u;
+        });
+        return true;
+    });
+
+    passed &= run("the Metal text of a relative write at the window's end accesses the window less than one at its start", [] {
+        const std::array<std::uint32_t, 13> highWrite{MoveM0GroupX, MoveV4One, MoveV5Two, MoveV6Four, MovrelsV1V4, MovreldV6V4, MoveV1V5, MoveV2V6,
+            0xe0700000u, 0x80000100u, 0xe0700004u, 0x80000200u, EndProgram};
+        std::array<std::uint32_t, 13> lowWrite = highWrite;
+        lowWrite[5] = MovreldV4V4;
+        const auto low = MetalProgram(lowWrite);
+        const auto lowLoads = ScanMetal(low).constantLoads;
+        RequireMslText(MetalProgram(highWrite), low, "registers below a relative write are read from the window in the Metal text", [&](const std::string& main) {
+            const auto window = ScanMetal(main);
+            return window.arrays == 1u && window.bounded && window.constantLoads == 1u && window.constantLoads < lowLoads;
+        });
+        return true;
+    });
+
+    passed &= run("the Metal text keeps a relatively read register that holds a spilled sampler dword in the window", [] {
+        const std::array<std::uint32_t, 14> code{MoveM0GroupX, MoveV2Zero, MoveV3Zero, WritelaneV4, FromS8Lane0, MovrelsV1V4, ReadlaneS8, FromV4Lane0, ImageSampleLz2d, SampleV8V2S0S8, AddV8V1V8, BufferStoreDword, StoreV8WithS12, EndProgram};
+        const std::array<std::uint32_t, 16> userData{};
+        const auto text = MetalProgram(code, userData);
+        RequireMslText(text, ReplaceText(text, "    aps5_window_h0[0] = ", "    v0 = "), "the spilled dword does not reach the window in the Metal text", [](const std::string& main) {
+            const auto window = ScanMetal(main);
+            return window.arrays == 1u && window.bounded && window.constantStores == 1u && window.relativeLoads == 1u;
+        });
+        return true;
     });
 
     if (passed) std::puts("Vector window shape and SSA control tests passed");

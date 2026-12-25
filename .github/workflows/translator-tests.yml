@@ -8,19 +8,47 @@ on:
       - '.gitmodules'
       - 'docs/dev/TechnicalDebt.md'
       - '.github/workflows/translator-tests.yml'
+      - 'tools/package_native_title.py'
+      - 'tools/package_macos_app.py'
+      - 'tools/macos/game_patches.py'
+      - 'tools/macos/minimum_macos.py'
+      - 'core/relinker/relinker/tests/macos/**'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'core/libs/*'
+      - 'core/libs/nid/**'
+      - 'core/libs/prx/libc/**'
+      - 'core/libs/prx/libkernel/**'
+      - 'core/libs/prx/libkernel_sys/**'
+      - 'core/libs/prx/libSceLibcInternal/**'
+      - 'core/libs/prx/libSceFiber/**'
+      - 'core/libs/prx/libpng16/**'
+      - '!core/libs/prx/*/tests/**'
   push:
     branches: [main]
     paths:
       - 'tools/translator/**'
       - '.gitmodules'
       - '.github/workflows/translator-tests.yml'
+      - 'tools/package_native_title.py'
+      - 'tools/package_macos_app.py'
+      - 'tools/macos/game_patches.py'
+      - 'tools/macos/minimum_macos.py'
+      - 'core/relinker/relinker/tests/macos/**'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'core/libs/*'
+      - 'core/libs/nid/**'
       - 'core/libs/prx/libc/**'
       - 'core/libs/prx/libkernel/**'
       - 'core/libs/prx/libkernel_sys/**'
       - 'core/libs/prx/libSceLibcInternal/**'
       - 'core/libs/prx/libSceFiber/**'
+      - 'core/libs/prx/libpng16/**'
+      - '!core/libs/prx/*/tests/**'
   schedule:
-    - cron: '11 5 * * *'
+    - cron: '17 3 * * *'
+      timezone: Europe/Paris
   workflow_dispatch:
 
 permissions:
@@ -28,11 +56,36 @@ permissions:
 
 concurrency:
   group: translator-tests-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  already-passed:
+    name: Commit already tested
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      passed: ${{ steps.look.outputs.passed }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/mac-ci/already-passed.sh translator-tests.yml 'Translator (macOS arm64, FEX instruction tests)' schedule workflow_dispatch push >> "$GITHUB_OUTPUT"
+
   fex-asm:
     name: Translator (macOS arm64, FEX instruction tests)
+    needs: already-passed
+    if: ${{ !cancelled() && needs.already-passed.outputs.passed != 'true' }}
+    concurrency:
+      group: ${{ github.event_name == 'schedule' && 'scheduled-mac-runs' || format('translator-tests-run-{0}', github.run_id) }}
+      cancel-in-progress: false
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","anyps5"]') || 'macos-15' }}
     timeout-minutes: 75
     env:
@@ -47,7 +100,7 @@ jobs:
           fixtures=true
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             git diff --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt"
-            grep -Eq '^(tools/translator/|\.github/workflows/translator-tests\.yml$|core/libs/prx/(libc|libkernel|libkernel_sys|libSceLibcInternal|libSceFiber|libpng16)/)' "$RUNNER_TEMP/changed.txt" || fixtures=false
+            grep -Eq '^(tools/translator/|tools/package_(native_title|macos_app)\.py$|tools/macos/(game_patches|minimum_macos)\.py$|\.github/workflows/translator-tests\.yml$|core/relinker/relinker/tests/macos/|CMakeLists\.txt$|cmake/|core/libs/[^/]+$|core/libs/nid/|core/libs/prx/(libc|libkernel|libkernel_sys|libSceLibcInternal|libSceFiber|libpng16)/)' "$RUNNER_TEMP/changed.txt" || fixtures=false
           fi
           echo "NATIVE_FIXTURES=$fixtures" | tee -a "$GITHUB_ENV"
       - name: Fetch the FEX tests and Capstone at their pinned commits

@@ -14,6 +14,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <mutex>
 
 namespace {
 
@@ -27,7 +29,16 @@ struct HostStack {
     std::uintptr_t high = 0;
 };
 
+struct MainCall {
+    void (*function)(void*);
+    void* context;
+    dispatch_semaphore_t done;
+};
+
 std::atomic<bool> mainLoopRunning {false};
+std::mutex mainCallsMutex;
+std::deque<MainCall> mainCalls;
+bool servingMainCalls = false;
 GuestStart guestStart;
 HostStack oldStack;
 std::uintptr_t keptLow = 0;
@@ -42,6 +53,23 @@ void* RunGuest(void* argument) {
 }
 
 void KeepAlive(CFRunLoopTimerRef, void*) {}
+
+void ServeMainCalls() {
+    if (servingMainCalls) return;
+    servingMainCalls = true;
+    for (;;) {
+        MainCall call;
+        {
+            std::lock_guard lock(mainCallsMutex);
+            if (mainCalls.empty()) break;
+            call = mainCalls.front();
+            mainCalls.pop_front();
+        }
+        call.function(call.context);
+        dispatch_semaphore_signal(call.done);
+    }
+    servingMainCalls = false;
+}
 
 [[noreturn]] void ServeMainQueue(void*) {
     if (oldStack.high != oldStack.low) {
@@ -88,7 +116,16 @@ void Aps5RunOnMainThread_nid_no_patch(void (*function)(void*), void* context) {
         function(context);
         return;
     }
-    dispatch_sync_f(dispatch_get_main_queue(), context, function);
+    const MainCall call {function, context, dispatch_semaphore_create(0)};
+    if (call.done == nullptr) std::abort();
+    {
+        std::lock_guard lock(mainCallsMutex);
+        mainCalls.push_back(call);
+    }
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{ ServeMainCalls(); });
+    CFRunLoopWakeUp(CFRunLoopGetMain());
+    dispatch_semaphore_wait(call.done, DISPATCH_TIME_FOREVER);
+    dispatch_release(call.done);
 }
 
 }

@@ -16,6 +16,16 @@ final class MarksTests: XCTestCase {
         return buffer.split(separator: 0).map { String(decoding: $0.map { UInt8(bitPattern: $0) }, as: UTF8.self) }
     }
 
+    /// macOS keeps the provenance of files written by a program that carries the mark itself:
+    /// `removexattr` then succeeds and the mark is still there.
+    func provenanceStays() throws -> Bool {
+        let probe = FileManager.default.temporaryDirectory.appendingPathComponent("marks-probe-\(UUID().uuidString)")
+        try Data([1]).write(to: probe)
+        defer { try? FileManager.default.removeItem(at: probe) }
+        removexattr(probe.path, "com.apple.provenance", XATTR_NOFOLLOW)
+        return names(probe).contains("com.apple.provenance")
+    }
+
     func testClearMarksRemovesProvenanceAndQuarantineEverywhere() throws {
         let bundle = FileManager.default.temporaryDirectory.appendingPathComponent("marks-\(UUID().uuidString).app")
         let deep = bundle.appendingPathComponent("Contents/Resources/game/app0")
@@ -29,8 +39,9 @@ final class MarksTests: XCTestCase {
             mark(url, "org.anyps5.keep")
         }
         Installer.clearMarks(bundle)
+        let kept: Set = try provenanceStays() ? ["com.apple.provenance", "org.anyps5.keep"] : ["org.anyps5.keep"]
         for url in [bundle, deep, file] {
-            XCTAssertEqual(names(url), ["org.anyps5.keep"], url.lastPathComponent)
+            XCTAssertEqual(Set(names(url)), kept, url.lastPathComponent)
         }
     }
 }

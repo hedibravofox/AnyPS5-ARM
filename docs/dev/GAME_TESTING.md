@@ -18,10 +18,9 @@ to this fork's `main`: the remote whose address is `hedibravofox/AnyPS5-ARM-nati
 - Make the app with `tools/package_native_title.py`, as [native mode](../user/NATIVE.md#make-an-app-for-a-game) describes. A new engine build needs `link` and `bundle` again; a new translator needs `translate` too.
 - A dump whose `app0` holds `ampr_assets.index` and `ampr_assets-*.pak` was repacked for [ampr_emu](https://github.com/drakmor/ampr_emu): the packed files were removed from `app0`, and only ampr_emu reads the packs. Restore them first with ampr_emu's `tools/ampr_pack.py unpack --index app0/ampr_assets.index --output <dir>` and copy the files missing from `app0`. Without them a Unity title stops at start-up on the missing `Media/Resources/unity default resources`.
 - `prepare` finds the modules in the title's own folders by itself and lists them in `work/title.json`. Imports that no library provides are in `work/link/stubbed.txt` after `link`; each stops the title with its name when it is called.
-- To see what a dump imports before translating it, run `tools/audit_dump.py <app0> --relinker build/core/relinker/relinker --libs build/core/libs/libs`.
+- To see what a dump imports before translating it, run `tools/audit_dump.py <app0> --libs build/core/libs/libs`.
   It reads the dump only, and works in a temporary directory (or `--work <dir>`). Exit code 1 means an import or a needed
-  library is missing; the report also lists `stub` imports, which throw when called. `--trap-sdk-syscall-stubs`
-  and `--function-symbol-roots` pass the relinker options of the same name, for a title converted with them.
+  library is missing; the report also lists `stub` imports, which throw when called.
   Use a dedicated `--work` directory. The audit clears its `source/` and `output/` subdirectories before reuse.
   Save a machine-readable result with `--json` using a path outside the dump and those generated directories.
 - Run one title at a time. Titles share the GPU and the controller file. Some titles start a second process (Peace Walker's `mgspw.mgspw.elf`) that can outlive a time cap on the first: check that every process of the previous run is gone.

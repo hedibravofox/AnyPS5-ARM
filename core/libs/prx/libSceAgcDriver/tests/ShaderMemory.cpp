@@ -567,7 +567,7 @@ void verifyResultMemoMaskedWays() {
     expectPatched(0x10000200u, colliding[0], false, "result memo masked ways: the 17th masked donor in one set did not evict the least recently used entry");
 }
 
-ShaderRecompiler::RecompileRequest LayoutPairRequest(std::span<const std::uint32_t> code, std::span<const std::uint32_t> userData, bool registration, std::uint32_t wordLimit) {
+ShaderRecompiler::RecompileRequest LayoutPairRequest(std::span<const std::uint32_t> code, std::span<const std::uint32_t> userData) {
     using namespace ShaderRecompiler;
     auto request = FrontendRequest(code, userData);
     request.shader.stage = ShaderStage::Fragment;
@@ -576,8 +576,6 @@ ShaderRecompiler::RecompileRequest LayoutPairRequest(std::span<const std::uint32
     request.context.pixel->wave32 = true;
     request.context.pixel->targetOutputMode[0] = 9u;
     request.context.waveSize = 32u;
-    request.target.registrationModules = registration;
-    request.target.registrationWordLimit = wordLimit;
     request.useCache = true;
     return request;
 }
@@ -592,7 +590,7 @@ void verifyLayoutPairVariant(const ShaderRecompiler::SourceHandle& paired, const
     const auto sameParameter = [](const ShaderRecompiler::FragmentParameter& p, const ShaderRecompiler::FragmentParameter& q) {
         return p.location == q.location && p.sourceLocation == q.sourceLocation && p.flat == q.flat && p.perVertex == q.perVertex && p.custom == q.custom && p.flatP10 == q.flatP10;
     };
-    require(a.memoryOffsetDword == b.memoryOffsetDword && a.shaderDataDwords == b.shaderDataDwords && a.imageMetadataDword == b.imageMetadataDword && a.runtimeImageCount == b.runtimeImageCount && a.runtimeImageResources == b.runtimeImageResources && a.registrationModule == b.registrationModule && a.bdaAbiVersion == b.bdaAbiVersion && a.runtimeAbiVersion == b.runtimeAbiVersion, "layout pair: the artifact's bindings or ABI differ from an isolated compile");
+    require(a.memoryOffsetDword == b.memoryOffsetDword && a.shaderDataDwords == b.shaderDataDwords && a.imageMetadataDword == b.imageMetadataDword && a.bdaAbiVersion == b.bdaAbiVersion && a.runtimeAbiVersion == b.runtimeAbiVersion, "layout pair: the artifact's bindings or ABI differ from an isolated compile");
     require(a.vertexInputs == b.vertexInputs && a.vertexOffsetSgpr == b.vertexOffsetSgpr && a.instanceOffsetSgpr == b.instanceOffsetSgpr && a.vertexOffsetShared == b.vertexOffsetShared && a.instanceOffsetShared == b.instanceOffsetShared && a.vertexOffsetConflict == b.vertexOffsetConflict && a.instanceOffsetConflict == b.instanceOffsetConflict && a.hostSubgroupSize == b.hostSubgroupSize, "layout pair: the artifact's vertex interface differs from an isolated compile");
     require(a.parameterExports == b.parameterExports && std::ranges::equal(a.fragmentParameters, b.fragmentParameters, sameParameter) && a.barycentricEmulation.active == b.barycentricEmulation.active && a.barycentricEmulation.smooth == b.barycentricEmulation.smooth && a.barycentricEmulation.linear == b.barycentricEmulation.linear, "layout pair: the artifact's fragment interface differs from an isolated compile");
     const auto& x = left.info;
@@ -600,12 +598,12 @@ void verifyLayoutPairVariant(const ShaderRecompiler::SourceHandle& paired, const
     require(x.stage == y.stage && x.shaderHash == y.shaderHash && x.waveSize == y.waveSize && x.userDataBase == y.userDataBase && x.userDataCount == y.userDataCount && x.scratchDwords == y.scratchDwords && x.paramExportMask == y.paramExportMask && x.info == y.info && x.bindings == y.bindings, "layout pair: the compiled shader information differs from an isolated compile");
 }
 
-void verifyLayoutPairIsolation(const ShaderRecompiler::RecompileRequest& request, const ShaderRecompiler::SourceHandle& handle, std::uint32_t separateLimit) {
+void verifyLayoutPairIsolation(const ShaderRecompiler::RecompileRequest& request, const ShaderRecompiler::SourceHandle& handle, std::uint32_t separateDecodeFormats) {
     using namespace ShaderRecompiler;
     const std::vector<std::uint32_t> isolatedCode(request.shader.code.begin(), request.shader.code.end());
     auto isolated = request;
     isolated.shader.code = isolatedCode;
-    isolated.target.registrationWordLimit = separateLimit;
+    isolated.target.srgbDecodeFormats = separateDecodeFormats;
     const auto reference = PrepareShader(isolated);
     require(reference->source != handle.source, "layout pair: the isolated compile shared a source");
     verifyLayoutPairVariant(handle, *reference);
@@ -627,18 +625,15 @@ void verifyLayoutPair() {
     const auto interpolatedCode = [](std::uint32_t variant) {
         return std::vector<std::uint32_t>{0xbf800000u | variant, 0xc8100000u, 0xc8110001u, 0xc8140500u, 0xc8150501u, 0xf4200100u, 0xfa000000u, 0xbf8cc07fu, 0x7e000204u, 0xf800180fu, 0x05040500u, 0xbf810000u};
     };
-    const auto defaultLimit = SpirvTarget{}.registrationWordLimit;
     struct Configuration {
-        bool registration;
-        std::uint32_t wordLimit;
         std::uint32_t pushOffset;
         bool interpolated;
     };
     std::uint32_t variant = 0u;
-    for (const auto& [registration, wordLimit, pushOffset, interpolated] : {Configuration{false, defaultLimit, 0u, false}, Configuration{true, defaultLimit, 0u, false}, Configuration{true, defaultLimit, 128u, false}, Configuration{true, 1u, 128u, false}, Configuration{true, defaultLimit, 128u, true}}) {
+    for (const auto& [pushOffset, interpolated] : {Configuration{0u, false}, Configuration{128u, false}, Configuration{128u, true}}) {
         for (const bool zeroFirst : {false, true}) {
             const auto code = interpolated ? interpolatedCode(variant++) : pixelCode(variant++);
-            auto pixel = LayoutPairRequest(code, buffer, registration, wordLimit);
+            auto pixel = LayoutPairRequest(code, buffer);
             pixel.layout.pushConstantOffsetBytes = pushOffset;
             if (interpolated) {
                 pixel.context.pixel->interpolatorCount = 2u;
@@ -656,15 +651,14 @@ void verifyLayoutPair() {
             const auto& pixelHandle = zeroFirst ? second : first;
             const auto& zeroHandle = zeroFirst ? first : second;
             require(pixelHandle->artifact->bindings.layout.UsesPushData() && !zeroHandle->artifact->bindings.layout.UsesPushData(), "layout pair: the fixture does not distinguish the push-constant capacities");
-            require(GetPreparedArtifact(*pixelHandle).registrationModule == registration && GetPreparedArtifact(*zeroHandle).registrationModule == registration, "layout pair: the target did not choose the module mode");
             require(GetPreparedArtifact(*pixelHandle).fragmentParameters.size() == (interpolated ? 2u : 0u) && GetPreparedArtifact(*zeroHandle).fragmentParameters.size() == (interpolated ? 2u : 0u), "layout pair: the interpolated fixture did not declare its two parameters");
-            verifyLayoutPairIsolation(pixel, *pixelHandle, wordLimit + 1u);
-            verifyLayoutPairIsolation(zero, *zeroHandle, wordLimit + 2u);
+            verifyLayoutPairIsolation(pixel, *pixelHandle, 1u);
+            verifyLayoutPairIsolation(zero, *zeroHandle, 2u);
         }
     }
 
     const auto code = pixelCode(variant++);
-    const auto pixel = LayoutPairRequest(code, buffer, true, defaultLimit);
+    const auto pixel = LayoutPairRequest(code, buffer);
     auto relocated = pixel;
     relocated.shader.codeAddress += 0x1000u;
     relocated.layout.pushConstantSizeBytes = 0u;
@@ -673,20 +667,20 @@ void verifyLayoutPair() {
     const auto moved = PrepareShader(relocated, &preparation);
     require(first->source == moved->source, "layout pair: relocated code did not share the source");
     require(preparation.ResourcePrograms() == 2u && moved->artifact->info.shaderHash == relocated.shader.codeAddress, "layout pair: a program translated at another code address was reused");
-    verifyLayoutPairIsolation(relocated, *moved, defaultLimit + 1u);
+    verifyLayoutPairIsolation(relocated, *moved, 1u);
 
     const std::vector<std::uint32_t> colorCode{0xbf800000u | variant++, 0x7e000200u, 0xf800180fu, 0u, 0xbf810000u};
-    auto color = LayoutPairRequest(colorCode, std::span(buffer).first(1u), true, defaultLimit);
+    auto color = LayoutPairRequest(colorCode, std::span(buffer).first(1u));
     color.shader.codeAddress = relocated.shader.codeAddress;
     color.layout.pushConstantSizeBytes = 0u;
     require(ResolveSource(color) != nullptr, "layout pair: the other source was not resolved");
     const auto colored = PrepareShader(color, &preparation);
     require(colored->source != first->source && preparation.ResourcePrograms() == 2u, "layout pair: another source at the same code address reused the retained program");
-    verifyLayoutPairIsolation(color, *colored, defaultLimit + 1u);
+    verifyLayoutPairIsolation(color, *colored, 1u);
 
     const auto retained = colored->source.use_count();
     const auto otherCode = pixelCode(variant++);
-    static_cast<void>(PrepareResourceProgram(LayoutPairRequest(otherCode, buffer, true, defaultLimit), &preparation));
+    static_cast<void>(PrepareResourceProgram(LayoutPairRequest(otherCode, buffer), &preparation));
     require(preparation.ResourcePrograms() == 3u && retained - colored->source.use_count() == (reuse ? 1 : 0), "layout pair: the context kept a program while it built another");
 
     const std::vector<std::uint32_t> computeCode{0xbf800000u, 0xbf810000u};
@@ -8642,7 +8636,7 @@ void verifyCanonicalVersion20And21Requests() {
             require(request.context.waveSize == 64u && request.context.userDataBaseRegister == 8u && request.context.userData.size() == userData.size() && std::equal(request.context.userData.begin(), request.context.userData.end(), userData.begin()), "canonical version20/21 guest context was misread");
             require(request.context.memory.size() == 1u && request.context.memory[0].guestAddress == 0x50000u && request.context.memory[0].bytes.size() == bytes.size() && std::equal(request.context.memory[0].bytes.begin(), request.context.memory[0].bytes.end(), bytes.begin()), "canonical version20/21 trailing memory was misread");
             require(request.layout.descriptorSet == 2u && request.layout.firstBinding == 11u && request.layout.pushConstantOffsetBytes == 16u && request.layout.pushConstantSizeBytes == 64u && !request.useCache, "canonical version20/21 trailing layout or cache flag was misread");
-            require(request.target.vertexSubgroups == fixture.subgroups && request.target.float64DenormPreserve && request.target.registrationModules && request.target.registrationWordLimit == 12345u && request.target.nonConstantImageOffsets && request.target.srgbDecodeFormats == 0x12345678u && request.target.narrowSubgroupClock, "canonical version20/21 target fields were misread");
+            require(request.target.vertexSubgroups == fixture.subgroups && request.target.float64DenormPreserve && request.target.nonConstantImageOffsets && request.target.srgbDecodeFormats == 0x12345678u && request.target.narrowSubgroupClock, "canonical version20/21 target fields were misread");
             if (fixture.stage == ShaderStage::Fragment) {
                 require(request.context.pixel.has_value() && !request.context.vertex, "canonical version20/21 pixel presence was misread");
                 const auto& pixel = *request.context.pixel;
@@ -8864,7 +8858,7 @@ void verifyPixelRequestSerialization() {
         "AAAJAAAAAAAAAOQAAAAAAAAAAAAAAAAAAAAAAQEAAAAAAAAAAAAAABBAAAADAQBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALAAAAEAAAAIAAAAAAAAAAAAAAAAEBOTAAAA==");
     require(legacy17.request.context.pixel->alphaToCoverage && legacy17.request.context.pixel->stencilRefExportEnable && !legacy17.request.context.pixel->ditheredAlphaToCoverage, "version17 coverage or stencil flags were lost");
-    require(legacy17.request.target.float64DenormPreserve && legacy17.request.target.registrationModules && legacy17.request.target.registrationWordLimit == 12345u, "version17 registration or FP64 fields were lost");
+    require(legacy17.request.target.float64DenormPreserve, "version17 FP64 fields were lost");
     require(legacy17.request.context.pixel->targetOutputMode[0] == 9u && legacy17.request.context.pixel->targetExportMapping[0] == 0xe4u && legacy17.request.layout.firstBinding == 11u && legacy17.request.layout.pushConstantOffsetBytes == 16u && !legacy17.request.useCache, "version17 export or trailing fields were misaligned");
     const auto upgraded17 = serializer.Deserialize(serializer.Serialize(legacy17.request));
     require(RecompileCacheKey::ContextHash(legacy17.request) == RecompileCacheKey::ContextHash(upgraded17.request), "upgrading version17 changed shader identity");
@@ -8886,7 +8880,7 @@ void verifyPixelRequestSerialization() {
         const auto legacy18 = serializer.Deserialize(text);
         require(legacy18.request.target.vertexSubgroups == subgroups, "version18 vertex-subgroup flag was lost");
         require(legacy18.request.context.pixel->alphaToCoverage && legacy18.request.context.pixel->stencilRefExportEnable && !legacy18.request.context.pixel->ditheredAlphaToCoverage, "version18 coverage or stencil flags were lost");
-        require(legacy18.request.target.float64DenormPreserve && legacy18.request.target.registrationModules && legacy18.request.target.registrationWordLimit == 12345u, "version18 registration or FP64 fields were lost");
+        require(legacy18.request.target.float64DenormPreserve, "version18 FP64 fields were lost");
         require(legacy18.request.context.pixel->targetOutputMode[0] == 9u && legacy18.request.context.pixel->targetExportMapping[0] == 0xe4u && legacy18.request.layout.firstBinding == 11u && legacy18.request.layout.pushConstantOffsetBytes == 16u && !legacy18.request.useCache, "version18 export or trailing fields were misaligned");
         const auto upgraded18 = serializer.Deserialize(serializer.Serialize(legacy18.request));
         require(RecompileCacheKey::ContextHash(legacy18.request) == RecompileCacheKey::ContextHash(upgraded18.request), "upgrading version18 changed shader identity");
@@ -8946,7 +8940,7 @@ void verifyPixelRequestSerialization() {
         const auto legacy19 = serializer.Deserialize(text);
         require(legacy19.request.context.pixel->rasterPrimitive == flags.first && !legacy19.request.context.pixel->ditheredAlphaToCoverage, "version19 primitive or dither mode was misread");
         require(legacy19.request.context.pixel->alphaToCoverage && legacy19.request.context.pixel->stencilRefExportEnable, "version19 coverage or stencil flags were lost");
-        require(legacy19.request.target.vertexSubgroups == flags.second && legacy19.request.target.float64DenormPreserve && legacy19.request.target.registrationModules && legacy19.request.target.registrationWordLimit == 12345u, "version19 target fields were misaligned");
+        require(legacy19.request.target.vertexSubgroups == flags.second && legacy19.request.target.float64DenormPreserve, "version19 target fields were misaligned");
         require(legacy19.request.context.pixel->targetOutputMode[0] == 9u && legacy19.request.context.pixel->targetExportMapping[0] == 0xe4u && legacy19.request.layout.firstBinding == 11u && legacy19.request.layout.pushConstantOffsetBytes == 16u && !legacy19.request.useCache, "version19 export or trailing fields were misaligned");
         const auto upgraded19 = serializer.Deserialize(serializer.Serialize(legacy19.request));
         require(RecompileCacheKey::ContextHash(legacy19.request) == RecompileCacheKey::ContextHash(upgraded19.request), "upgrading version19 changed shader identity");
@@ -8967,7 +8961,7 @@ void verifyPixelRequestSerialization() {
     const auto version18 = serializer.Deserialize(version18Request);
     require(version18.request.context.pixel.has_value() && version18.request.context.pixel->rasterPrimitive == RasterPrimitive::Triangle, "a version 18 request read a primitive class");
     require(version18.request.context.pixel->reversedBlend == 0u, "a version 18 request read a reversed-order blend code");
-    require(version18.request.target.registrationModules && version18.request.target.registrationWordLimit == 1234u && version18.request.target.vertexSubgroups, "a version 18 request trailer was misread");
+    require(version18.request.target.vertexSubgroups, "a version 18 request trailer was misread");
 }
 
 void verifyPositionExportComponents() {
@@ -9765,7 +9759,7 @@ void verifyLegacyPixelRequests() {
         require(!pixel.orderedPixelShader, "a legacy request became a primitive-ordered pixel shader");
         require(request.shader.stage == ShaderStage::Fragment && request.shader.code.size() == 1u && request.shader.code[0] == 0xbf810000u && !request.context.vertex.has_value() && request.context.memory.empty(), "legacy guest context was misaligned");
         require(request.target.vulkanVersion == 0x00401000u && request.target.spirvVersion == 0x00010300u && request.target.subgroupSize == 64u && request.layout.firstBinding == 11u && request.layout.pushConstantSizeBytes == 128u, "legacy target or binding layout was misaligned");
-        require(request.useCache == (version == 1u) && request.target.nonConstantImageOffsets == (version >= 6u) && request.target.srgbDecodeFormats == 0u && !request.target.narrowSubgroupClock && !request.target.float64DenormPreserve && !request.target.registrationModules && !request.target.float16DenormPreserve && !request.target.fragmentBarycentricBuiltins, "legacy request trailer was misread");
+        require(request.useCache == (version == 1u) && request.target.nonConstantImageOffsets == (version >= 6u) && request.target.srgbDecodeFormats == 0u && !request.target.narrowSubgroupClock && !request.target.float64DenormPreserve && !request.target.float16DenormPreserve && !request.target.fragmentBarycentricBuiltins, "legacy request trailer was misread");
         const auto upgraded = serializer.Deserialize(serializer.Serialize(request));
         require(upgraded.request.context.pixel->targetExportMapping == pixel.targetExportMapping && RecompileCacheKey::ContextHash(upgraded.request) == RecompileCacheKey::ContextHash(request), "upgrading a legacy capture changed its pixel mapping");
     }
@@ -12931,22 +12925,14 @@ int main(int argc, char** argv) {
         auto float64Denormals = uncached;
         float64Denormals.target.float64DenormPreserve = true;
         require(RequestSerializer{}.Deserialize(RequestSerializer{}.Serialize(float64Denormals)).request.target.float64DenormPreserve, "f64 denormal preservation was lost in serialization");
-        auto registrationModules = uncached;
-        registrationModules.target.registrationModules = true;
-        registrationModules.target.registrationWordLimit = 1234u;
-        const auto roundTrip = RequestSerializer{}.Deserialize(RequestSerializer{}.Serialize(registrationModules)).request.target;
-        require(roundTrip.registrationModules && roundTrip.registrationWordLimit == 1234u, "registration modules were lost in serialization");
-        std::vector<std::uint64_t> plainKey;
-        std::vector<std::uint64_t> registrationKey;
-        RecompileCacheKey::Build(uncached, plainKey);
-        RecompileCacheKey::Build(registrationModules, registrationKey);
-        require(plainKey != registrationKey, "registration modules did not change the cache key");
         auto float16Denormals = uncached;
         float16Denormals.target.float16DenormPreserve = true;
         require(RequestSerializer{}.Deserialize(RequestSerializer{}.Serialize(float16Denormals)).request.target.float16DenormPreserve, "f16 denormal preservation was lost in serialization");
         auto float32Flush = uncached;
         float32Flush.target.float32FlushToZero = true;
         require(RequestSerializer{}.Deserialize(RequestSerializer{}.Serialize(float32Flush)).request.target.float32FlushToZero, "f32 hardware flush was lost in serialization");
+        std::vector<std::uint64_t> plainKey;
+        RecompileCacheKey::Build(uncached, plainKey);
         std::vector<std::uint64_t> float32FlushKey;
         RecompileCacheKey::Build(float32Flush, float32FlushKey);
         require(plainKey != float32FlushKey, "f32 hardware flush did not change the cache key");

@@ -70,7 +70,6 @@ void Run(AgcDriver::VulkanDevice& device, bool integer) {
             request.useCache = cached;
             const auto materialized = MaterializeShader(request, *capture, *handle);
             Require(materialized->msl.data() == pixel->msl.data() && materialized->PipelineVariantId() == pixel->PipelineVariantId(), "export mapping did not reuse its specialized module");
-            if (device.Target().registrationModules) Require(materialized->PipelineVariantId() == first->PipelineVariantId(), "registration modules: the export mapping specialized the fragment module");
         }
         request.useCache = true;
         if (integer) continue;

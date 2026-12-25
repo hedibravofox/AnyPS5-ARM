@@ -2839,42 +2839,9 @@ std::string HexText(std::uint64_t value) {
     return text;
 }
 
-void ValidateRuntimeResources(const CompiledShader& shader, std::span<const std::byte> data) {
+void ValidateShaderDataSize(const CompiledShader& shader, std::span<const std::byte> data) {
     Require(shader.program != nullptr, "missing compiled shader");
-    const auto& program = *shader.program;
-    const auto& descriptors = program.bindings;
-    constexpr auto bindingCount = static_cast<std::uint32_t>(ShaderRecompiler::RuntimeAbi::Binding::Count);
-    std::array<const ShaderRecompiler::DescriptorBinding*, bindingCount> heaps{};
-    if (program.runtimeImageCount != 0u) {
-        for (const auto& binding : descriptors) {
-            if (binding.role != ShaderRecompiler::DescriptorRole::GuestImages) continue;
-            auto& heap = heaps[binding.binding % bindingCount];
-            Require(heap == nullptr, "duplicate runtime image binding");
-            heap = &binding;
-        }
-    }
-    Require(data.size() == program.shaderDataDwords * sizeof(std::uint32_t), "invalid compact shader data size");
-    constexpr auto metadataWords = sizeof(ShaderRecompiler::RuntimeAbi::ResourceMetadata) / sizeof(std::uint32_t);
-    Require(program.imageMetadataDword <= program.shaderDataDwords && program.runtimeImageCount <= (program.shaderDataDwords - program.imageMetadataDword) / metadataWords, "runtime image metadata exceeds shader data");
-    for (const auto index : program.runtimeImageResources) {
-        Require(index < program.runtimeImageCount, "runtime image resource exceeds its compact layout");
-        const auto offset = program.imageMetadataDword + index * metadataWords;
-        std::array<std::uint32_t, 3> header;
-        std::memcpy(header.data(), data.data() + offset * sizeof(std::uint32_t), sizeof(header));
-        const auto [kind, first, count] = header;
-        Require(count != 0u, "runtime image metadata has no descriptor elements");
-        Require(kind < heaps.size() && heaps[kind] != nullptr, "runtime metadata references an unbound image heap");
-        Require(first < heaps[kind]->count && count <= heaps[kind]->count - first, "runtime metadata exceeds its bound heap");
-    }
-}
-
-void ValidatePushedImageData(const CompiledShader& shader) {
-    const auto& program = *shader.program;
-    if (program.runtimeImageCount == 0u || program.pushConstants.empty()) return;
-    const auto size = program.pushConstants.size();
-    if (size == 0u) return;
-    Require(size <= ShaderRecompiler::RuntimeAbi::PushConstantDwords * sizeof(std::uint32_t) && size <= program.pushConstants.size(), "invalid pushed image metadata size");
-    ValidateRuntimeResources(shader, std::as_bytes(std::span(program.pushConstants)).first(size));
+    Require(data.size() == shader.program->shaderDataDwords * sizeof(std::uint32_t), "invalid compact shader data size");
 }
 
 }
@@ -2909,7 +2876,6 @@ void ShaderResources::buildPrepare(std::span<const CompiledShader> shaders, cons
         for (const auto& shader : shaders) {
             Require(shader.program != nullptr, "missing compiled shader");
             ShaderRecompiler::RuntimeAbi::RequireVersion(shader.program->runtimeAbiVersion);
-            ValidatePushedImageData(shader);
             if (shader.program->poisonedSrtReads != 0) {
                 const auto& programBindings = shader.program->bindings;
                 const auto flat = std::find_if(programBindings.begin(), programBindings.end(), [](const ShaderRecompiler::DescriptorBinding& binding) { return binding.role == ShaderRecompiler::DescriptorRole::FlattenedSrt; });
@@ -3020,7 +2986,7 @@ void ShaderResources::buildPrepare(std::span<const CompiledShader> shaders, cons
                     Require(binding.count == 1, "shader data and flattened SRT descriptors must not be arrays");
                     Require(!binding.guestDescriptor.empty(), "empty shader data descriptor");
                     if (binding.role == ShaderRecompiler::DescriptorRole::ShaderData) {
-                        ValidateRuntimeResources(shader, std::as_bytes(std::span(binding.guestDescriptor)));
+                        ValidateShaderDataSize(shader, std::as_bytes(std::span(binding.guestDescriptor)));
                     }
                     item.allocations.push_back(addDataBuffer(binding.guestDescriptor));
                     if (binding.role == ShaderRecompiler::DescriptorRole::ShaderData) shaderData = static_cast<std::int64_t>(item.allocations.back());
@@ -6338,7 +6304,6 @@ bool ShaderResources::RefreshData(VkCommandBuffer commands, const CompiledShader
 
 bool ShaderResources::refreshData(VkCommandBuffer commands, const CompiledShader& shader, Recorder* recorder) {
     Require(shader.program != nullptr, "missing compiled shader");
-    ValidatePushedImageData(shader);
     const auto& program = *shader.program;
     bool recorded = false;
     // One [gputime] range of class TemplateDataRefresh around the updates, begun at the first one
@@ -6354,7 +6319,7 @@ bool ShaderResources::refreshData(VkCommandBuffer commands, const CompiledShader
         const auto size = binding.guestDescriptor.size() * sizeof(std::uint32_t);
         Require(allocation.buffer != nullptr && !allocation.guest && allocation.size == size && size <= MaxRefreshBytes, "template data buffer cannot take the dispatch's words");
         if (allocation.dataWords.size() == binding.guestDescriptor.size() && std::equal(allocation.dataWords.begin(), allocation.dataWords.end(), binding.guestDescriptor.begin())) continue;
-        if (binding.role == ShaderRecompiler::DescriptorRole::ShaderData) ValidateRuntimeResources(shader, std::as_bytes(std::span(binding.guestDescriptor)));
+        if (binding.role == ShaderRecompiler::DescriptorRole::ShaderData) ValidateShaderDataSize(shader, std::as_bytes(std::span(binding.guestDescriptor)));
         if (recorder != nullptr && timing == Recorder::NoTiming) timing = recorder->BeginGpuTiming(Recorder::CommandClass::TemplateDataRefresh);
         writeDataWords(commands, held->allocations.front(), binding.guestDescriptor);
         allocation.dataWords.assign(binding.guestDescriptor.begin(), binding.guestDescriptor.end());

@@ -380,8 +380,6 @@ private:
         append(key, value.float64DenormPreserve);
         append(key, value.meshAsCompute);
         append(key, value.depthRangeRemap);
-        append(key, value.registrationModules);
-        append(key, value.registrationWordLimit);
         append(key, value.vertexSubgroups);
         append(key, value.tessellationEvaluationSubgroups);
         append(key, value.pixelWave32Subgroups);

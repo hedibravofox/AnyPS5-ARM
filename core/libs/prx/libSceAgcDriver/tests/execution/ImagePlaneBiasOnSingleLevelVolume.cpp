@@ -136,7 +136,6 @@ std::uint64_t Draw(AgcDriver::VulkanDevice& device, std::array<std::uint32_t, 8>
         PixelPushLayout(vertexPush, target)
     };
     const auto pixelResult = ShaderRecompiler::Recompile(fragment);
-    Require(!target.registrationModules || pixelResult.registrationModule, "single-level volume bias did not exercise its requested registration module");
     const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{
         {ShaderStage::Vertex, &vertexResult, 0},
         {ShaderStage::Fragment, &pixelResult, PixelPushOffset(vertexPush, target)}

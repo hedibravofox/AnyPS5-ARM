@@ -291,7 +291,6 @@ void Draw(AgcDriver::VulkanDevice& device, const Variant& variant) {
     };
     vertexRequest.useCache = false;
     const auto vertex = ShaderRecompiler::Recompile(vertexRequest);
-    if (target.registrationModules) Require(!vertex.registrationModule, variant.name + ": the vertex shader was emitted in registration form");
     const auto vertexPush = static_cast<std::uint32_t>(vertex.pushConstants.size());
     ShaderRecompiler::ShaderPixelStageInfo pixelInfo{};
     pixelInfo.wave32 = true;

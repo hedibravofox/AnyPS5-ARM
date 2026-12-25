@@ -377,14 +377,11 @@ struct SpirvTarget {
     std::uint32_t maxImageArrayLayers = 0;
     bool narrowSubgroupClock = false;
     std::uint32_t subgroupStages = 0xffffffffu;
-    bool fixedPushSlots = false;
     // AMD's NaN payloads and f32 denormal flushes are not reproduced: on MoltenVK they more than doubled
     // large shaders, which the Metal compiler then could not build.
     bool relaxedFloat = false;
     bool float64DenormPreserve = false;
     bool meshAsCompute = false;
-    bool registrationModules = false;
-    std::uint32_t registrationWordLimit = 200000u;
     bool vertexSubgroups = true;
     bool tessellationEvaluationSubgroups = true;
     bool pixelWave32Subgroups = false;
@@ -1010,9 +1007,6 @@ struct CompiledShaderArtifact {
     std::uint32_t memoryOffsetDword = 0;
     std::uint32_t shaderDataDwords = 0;
     std::uint32_t imageMetadataDword = 0;
-    std::uint32_t runtimeImageCount = 0;
-    std::vector<std::uint32_t> runtimeImageResources;
-    bool registrationModule = false;
     std::uint32_t bdaAbiVersion = 0;
     std::uint32_t windowLaneGuards = 0;
     std::uint32_t descriptorFaults = 0;

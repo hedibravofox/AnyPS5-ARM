@@ -946,8 +946,8 @@ std::string RequestSerializer::Serialize(const RecompileRequest& request) const 
     if (request.context.compute.has_value()) writer.WriteU32(request.context.compute->scratchDwords);
     writer.WriteBool(request.target.narrowSubgroupClock);
     writer.WriteBool(request.target.float64DenormPreserve);
-    writer.WriteBool(request.target.registrationModules);
-    writer.WriteU32(request.target.registrationWordLimit);
+    writer.WriteBool(false);
+    writer.WriteU32(0u);
     writer.WriteBool(request.target.vertexSubgroups);
     writer.WriteBool(request.target.float16DenormPreserve);
     writer.WriteU32Span(request.context.linkedCallFallbacks);
@@ -978,7 +978,7 @@ std::string RequestSerializer::Serialize(const RecompileRequest& request) const 
         writer.WriteU32(request.context.compute->sharedVgprBlocks);
     }
     writer.WriteU32(request.target.maxImageArrayLayers);
-    writer.WriteBool(request.target.fixedPushSlots);
+    writer.WriteBool(false);
     writer.WriteBool(request.target.spannedAnySubgroup);
     writer.WriteU32Span(request.context.splitState);
     writer.WriteBool(request.target.windowSelects);
@@ -1025,8 +1025,10 @@ DeserializedRequest RequestSerializer::Deserialize(std::string_view text) const 
     if (version >= 10u && result.request.context.compute.has_value()) result.request.context.compute->scratchDwords = reader.ReadU32();
     if (version >= 12u) result.request.target.narrowSubgroupClock = reader.ReadBool();
     if (version >= 16u) result.request.target.float64DenormPreserve = reader.ReadBool();
-    if (version >= 17u) result.request.target.registrationModules = reader.ReadBool();
-    if (version >= 17u) result.request.target.registrationWordLimit = reader.ReadU32();
+    if (version >= 17u) {
+        static_cast<void>(reader.ReadBool());
+        static_cast<void>(reader.ReadU32());
+    }
     if (version >= 18u) result.request.target.vertexSubgroups = reader.ReadBool();
     if (version >= 21u) {
         if (version >= 22u) reader.Require(1u);
@@ -1083,7 +1085,7 @@ DeserializedRequest RequestSerializer::Deserialize(std::string_view text) const 
     }
     if (version >= 57u) {
         result.request.target.maxImageArrayLayers = reader.ReadU32();
-        result.request.target.fixedPushSlots = reader.ReadBool();
+        static_cast<void>(reader.ReadBool());
     }
     if (version >= 62u) result.request.target.spannedAnySubgroup = reader.ReadBool();
     if (version >= 64u) {

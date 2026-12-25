@@ -2373,7 +2373,7 @@ std::array<std::uint32_t, 8> NativeFmaskDescriptor(const Block& fmask, const Blo
     return {static_cast<std::uint32_t>(address >> 8u), static_cast<std::uint32_t>(address >> 40u) | (format << 20u) | (((Side - 1u) & 3u) << 30u), ((Side - 1u) >> 2u) | ((Side - 1u) << 14u), 4u | (1u << 3u) | (4u << 6u) | (24u << 20u) | (9u << 28u), 0u, 0u, (1u << 19u) | (1u << 21u) | (static_cast<std::uint32_t>(metadata >> 8u) << 24u), static_cast<std::uint32_t>(metadata >> 16u)};
 }
 
-ShaderRecompiler::RecompileResult CompileNativeFmask(AgcDriver::VulkanDevice& device, const std::array<std::uint32_t, 8>& image, bool registration) {
+ShaderRecompiler::RecompileResult CompileNativeFmask(AgcDriver::VulkanDevice& device, const std::array<std::uint32_t, 8>& image) {
     std::vector<std::uint32_t> userData(16u);
     const auto buffer = [](const void* data, std::uint32_t bytes) {
         const auto address = reinterpret_cast<std::uintptr_t>(data);
@@ -2387,14 +2387,13 @@ ShaderRecompiler::RecompileResult CompileNativeFmask(AgcDriver::VulkanDevice& de
     const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(NativeFmaskCode.data()), std::as_bytes(std::span(NativeFmaskCode))}}};
     const ShaderRecompiler::ShaderComputeStageInfo compute{{Threads, 1u, 1u}, 0u, {false, false, false}, false, 1u};
     auto target = device.Target();
-    target.registrationModules = registration;
     ShaderRecompiler::RecompileRequest request{{ShaderStage::Compute, reinterpret_cast<std::uintptr_t>(NativeFmaskCode.data()), NativeFmaskCode, 0u, {}}, {32u, 0u, userData, compute, std::nullopt, std::nullopt, memory}, target, {0u, 0u, 0u, 128u}};
     request.useCache = false;
     return ShaderRecompiler::Recompile(request);
 }
 
-void DispatchNativeFmask(AgcDriver::VulkanDevice& device, const std::array<std::uint32_t, 8>& image, bool registration) {
-    device.Dispatch(CompileNativeFmask(device, image, registration), 1u, 1u, 1u);
+void DispatchNativeFmask(AgcDriver::VulkanDevice& device, const std::array<std::uint32_t, 8>& image) {
+    device.Dispatch(CompileNativeFmask(device, image), 1u, 1u, 1u);
     device.WaitIdle();
 }
 
@@ -2633,13 +2632,13 @@ void NativeFmask(std::unique_ptr<AgcDriver::VulkanDevice>& device, std::uint32_t
             }
             Require(std::all_of(NativeFmaskOutput.begin() + Threads * 4u, NativeFmaskOutput.end(), [](auto word) { return word == sentinel; }), "native FMASK wrote beyond its output");
         };
-        for (const auto registration : {false, true}) {
+        {
             for (std::uint32_t repeat = 0; repeat < 2u; ++repeat) {
                 NativeFmaskOutput.fill(sentinel);
-                DispatchNativeFmask(*device, image, registration);
+                DispatchNativeFmask(*device, image);
                 check();
             }
-            const auto program = CompileNativeFmask(*device, image, registration);
+            const auto program = CompileNativeFmask(*device, image);
             const auto codeAddress = reinterpret_cast<std::uintptr_t>(NativeFmaskCode.data());
             std::shared_ptr<const AgcDriver::Recipe> recipe;
             NativeFmaskOutput.fill(sentinel);
@@ -2659,7 +2658,7 @@ void NativeFmask(std::unique_ptr<AgcDriver::VulkanDevice>& device, std::uint32_t
         const auto refused = [&](const auto& descriptor, std::string_view reason) {
             NativeFmaskOutput.fill(sentinel);
             std::string error;
-            try { DispatchNativeFmask(*device, descriptor, false); } catch (const std::runtime_error& e) { error = e.what(); }
+            try { DispatchNativeFmask(*device, descriptor); } catch (const std::runtime_error& e) { error = e.what(); }
             Require(error.find(reason) != std::string::npos, "native FMASK missing refusal: " + error);
             Require(std::all_of(NativeFmaskOutput.begin(), NativeFmaskOutput.end(), [sentinel](auto word) { return word == sentinel; }), "rejected native FMASK wrote output");
         };
@@ -2670,7 +2669,7 @@ void NativeFmask(std::unique_ptr<AgcDriver::VulkanDevice>& device, std::uint32_t
         auto resized = image;
         resized[2] += 1u;
         refused(resized, "extent or subresource does not match");
-        const auto deferredProgram = CompileNativeFmask(*device, image, false);
+        const auto deferredProgram = CompileNativeFmask(*device, image);
         const auto codeAddress = reinterpret_cast<std::uintptr_t>(NativeFmaskCode.data());
         const auto preparedBeforeStore = device->PrepareDispatch(deferredProgram, {}, Threads, codeAddress);
         Require(preparedBeforeStore != nullptr, "native FMASK did not prepare its metadata invalidation probe");
@@ -2722,7 +2721,7 @@ void NativeFmask(std::unique_ptr<AgcDriver::VulkanDevice>& device, std::uint32_t
         device->WaitIdle();
         ClearMultisampleTargets(device->Device());
         ClearCachedTextures(device->Device());
-        std::printf("native FMASK: %u samples, XOR=0x%x, distinct samples, both registration modes, cached reuse, association/extent/write refusals and unchanged guest metadata passed\n", samples, pipeXor);
+        std::printf("native FMASK: %u samples, XOR=0x%x, distinct samples, cached reuse, association/extent/write refusals and unchanged guest metadata passed\n", samples, pipeXor);
     }
 }
 

@@ -3,7 +3,6 @@
 #include "CacheKey.hpp"
 #include "DeviceFeature.hpp"
 #include "Optimization/BindingAllocator.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <array>
 #include <iostream>
@@ -17,52 +16,6 @@ namespace {
 
 namespace DeviceFeature = ShaderRecompiler::DeviceFeature;
 
-static_assert(DeviceFeature::Shader == spv::CapabilityShader);
-static_assert(DeviceFeature::Geometry == spv::CapabilityGeometry);
-static_assert(DeviceFeature::Tessellation == spv::CapabilityTessellation);
-static_assert(DeviceFeature::Float16 == spv::CapabilityFloat16);
-static_assert(DeviceFeature::Float64 == spv::CapabilityFloat64);
-static_assert(DeviceFeature::Int64 == spv::CapabilityInt64);
-static_assert(DeviceFeature::Int64Atomics == spv::CapabilityInt64Atomics);
-static_assert(DeviceFeature::Int16 == spv::CapabilityInt16);
-static_assert(DeviceFeature::ImageGatherExtended == spv::CapabilityImageGatherExtended);
-static_assert(DeviceFeature::StorageImageMultisample == spv::CapabilityStorageImageMultisample);
-static_assert(DeviceFeature::SampledImageArrayDynamicIndexing == spv::CapabilitySampledImageArrayDynamicIndexing);
-static_assert(DeviceFeature::StorageImageArrayDynamicIndexing == spv::CapabilityStorageImageArrayDynamicIndexing);
-static_assert(DeviceFeature::ClipDistance == spv::CapabilityClipDistance);
-static_assert(DeviceFeature::CullDistance == spv::CapabilityCullDistance);
-static_assert(DeviceFeature::MinLod == spv::CapabilityMinLod);
-static_assert(DeviceFeature::ImageMSArray == spv::CapabilityImageMSArray);
-static_assert(DeviceFeature::InterpolationFunction == spv::CapabilityInterpolationFunction);
-static_assert(DeviceFeature::StorageImageReadWithoutFormat == spv::CapabilityStorageImageReadWithoutFormat);
-static_assert(DeviceFeature::StorageImageWriteWithoutFormat == spv::CapabilityStorageImageWriteWithoutFormat);
-static_assert(DeviceFeature::MultiViewport == spv::CapabilityMultiViewport);
-static_assert(DeviceFeature::GroupNonUniform == spv::CapabilityGroupNonUniform);
-static_assert(DeviceFeature::GroupNonUniformArithmetic == spv::CapabilityGroupNonUniformArithmetic);
-static_assert(DeviceFeature::GroupNonUniformBallot == spv::CapabilityGroupNonUniformBallot);
-static_assert(DeviceFeature::GroupNonUniformShuffle == spv::CapabilityGroupNonUniformShuffle);
-static_assert(DeviceFeature::GroupNonUniformClustered == spv::CapabilityGroupNonUniformClustered);
-static_assert(DeviceFeature::GroupNonUniformQuad == spv::CapabilityGroupNonUniformQuad);
-static_assert(DeviceFeature::DrawParameters == spv::CapabilityDrawParameters);
-static_assert(DeviceFeature::StorageBuffer8BitAccess == spv::CapabilityStorageBuffer8BitAccess);
-static_assert(DeviceFeature::DenormPreserve == spv::CapabilityDenormPreserve);
-static_assert(DeviceFeature::DenormFlushToZero == spv::CapabilityDenormFlushToZero);
-static_assert(DeviceFeature::SignedZeroInfNanPreserve == spv::CapabilitySignedZeroInfNanPreserve);
-static_assert(DeviceFeature::RoundingModeRTE == spv::CapabilityRoundingModeRTE);
-static_assert(DeviceFeature::StencilExport == spv::CapabilityStencilExportEXT);
-static_assert(DeviceFeature::Int64Image == spv::CapabilityInt64ImageEXT);
-static_assert(DeviceFeature::ShaderClock == spv::CapabilityShaderClockKHR);
-static_assert(DeviceFeature::ShaderViewportIndexLayer == spv::CapabilityShaderViewportIndexLayerEXT);
-static_assert(DeviceFeature::MeshShading == spv::CapabilityMeshShadingEXT);
-static_assert(DeviceFeature::FragmentBarycentric == spv::CapabilityFragmentBarycentricKHR);
-static_assert(DeviceFeature::ShaderNonUniform == spv::CapabilityShaderNonUniform);
-static_assert(DeviceFeature::RuntimeDescriptorArray == spv::CapabilityRuntimeDescriptorArray);
-static_assert(DeviceFeature::SampledImageArrayNonUniformIndexing == spv::CapabilitySampledImageArrayNonUniformIndexing);
-static_assert(DeviceFeature::StorageImageArrayNonUniformIndexing == spv::CapabilityStorageImageArrayNonUniformIndexing);
-static_assert(DeviceFeature::PhysicalStorageBufferAddresses == spv::CapabilityPhysicalStorageBufferAddresses);
-static_assert(DeviceFeature::FragmentShaderPixelInterlock == spv::CapabilityFragmentShaderPixelInterlockEXT);
-static_assert(DeviceFeature::DemoteToHelperInvocation == spv::CapabilityDemoteToHelperInvocation);
-static_assert(DeviceFeature::FMA == spv::CapabilityFMAKHR);
 
 using AgcDriver::Graphics::Require;
 

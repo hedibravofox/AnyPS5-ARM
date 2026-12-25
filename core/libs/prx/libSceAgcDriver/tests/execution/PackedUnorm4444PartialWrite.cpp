@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Shaders/ShaderRegistry.hpp"
@@ -448,11 +449,11 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!TargetHasCapability(device->Target(), spv::CapabilityFragmentShaderPixelInterlockEXT)) {
+        if (!TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::FragmentShaderPixelInterlock)) {
             std::puts("skipped, the device lacks fragmentShaderPixelInterlock");
             return VulkanTestSkipped;
         }
-        if (!TargetHasCapability(device->Target(), spv::CapabilityStorageImageReadWithoutFormat)) {
+        if (!TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::StorageImageReadWithoutFormat)) {
             std::puts("skipped, the device lacks shaderStorageImageReadWithoutFormat");
             return VulkanTestSkipped;
         }

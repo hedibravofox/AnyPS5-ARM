@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
@@ -169,7 +170,7 @@ int main() {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         const auto target = device->Target();
-        if (!TargetHasCapability(target, spv::CapabilityGroupNonUniformArithmetic)) {
+        if (!TargetHasCapability(target, ShaderRecompiler::DeviceFeature::GroupNonUniformArithmetic)) {
             std::puts("skipped, the device has no subgroup arithmetic");
             return VulkanTestSkipped;
         }

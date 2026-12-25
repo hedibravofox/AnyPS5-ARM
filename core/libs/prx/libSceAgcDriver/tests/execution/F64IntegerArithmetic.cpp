@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
@@ -138,7 +139,7 @@ int main() {
         if (!device) return VulkanTestSkipped;
         auto target = device->Target();
         std::vector<std::uint32_t> capabilities(target.supportedCapabilities.begin(), target.supportedCapabilities.end());
-        std::erase(capabilities, static_cast<std::uint32_t>(spv::CapabilityFloat64));
+        std::erase(capabilities, ShaderRecompiler::DeviceFeature::Float64);
         target.supportedCapabilities = capabilities;
         Random random;
         std::uint32_t checked = 0;

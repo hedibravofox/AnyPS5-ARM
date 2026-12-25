@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "VulkanTestDevice.hpp"
 #include "EmitterSupport/ProgramRequirements.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PresentationPass.hpp"
@@ -245,7 +246,7 @@ int main() {
             Require(MemoryAccounting::Read(context.device).allocations.size() == baseline, "pixel function LDS destruction left an allocation counted");
             std::puts("pixel function LDS allocation accounting and cleanup passed");
         }
-        if (TargetHasCapability(device->Target(), spv::CapabilityMeshShadingEXT)) {
+        if (TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::MeshShading)) {
             const auto memoryTypes = meshWindowAccounting(context);
             meshWindowHostFallback(context, memoryTypes);
         }

@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Submit/include/Dcb.hpp"
@@ -201,7 +202,7 @@ int main() {
         {
             const auto device = OpenVulkanTestDevice();
             if (!device) return VulkanTestSkipped;
-            if (!TargetHasCapability(device->Target(), spv::CapabilityMeshShadingEXT)) {
+            if (!TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::MeshShading)) {
                 std::puts("skipped, the device has no VK_EXT_mesh_shader");
                 return VulkanTestSkipped;
             }
@@ -213,7 +214,7 @@ int main() {
                 std::puts("skipped, the device has no last provoking vertex mode");
                 return VulkanTestSkipped;
             }
-            smooth = TargetHasCapability(device->Target(), spv::CapabilityFragmentBarycentricKHR);
+            smooth = TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::FragmentBarycentric);
         }
         const auto vertices = reinterpret_cast<std::uintptr_t>(Vertices.data());
         Descriptor = {static_cast<std::uint32_t>(vertices), static_cast<std::uint32_t>(vertices >> 32u) | (32u << 16u), static_cast<std::uint32_t>(Vertices.size()), 0x01016facu};

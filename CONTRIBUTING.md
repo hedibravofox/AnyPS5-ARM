@@ -73,7 +73,7 @@ The [pull request template](.github/pull_request_template.md) is the checklist f
 - Run the tests before opening the pull request and describe what was tested (OS, title or homebrew).
 - A pull request that claims a change in speed shows the summary lines of `main` and of the change, from the same machine and scene, and attaches the traces, captured as [Performance trace](docs/dev/BUILD.md#performance-trace) describes. A `perf(tools)`, `perf(ci)` or `perf(build)` pull request has no title to capture, so it reports its own before and after timings.
 - Changes to the AGC driver, the shader recompiler or VideoOut run the same focused tests on `main` and the change under Metal API validation, on the same Mac, with [`tools/metal_validation_gate.py`](docs/dev/BUILD.md#metal-api-validation). Confirm that the change adds no validation error compared with `main`, and name each GPU the GPU tests ran on (chip and macOS version) on the `GPUs tested` checklist line. CI runs the GPU tests without validation. Never run a test that `.github/mac-ci/ctest-known-failures.txt` lists for `metal`: some of them hang the GPU and restart the Mac.
-- Investigation notes, reports, screenshots and logs go in the pull request, not in the repository. Images are not added to the repository.
+- Investigation notes, reports, screenshots and logs go in the pull request, not in the repository. Images are not added to the repository, except the [brand files](docs/dev/CONVENTIONS.md).
 - Say whether the change was written with AI assistance. The author of the pull request is responsible for every line of it.
 
 ## Documentation

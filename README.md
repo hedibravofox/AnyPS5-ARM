@@ -62,7 +62,7 @@ This project stands on:
 - **[mugurc's macOS port](https://github.com/mugurc/AnyPS5/tree/macos-port)** of AnyPS5, which added the Mac program format.
 - **[AnyTogether/AnyPS5-ARM](https://github.com/AnyTogether/AnyPS5-ARM)**, the macOS port this fork comes from. The launcher, the phone app and online play are its work.
 - **[FEX](https://github.com/FEX-Emu/FEX)** (MIT) for its excellent x86 instruction tests, which check our translator whenever it changes.
-- **[SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross)** (Apache-2.0) for shaders and **[SDL](https://github.com/libsdl-org/SDL)** (zlib) for controllers.
+- **[SDL](https://github.com/libsdl-org/SDL)** (zlib) for controllers.
 - **[AMD FidelityFX Super Resolution 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR)** (Copyright (c) 2021 Advanced Micro Devices, Inc., MIT) for upscaling, with AMD's licence in [3rdparty/FidelityFX-FSR](3rdparty/FidelityFX-FSR).
 
 All other third-party code is in [3rdparty](3rdparty), each with its own licence.

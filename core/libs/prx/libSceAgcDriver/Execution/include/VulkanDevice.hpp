@@ -7,7 +7,6 @@
 #include "prx/libSceAgcDriver/Execution/include/Presentation.hpp"
 #include "prx/libSceAgcDriver/Execution/include/DisplayBuffer.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Recipe.hpp"
-#include "prx/libSceAgcDriver/Execution/include/ComputePipelineCapture.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
@@ -52,19 +51,9 @@ enum class PresentationRejection { None, MissingSwapchain, NoSurfaceQueue };
 
 std::string SoftwareFallbackWarning(VkPhysicalDeviceType selectedType, std::string_view selectedName, std::string_view hardwareName, PresentationRejection rejection, bool requested);
 
-struct SpirvShape {
-    std::size_t functions = 0;
-    std::size_t largestFunctionWords = 0;
-    std::size_t loops = 0;
-    std::size_t switches = 0;
-    std::size_t selections = 0;
-    std::size_t calls = 0;
-};
-
 enum class ComputeBuildOrigin { AtUse, Ahead, JournalReplay };
 
-SpirvShape DescribeSpirvShape(std::span<const std::uint32_t> words);
-std::string ComputePipelineBuildDetails(std::uint64_t program, ComputeBuildOrigin origin, const SpirvShape& shape);
+std::string ComputePipelineBuildDetails(std::uint64_t program, ComputeBuildOrigin origin);
 
 class VulkanUnavailable final : public std::runtime_error {
 public:
@@ -450,7 +439,7 @@ private:
     std::optional<SplitSlice> splitSlice;
     friend struct VulkanDeviceTestAccess;
     std::pair<VkBuffer, std::uint64_t> scratchPoolHeader(const ShaderRecompiler::RecompileResult& shader) const;
-    VkPipeline specializedComputePipeline(const Graphics::Context& context, const ShaderRecompiler::RecompileResult& shader, ComputePipelineObjects& objects, const std::array<std::uint32_t, 3>& base, bool storePages, std::uint64_t programAddress, bool spirv = false);
+    VkPipeline specializedComputePipeline(const Graphics::Context& context, const ShaderRecompiler::RecompileResult& shader, ComputePipelineObjects& objects, const std::array<std::uint32_t, 3>& base, bool storePages, std::uint64_t programAddress);
     ShaderRecompiler::SpirvTarget buildTarget() const;
     Graphics::Context buildContext() const;
     // Body of Dispatch and DispatchIndirect: `arguments` 0 dispatches x, y, z groups.

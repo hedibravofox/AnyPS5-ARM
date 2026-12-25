@@ -10,13 +10,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
 #include <span>
-#include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -33,7 +32,6 @@ constexpr std::uint32_t Groups = 64u;
 constexpr std::size_t SurfaceBytes = 65536u;
 alignas(256) std::array<std::uint32_t, Threads> Stored{};
 alignas(256) std::array<std::uint32_t, Threads * Groups + 1u> Claimed{};
-std::array<std::uint32_t, Threads * Groups + 1u> LeftByClaim{};
 std::array<std::byte, SurfaceBytes * 2u> Pixels{};
 constexpr std::uint32_t Samples = 4u;
 std::array<std::byte, SurfaceBytes * 2u> SampledPixels{};
@@ -53,15 +51,6 @@ alignas(256) constexpr std::array<std::uint32_t, 9> ClaimCode{
 
 std::span<const std::byte> Bytes(std::span<const std::uint32_t> words) {
     return std::as_bytes(words);
-}
-
-ReferenceOrder Classify(std::span<const std::uint32_t> spirv, std::span<const std::uint32_t> again, std::span<const std::uint32_t> metal, std::vector<ReferenceRecords> records) {
-    ReferenceRun run;
-    run.spirv = Bytes(spirv);
-    run.again = {Bytes(again)};
-    run.metal = Bytes(metal);
-    run.targets.push_back({0u, spirv.size_bytes(), std::move(records)});
-    return ClassifyReference(run);
 }
 
 void CheckHashes() {
@@ -93,70 +82,14 @@ void CheckHashes() {
         refused = true;
     }
     Require(refused, "a range that holds no whole records was accepted");
-
-    Require(Classify(first, first, first, pairs) == ReferenceOrder::Fixed, "equal results are not fixed");
-    Require(Classify(first, first, mixed, pairs) == ReferenceOrder::Fixed, "a wrong Metal result was taken for one that depends on thread order");
-    Require(Classify(first, swapped, first, pairs) == ReferenceOrder::Reordered, "records in another order in the second SPIR-V run are not reported");
-    Require(Classify(first, first, swapped, pairs) == ReferenceOrder::Reordered, "records in another order in the Metal run are not reported");
-    Require(Classify(first, swapped, first, {}) == ReferenceOrder::Varying, "two different SPIR-V results are not reported");
-    Require(Classify(first, mixed, first, pairs) == ReferenceOrder::Varying, "two different sets of records are not reported");
 }
 
-std::vector<std::string> Lines(const std::string& path) {
-    std::ifstream file(path);
-    std::vector<std::string> lines;
-    for (std::string line; std::getline(file, line);) lines.push_back(line);
-    return lines;
-}
-
-void CheckChanges() {
-    std::array<std::uint32_t, 65> before{};
-    auto after = before;
-    Require(ReferenceChange(Bytes(before), Bytes(after)).empty(), "a run that changed nothing keeps bytes");
-    after[3] = 1u;
-    after[33] = 2u;
-    after[64] = 3u;
-    const auto change = ReferenceChange(Bytes(before), Bytes(after));
-    Require(change.size() == 3u * 16u + 64u + 64u + 4u, "a kept result has " + std::to_string(change.size()) + " bytes");
-    auto restored = before;
-    ApplyReferenceChange(change, std::as_writable_bytes(std::span(restored)));
-    Require(restored == after, "a kept result does not restore what the run left");
-    for (const std::size_t part : {std::size_t{8}, change.size() - 1u}) {
-        bool refused = false;
-        try {
-            ApplyReferenceChange(std::span(change).first(part), std::as_writable_bytes(std::span(restored)));
-        } catch (const std::exception&) {
-            refused = true;
-        }
-        Require(refused, "a kept result that is cut off was accepted");
-    }
-}
-
-void CheckLimit(const std::string& directory) {
-    const std::array<std::uint32_t, 2> first{1u, 2u};
-    const std::array<std::uint32_t, 2> second{2u, 1u};
-    const auto path = directory + "/limit";
-    ReferenceRecorder recorder(path, "test", 30u);
-    ReferenceRun run;
-    run.before = run.spirv = Bytes(first);
-    run.metal = Bytes(second);
-    run.again = {run.metal};
-    run.targets.push_back({0u, 8u, {}});
-    recorder.Record(run);
-    bool refused = false;
-    try {
-        recorder.Record(run);
-    } catch (const std::exception&) {
-        refused = true;
-    }
-    Require(refused && std::filesystem::file_size(path + ".kept") == 24u, "kept results went over their limit");
-    refused = false;
-    try {
-        ReferenceRecorder again(path, "test");
-    } catch (const std::exception&) {
-        refused = true;
-    }
-    Require(refused, "an existing record was overwritten");
+std::vector<std::byte> Change(std::uint64_t begin, std::span<const std::byte> bytes) {
+    const std::array<std::uint64_t, 2> range{begin, bytes.size()};
+    const auto head = std::as_bytes(std::span(range));
+    std::vector<std::byte> change(head.begin(), head.end());
+    change.insert(change.end(), bytes.begin(), bytes.end());
+    return change;
 }
 
 void CheckValues(const std::string& directory) {
@@ -173,29 +106,6 @@ void CheckValues(const std::string& directory) {
     unseen[5] = 3u;
     auto elsewhere = rare;
     elsewhere[30] = 1u;
-    const auto record = [&](const std::string& name, const std::string& list, std::uint32_t repeats, std::span<const std::uint32_t> metal) {
-        const auto path = directory + "/" + name;
-        if (!list.empty()) std::ofstream(path + ".list") << list;
-        const std::array<std::uint64_t, 2> modules{7u, 0xabcdef0123456789u};
-        const std::array<std::uint64_t, 1> others{7u};
-        ReferenceRecorder recorder(path, "test", ReferenceRecorder::KeptLimit, list.empty() ? "" : path + ".list");
-        Require(recorder.Repeats(ReferenceKind::Draw, 0u, modules, 160u) == repeats, "draw 0 runs a wrong number of times");
-        Require(recorder.Repeats(ReferenceKind::Dispatch, 0u, others, 160u) == 1u, "a dispatch that is not in the list is repeated");
-        Require(recorder.Repeats(ReferenceKind::Draw, 0u, modules, ReferenceRecorder::RepeatedBytesLimit) == 1u, "a draw is repeated beyond the memory limit");
-        ReferenceRun run;
-        run.kind = ReferenceKind::Draw;
-        run.number = recorder.Next(ReferenceKind::Draw);
-        run.modules = {7u};
-        run.before = Bytes(before);
-        run.spirv = Bytes(common);
-        run.again.assign(repeats, Bytes(common));
-        run.again[0] = Bytes(rare);
-        if (repeats > 1u) run.again[30] = Bytes(other);
-        run.metal = Bytes(metal);
-        run.targets.push_back({0u, sizeof(common), {}});
-        recorder.Record(run);
-        return std::pair{path, recorder.Summary()};
-    };
     const auto check = [&](const std::string& path, std::span<const std::uint32_t> start, std::span<const std::uint32_t> metal) {
         ReferenceChecker checker(path, "test");
         const auto line = checker.Next(ReferenceKind::Draw);
@@ -205,15 +115,46 @@ void CheckValues(const std::string& directory) {
         run.modules = {8u};
         run.before = Bytes(start);
         run.metal = Bytes(metal);
-        run.targets.push_back({0u, metal.size_bytes(), {}});
+        run.targets.push_back({0u, metal.size_bytes()});
         const auto restore = checker.Restore(*line, run.targets);
         checker.Check(*line, run);
         return std::pair{checker.Summary(), restore};
     };
     const auto expect = [](const std::string& text, const std::string& part) { Require((text.find(part) != std::string::npos), "expected \"" + part + "\" in " + text); };
-    const auto [listed, summary] = record("listed", "draw 0 any other text\n", ReferenceRecorder::ListedRepeats, rare);
-    expect(summary, "1 of them with every value listed");
-    expect(summary, "Metal differs from SPIR-V in 0");
+    auto kept = Change(0u, Bytes(rare).first(80));
+    const auto rest = Change(80u, Bytes(rare).subspan(80));
+    kept.insert(kept.end(), rest.begin(), rest.end());
+    const auto path = [&](const std::string& name) { return directory + "/" + name; };
+    ReferenceRuns::Entry entry{"varying", "0", {{sizeof(common), ReferenceRuns::Hex(ReferenceHash(Bytes(common))), "", kept.size()}}};
+    const ReferenceWords words{{20u, {common[5], rare[5]}}, {80u, {common[20], other[20]}}};
+    const auto write = [&](const std::string& name, bool listed) {
+        ReferenceRuns::Write(path(name), "test", {{"draw 0", entry}}, kept);
+        if (!listed) return;
+        std::ofstream file(path(name), std::ios::app);
+        file << "values draw 0 target 0 steady " << ReferenceRuns::Hex(ReferenceSteadyHash(Bytes(common), words)) << " words";
+        for (const auto& [at, seen] : words) {
+            file << ' ' << at;
+            char separator = '=';
+            for (const auto value : seen) file << std::exchange(separator, ',') << std::hex << value << std::dec;
+        }
+        file << '\n';
+    };
+    ReferenceRuns::Write(path("shape"), "test", {{"draw 0", {}}});
+    ReferenceChecker shape(path("shape"), "test");
+    {
+        ReferenceRun run;
+        run.kind = ReferenceKind::Draw;
+        run.before = Bytes(before);
+        run.metal = Bytes(common);
+        run.targets.push_back({0u, sizeof(common)});
+        const auto comparison = CompareReference(*shape.Next(ReferenceKind::Draw), run);
+        Require(!comparison.equal && !comparison.sameTargets, "a run with a target that the record lacks counts as equal");
+        const auto read = ReferenceRuns::Read({0, "[msl-reference] draw 0, modules : DIFFERENT: " + comparison.detail + '\n'}, "draw 0");
+        Require(read.results.size() == 1u && read.results[0].bytes == sizeof(common) && read.results[0].hash == entry.results[0].hash, "the check does not say what the run wrote: " + comparison.detail);
+        entry.before = read.before;
+    }
+    write("listed", true);
+    const auto listed = path("listed");
     expect(check(listed, before, common).first, "1 equal");
     for (const auto& result : {rare, other, both}) {
         const auto text = check(listed, before, result).first;
@@ -227,38 +168,36 @@ void CheckValues(const std::string& directory) {
     const auto restore = check(listed, before, common).second;
     auto restored = before;
     for (const auto& copy : restore.copies) std::memcpy(reinterpret_cast<std::byte*>(restored.data()) + copy.destination, restore.bytes.data() + copy.source, copy.bytes);
-    Require(restored == rare, "the kept result is not the one the recorded Metal run left");
-    expect(record("named", "modules 0000000000000007,abcdef0123456789\n", ReferenceRecorder::ListedRepeats, rare).second, "1 of them with every value listed");
-    expect(record("another", "draw 1\nmodules abcdef0123456789,0000000000000007\n", 1u, rare).second, "0 of them with every value listed");
-    expect(record("outside", "draw 0\n", ReferenceRecorder::ListedRepeats, unseen).second, "Metal differs from SPIR-V in 1");
-    const auto [unlisted, second] = record("unlisted", "", 1u, common);
-    expect(second, "0 of them with every value listed");
-    expect(check(unlisted, before, common).first, "1 equal");
-    const auto unsettled = check(unlisted, before, elsewhere).first;
+    Require(restored == rare, "the kept result is not the one the record holds");
+    write("unlisted", false);
+    expect(check(path("unlisted"), before, common).first, "1 equal");
+    const auto unsettled = check(path("unlisted"), before, elsewhere).first;
     expect(unsettled, "1 without a list of their values");
     expect(unsettled, "result: incomplete");
 
-    std::vector<std::array<std::uint32_t, 2>> spread(5);
-    std::vector<std::span<const std::byte>> runs;
-    for (std::uint32_t index = 0; index < spread.size(); ++index) {
-        spread[index] = {index, 9u};
-        runs.push_back(Bytes(spread[index]));
-    }
-    Require(SettleReference(runs[0], std::span(runs).first(4)).has_value(), "four values of a word are not listed");
-    Require(!SettleReference(runs[0], runs).has_value(), "a word with a fifth value counts as settled");
-    std::vector<std::uint32_t> wide(4097u, 1u);
-    const std::vector<std::uint32_t> zeros(4097u, 0u);
-    const std::array<std::span<const std::byte>, 1> changed{Bytes(wide)};
-    Require(!SettleReference(Bytes(zeros), changed).has_value(), "a result that varies in 4097 words counts as settled");
-    for (const auto& [file, gpu] : {std::pair{listed, "another"}, std::pair{listed + ".list", "test"}}) {
+    const auto refuses = [](const std::string& what, const auto& action) {
         bool refused = false;
         try {
-            ReferenceChecker checker(file, gpu);
+            action();
         } catch (const std::exception&) {
             refused = true;
         }
-        Require(refused, "a record of another set-up or another file was accepted");
+        Require(refused, what + " was accepted");
+    };
+    const auto ranged = [&](std::uint64_t begin, std::uint64_t bytes) {
+        const std::array<std::uint64_t, 2> range{begin, bytes};
+        auto change = kept;
+        std::ranges::copy(std::as_bytes(std::span(range)), change.begin() + 96);
+        return change;
+    };
+    for (const auto& [name, bytes] : {std::pair{"cut off", std::vector(kept.begin(), kept.end() - 1)}, std::pair{"past the end of its target", ranged(84u, 80u)}, std::pair{"longer than its file", ranged(0u, 160u)}}) {
+        ReferenceRuns::Write(path("kept"), "test", {{"draw 0", entry}}, bytes);
+        refuses(std::string("a kept result that is ") + name, [&] { static_cast<void>(check(path("kept"), before, common)); });
     }
+    std::ofstream(path("text")) << "draw 0\n";
+    std::ofstream(path("text") + ".kept");
+    refuses("another file", [&] { ReferenceChecker checker(path("text"), "test"); });
+    refuses("a record of another set-up", [&] { ReferenceChecker checker(listed, "another"); });
 }
 
 void Dispatch(VulkanDevice& device, std::span<const std::uint32_t> code, std::span<std::uint32_t> output, std::uint32_t groups) {
@@ -288,7 +227,7 @@ std::uintptr_t AlignedSurface(std::span<std::byte> storage) {
     return surface;
 }
 
-void Draw(VulkanDevice& device, const DepthFastClearHarness::Shaders& compiled) {
+void Draw(VulkanDevice& device, const DepthFastClearHarness::Shaders& compiled, std::uint32_t height) {
     using namespace DepthFastClearHarness;
     const auto surface = AlignedSurface(::Pixels);
     const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{
@@ -307,7 +246,7 @@ void Draw(VulkanDevice& device, const DepthFastClearHarness::Shaders& compiled) 
     state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     state.viewport = {0, static_cast<float>(Height), static_cast<float>(Width), -static_cast<float>(Height), 0, 1};
     state.negativeOneToOne = false;
-    state.scissor = {{0, 0}, {Width, Height}};
+    state.scissor = {{0, 0}, {Width, height}};
     state.cullMode = VK_CULL_MODE_NONE;
     state.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     state.blend.colorWriteMask = 15;
@@ -358,126 +297,28 @@ void DrawSamples(VulkanDevice& device, const DepthFastClearHarness::Shaders& com
     device.WaitIdle();
 }
 
-struct Entry {
-    std::string order;
-    std::string before;
-    std::string kept;
-    std::vector<std::array<std::string, 3>> results;
-};
-
-Entry Find(const std::vector<std::string>& lines, const std::string& name) {
-    for (const auto& line : lines) {
-        if (!line.starts_with(name + ' ')) continue;
-        std::vector<std::string> words;
-        for (std::size_t at = 0; at < line.size();) {
-            const auto end = std::min(line.find(' ', at), line.size());
-            words.push_back(line.substr(at, end - at));
-            at = end + 1u;
-        }
-        Require(words.size() > 12u && words[3] == "program" && words[5] == "modules" && words[7] == "before" && words[9] == "kept" && words[11] == "results", "unexpected line: " + line);
-        Entry entry{words[2], words[8], words[10], {}};
-        for (std::size_t index = 12u; index < words.size(); ++index) {
-            const auto first = words[index].find(':');
-            const auto second = words[index].find(':', first + 1u);
-            entry.results.push_back({words[index].substr(0, first), words[index].substr(first + 1u, second - first - 1u), words[index].substr(second + 1u)});
-        }
-        return entry;
-    }
-    throw std::runtime_error("the record has no line for " + name);
-}
-
-void CheckRecord(const std::string& path) {
-    const auto lines = Lines(path);
-    Require(lines.size() == 10u, "the record has " + std::to_string(lines.size()) + " lines, expected 5 of its header, 4 dispatches and 1 draw");
-    Require(lines[0] == "anyps5-reference 2" && lines[1].size() > 6u && lines[2].size() > 4u && lines[3].size() == 40u && lines[4].starts_with("driver ") && lines[4].size() == 39u, "the record's header is incomplete");
-    const auto first = Find(lines, "dispatch 0");
-    const auto second = Find(lines, "dispatch 1");
-    for (const auto* entry : {&first, &second}) Require(entry->order == "fixed" && entry->kept == "-", "a plain store does not have a fixed result");
-    Require(first.results == second.results && first.before != second.before, "the second store does not start from the first one's result");
-    for (const auto& result : first.results) Require(result[1] == result[2], "the Metal result of a plain store differs");
-
-    const auto claim = Find(lines, "dispatch 2");
-    if (claim.order == "fixed") {
-        Require(claim.kept == "-" && std::filesystem::file_size(path + ".kept") == 0u, "a fixed result was kept");
-    } else {
-        std::ifstream file(path + ".kept", std::ios::binary);
-        const std::string kept((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-        const std::string left(reinterpret_cast<const char*>(LeftByClaim.data()), sizeof(LeftByClaim));
-        std::istringstream range(claim.kept);
-        std::string size;
-        std::getline(range, size, '+');
-        Require(size == "0", "the first kept result does not start the file");
-        std::size_t at = 0;
-        bool found = false;
-        for (const auto& result : claim.results) {
-            Require(static_cast<bool>(std::getline(range, size, '+')), "a target has no kept range in " + claim.kept);
-            const auto bytes = std::stoull(size);
-            Require(bytes <= kept.size() - at, "the kept range " + claim.kept + " is larger than the file");
-            std::string restored(std::stoull(result[0]), '\0');
-            ApplyReferenceChange(std::as_bytes(std::span(kept).subspan(at, bytes)), std::as_writable_bytes(std::span(restored)));
-            found = found || restored.find(left) != std::string::npos;
-            at += bytes;
-        }
-        Require(at == kept.size(), "the kept range " + claim.kept + " is not the whole file");
-        Require(found, "the kept bytes are not the ones the dispatch left in memory");
-    }
-    std::printf("claims in thread order: %s\n", claim.order.c_str());
-
-    const auto draw = Find(lines, "draw 0");
-    Require(draw.order == "fixed" && draw.results.size() == 1u && draw.results[0][1] == draw.results[0][2], "the draw's record is wrong");
-}
-
-void CheckSampleRecord(const std::string& path) {
-    using namespace DepthFastClearHarness;
-    const auto lines = Lines(path);
-    const auto first = Find(lines, "draw 0");
-    const auto second = Find(lines, "draw 1");
-    for (const auto* entry : {&first, &second}) {
-        Require(entry->order == "fixed" && entry->kept == "-", "a draw with four samples does not start each run from the same samples");
-        Require(entry->results.size() == 2u, "a draw with four samples has " + std::to_string(entry->results.size()) + " targets in the record");
-        Require(entry->results[0][0] == std::to_string(Width * Height * Samples * 8u) && entry->results[1][0] == std::to_string(Width * Height * Samples * 4u), "a target's samples are not all in the record: " + entry->results[0][0] + " and " + entry->results[1][0] + " bytes");
-        for (const auto& result : entry->results) Require(result[1] == result[2], "the Metal samples differ from the SPIR-V ones");
-    }
-    Require(first.before != second.before && first.results[0][1] != second.results[0][1], "the second draw did not add to the first one's samples");
-    Require(first.results[1][1] == second.results[1][1], "the second draw changed the depth samples");
+std::array<std::uint32_t, Threads * Groups + 1u> KeptClaims() {
+    std::array<std::uint32_t, Threads * Groups + 1u> claims{};
+    claims[0] = Threads * Groups;
+    for (std::uint32_t slot = 0; slot < Threads * Groups; ++slot) claims[slot + 1u] = Groups - 1u - slot / Threads;
+    return claims;
 }
 
 int SampleChild(const std::string& mode, const std::string& path) {
-    const bool record = mode == "samples-record";
-    if (record) setenv("APS5_VERIFY_MSL", "1", 1);
-    else unsetenv("APS5_VERIFY_MSL");
     setenv("APS5_SYNC_DISPATCH", "1", 1);
-    setenv(record ? "APS5_RECORD_REFERENCE" : "APS5_CHECK_REFERENCE", path.c_str(), 1);
+    setenv("APS5_CHECK_REFERENCE", path.c_str(), 1);
     const auto device = OpenVulkanTestDevice();
     if (!device) return VulkanTestSkipped;
     const auto shaders = DepthFastClearHarness::Compile(*device);
     DrawSamples(*device, shaders, 0xffffu);
     DrawSamples(*device, shaders, mode == "samples-last" ? 0x7777u : 0xffffu);
-    if (record) CheckSampleRecord(path);
     return 0;
-}
-
-std::string ModulesOf(const std::string& path, const std::string& start) {
-    std::ifstream lines(path);
-    for (std::string line; std::getline(lines, line);) {
-        if (!line.starts_with(start)) continue;
-        std::istringstream words(line.substr(line.find(" modules ")));
-        std::string word;
-        std::string modules;
-        words >> word >> modules;
-        return modules;
-    }
-    throw std::runtime_error("the record has no line " + start);
 }
 
 int Child(const std::string& mode, const std::string& path) {
     if (mode.starts_with("samples-")) return SampleChild(mode, path);
-    const bool record = mode == "record" || mode == "repeat";
-    if (record) setenv("APS5_VERIFY_MSL", "1", 1);
-    else unsetenv("APS5_VERIFY_MSL");
     setenv("APS5_SYNC_DISPATCH", "1", 1);
-    setenv(record ? "APS5_RECORD_REFERENCE" : "APS5_CHECK_REFERENCE", path.c_str(), 1);
-    if (mode == "repeat") setenv("APS5_REFERENCE_REPEAT", (path + ".list").c_str(), 1);
+    setenv("APS5_CHECK_REFERENCE", path.c_str(), 1);
     const auto device = OpenVulkanTestDevice();
     if (!device) return VulkanTestSkipped;
     Dispatch(*device, StoreCode, Stored, 1u);
@@ -485,13 +326,66 @@ int Child(const std::string& mode, const std::string& path) {
     if (mode == "short") return 0;
     Dispatch(*device, mode == "wrong" ? WrongStoreCode : StoreCode, Stored, 1u);
     Dispatch(*device, ClaimCode, Claimed, Groups);
-    Require(Claimed[0] == Threads * Groups, "the claims did not run once: " + std::to_string(Claimed[0]));
-    for (std::uint32_t group = 0; group < Groups; ++group) Require(std::count(Claimed.begin() + 1, Claimed.end(), group) == Threads, "group " + std::to_string(group) + " did not claim one slot per thread");
-    LeftByClaim = Claimed;
+    if (mode != "learn") {
+        Require(Claimed == KeptClaims(), "the dispatch did not leave the kept result in memory");
+    } else {
+        Require(Claimed[0] == Threads * Groups, "the claims did not run once: " + std::to_string(Claimed[0]));
+        for (std::uint32_t group = 0; group < Groups; ++group) Require(std::count(Claimed.begin() + 1, Claimed.end(), group) == Threads, "group " + std::to_string(group) + " did not claim one slot per thread");
+    }
     Dispatch(*device, mode == "later" ? WrongStoreCode : StoreCode, Claimed, 1u);
-    Draw(*device, DepthFastClearHarness::Compile(*device));
-    if (mode == "record") CheckRecord(path);
+    Draw(*device, DepthFastClearHarness::Compile(*device), mode == "wrong-draw" ? DepthFastClearHarness::Height / 2u : DepthFastClearHarness::Height);
     return 0;
+}
+
+ReferenceRuns::Result& Target(ReferenceRuns::Entry& entry, std::span<const std::uint32_t> expected, const std::string& name) {
+    const auto found = std::ranges::find(entry.results, expected.size_bytes(), &ReferenceRuns::Result::bytes);
+    Require(found != entry.results.end(), "the check misses the written buffer of " + name);
+    return *found;
+}
+
+void WriteRecord(const char* self, const std::string& path, const std::string& gpu) {
+    ReferenceRuns::Entries entries;
+    for (const auto* name : {"dispatch 0", "dispatch 1", "dispatch 2", "dispatch 3", "draw 0"}) entries[name] = {};
+    ReferenceRuns::Write(path, gpu, entries);
+    const auto first = Run(self, "learn", path);
+    std::array<std::uint32_t, Threads> stored;
+    stored.fill(StoreCode[2]);
+    for (const auto* name : {"dispatch 0", "dispatch 1"}) {
+        entries[name] = ReferenceRuns::Read(first, name);
+        Require(Target(entries[name], stored, name).hash == ReferenceRuns::Hex(ReferenceHash(Bytes(stored))), std::string("the check took other bytes than ") + name + " wrote");
+    }
+    Require(entries["dispatch 0"].before != entries["dispatch 1"].before, "the second store does not start from the first one's result");
+    auto claims = KeptClaims();
+    auto& claim = entries["dispatch 2"] = ReferenceRuns::Read(first, "dispatch 2");
+    claim.order = "reordered";
+    const auto kept = Change(0u, Bytes(claims));
+    auto& claimed = Target(claim, claims, "dispatch 2");
+    claimed = {sizeof(claims), ReferenceRuns::Hex(ReferenceHash(Bytes(claims), std::vector<ReferenceRecords>{{4u, sizeof(claims), 4u}})), ":4-" + std::to_string(sizeof(claims)) + "-4", kept.size()};
+    ReferenceRuns::Write(path, gpu, entries, kept);
+    const auto second = Run(self, "check", path);
+    Expect(second, "check: 3 equal, ");
+    for (const auto* name : {"dispatch 3", "draw 0"}) entries[name] = ReferenceRuns::Read(second, name);
+    std::fill_n(claims.begin(), Threads, StoreCode[2]);
+    Require(Target(entries["dispatch 3"], claims, "dispatch 3").hash == ReferenceRuns::Hex(ReferenceHash(Bytes(claims))), "the store after the claims does not start from the kept result");
+    Require(entries["draw 0"].results.size() == 1u && entries["draw 0"].results[0].bytes == std::uint64_t{DepthFastClearHarness::Width} * DepthFastClearHarness::Height * 4u, "the check took other targets than the draw's one color target");
+    ReferenceRuns::Write(path, gpu, entries, kept);
+}
+
+void WriteSampleRecord(const char* self, const std::string& path, const std::string& gpu) {
+    using namespace DepthFastClearHarness;
+    ReferenceRuns::Entries entries;
+    for (const auto* name : {"draw 0", "draw 1"}) entries[name] = {};
+    ReferenceRuns::Write(path, gpu, entries);
+    const auto learned = Run(self, "samples-learn", path);
+    for (const auto* name : {"draw 0", "draw 1"}) {
+        const auto& entry = entries[name] = ReferenceRuns::Read(learned, name);
+        Require(entry.results.size() == 2u && entry.results[0].bytes == std::uint64_t{Width} * Height * Samples * 8u && entry.results[1].bytes == std::uint64_t{Width} * Height * Samples * 4u, std::string("the check does not take every sample of the color and depth targets of ") + name);
+    }
+    const auto& first = entries["draw 0"];
+    const auto& second = entries["draw 1"];
+    Require(first.before != second.before && first.results[0].hash != second.results[0].hash, "the second draw did not add to the first one's samples");
+    Require(first.results[1].hash == second.results[1].hash, "the second draw changed the depth samples");
+    ReferenceRuns::Write(path, gpu, entries);
 }
 
 }
@@ -501,37 +395,37 @@ int main(int argc, char** argv) {
         if (argc == 3) return Child(argv[1], argv[2]);
         CheckHashes();
         const Directory directory;
-        CheckChanges();
-        CheckLimit(directory.path);
         CheckValues(directory.path);
+        if (argc == 2 && std::string(argv[1]) == "--file") return 0;
+        std::string gpu;
+        {
+            const auto device = OpenVulkanTestDevice();
+            if (!device) return VulkanTestSkipped;
+            gpu = device->DeviceName();
+        }
         const auto path = directory.path + "/record";
-        if (Run(argv[0], "record", path).code == VulkanTestSkipped) return VulkanTestSkipped;
+        WriteRecord(argv[0], path, gpu);
         const auto unchanged = Run(argv[0], "check", path);
+        Expect(unchanged, "check: 5 equal, ");
         Expect(unchanged, " 0 different, 0 after a difference, 0 from other memory, ");
         Expect(unchanged, " 0 no longer compared, 0 not in the record, 0 of the record not reached, ");
-        Expect(unchanged, (unchanged.text.find("check: 5 equal") != std::string::npos) ? "result: clean" : "check: 4 equal");
+        Expect(unchanged, "result: clean");
         Expect(Run(argv[0], "wrong", path), "result: fault, first at dispatch 1");
         const auto later = Run(argv[0], "later", path);
         Expect(later, " 1 different, 0 after a difference, 0 from other memory, ");
         Expect(later, "result: fault, first at dispatch 3");
+        Expect(Run(argv[0], "wrong-draw", path), "result: fault, first at draw 0");
         const auto shorter = Run(argv[0], "short", path);
         Expect(shorter, "check: 1 equal");
         Expect(shorter, " 4 of the record not reached, ");
         Expect(shorter, "result: incomplete");
-        const auto repeated = directory.path + "/repeated";
-        std::ofstream(repeated + ".list") << "dispatch 0\ndispatch 2\ndraw 0\n";
-        Expect(Run(argv[0], "repeat", repeated), ", 3 run 32 times");
-        Expect(Run(argv[0], "check", repeated), " 0 different, 0 after a difference, 0 from other memory, ");
-        const auto named = directory.path + "/by-modules";
-        std::ofstream(named + ".list") << "modules " << ModulesOf(path, "dispatch 0 ") << '\n';
-        Expect(Run(argv[0], "repeat", named), ", 3 run 32 times");
         const auto samples = directory.path + "/samples";
-        static_cast<void>(Run(argv[0], "samples-record", samples));
+        WriteSampleRecord(argv[0], samples, gpu);
         const auto same = Run(argv[0], "samples-check", samples);
         Expect(same, "check: 2 equal");
         Expect(same, "result: clean");
         Expect(Run(argv[0], "samples-last", samples), "result: fault, first at draw 1");
-        std::puts("a reference record holds every checked dispatch and draw, and a run with Metal text alone is checked against it");
+        std::puts("every checked dispatch and draw is compared with the record, and a kept result takes the place of the run's own");
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

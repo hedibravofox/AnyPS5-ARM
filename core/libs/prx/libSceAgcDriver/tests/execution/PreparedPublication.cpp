@@ -49,38 +49,36 @@ void Transactions() {
     Require(front.prepared->entries.empty() && pixel->prepared->entries.empty(), "aborted preparation published artifacts");
     {
         ShaderPreparationTransaction transaction;
-        transaction.Edit(front).rectangleRequested = true;
+        transaction.Edit(front).graphicsAbis.push_back({{1}, {}, {}});
         {
             ShaderPreparationTransaction nested;
-            nested.Edit(*pixel).rectangleRequested = true;
+            nested.Edit(*pixel).graphicsAbis.push_back({{1}, {}, {}});
         }
         Reject([&] { transaction.Commit(); });
     }
-    Require(!front.prepared->rectangleRequested && !pixel->prepared->rectangleRequested, "nested abort did not roll back the group");
-    Reject([&] { ResolvePreparedGraphics(front, pixel, 7, {}); });
-    Require(!front.prepared->rectangleRequested && front.prepared->fragments.empty(), "failed rectangle preparation published a link");
-    const auto rectangle = std::make_shared<const RectListShaders>();
-    front.prepared->rectangles.push_back({1, 2, rectangle});
+    Require(front.prepared->graphicsAbis.empty() && pixel->prepared->graphicsAbis.empty(), "nested abort did not roll back the group");
+    const auto registered = std::make_shared<const ShaderRegistry>();
+    front.prepared->graphicsAbis.push_back({{1, 2}, registered, {}});
     {
         ShaderPreparationTransaction transaction;
         auto& prepared = transaction.Edit(front);
-        Require(prepared.rectangles.front().shaders == rectangle, "transaction copied an immutable rectangle artifact");
+        Require(prepared.graphicsAbis.size() == 1 && prepared.graphicsAbis.front().registry.lock() == registered, "transaction did not start from the published state");
         {
             ShaderPreparationTransaction nested;
             Require(&nested.Edit(front) == &prepared, "nested transaction did not reuse root changes");
-            nested.Edit(*pixel).rectangleRequested = true;
+            nested.Edit(*pixel).graphicsAbis.push_back({{1}, {}, {}});
             nested.Commit();
         }
-        Require(!pixel->prepared->rectangleRequested, "nested commit published before root commit");
+        Require(pixel->prepared->graphicsAbis.empty(), "nested commit published before root commit");
         transaction.Commit();
     }
-    Require(pixel->prepared->rectangleRequested && front.prepared->rectangles.front().shaders == rectangle, "root commit lost nested changes or shared artifacts");
+    Require(pixel->prepared->graphicsAbis.size() == 1 && front.prepared->graphicsAbis.size() == 1 && front.prepared->graphicsAbis.front().registry.lock() == registered, "root commit lost nested changes or the published state");
     std::weak_ptr<PreparedShaders> staged;
     {
         auto temporary = std::make_shared<ShaderSnapshot>();
         staged = temporary->prepared;
         ShaderPreparationTransaction transaction;
-        transaction.Edit(*temporary).rectangleRequested = true;
+        transaction.Edit(*temporary).graphicsAbis.push_back({{1}, {}, {}});
         temporary.reset();
         Require(!staged.expired(), "pending publication released its destination");
         transaction.Commit();
@@ -312,7 +310,7 @@ void Registration(AgcDriver::VulkanDevice& device) {
     };
     auto original = makeSnapshot();
     original->prepared->entries.push_back({0, handle});
-    original->prepared->rectangleRequested = true;
+    original->prepared->graphicsAbis.push_back({{1}, {}, {}});
     std::shared_ptr<ShaderRegistry> registry;
     PublishRegisteredShader(registry, original);
     std::barrier start(4);
@@ -324,7 +322,7 @@ void Registration(AgcDriver::VulkanDevice& device) {
                 ShaderPreparationTransaction transaction;
                 PublishRegisteredShader(registry, makeSnapshot());
                 const auto current = registry->at(0x10000).back();
-                Require(current == original && current->prepared->rectangleRequested, "identical registration replaced a prepared snapshot");
+                Require(current == original && current->prepared->graphicsAbis.size() == 1, "identical registration replaced a prepared snapshot");
                 auto& entries = transaction.Edit(*current).entries;
                 entries.push_back({iteration + 1, handle});
                 transaction.Commit();
@@ -384,7 +382,7 @@ void TransactionLock() {
     ShaderSnapshot shader{};
     const auto publish = [&] {
         ShaderPreparationTransaction other;
-        other.Edit(shader).rectangleRequested = true;
+        other.Edit(shader).graphicsAbis.push_back({{1}, {}, {}});
         other.Commit();
     };
     std::optional<ShaderPreparationTransaction> open(std::in_place);
@@ -400,34 +398,6 @@ void TransactionLock() {
     open.reset();
     waiting.get();
     Require(excluded, "a transaction ran beside one that had read prepared state");
-}
-
-void CommittedLinks() {
-    ShaderSnapshot front{};
-    auto pixel = std::make_shared<ShaderSnapshot>();
-    ResolvePreparedGraphics(front, pixel, 0, {});
-    Require(front.prepared->fragments.size() == 1 && front.prepared->fragments.front().lock() == pixel, "a resolved link was not published");
-    ShaderSnapshot unrelated{};
-    auto other = std::make_shared<ShaderSnapshot>();
-    std::optional<ShaderPreparationTransaction> open(std::in_place);
-    static_cast<void>(open->Read(unrelated));
-    auto repeated = std::async(std::launch::async, [&] { ResolvePreparedGraphics(front, pixel, 0, {}); });
-    const bool unblocked = repeated.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
-    auto linking = std::async(std::launch::async, [&] { ResolvePreparedGraphics(front, other, 0, {}); });
-    const bool excluded = linking.wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout;
-    open->Commit();
-    open.reset();
-    repeated.get();
-    linking.get();
-    Require(unblocked, "resolving a link the shader already had waited for another thread's transaction");
-    Require(excluded && front.prepared->fragments.size() == 2, "a new link was published beside a transaction that had read prepared state");
-    {
-        ShaderPreparationTransaction transaction;
-        transaction.Edit(front).fragments.clear();
-        ResolvePreparedGraphics(front, pixel, 0, {});
-        transaction.Commit();
-    }
-    Require(front.prepared->fragments.size() == 1 && front.prepared->fragments.front().lock() == pixel, "a link resolved in a transaction that had changed the shader was checked against the published links");
 }
 
 void PreparationPriority(bool beforeSubmit) {
@@ -475,7 +445,6 @@ int main() {
         RegistryVersions();
         FusedHullHeaderSelection();
         TransactionLock();
-        CommittedLinks();
         PreparationPriority(false);
         PreparationPriority(true);
         auto device = OpenVulkanTestDevice();

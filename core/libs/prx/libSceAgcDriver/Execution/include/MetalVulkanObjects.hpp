@@ -113,7 +113,6 @@ struct Device {
     std::unordered_map<std::string, id<MTLLibrary>> libraries;
     CompileBudget compileBudget;
     std::unordered_map<std::string, id<MTLRenderPipelineState>> clearPipelines;
-    id<MTLComputePipelineState> tessellationSetup = nil;
     id<MTLDepthStencilState> noDepthStencil = nil;
     id<MTLBuffer> fanPattern = nil;
     NSUInteger fanTriangles = 0;
@@ -356,7 +355,6 @@ struct Pipeline {
     NSUInteger controlStride = 0;
     NSUInteger patchStride = 0;
     NSUInteger controlGroup = 0;
-    bool tessellationText = false;
     NSUInteger factorBytes = 0;
     bool drawStores = true;
     bool tessellationStores = true;

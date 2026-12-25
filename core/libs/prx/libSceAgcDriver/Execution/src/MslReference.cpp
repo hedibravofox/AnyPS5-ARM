@@ -2,16 +2,10 @@
 
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <dlfcn.h>
-#include <filesystem>
-#include <iterator>
-#include <mach-o/dyld.h>
-#include <mach-o/loader.h>
 #include <sstream>
 #include <stdexcept>
 #include <sys/sysctl.h>
@@ -23,9 +17,6 @@ namespace {
 constexpr std::uint64_t Multiplier = 0x9e3779b97f4a7c15ull;
 constexpr std::size_t StripeLanes = 8u;
 constexpr std::size_t StripeBytes = StripeLanes * sizeof(std::uint64_t);
-constexpr std::size_t ChangeBlockBytes = 64u;
-constexpr std::size_t SettledWords = 4096u;
-constexpr std::size_t SettledValues = 4u;
 constexpr std::uint64_t PrintedDifferences = 20u;
 
 std::uint64_t Finish(std::uint64_t hash) {
@@ -75,36 +66,11 @@ std::string Hex(std::uint64_t value) {
     return text;
 }
 
-std::string ImageIdentity(const void* image) {
-    const auto* header = static_cast<const mach_header_64*>(image);
-    if (header == nullptr) return "unknown";
-    const auto* command = reinterpret_cast<const load_command*>(header + 1);
-    for (std::uint32_t index = 0; index < header->ncmds; ++index) {
-        if (command->cmd == LC_UUID) {
-            std::string text;
-            for (const auto value : reinterpret_cast<const uuid_command*>(command)->uuid) {
-                char byte[3];
-                std::snprintf(byte, sizeof(byte), "%02x", value);
-                text += byte;
-            }
-            return text;
-        }
-        command = reinterpret_cast<const load_command*>(reinterpret_cast<const std::byte*>(command) + command->cmdsize);
-    }
-    return "unknown";
-}
-
 std::string SystemBuild() {
     char build[64] = {};
     std::size_t size = sizeof(build);
     if (sysctlbyname("kern.osversion", build, &size, nullptr, 0) != 0) return "unknown";
     return build;
-}
-
-std::string DriverIdentity() {
-    Dl_info info{};
-    if (dladdr(reinterpret_cast<const void*>(&SystemBuild), &info) == 0) return "unknown";
-    return ImageIdentity(info.dli_fbase);
 }
 
 const char* Name(ReferenceKind kind) {
@@ -119,32 +85,16 @@ std::span<const std::byte> Part(std::span<const std::byte> bytes, const Referenc
     return bytes.subspan(target.offset, target.bytes);
 }
 
-bool Same(std::span<const std::byte> left, std::span<const std::byte> right) {
-    return left.size() == right.size() && (left.empty() || std::memcmp(left.data(), right.data(), left.size()) == 0);
-}
-
 std::uint32_t Word(std::span<const std::byte> bytes, std::uint64_t at) {
     std::uint32_t word = 0;
     std::memcpy(&word, bytes.data() + at, std::min<std::size_t>(sizeof(word), bytes.size() - static_cast<std::size_t>(at)));
     return word;
 }
 
-std::uint64_t SteadyHash(std::span<const std::byte> bytes, const ReferenceWords& words) {
-    std::vector<std::byte> steady(bytes.begin(), bytes.end());
-    for (const auto& [at, values] : words) std::fill_n(steady.begin() + static_cast<std::ptrdiff_t>(at), std::min<std::size_t>(sizeof(std::uint32_t), steady.size() - static_cast<std::size_t>(at)), std::byte{0});
-    return ReferenceHash(steady);
-}
-
 std::uint64_t BeforeHash(const ReferenceRun& run) {
     std::uint64_t before = Multiplier;
     for (const auto& target : run.targets) before = Mix(before, ReferenceHash(Part(run.before, target)));
     return Finish(before);
-}
-
-std::vector<std::span<const std::byte>> Repeated(const ReferenceRun& run, const ReferenceTarget& target) {
-    std::vector<std::span<const std::byte>> repeated;
-    for (const auto bytes : run.again) repeated.push_back(Part(bytes, target));
-    return repeated;
 }
 
 [[noreturn]] void Malformed(const std::string& path, const std::string& line) {
@@ -232,7 +182,6 @@ void ParseValues(const std::vector<std::string>& words, ReferenceLine& line) {
     result.values = std::move(values);
 }
 
-ReferenceRecorder* installed = nullptr;
 ReferenceChecker* checker = nullptr;
 
 }
@@ -251,46 +200,21 @@ std::uint64_t ReferenceHash(std::span<const std::byte> bytes, std::span<const Re
     return Finish(HashBytes(hash, bytes.subspan(at)));
 }
 
-ReferenceOrder ClassifyReference(const ReferenceRun& run) {
-    auto order = ReferenceOrder::Fixed;
-    for (const auto& target : run.targets) {
-        const auto spirv = Part(run.spirv, target);
-        const auto metal = Part(run.metal, target);
-        const bool repeated = std::ranges::all_of(run.again, [&](std::span<const std::byte> again) { return Same(spirv, Part(again, target)); });
-        if (repeated && Same(spirv, metal)) continue;
-        const auto expected = ReferenceHash(spirv, target.records);
-        if (!repeated && std::ranges::any_of(run.again, [&](std::span<const std::byte> again) { return ReferenceHash(Part(again, target), target.records) != expected; })) return ReferenceOrder::Varying;
-        if (!repeated || ReferenceHash(metal, target.records) == expected) order = ReferenceOrder::Reordered;
-    }
-    return order;
+std::uint64_t ReferenceSteadyHash(std::span<const std::byte> bytes, const ReferenceWords& words) {
+    std::vector<std::byte> steady(bytes.begin(), bytes.end());
+    for (const auto& [at, values] : words) std::fill_n(steady.begin() + static_cast<std::ptrdiff_t>(at), std::min<std::size_t>(sizeof(std::uint32_t), steady.size() - static_cast<std::size_t>(at)), std::byte{0});
+    return ReferenceHash(steady);
 }
 
-std::optional<ReferenceValues> SettleReference(std::span<const std::byte> spirv, std::span<const std::span<const std::byte>> again) {
-    ReferenceValues values;
-    for (const auto other : again) {
-        if (other.size() != spirv.size()) throw std::runtime_error("reference record: two SPIR-V runs have results of different sizes");
-        for (std::size_t block = 0; block < spirv.size(); block += ChangeBlockBytes) {
-            const auto end = std::min(block + ChangeBlockBytes, spirv.size());
-            if (Same(spirv.subspan(block, end - block), other.subspan(block, end - block))) continue;
-            for (auto at = block; at < end; at += sizeof(std::uint32_t)) {
-                if (Word(spirv, at) != Word(other, at)) values.words[at].insert(Word(spirv, at));
-            }
-            if (values.words.size() > SettledWords) return std::nullopt;
-        }
-    }
-    for (auto& [at, seen] : values.words) {
-        for (const auto other : again) seen.insert(Word(other, at));
-        if (seen.size() > SettledValues) return std::nullopt;
-    }
-    values.steady = SteadyHash(spirv, values.words);
-    return values;
+std::string ReferenceHeader(const std::string& gpu) {
+    return "anyps5-reference 2\nmacos " + SystemBuild() + "\ngpu " + gpu + '\n';
 }
 
 std::optional<std::uint64_t> OutsideReference(const ReferenceValues& values, std::span<const std::byte> bytes) {
     for (const auto& [at, seen] : values.words) {
         if (at >= bytes.size() || !seen.contains(Word(bytes, at))) return at;
     }
-    if (SteadyHash(bytes, values.words) != values.steady) return bytes.size();
+    if (ReferenceSteadyHash(bytes, values.words) != values.steady) return bytes.size();
     return std::nullopt;
 }
 
@@ -299,7 +223,8 @@ ReferenceComparison CompareReference(const ReferenceLine& line, const ReferenceR
     comparison.sameTargets = line.results.size() == run.targets.size() && std::ranges::equal(line.results, run.targets, [](const ReferenceResult& result, const ReferenceTarget& target) { return result.bytes == target.bytes; });
     if (!comparison.sameTargets) {
         comparison.equal = false;
-        comparison.detail = "it writes other targets than in the record";
+        comparison.detail = "it writes other targets than in the record: before " + Hex(BeforeHash(run)) + " results";
+        for (const auto& target : run.targets) comparison.detail += ' ' + std::to_string(target.bytes) + ':' + Hex(ReferenceHash(Part(run.metal, target)));
         return comparison;
     }
     comparison.sameBefore = BeforeHash(run) == line.before;
@@ -329,167 +254,13 @@ ReferenceComparison CompareReference(const ReferenceLine& line, const ReferenceR
     return comparison;
 }
 
-std::vector<std::byte> ReferenceChange(std::span<const std::byte> before, std::span<const std::byte> after) {
-    if (before.size() != after.size()) throw std::runtime_error("reference record: a run changed the size of its result");
-    std::vector<std::byte> change;
-    const auto append = [&](std::span<const std::byte> bytes) { change.insert(change.end(), bytes.begin(), bytes.end()); };
-    const auto block = [&](std::size_t at) { return std::min(ChangeBlockBytes, after.size() - at); };
-    const auto same = [&](std::size_t at) { return Same(before.subspan(at, block(at)), after.subspan(at, block(at))); };
-    for (std::size_t at = 0; at < after.size();) {
-        if (same(at)) {
-            at += block(at);
-            continue;
-        }
-        const auto begin = at;
-        while (at < after.size() && !same(at)) at += block(at);
-        const std::array<std::uint64_t, 2> range{begin, at - begin};
-        append(std::as_bytes(std::span(range)));
-        append(after.subspan(begin, at - begin));
-    }
-    return change;
-}
-
-void ApplyReferenceChange(std::span<const std::byte> change, std::span<std::byte> bytes) {
-    while (!change.empty()) {
-        std::array<std::uint64_t, 2> range;
-        if (change.size() < sizeof(range)) throw std::runtime_error("reference record: a kept result is cut off");
-        std::memcpy(range.data(), change.data(), sizeof(range));
-        change = change.subspan(sizeof(range));
-        if (range[1] == 0u || range[1] > change.size() || range[0] > bytes.size() || range[1] > bytes.size() - range[0]) throw std::runtime_error("reference record: a kept result does not fit its target");
-        std::memcpy(bytes.data() + range[0], change.data(), static_cast<std::size_t>(range[1]));
-        change = change.subspan(static_cast<std::size_t>(range[1]));
-    }
-}
-
-ReferenceRecorder::ReferenceRecorder(const std::string& path, const std::string& gpu, std::uint64_t keptLimit, const std::string& listed) : keptLimit(keptLimit) {
-    if (!listed.empty()) {
-        std::ifstream names(listed);
-        if (!names) throw std::runtime_error("reference record: cannot read " + listed);
-        for (std::string line; std::getline(names, line);) {
-            std::istringstream words(line);
-            std::string kind;
-            if (!(words >> kind)) Malformed(listed, line);
-            if (kind == "modules") {
-                std::vector<std::uint64_t> modules;
-                std::string module;
-                for (words >> std::ws; std::getline(words, module, ',');) {
-                    std::uint64_t hash = 0;
-                    const auto parsed = std::from_chars(module.data(), module.data() + module.size(), hash, 16);
-                    if (parsed.ec != std::errc{} || parsed.ptr != module.data() + module.size()) Malformed(listed, line);
-                    modules.push_back(hash);
-                }
-                if (modules.empty()) Malformed(listed, line);
-                listedModules.insert(std::move(modules));
-                continue;
-            }
-            std::uint64_t number = 0;
-            if (!(words >> number) || !Kind(kind)) Malformed(listed, line);
-            this->listed.insert({*Kind(kind), number});
-        }
-    }
-    const auto keptPath = path + ".kept";
-    if (std::filesystem::exists(path) || std::filesystem::exists(keptPath)) throw std::runtime_error("reference record: " + path + " already exists");
-    lines.open(path, std::ios::binary);
-    kept.open(keptPath, std::ios::binary);
-    if (!lines || !kept) throw std::runtime_error("reference record: cannot create " + path);
-    write("anyps5-reference 2");
-    write("macos " + SystemBuild());
-    write("gpu " + gpu);
-    write("program " + ImageIdentity(_dyld_get_image_header(0)));
-    write("driver " + DriverIdentity());
-}
-
-void ReferenceRecorder::write(const std::string& line) {
-    lines << line << '\n' << std::flush;
-    if (!lines) throw std::runtime_error("reference record: writing the record failed");
-}
-
-std::uint64_t ReferenceRecorder::Next(ReferenceKind kind) {
-    return (kind == ReferenceKind::Dispatch ? dispatches : draws).fetch_add(1, std::memory_order_relaxed);
-}
-
-std::uint32_t ReferenceRecorder::Repeats(ReferenceKind kind, std::uint64_t number, std::span<const std::uint64_t> modules, std::uint64_t bytes) const {
-    const bool named = listed.contains({kind, number}) || listedModules.contains({modules.begin(), modules.end()});
-    return named && bytes <= RepeatedBytesLimit / (ListedRepeats + 3u) ? ListedRepeats : 1u;
-}
-
-void ReferenceRecorder::Record(const ReferenceRun& run) {
-    const auto order = ClassifyReference(run);
-    std::string results;
-    std::string values;
-    bool differs = false;
-    bool everyTargetSettled = true;
-    for (const auto& target : run.targets) {
-        const auto spirv = ReferenceHash(Part(run.spirv, target), target.records);
-        const auto metal = Same(Part(run.spirv, target), Part(run.metal, target)) ? spirv : ReferenceHash(Part(run.metal, target), target.records);
-        results += ' ' + std::to_string(target.bytes) + ':' + Hex(spirv) + ':' + Hex(metal);
-        for (std::size_t index = 0; index < target.records.size(); ++index) results += (index == 0u ? ":" : ",") + std::to_string(target.records[index].begin) + '-' + std::to_string(target.records[index].end) + '-' + std::to_string(target.records[index].record);
-        const auto repeated = Repeated(run, target);
-        const bool varies = order == ReferenceOrder::Varying && std::ranges::any_of(repeated, [&](std::span<const std::byte> again) { return !Same(Part(run.spirv, target), again) && ReferenceHash(again, target.records) != spirv; });
-        const auto settled = varies && target.records.empty() && repeated.size() >= ListedRepeats ? SettleReference(Part(run.spirv, target), repeated) : std::nullopt;
-        if (!varies) {
-            differs = differs || spirv != metal;
-        } else if (!settled) {
-            everyTargetSettled = false;
-        } else {
-            differs = differs || (spirv != metal && OutsideReference(*settled, Part(run.metal, target)));
-            values += std::string("\nvalues ") + Name(run.kind) + ' ' + std::to_string(run.number) + " target " + std::to_string(&target - run.targets.data()) + " steady " + Hex(settled->steady) + " words";
-            for (const auto& [at, seen] : settled->words) {
-                values += ' ' + std::to_string(at);
-                char separator = '=';
-                for (const auto value : seen) {
-                    char text[16];
-                    std::snprintf(text, sizeof(text), "%c%08x", std::exchange(separator, ','), value);
-                    values += text;
-                }
-            }
-        }
-    }
-    std::string modules;
-    for (const auto module : run.modules) modules += (modules.empty() ? "" : ",") + Hex(module);
-    std::lock_guard lock(mutex);
-    std::string range = "-";
-    if (order != ReferenceOrder::Fixed || differs) {
-        std::vector<std::vector<std::byte>> changes;
-        std::uint64_t total = 0;
-        range = std::to_string(keptBytes);
-        for (const auto& target : run.targets) {
-            changes.push_back(ReferenceChange(Part(run.before, target), Part(run.metal, target)));
-            total += changes.back().size();
-            range += '+' + std::to_string(changes.back().size());
-        }
-        if (total > keptLimit - keptBytes) throw std::runtime_error("reference record: the results that depend on thread order take more than " + std::to_string(keptLimit) + " bytes");
-        for (const auto& bytes : changes) kept.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-        kept.flush();
-        if (!kept) throw std::runtime_error("reference record: writing the kept results failed");
-        keptBytes += total;
-    }
-    write(std::string(Name(run.kind)) + ' ' + std::to_string(run.number) + ' ' + Name(order) + " program " + Hex(run.program) + " modules " + (modules.empty() ? "-" : modules) + " before " + Hex(BeforeHash(run)) + " kept " + range + " results" + results + values);
-    ++(order == ReferenceOrder::Fixed ? fixed : order == ReferenceOrder::Reordered ? reordered : varying);
-    if (order == ReferenceOrder::Varying && everyTargetSettled) ++settled;
-    if (differs) ++different;
-    if (run.spirvAlone) ++spirvAlone;
-    if (run.again.size() >= ListedRepeats) ++named;
-}
-
-void ReferenceRecorder::Skip(ReferenceKind kind, std::string_view reason) {
-    const auto number = Next(kind);
-    std::lock_guard lock(mutex);
-    write(std::string(Name(kind)) + ' ' + std::to_string(number) + " skipped " + std::string(reason));
-    ++skipped;
-}
-
-std::string ReferenceRecorder::Summary() {
-    std::lock_guard lock(mutex);
-    return "[msl-reference] " + std::to_string(dispatches.load()) + " dispatches and " + std::to_string(draws.load()) + " draws: " + std::to_string(fixed) + " with a fixed result, " + std::to_string(reordered) + " with records in any order, " + std::to_string(varying) + " that differ between two SPIR-V runs (" + std::to_string(settled) + " of them with every value listed), " + std::to_string(skipped) + " skipped, " + std::to_string(spirvAlone) + " recorded from SPIR-V alone; Metal differs from SPIR-V in " + std::to_string(different) + "; " + std::to_string(keptBytes) + " bytes kept, " + std::to_string(named) + " run 32 times";
-}
-
 ReferenceChecker::ReferenceChecker(const std::string& path, const std::string& gpu) : path(path) {
     std::ifstream file(path);
     kept.open(path + ".kept", std::ios::binary);
     if (!file || !kept) throw std::runtime_error("reference check: cannot read " + path + " and " + path + ".kept");
     std::string line;
-    for (const auto& expected : {std::string("anyps5-reference 2"), "macos " + SystemBuild(), "gpu " + gpu}) {
+    std::istringstream header(ReferenceHeader(gpu));
+    for (std::string expected; std::getline(header, expected);) {
         if (!std::getline(file, line) || line != expected) throw std::runtime_error("reference check: " + path + " says \"" + line + "\", this run needs \"" + expected + '"');
     }
     std::shared_ptr<ReferenceLine> last;
@@ -622,27 +393,9 @@ bool Named(const char* variable) {
 
 }
 
-bool ReferenceRequested() {
-    static const bool requested = Named("APS5_RECORD_REFERENCE");
-    return requested;
-}
-
 bool ReferenceCheckRequested() {
     static const bool requested = Named("APS5_CHECK_REFERENCE");
     return requested;
-}
-
-void InstallReferenceRecorder(const std::string& gpu) {
-    static const bool created = [&] {
-        installed = new ReferenceRecorder(std::getenv("APS5_RECORD_REFERENCE"), gpu, ReferenceRecorder::KeptLimit, Named("APS5_REFERENCE_REPEAT") ? std::getenv("APS5_REFERENCE_REPEAT") : "");
-        std::atexit([] { std::fprintf(stderr, "%s\n", installed->Summary().c_str()); });
-        return true;
-    }();
-    static_cast<void>(created);
-}
-
-ReferenceRecorder* InstalledReferenceRecorder() noexcept {
-    return installed;
 }
 
 void InstallReferenceChecker(const std::string& gpu) {
@@ -659,7 +412,6 @@ ReferenceChecker* InstalledReferenceChecker() noexcept {
 }
 
 void SkipReference(ReferenceKind kind, std::string_view reason) {
-    if (installed != nullptr) installed->Skip(kind, reason);
     if (checker != nullptr) checker->Skip(kind, reason);
 }
 

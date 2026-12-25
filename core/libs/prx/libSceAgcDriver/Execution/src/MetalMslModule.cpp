@@ -11,7 +11,7 @@ namespace AgcDriver::Metal {
 
 namespace {
 
-static_assert(sizeof(ShaderRequest) == 256, "ShaderRequest changed: decide whether MslModuleSettings passes the new field on");
+static_assert(sizeof(ShaderRequest) == 152, "ShaderRequest changed: decide whether MslModuleSettings passes the new field on");
 static_assert(sizeof(ShaderTranslation) == 64, "ShaderTranslation changed: add the new field to the MSL module");
 
 void Setting(std::string& text, const char* name, std::uint32_t value) {
@@ -71,6 +71,10 @@ const char* FetchOf(VkFormat format) {
     }
 }
 
+}
+
+std::uint32_t DescriptorSlots(VkDescriptorType type, std::uint32_t count) {
+    return type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ? count * 2 : count;
 }
 
 bool IsMslModule(std::span<const std::uint32_t> words) {
@@ -139,8 +143,8 @@ std::string MslModuleSettings(const ShaderRequest& request) {
 }
 
 ShaderTranslation MslModuleTranslation(const ShaderRequest& request, bool guardSlots) {
-    if ((request.tessellation == TessellationRole::Control || request.tessellation == TessellationRole::Evaluation) && !ShaderRecompiler::MslModuleTessellationModes(request.spirv)) throw MetalUnsupported("Metal backend: an MSL module without tessellation modes in a tessellation stage");
-    auto shader = UnpackMslModule(request.spirv);
+    if ((request.tessellation == TessellationRole::Control || request.tessellation == TessellationRole::Evaluation) && !ShaderRecompiler::MslModuleTessellationModes(request.words)) throw MetalUnsupported("Metal backend: an MSL module without tessellation modes in a tessellation stage");
+    auto shader = UnpackMslModule(request.words);
     if (shader.entryPoint != request.entryPoint && !(request.entryPoint == "main" && shader.entryPoint == "main0")) throw std::runtime_error("Metal backend: the pipeline names entry point " + request.entryPoint + " and its MSL module holds " + shader.entryPoint);
     shader.source.insert(0, (guardSlots ? std::string("#define APS5_MSL_GUARD_SLOTS 1\n") : std::string()) + MslModuleSettings(request) + MslModuleResources(request));
     return shader;

@@ -134,16 +134,6 @@ struct PreparedShaderState {
         bool fromDeferredAbi = false;
         bool matched = false;
     };
-    struct Rectangle {
-        std::uint64_t vertexId;
-        std::uint64_t fragmentId;
-        std::shared_ptr<const ShaderRecompiler::RectListShaders> shaders;
-    };
-    struct RectangleProgress {
-        std::weak_ptr<const ShaderSnapshot> fragment;
-        std::size_t vertexCount;
-        std::size_t fragmentCount;
-    };
     struct GraphicsAbi {
         std::vector<std::uint64_t> key;
         std::weak_ptr<const ShaderRegistry> registry;
@@ -170,10 +160,6 @@ struct PreparedShaderState {
     std::vector<UserDataLink> userDataLinks;
     std::vector<std::vector<std::uint64_t>> registeredAbis;
     std::vector<GraphicsAbi> graphicsAbis;
-    std::vector<Rectangle> rectangles;
-    std::vector<RectangleProgress> rectangleProgress;
-    std::vector<std::weak_ptr<const ShaderSnapshot>> fragments;
-    bool rectangleRequested = false;
     bool deferred = false;
 };
 struct PreparedShaders : PreparedShaderState {
@@ -352,10 +338,7 @@ void CloseRegistrationPreparation();
 unsigned RegistrationPreparationThreads();
 std::optional<std::size_t> RegistrationPreparationsPending();
 
-void ResolvePreparedGraphics(const ShaderSnapshot& front, const std::shared_ptr<const ShaderSnapshot>& fragment, std::uint32_t primitiveType, const ShaderRecompiler::SpirvTarget& target, bool deferUnprepared = false);
 
-ShaderRecompiler::RectListShaders PreparedRectangle(const ShaderSnapshot& snapshot, std::uint64_t vertexId, std::uint64_t fragmentId);
-ShaderRecompiler::RectListShaders DrawRectangle(const ShaderSnapshot& front, const std::shared_ptr<const ShaderSnapshot>& fragment, std::uint64_t vertexId, std::uint64_t fragmentId, const ShaderRecompiler::SpirvTarget& target);
 
 std::shared_ptr<const ShaderRecompiler::SourceHandle> SourceHandleFor(const ShaderSnapshot& snapshot, std::size_t codeOffset, const ShaderRecompiler::RecompileRequest& request);
 struct SplitTableCallParts;

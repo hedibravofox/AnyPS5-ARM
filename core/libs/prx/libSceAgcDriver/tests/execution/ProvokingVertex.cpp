@@ -162,7 +162,7 @@ void RunRectangle(AgcDriver::VulkanDevice& device) {
     state.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     state.blend.colorWriteMask = 15;
     state.blends = {state.blend};
-    const auto refusal = AgcDriver::Graphics::RectListRefusal(state, vertex, pixel, device.Target());
+    const auto refusal = AgcDriver::Graphics::RectListRefusal(state, vertex, pixel);
     Require(refusal.empty(), "the guest rect list is not drawn from Metal text: " + std::string(refusal));
     const auto firstVertex = AgcDriver::Graphics::RectListVertex(vertex, pixel, false);
     const auto lastVertex = AgcDriver::Graphics::RectListVertex(vertex, pixel, true);

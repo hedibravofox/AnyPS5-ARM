@@ -1024,8 +1024,8 @@ void countCache(std::uint64_t DrawProfile::*counter) {
 
 }
 
-// ValidateShaders decodes every SPIR-V instruction of every stage on every draw. Its outcome depends
-// only on the stages' compiled variants (a variant id names identical SPIR-V and binding layout),
+// ValidateShaders compares the interfaces of every stage on every draw. Its outcome depends only on
+// the stages' compiled variants (a variant id names identical Metal text and binding layout),
 // their push constant placement and vertex attribute shapes, and the state fields it checks, so the
 // fragment output set is remembered by exactly those. Nothing here is keyed by pointer: the results
 // a draw hands in live in a per-draw vector. A stage without a variant id is validated as before,
@@ -1041,12 +1041,10 @@ bool ValidationKey(const Context& context, std::span<const CompiledShader> shade
     if (keyed) {
         key.reserve(40 + shaders.size() * 12);
         add(shaders.size());
-        const bool patches = BarycentricPatches(state, shaders);
-        add(patches ? static_cast<std::uint64_t>(state.provokingVertexMode) + 1u : 0u);
         for (const auto& shader : shaders) {
             Require(shader.program != nullptr, "missing compiled shader");
             const auto& program = *shader.program;
-            const bool generated = ((state.rectList || patches) && (shader.stage == Stage::TessellationControl || shader.stage == Stage::TessellationEvaluation)) || shader.stage == Stage::Geometry || program.meshEmulation == ShaderRecompiler::MeshEmulationRole::Passthrough;
+            const bool generated = program.meshEmulation == ShaderRecompiler::MeshEmulationRole::Passthrough;
             if (!generated && program.PipelineVariantId() == 0) {
                 keyed = false;
                 break;
@@ -1075,16 +1073,7 @@ bool ValidationKey(const Context& context, std::span<const CompiledShader> shade
         add(state.polygonMode);
         add(state.lineWidth);
         add(state.blends.size());
-        add(context.subgroup.subgroupSize);
-        add(context.subgroup.supportedStages);
-        add(context.subgroup.supportedOperations);
-        add(context.fragmentShaderBarycentric);
-        add(context.shaderClipDistance);
-        add(context.shaderCullDistance);
-        add(context.viewportIndexLayer);
-        add(context.shaderTerminateInvocation);
-        add(state.paClVsOutCntl);
-        add(state.vertexPoints);
+        add(context.meshShader);
         add(state.stages.mesh.has_value());
         if (state.stages.mesh) {
             const auto& mesh = *state.stages.mesh;
@@ -1185,7 +1174,7 @@ std::uint32_t CachedFragmentOutputs(const Context& context, std::span<const Comp
     ++last.lookups.validated;
     std::uint32_t outputs = 0;
     try {
-        for (const auto location : ValidateShaders(shaders, state, context.subgroup, context.fragmentShaderBarycentric, context.descriptorIndexing, context.imageInt64Atomics, context.geometryShader, context.sampleRateShading, context.bufferInt64Atomics, context.shaderClipDistance, context.shaderCullDistance, context.viewportIndexLayer, context.runtimeDescriptorArray, context.demoteToHelperInvocation, context.shaderTerminateInvocation, context.meshShader, context.shaderResourceMinLod, context.fmaFloat16)) {
+        for (const auto location : ValidateShaders(shaders, state, context.meshShader)) {
             Require(location < 32, "fragment output location exceeds the output mask");
             outputs |= 1u << location;
         }
@@ -1826,10 +1815,6 @@ struct DrawInputs {
     const VertexInputLayout& VertexLayout() const { return retainedVertexInput != nullptr ? *retainedVertexInput : vertexInput; }
 };
 
-bool StripPatches(const State& state, std::span<const CompiledShader> shaders) {
-    return state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP && BarycentricPatches(state, shaders);
-}
-
 std::shared_ptr<Buffer> zeroVertexBuffer(const Context& context, std::size_t bytes) {
     auto zero = std::make_shared<Buffer>(context, bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
     std::fill(zero->Bytes().begin(), zero->Bytes().end(), std::byte{0});
@@ -2053,7 +2038,7 @@ DrawInputs prepareDrawInputs(const Context& context, const State& state, const P
         for (const auto& attribute : vertexAttributes) {
             const auto& words = attribute.resource.fields;
             if ((words[0] != 0u || (words[1] & 0xffffu) != 0u) && words[2] != 0u) continue;
-            NoteEmptySlot({EmptySlotKind::Empty, "vertex", "attribute", program.spirv.ContentHash().low, program.msl.ContentHash().low, attribute.location, 0u}, words);
+            NoteEmptySlot({EmptySlotKind::Empty, "vertex", "attribute", program.msl.ContentHash().low, attribute.location, 0u}, words);
         }
     }
     const bool needsResolvedVertexIndex = std::ranges::any_of(vertexAttributes, VertexFetchNeedsResolvedIndex);
@@ -2083,15 +2068,14 @@ DrawInputs prepareDrawInputs(const Context& context, const State& state, const P
         inputs.maxIndex = rewrite->highest;
         inputs.indices = rewrite->indices;
         inputs.indexHandle = inputs.indices->Handle();
-    } else if (state.quadList || StripPatches(state, shaders)) {
-        Require(!draw.indirect, state.quadList ? "indirect quad-list draw is unsupported" : "an indirect triangle strip through emulated barycentric patches is unsupported");
-        Require(state.quadList || !draw.indexed || !state.primitiveRestart, "an indexed triangle strip with primitive restart through emulated barycentric patches is unsupported");
-        const std::uint32_t primitives = state.quadList ? draw.indexCount / 4u : draw.indexCount >= 3u ? draw.indexCount - 2u : 0u;
+    } else if (state.quadList) {
+        Require(!draw.indirect, "indirect quad-list draw is unsupported");
+        const std::uint32_t primitives = draw.indexCount / 4u;
         if (primitives == 0u || draw.instanceCount == 0u) {
             inputs.nothing = true;
             return inputs;
         }
-        const std::uint32_t corners = state.quadList ? 6u : 3u;
+        constexpr std::uint32_t corners = 6u;
         Require(primitives <= std::numeric_limits<std::uint32_t>::max() / corners, "expanded index count overflow");
         const std::uint32_t outputIndexCount = primitives * corners;
         const std::size_t expandedIndexBytes = static_cast<std::size_t>(outputIndexCount) * sizeof(std::uint32_t);
@@ -3108,12 +3092,6 @@ std::shared_ptr<VerifiedDraw> MakeVerifiedDraw(const Context& context, std::span
     return verified;
 }
 
-bool DrawVerifiable(const Pipeline& pipeline, std::span<const CompiledShader> shaders) {
-    const auto* verifier = InstalledDrawVerifier();
-    if (verifier == nullptr) return false;
-    return !DrawsCompareSpirv() || pipeline.Twin() != VK_NULL_HANDLE || (verifier->withoutTwin != nullptr && verifier->withoutTwin() && !ShadersWriteMemory(shaders));
-}
-
 const char* DrawVerifySkip(const State& state, std::span<const CompiledShader> shaders, bool indirect, bool mesh, bool resolves, bool setup) {
     static const bool drawTimes = std::getenv("APS5_PROFILE_GPU_DRAWS") != nullptr;
     if (indirect) return "indirect";
@@ -3473,14 +3451,11 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
     const bool parallelThis = ParallelAtlasEnabled() && state.depth.has_value() && !state.hasColorTarget && state.samples == 1u && !state.rasterizerDiscard && context.graphicsPipelineLibrary && !record.pipeline->BindsColor() && !recorder->CountingSamples() && !gpuIndirect && !meshIndirect && !captured && inputs.emulatedMesh == nullptr;
     const auto* drawVerifier = InstalledDrawVerifier();
     const char* verifySkip = nullptr;
-    const bool verifiable = DrawVerifiable(*record.pipeline, shaders);
-    if (verifiable) {
+    if (drawVerifier != nullptr) {
         verifySkip = parallelThis ? "parallel" : DrawVerifySkip(state, shaders, record.indirect != nullptr, inputs.emulatedMesh != nullptr || !inputs.restartTable.empty() || captured, record.depthLocations.has_value(), capture);
         if (verifySkip != nullptr && drawVerifier->skipped != nullptr) drawVerifier->skipped(verifySkip);
-    } else if (drawVerifier != nullptr && drawVerifier->skipped != nullptr) {
-        drawVerifier->skipped("no Metal twin");
     }
-    const bool verifyThis = verifiable && verifySkip == nullptr;
+    const bool verifyThis = drawVerifier != nullptr && verifySkip == nullptr;
     const auto start = recorder->StartDrawPass(passKey, verifyThis || inputs.indexInputBehindGpuWrite || capture || readsTarget || gpuIndirect || meshIndirect || captured || inputs.emulatedMesh != nullptr || PixelFunctionLdsSubgroup(shaders) != 0u, fenced, passAccess, parallelThis);
     if (record.spaceKeep != nullptr) *record.spaceKeep = reserveSpaceKeep(*recorder, resources);
     for (const auto& target : record.multisampleTargets) KeepMultisampleTarget_nid_no_patch(target);
@@ -3635,26 +3610,10 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
     } else {
         if (verifyThis) {
             verified = MakeVerifiedDraw(context, record.pipeline->BoundViews(record.targetViews), record.pipeline->DepthFormat(), state, shaders, resources);
-            verified->twin = record.pipeline->Twin() != VK_NULL_HANDLE;
             RecorderVerification verification(*recorder);
-            if (drawVerifier->before(*verified, verification)) {
-                const Recorder::UncountedPasses uncounted(recorder);
-                for (std::uint32_t run = 0; run < verified->runs; ++run) {
-                    recordPassOpen(recording, false);
-                    recordBody(recording);
-                    recorder->LeaveRenderPassOpen(passKey, Recorder::NoTiming, fenced, passAccess);
-                    recorder->ClosePass(PassBreak::Verify);
-                    drawVerifier->between(*verified, verification);
-                    const auto again = recorder->StartDrawPass(passKey, true, fenced, passAccess);
-                    Require(!again.continued, "the verified draw's next run continued a render pass");
-                    recorder->PrepareSampleSlot();
-                }
-            } else {
-                verified.reset();
-            }
+            if (!drawVerifier->before(*verified, verification)) verified.reset();
         }
         recordPassOpen(recording, false);
-        if (verified != nullptr && verified->twin) record.pipeline->BindTwin(recording);
         recordBody(recording);
     }
 
@@ -4432,7 +4391,7 @@ const char* targetObligation(const Context& context, const State& state, std::sp
 
 bool prepareDraw(const Context& context, const State& state, const Pm4::DrawParameters& draw, std::span<const CompiledShader> shaders, std::span<const GuestMemorySnapshot> snapshots, PreparedDraw& prepared) {
     auto*& recipeOut = prepared.recipeOut;
-    if (state.quadList || StripPatches(state, shaders)) recipeOut = nullptr;
+    if (state.quadList) recipeOut = nullptr;
     if (context.recorder != nullptr) context.recorder->BoundKeptBytes();
     auto& timing = prepared.timing.emplace("Graphics.Draw");
     // APS5_PROFILE_DRAW prints the time of each phase of the draw (microseconds) and the [draws] totals.
@@ -5102,47 +5061,21 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
     APS5_LOG_OUT_DEBUG("Beginning pipeline renderExtent=%ux%u", state.renderExtent.width, state.renderExtent.height);
     const auto* drawVerifier = InstalledDrawVerifier();
     std::shared_ptr<VerifiedDraw> verified;
-    if (DrawVerifiable(*pipeline, shaders)) {
+    if (drawVerifier != nullptr) {
         const char* verifySkip = DrawVerifySkip(state, shaders, args != nullptr, !inputs.restartTable.empty() || inputs.emulatedMesh != nullptr, depthLocations.has_value(), false);
         if (verifySkip == nullptr) {
             verified = MakeVerifiedDraw(context, pipeline->BoundViews(targetViews), pipeline->DepthFormat(), state, shaders, *resources);
-            verified->twin = pipeline->Twin() != VK_NULL_HANDLE;
         } else if (drawVerifier->skipped != nullptr) {
             drawVerifier->skipped(verifySkip);
         }
-    } else if (drawVerifier != nullptr && drawVerifier->skipped != nullptr) {
-        drawVerifier->skipped("no Metal twin");
     }
     const auto drawUse = recorded ? resources->BeginDrawUse(*recorder) : nullptr;
     std::optional<BatchVerification> batchVerification;
     std::optional<RecorderVerification> recorderVerification;
     VerifiedRecording* verification = nullptr;
     if (verified != nullptr) verification = recorded ? static_cast<VerifiedRecording*>(&recorderVerification.emplace(*recorder)) : &batchVerification.emplace(*batch);
-    if (verified != nullptr && drawVerifier->before(*verified, *verification)) {
-        const Recorder::UncountedPasses uncounted(recorded ? recorder : nullptr);
-        for (std::uint32_t run = 0; run < verified->runs; ++run) {
-            pipeline->Begin(recording, targetViews, state.renderExtent, state, masked.has_value() ? &*masked : nullptr);
-            resources->BindDrawUse(commands, pipeline->Layout(), drawUse.get());
-            pushDrawConstants(*pipeline, commands, state, draw, shaders, *resources, nullptr, 0, meshArguments != nullptr ? meshArguments->DeviceAddress() : 0, !inputs.restartTable.empty(), inputs.meshLayerStride);
-            std::uint32_t firstSubdraw = 0;
-            recordDrawCommands(context, commands, state, draw, inputs, nullptr, argumentBuffer, argumentOffset, prepared.trace, firstSubdraw);
-            if (pipeline->SplitsFaces()) {
-                pipeline->ContinueBackFaces(recording, state, masked.has_value() ? &*masked : nullptr);
-                recordDrawCommands(context, commands, state, draw, inputs, nullptr, argumentBuffer, argumentOffset, prepared.trace, firstSubdraw);
-            }
-            if (pipeline->SplitsSecondChannel()) {
-                pipeline->ContinueSecondChannel(recording, state, masked.has_value() ? &*masked : nullptr);
-                recordDrawCommands(context, commands, state, draw, inputs, nullptr, argumentBuffer, argumentOffset, prepared.trace, firstSubdraw);
-            }
-            if (recorded) recorder->EndPassSamples();
-            EndRenderPass(context, commands);
-            drawVerifier->between(*verified, *verification);
-        }
-    } else {
-        verified.reset();
-    }
+    if (verified != nullptr && !drawVerifier->before(*verified, *verification)) verified.reset();
     pipeline->Begin(recording, targetViews, state.renderExtent, state, masked.has_value() ? &*masked : nullptr);
-    if (verified != nullptr && verified->twin) pipeline->BindTwin(recording);
     APS5_LOG_CHARS_OUT_DEBUG("Pipeline Begin OK");
     resources->BindDrawUse(commands, pipeline->Layout(), drawUse.get());
     if (pixelLdsSubgroup != 0u) BindPixelFunctionLds(context, commands, pipeline->Layout());
@@ -5545,7 +5478,7 @@ DrawRecipeOutcome DrawWithRecipe(const Context& context, const State& state, con
     };
     Require(!draw.indirect, "a draw recipe covers direct draws only");
     auto* recorder = Recorder::Active();
-    if (state.quadList || StripPatches(state, shaders) || !RecordDraws() || recorder == nullptr || DumpTargetLimit() != 0) return miss(DrawRecipeMiss::NotRecordable);
+    if (state.quadList || !RecordDraws() || recorder == nullptr || DumpTargetLimit() != 0) return miss(DrawRecipeMiss::NotRecordable);
     if (recipe.hasDepth != state.depth.has_value()) return miss(DrawRecipeMiss::TargetGone);
     if (!ZeroVertexLayoutMatches(recipe.vertexInput, shaders.front().program->vertexAttributes)) return miss(DrawRecipeMiss::Proof);
     const std::size_t expectedViews = state.colors.size() + (recipe.hasDepth ? 1u : 0u);

@@ -1,7 +1,7 @@
 #include "prx/libSceAgcDriver/Execution/include/Float16ConversionProbe.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
+#include "DeviceFeature.hpp"
 
-#include <spirv/unified1/spirv.hpp>
 
 #include <algorithm>
 #include <array>
@@ -41,8 +41,8 @@ std::array<std::uint32_t, 4> BufferDescriptor(const void* data, std::uint32_t by
     return {static_cast<std::uint32_t>(address), static_cast<std::uint32_t>((address >> 32u) & 0xffffu), bytes, 0x31016facu};
 }
 
-bool Supported(const ShaderRecompiler::SpirvTarget& target, spv::Capability capability) {
-    return std::find(target.supportedCapabilities.begin(), target.supportedCapabilities.end(), static_cast<std::uint32_t>(capability)) != target.supportedCapabilities.end();
+bool Supported(const ShaderRecompiler::SpirvTarget& target, std::uint32_t capability) {
+    return std::find(target.supportedCapabilities.begin(), target.supportedCapabilities.end(), capability) != target.supportedCapabilities.end();
 }
 
 }
@@ -121,7 +121,7 @@ Float16ConversionProbeResult ProbeFloat16Conversions(VulkanDevice& device, const
         for (std::uint32_t lane = 0; lane < Halves; ++lane) halves[lane] = lane | ((lane ^ 0xa5a5u) << 16u);
         Compare(result.widen, device, target, true, false, WidenCode, halves);
     }
-    if (Supported(target, spv::CapabilityFloat16) && Supported(target, spv::CapabilityRoundingModeRTE) && (Supported(target, spv::CapabilityDenormPreserve) || target.fusedExactArithmetic)) {
+    if (Supported(target, ShaderRecompiler::DeviceFeature::Float16) && Supported(target, ShaderRecompiler::DeviceFeature::RoundingModeRTE) && (Supported(target, ShaderRecompiler::DeviceFeature::DenormPreserve) || target.fusedExactArithmetic)) {
         result.narrow.probed = true;
         const bool widen = result.widen.probed && result.widen.mismatches == 0u;
         const auto singles = Float16NarrowProbeInputs();

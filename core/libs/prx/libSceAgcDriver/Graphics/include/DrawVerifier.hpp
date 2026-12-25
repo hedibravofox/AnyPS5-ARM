@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <span>
 #include <utility>
 #include <vector>
 
@@ -32,23 +31,17 @@ struct VerifiedDraw {
     std::vector<std::pair<std::uint64_t, std::uint64_t>> writes;
     std::vector<VkImage> storageImages;
     std::shared_ptr<void> state;
-    std::uint32_t runs = 1;
-    bool twin = true;
 };
 
 struct DrawVerifier {
-    VkPipeline (*twin)(const Context& context, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo& info, std::span<const CompiledShader> shaders, VkShaderStageFlags patched) = nullptr;
     bool (*before)(VerifiedDraw& draw, VerifiedRecording& recording) = nullptr;
-    void (*between)(VerifiedDraw& draw, VerifiedRecording& recording) = nullptr;
     void (*after)(VerifiedDraw& draw, VerifiedRecording& recording) = nullptr;
     void (*skipped)(const char* reason) = nullptr;
     bool (*full)() = nullptr;
-    bool (*withoutTwin)() = nullptr;
 };
 
 void InstallDrawVerifier(const DrawVerifier* verifier) noexcept;
 const DrawVerifier* InstalledDrawVerifier() noexcept;
-bool DrawsCompareSpirv() noexcept;
 
 }
 

@@ -1,15 +1,23 @@
 #ifndef ANYPS5_TESTS_REFERENCERUNS_HPP
 #define ANYPS5_TESTS_REFERENCERUNS_HPP
 
+#include "prx/libSceAgcDriver/Execution/include/MslReference.hpp"
 #include "VulkanTestDevice.hpp"
 #include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
+#include <span>
+#include <sstream>
 #include <string>
 #include <system_error>
+#include <vector>
 #include <fcntl.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -59,6 +67,67 @@ inline Outcome Run(const char* self, const std::string& mode, const std::string&
 
 inline void Expect(const Outcome& outcome, const std::string& part) {
     AgcDriver::Graphics::Require((outcome.text.find(part) != std::string::npos), "a check did not report \"" + part + "\"");
+}
+
+struct Result {
+    std::uint64_t bytes = 0;
+    std::string hash;
+    std::string records;
+    std::uint64_t kept = 0;
+};
+
+struct Entry {
+    std::string order = "fixed";
+    std::string before = "0";
+    std::vector<Result> results;
+};
+
+using Entries = std::map<std::string, Entry>;
+
+inline std::string Hex(std::uint64_t value) {
+    char text[24];
+    std::snprintf(text, sizeof(text), "%016llx", static_cast<unsigned long long>(value));
+    return text;
+}
+
+inline void Write(const std::string& path, const std::string& gpu, const Entries& entries, std::span<const std::byte> kept = {}) {
+    std::ofstream file(path);
+    file << AgcDriver::Metal::ReferenceHeader(gpu);
+    for (const auto& [name, entry] : entries) {
+        file << name << ' ' << entry.order << " program 0 modules - before " << entry.before << " kept ";
+        if (entry.order == "fixed") {
+            file << '-';
+        } else {
+            file << 0;
+            for (const auto& result : entry.results) file << '+' << result.kept;
+        }
+        file << " results";
+        for (const auto& result : entry.results) file << ' ' << result.bytes << ':' << result.hash << ':' << result.hash << result.records;
+        file << '\n';
+    }
+    std::ofstream bytes(path + ".kept", std::ios::binary);
+    bytes.write(reinterpret_cast<const char*>(kept.data()), static_cast<std::streamsize>(kept.size()));
+    file.close();
+    bytes.close();
+    AgcDriver::Graphics::Require(file.good() && bytes.good(), "the record cannot be written");
+}
+
+inline Entry Read(const Outcome& outcome, const std::string& name) {
+    const std::string marker = "it writes other targets than in the record: before ";
+    std::istringstream lines(outcome.text);
+    for (std::string line; std::getline(lines, line);) {
+        const auto at = line.find(marker);
+        if (!line.starts_with("[msl-reference] " + name + ',') || at == std::string::npos) continue;
+        std::istringstream words(line.substr(at + marker.size()));
+        Entry entry;
+        std::string word;
+        words >> entry.before >> word;
+        while (words >> word) entry.results.push_back({std::stoull(word), word.substr(word.find(':') + 1u), {}, 0u});
+        AgcDriver::Graphics::Require(!entry.results.empty(), "the check names no target of " + name);
+        return entry;
+    }
+    AgcDriver::Graphics::Require(false, "the check does not say what " + name + " wrote");
+    return {};
 }
 
 }

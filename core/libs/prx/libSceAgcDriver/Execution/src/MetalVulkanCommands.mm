@@ -29,19 +29,12 @@ namespace AgcDriver::Metal {
 
 namespace {
 
-constexpr NSUInteger TessellationSetupBytes = 80;
-constexpr NSUInteger TessellationSetupStage = 0;
-constexpr NSUInteger TessellationSetupVertexGroups = 24;
-constexpr NSUInteger TessellationSetupControlGroups = 36;
-constexpr NSUInteger TessellationSetupParams = 48;
-constexpr NSUInteger TessellationSetupPatches = 64;
 
 constexpr NSUInteger IndirectFanTriangles = 65534;
 
 std::atomic<std::uint64_t> FanDrawsByCount{0};
 std::atomic<std::uint64_t> FanDrawsIndexed{0};
 std::atomic<std::uint64_t> FanDrawsIndirect{0};
-std::atomic<std::uint64_t> TessellatedDrawsRefused{0};
 
 constexpr const char* RectSource = R"(#include <metal_stdlib>
 using namespace metal;
@@ -345,18 +338,6 @@ struct Encoding {
         return state;
     }
 
-    id<MTLComputePipelineState> TessellationSetup() {
-        std::lock_guard lock(device->libraryMutex);
-        if (device->tessellationSetup != nil) return device->tessellationSetup;
-        NSError* error = nil;
-        id<MTLLibrary> library = [device->metal newLibraryWithSource:[NSString stringWithUTF8String:TessellationSetupSource] options:nil error:&error];
-        id<MTLFunction> function = library != nil ? [library newFunctionWithName:@"setup"] : nil;
-        id<MTLComputePipelineState> state = function != nil ? [device->metal newComputePipelineStateWithFunction:function error:&error] : nil;
-        if (state == nil) throw std::runtime_error(std::string("Metal backend: the indirect tessellation setup kernel failed to build: ") + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
-        device->tessellationSetup = state;
-        return state;
-    }
-
     id<MTLBuffer> FanPattern(NSUInteger triangles) {
         std::lock_guard lock(device->libraryMutex);
         if (device->fanTriangles >= triangles) return device->fanPattern;
@@ -495,71 +476,6 @@ struct Encoding {
         const RectDraw rect;
         [render setVertexBytes:&rect length:sizeof(rect) atIndex:RectDrawBufferIndex];
         for (std::uint32_t i = 0; i < count; ++i) [render drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:list indirectBufferOffset:i * sizeof(MTLDrawPrimitivesIndirectArguments)];
-    }
-
-    void DrawTessellatedIndirect(id<MTLBuffer> arguments, NSUInteger offset) {
-        if (render == nil) throw std::runtime_error("Metal backend: a draw outside a render pass");
-        const auto& pipeline = *graphicsPipeline;
-        if (pipeline.inputControlPoints == 0) throw std::runtime_error("Metal backend: a tessellation pipeline with no patch control points");
-        if (pipeline.tessellationText) throw MetalUnsupported("Metal backend: indirect tessellated draws with the stages' Metal text are not implemented");
-        if ((offset & 3u) != 0) throw std::runtime_error("Metal backend: an indirect draw at an unaligned offset");
-        const NSUInteger patches = IndirectTessellationPatches(pipeline.inputControlPoints);
-        const NSUInteger records = IndirectTessellationRecordPatches(pipeline.inputControlPoints, pipeline.outputControlPoints, static_cast<std::uint32_t>(pipeline.controlGroup));
-        id<MTLBuffer> vertexOutput = Transient(pipeline.vertexStride * IndirectTessellationVertices);
-        id<MTLBuffer> controlOutput = Transient(pipeline.controlStride * pipeline.outputControlPoints * records);
-        id<MTLBuffer> patchOutput = Transient(pipeline.patchStride * records);
-        id<MTLBuffer> factors = Transient(sizeof(MTLQuadTessellationFactorsHalf) * patches);
-        id<MTLBuffer> setup = Transient(TessellationSetupBytes);
-        const auto limits = IndirectTessellationLimits(pipeline.inputControlPoints, pipeline.outputControlPoints, static_cast<std::uint32_t>(pipeline.vertexKernels[0].threadExecutionWidth), static_cast<std::uint32_t>(pipeline.controlGroup));
-        auto setupState = TessellationSetup();
-        SuspendRender();
-        auto encoder = Compute();
-        [encoder setComputePipelineState:setupState];
-        [encoder setBuffer:arguments offset:offset atIndex:0];
-        [encoder setBytes:limits.data() length:sizeof(limits) atIndex:1];
-        [encoder setBuffer:setup offset:0 atIndex:2];
-        id<MTLBuffer> refusal = [device->metal newBufferWithLength:TessellationSetupRefusalWords * sizeof(std::uint32_t) options:MTLResourceStorageModeShared];
-        if (refusal == nil) throw std::runtime_error("Metal backend: cannot allocate the refusal record of an indirect tessellated draw");
-        [encoder setBuffer:refusal offset:0 atIndex:3];
-        [encoder dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
-        End();
-        [commands addCompletedHandler:^(id<MTLCommandBuffer>) {
-            const auto* words = static_cast<const std::uint32_t*>(refusal.contents);
-            if (words[0] == 0u) return;
-            const auto refused = TessellatedDrawsRefused.fetch_add(1, std::memory_order_relaxed) + 1;
-            if (refused <= 8 || refused % 1024 == 0) std::fprintf(stderr, "[metal] an indirect tessellated draw of %u vertices x %u instances exceeds the scratch limit of %u vertices and was not drawn (%llu so far)\n", words[1], words[2], IndirectTessellationVertices, static_cast<unsigned long long>(refused));
-        }];
-        encoder = Compute();
-        [encoder setComputePipelineState:pipeline.vertexKernels[0]];
-        BindGraphicsSets(encoder);
-        for (std::uint32_t binding = 0; binding < TessellatedVertexBindings; ++binding) {
-            if (vertexBuffers[binding].first != nil) [encoder setBuffer:vertexBuffers[binding].first offset:vertexBuffers[binding].second atIndex:VertexBufferBase + binding];
-        }
-        [encoder setBuffer:vertexOutput offset:0 atIndex:TessellationOutputBufferIndex];
-        [encoder setStageInRegionWithIndirectBuffer:setup indirectBufferOffset:TessellationSetupStage];
-        [encoder dispatchThreadgroupsWithIndirectBuffer:setup indirectBufferOffset:TessellationSetupVertexGroups threadsPerThreadgroup:MTLSizeMake(pipeline.vertexKernels[0].threadExecutionWidth, 1, 1)];
-        End();
-        encoder = Compute();
-        [encoder setComputePipelineState:pipeline.controlKernel];
-        BindGraphicsSets(encoder);
-        [encoder setBuffer:vertexOutput offset:0 atIndex:TessellationInputBufferIndex];
-        [encoder setBuffer:controlOutput offset:0 atIndex:TessellationOutputBufferIndex];
-        [encoder setBuffer:patchOutput offset:0 atIndex:TessellationPatchOutputBufferIndex];
-        [encoder setBuffer:factors offset:0 atIndex:TessellationFactorBufferIndex];
-        [encoder setBuffer:setup offset:TessellationSetupParams atIndex:TessellationParamsBufferIndex];
-        [encoder dispatchThreadgroupsWithIndirectBuffer:setup indirectBufferOffset:TessellationSetupControlGroups threadsPerThreadgroup:MTLSizeMake(pipeline.controlGroup, 1, 1)];
-        End();
-        computeBindings.dirty = true;
-        computePushDirty = true;
-        OpenRender();
-        PrepareDraw();
-        [render setVertexBuffer:controlOutput offset:0 atIndex:TessellationInputBufferIndex];
-        [render setVertexBuffer:patchOutput offset:0 atIndex:TessellationPatchInputBufferIndex];
-        vertexDirty |= ~((1u << TessellatedVertexBindings) - 1u);
-        [render setVertexBuffer:factors offset:0 atIndex:TessellationFactorBufferIndex];
-        [render setVertexBuffer:setup offset:TessellationSetupParams atIndex:TessellationParamsBufferIndex];
-        [render setTessellationFactorBuffer:factors offset:0 instanceStride:0];
-        [render drawPatches:pipeline.outputControlPoints patchIndexBuffer:nil patchIndexBufferOffset:0 indirectBuffer:setup indirectBufferOffset:TessellationSetupPatches];
     }
 
     struct TessellationOutputs {
@@ -3021,10 +2937,7 @@ void DrawIndirect(VkCommandBuffer buffer, VkBuffer arguments, std::uint64_t offs
     MatchBarePassSamples(buffer);
     const auto located = Located(arguments, offset);
     Record(buffer, [=](Encoding& encoding) {
-        if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) {
-            for (std::uint32_t i = 0; i < count; ++i) encoding.DrawTessellatedIndirect(located.first, located.second + i * stride);
-            return;
-        }
+        if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) throw MetalUnsupported("Metal backend: indirect tessellated draws are not implemented");
         if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->rectList) {
             encoding.DrawRectsIndirect(located.first, located.second, count, stride);
             return;

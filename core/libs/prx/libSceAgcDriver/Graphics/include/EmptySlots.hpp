@@ -15,7 +15,6 @@ struct EmptySlot {
     EmptySlotKind kind;
     const char* stage;
     const char* resource;
-    std::uint64_t spirv;
     std::uint64_t msl;
     std::uint32_t binding;
     std::uint32_t element;

@@ -6187,7 +6187,7 @@ void ShaderResources::noteEmptySlots(const CompiledShader& shader) const {
             } else if (binding.kind == ShaderRecompiler::DescriptorKind::SampledImage ? !IsNullSampledTextureResource(words) : !IsNullTextureResource(words)) {
                 continue;
             }
-            NoteEmptySlot({kind, stage, buffer ? "buffer" : "image", program.spirv.ContentHash().low, program.msl.ContentHash().low, binding.binding, element}, words);
+            NoteEmptySlot({kind, stage, buffer ? "buffer" : "image", program.msl.ContentHash().low, binding.binding, element}, words);
         }
     }
 }

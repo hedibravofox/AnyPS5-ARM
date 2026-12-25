@@ -8,7 +8,6 @@
 
 namespace AgcDriver::Metal {
 
-void InstallMslDrawVerifier() noexcept;
 void InstallMslDrawChecker() noexcept;
 std::shared_ptr<Graphics::Buffer> RecordReferenceRestore(const Graphics::Context& context, VkCommandBuffer commands, const ReferenceRestore& restore, const Graphics::Buffer& before, const std::function<void(std::shared_ptr<Graphics::Buffer>)>& keep);
 

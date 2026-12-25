@@ -98,60 +98,6 @@ ShaderRecompiler::ShaderPixelStageInfo PixelInfo(std::uint32_t shaderControl) {
 constexpr std::uint32_t ImageElements = 2u;
 constexpr std::uint32_t StorageFloat2DHeap = ShaderRecompiler::RuntimeAbi::FirstStorageImageBinding + 2u;
 
-void Emit(std::vector<std::uint32_t>& output, spv::Op opcode, std::initializer_list<std::uint32_t> operands) {
-    output.push_back((static_cast<std::uint32_t>(operands.size() + 1u) << spv::WordCountShift) | static_cast<std::uint32_t>(opcode));
-    output.insert(output.end(), operands.begin(), operands.end());
-}
-
-bool StartsDeclarations(spv::Op opcode) {
-    return opcode == spv::OpUndef || opcode == spv::OpVariable || (opcode >= spv::OpTypeVoid && opcode <= spv::OpTypeForwardPointer) || (opcode >= spv::OpConstantTrue && opcode <= spv::OpSpecConstantOp);
-}
-
-void DeclareImageHeap(std::vector<std::uint32_t>& module, std::uint32_t set, std::uint32_t binding, std::uint32_t elements) {
-    Require(module.size() >= 5u && module[0] == spv::MagicNumber, "the null-image fixture module is not SPIR-V");
-    std::uint32_t scalar = 0u, floating = 0u;
-    std::size_t entry = 0u, declarations = 0u, functions = 0u;
-    for (std::size_t offset = 5u; offset < module.size();) {
-        const auto count = module[offset] >> spv::WordCountShift;
-        const auto opcode = static_cast<spv::Op>(module[offset] & spv::OpCodeMask);
-        Require(count != 0u && count <= module.size() - offset, "the null-image fixture module has a truncated instruction");
-        if (opcode == spv::OpFunction) {
-            functions = offset;
-            break;
-        }
-        if (opcode == spv::OpEntryPoint) {
-            Require(entry == 0u, "the null-image fixture module has several entry points");
-            entry = offset;
-        }
-        if (declarations == 0u && StartsDeclarations(opcode)) declarations = offset;
-        if (opcode == spv::OpTypeInt && module[offset + 2u] == 32u && module[offset + 3u] == 0u) scalar = module[offset + 1u];
-        if (opcode == spv::OpTypeFloat && module[offset + 2u] == 32u) floating = module[offset + 1u];
-        offset += count;
-    }
-    Require(entry != 0u && declarations != 0u && functions != 0u && floating != 0u, "the null-image fixture module has no entry point, declarations or scalar shader types");
-    auto id = module[3];
-    const bool declareScalar = scalar == 0u;
-    if (declareScalar) scalar = id++;
-    const auto length = id++, image = id++, array = id++, pointer = id++, variable = id++;
-    std::vector<std::uint32_t> annotations;
-    Emit(annotations, spv::OpDecorate, {variable, spv::DecorationDescriptorSet, set});
-    Emit(annotations, spv::OpDecorate, {variable, spv::DecorationBinding, binding});
-    std::vector<std::uint32_t> types;
-    if (declareScalar) Emit(types, spv::OpTypeInt, {scalar, 32u, 0u});
-    Emit(types, spv::OpConstant, {scalar, length, elements});
-    Emit(types, spv::OpTypeImage, {image, floating, spv::Dim2D, 0u, 0u, 0u, 2u, spv::ImageFormatUnknown});
-    Emit(types, spv::OpTypeArray, {array, image, length});
-    Emit(types, spv::OpTypePointer, {pointer, spv::StorageClassUniformConstant, array});
-    Emit(types, spv::OpVariable, {pointer, variable, spv::StorageClassUniformConstant});
-    module.insert(module.begin() + static_cast<std::ptrdiff_t>(functions), types.begin(), types.end());
-    module.insert(module.begin() + static_cast<std::ptrdiff_t>(declarations), annotations.begin(), annotations.end());
-    if (module[1] >= 0x00010400u) {
-        module.insert(module.begin() + static_cast<std::ptrdiff_t>(entry + (module[entry] >> spv::WordCountShift)), variable);
-        module[entry] += 1u << spv::WordCountShift;
-    }
-    module[3] = id;
-}
-
 void AttachNullImages(ShaderRecompiler::RecompileResult& result, const ShaderRecompiler::SpirvTarget& target) {
     namespace Runtime = ShaderRecompiler::RuntimeAbi;
     const auto address = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(NullBindingTexture.data()));
@@ -166,9 +112,6 @@ void AttachNullImages(ShaderRecompiler::RecompileResult& result, const ShaderRec
     images.imageAtomic = {false, false};
     images.imageAtomic64 = {false, false};
     result.bindings.push_back(std::move(images));
-    auto module = result.spirv.Copy();
-    DeclareImageHeap(module, set, binding, ImageElements);
-    result.spirv = std::move(module);
 }
 
 

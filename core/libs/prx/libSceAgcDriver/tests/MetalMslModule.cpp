@@ -71,10 +71,6 @@ void ModulesPackAndUnpack() {
     Expect(!IsMslModule({}), "no words are taken for an MSL module");
     const auto unpacked = UnpackMslModule(words);
     Expect(unpacked.source == shader.source && unpacked.entryPoint == shader.entryPoint && unpacked.workgroup == shader.workgroup, "a module does not unpack as it was packed");
-    auto keyed = words;
-    keyed[2] ^= 0x8000u;
-    const auto unkeyed = UnpackMslModule(keyed);
-    Expect(unkeyed.source == shader.source && unkeyed.entryPoint == shader.entryPoint && unkeyed.workgroup == shader.workgroup, "a module whose word 2 carries the driver's module key does not unpack as it was packed");
     for (const std::size_t length : {std::size_t{1}, std::size_t{2}, std::size_t{3}, std::size_t{4}, std::size_t{5}}) {
         auto odd = shader;
         odd.source.assign(length, 'x');
@@ -223,7 +219,7 @@ void AppendOutputsTravelWithTheModule() {
 void RequestsReachTheSource() {
     const auto words = PackMslModule(Shader());
     ShaderRequest request;
-    request.spirv = words;
+    request.words = words;
     request.entryPoint = "fill";
     request.fixedSubgroupSize = 32;
     request.sampleMask = 0x0000000fu;
@@ -241,9 +237,9 @@ void RequestsReachTheSource() {
     auto tessellated = request;
     tessellated.tessellation = TessellationRole::Control;
     Expect(Refused([&] { MslModuleTranslation(tessellated); }), "an MSL module without tessellation modes is accepted for a tessellation stage");
-    auto modes = std::vector<std::uint32_t>(tessellated.spirv.begin(), tessellated.spirv.end());
+    auto modes = std::vector<std::uint32_t>(tessellated.words.begin(), tessellated.words.end());
     modes[2] = ShaderRecompiler::MslModuleTessellationFlag | 3u << 8u | 3u << 16u;
-    tessellated.spirv = modes;
+    tessellated.words = modes;
     Expect(MslModuleTranslation(tessellated).source.ends_with(Source), "an MSL module with tessellation modes is refused for a tessellation stage");
     const std::uint32_t value = 1;
     const VkSpecializationMapEntry entry{0, 0, sizeof(value)};
@@ -276,7 +272,7 @@ void RequestsReachTheSource() {
     auto mainShader = Shader();
     mainShader.entryPoint = "main0";
     const auto mainWords = PackMslModule(mainShader);
-    main.spirv = mainWords;
+    main.words = mainWords;
     Expect(MslModuleTranslation(main).entryPoint == "main0", "a pipeline naming main does not take the module's main0");
 }
 
@@ -341,7 +337,7 @@ void StoresComeFromTheModule() {
     Expect(StageStoresMemory(ShaderRecompiler::PackMslModuleWords(unset)), "a module packed without the stores answer is taken as storing nothing");
     Expect(StageStoresMemory(PackMslModule(Shader())), "a module packed by the driver is taken as storing nothing");
     const std::vector<std::uint32_t> emptySpirv{0x07230203u, 0x00010000u, 0u, 1u, 0u};
-    Expect(!StageStoresMemory(emptySpirv), "a SPIR-V module without instructions is taken as storing");
+    Expect(Refused([&] { static_cast<void>(StageStoresMemory(emptySpirv)); }), "a SPIR-V module is read as Metal text");
 }
 
 void GraphicsPipelinesKeepTheStoresAnswer() {
@@ -393,9 +389,9 @@ void GraphicsPipelinesKeepTheStoresAnswer() {
         Expect(vkCreateShaderModule(device, &moduleInfo, nullptr, &made) == VK_SUCCESS, "vkCreateShaderModule failed");
         return made;
     };
-    const auto hoists = [&](bool fragmentStores, VkRenderPass pass = VK_NULL_HANDLE) {
+    const auto hoists = [&](const std::vector<std::uint32_t>& fragmentWords, VkRenderPass pass = VK_NULL_HANDLE) {
         const auto vertex = module(GraphicsModule(CornerSource, "corner", false));
-        const auto fragment = module(GraphicsModule(PaintSource, "paint", fragmentStores));
+        const auto fragment = module(fragmentWords);
         std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
         stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vertex, "corner", nullptr};
         stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fragment, "paint", nullptr};
@@ -422,11 +418,18 @@ void GraphicsPipelinesKeepTheStoresAnswer() {
         vkDestroyShaderModule(device, fragment, nullptr);
         return hoisted;
     };
-    Expect(hoists(false), "draws do not hoist past a pipeline whose MSL stages store nothing");
-    Expect(!hoists(true), "draws hoist past a pipeline whose MSL fragment stage stores");
+    Expect(hoists(GraphicsModule(PaintSource, "paint", false)), "draws do not hoist past a pipeline whose MSL stages store nothing");
+    Expect(!hoists(GraphicsModule(PaintSource, "paint", true)), "draws hoist past a pipeline whose MSL fragment stage stores");
     std::string refusal;
     try {
-        hoists(false, reinterpret_cast<VkRenderPass>(std::uintptr_t{1}));
+        hoists({0x07230203u, 0x00010000u, 0u, 1u, 0u});
+    } catch (const std::exception& error) {
+        refusal = error.what();
+    }
+    Expect(refusal.find("pixel stage whose module holds no Metal text") != std::string::npos, "a pipeline takes a SPIR-V fragment stage: " + refusal);
+    refusal.clear();
+    try {
+        hoists(GraphicsModule(PaintSource, "paint", false), reinterpret_cast<VkRenderPass>(std::uintptr_t{1}));
     } catch (const std::exception& error) {
         refusal = error.what();
     }

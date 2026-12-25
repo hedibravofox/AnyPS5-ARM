@@ -201,7 +201,7 @@ The app contains the program and the system libraries, and links to the dump for
 | Left Shift / Left Ctrl | L3 / R3 |
 | Escape | Options |
 | Backspace / Tab | Touchpad left / right |
-| F11 | Toggle fullscreen |
+| ⌃⌘F or F11 | Toggle fullscreen (F11 alone is Show Desktop on most Macs) |
 
 Controllers that SDL recognizes, such as DualSense, DualShock and Xbox pads, work automatically. To change the keyboard and mouse bindings, see [INPUT_MAPPING.md](INPUT_MAPPING.md).
 

@@ -8,20 +8,22 @@ This is an independent fork of [AnyTogether/AnyPS5-ARM](https://github.com/AnyTo
 
 ## How it works
 
+The engine has three parts of its own: **Calque** for the game's code, **Reflet** for its shaders and **Alliage** for its graphics.
+
 ```mermaid
 flowchart LR
-    code["Game code<br/>(x86-64)"] -->|translated once,<br/>when the app is made| arm["Native Mac code<br/>(arm64)"]
-    shaders["Game shaders<br/>(PS5 GPU code)"] -->|translated while<br/>the game runs| metal["Metal shaders"]
+    code["Game code<br/>(x86-64)"] -->|Calque, once,<br/>when the app is made| arm["Native Mac code<br/>(arm64)"]
+    shaders["Game shaders<br/>(PS5 GPU code)"] -->|Reflet, while<br/>the game runs| metal["Metal shaders"]
     libs["PS5 system libraries"] -->|written anew| mac["Mac libraries<br/>(arm64)"]
     arm --> app["Mac app"]
     metal --> app
     mac --> app
 ```
 
-- **Game code:** the [translator](tools/translator) turns the whole game into arm64 code once ([design](docs/dev/NATIVE_ARM64.md)). After that, it is an ordinary Mac program.
-- **Shaders:** the [shader translator](core/shader/recompiler) reads the PS5's GPU code and writes Metal's own language. There is no other format in between. Finished shaders are kept, so they are not translated again at the next start.
+- **Calque, the game code:** the [translator](tools/translator) turns the whole game into arm64 code once ([design](docs/dev/NATIVE_ARM64.md)). After that, it is an ordinary Mac program.
+- **Reflet, the shaders:** the [shader translator](core/shader/recompiler) reads the PS5's GPU code and writes Metal's own language. There is no other format in between. Finished shaders are kept, so they are not translated again at the next start.
 - **System libraries:** the PS5's [modules](core/libs/prx) are written from scratch for the Mac.
-- **Graphics:** our own [driver](core/libs/prx/libSceAgcDriver) runs the game's GPU commands on Metal, without MoltenVK.
+- **Alliage, the graphics:** our own [driver](core/libs/prx/libSceAgcDriver) runs the game's GPU commands on Metal, without MoltenVK.
 
 ## Where we stand
 

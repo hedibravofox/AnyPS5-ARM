@@ -1186,7 +1186,7 @@ void internalComputeRefusals(const Context& context) {
     refuses("too many resources", "another number of resources", [&] { pass.Bind(VK_NULL_HANDLE, std::array{sampled, storage, storage}); });
     refuses("resources in the wrong order", "another kind of resource at 0", [&] { pass.Bind(VK_NULL_HANDLE, std::array{storage, sampled}); });
     refuses("too many push bytes", "pushes more bytes", [&] { pass.Dispatch(VK_NULL_HANDLE, std::array<std::byte, 20>{}, 1, 1, 1); });
-    refuses("no bindings", "has no bindings", [&] { const InternalCompute none(context, {"empty", DEPTH_TO_STORAGE_MSL, {8, 8, 1}, {}, 16, {}}); });
+    refuses("neither bindings nor push data", "has neither bindings nor push data", [&] { const InternalCompute none(context, {"empty", DEPTH_TO_STORAGE_MSL, {8, 8, 1}, {}, 0, {}}); });
     refuses("a push size of 18 bytes", "not whole words", [&] { const InternalCompute odd(context, {"odd", DEPTH_TO_STORAGE_MSL, {8, 8, 1}, kinds, 18, {}}); });
 }
 

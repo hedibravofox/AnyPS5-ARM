@@ -26,7 +26,7 @@ env:
   GPU_TESTS: '^(agc_|video_out|guest_video)'
   GPU_PATHS: '^core/(shader|Decoder)/|^core/libs/prx/libSce(Agc|Gnm|VideoOut)'
   WINDOW_TESTS: '^(video_out_|guest_video_|guest_hevc_metadata$|agc_driver_gcn_display_present)'
-  WINDOW_PATHS: '^core/libs/prx/(libSceVideoOut/|libSceAgcDriver/(Execution/(src/(Driver/(Lifecycle|EntryPoints)\.cpp|MetalVulkan(Present)?\.mm)|include/MetalVulkan\.hpp)|Graphics/(src/PipelineJournal\.cpp|include/PipelineJournal\.hpp)))'
+  WINDOW_PATHS: '^core/libs/prx/(libSceVideoOut/|libkernel/Pthread/src/MainThreadMacOs\.cpp$|libSceAgcDriver/(Execution/(src/(Driver/(Lifecycle|EntryPoints)\.cpp|MetalVulkan(Present)?\.mm)|include/MetalVulkan\.hpp)|Graphics/(src/PipelineJournal\.cpp|include/PipelineJournal\.hpp)))'
   # Run on every pull request the Mac job tests, next to the tests the change reaches.
   CORE_TESTS: '^(macos_|guest_libc_|guest_kernel_|agc_driver_graphics$)'
 

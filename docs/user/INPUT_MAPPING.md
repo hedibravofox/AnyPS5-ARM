@@ -78,7 +78,7 @@ Each action keeps its built-in bindings unless the shared file or the current ti
 | `TouchLeft`, `TouchRight` | Backspace, Tab |
 | `Shake` | X (reports a swinging acceleration and angular velocity while held) |
 | `ToggleMouse` | Middle mouse button, F7 |
-| `ToggleFullscreen` | F11 |
+| `ToggleFullscreen` | F11; ⌃⌘F always switches too and cannot be remapped |
 | `ToggleBorderless` | F2 |
 | `TogglePerformanceOverlay` | F10 |
 | `Screenshot` | F12 |

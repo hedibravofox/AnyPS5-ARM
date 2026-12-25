@@ -21,8 +21,8 @@ add_library(libSceVideoOut SHARED EXCLUDE_FROM_ALL
         ${CMAKE_CURRENT_SOURCE_DIR}/src/HostHdrProbe.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../libkernel/Time/TimedWait.cpp
 )
-target_sources(libSceVideoOut PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/StatsOverlay.mm)
-set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/StatsOverlay.mm PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "-xobjective-c++;-fobjc-arc")
+target_sources(libSceVideoOut PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/StatsOverlay.mm ${CMAKE_CURRENT_SOURCE_DIR}/src/MacFullscreen.mm)
+set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/StatsOverlay.mm ${CMAKE_CURRENT_SOURCE_DIR}/src/MacFullscreen.mm PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "-xobjective-c++;-fobjc-arc")
 target_link_libraries(libSceVideoOut PRIVATE "-framework AppKit" "-framework IOKit" "-framework CoreFoundation")
 
 target_include_directories(libSceVideoOut PRIVATE
@@ -63,7 +63,8 @@ set_target_properties(video_out_flip_tests PROPERTIES CXX_EXTENSIONS OFF)
 if(BUILD_TESTING)
     add_test_executable(video_out_host_fullscreen_tests tests/HostFullscreen.cpp)
     target_include_directories(video_out_host_fullscreen_tests PRIVATE ${LIBS_INCLUDE_DIR} ${ANYPS5_SDL2_INCLUDE_DIR})
-    target_link_libraries(video_out_host_fullscreen_tests PRIVATE libSceVideoOut libSceAgcDriver libkernel libc)
+    target_link_libraries(video_out_host_fullscreen_tests PRIVATE libSceVideoOut libSceAgcDriver libkernel libc "-framework AppKit" "-framework CoreGraphics" "-framework CoreFoundation")
+    set_source_files_properties(tests/HostFullscreen.cpp PROPERTIES COMPILE_OPTIONS "-xobjective-c++;-fobjc-arc")
     add_test(NAME video_out_host_fullscreen COMMAND video_out_host_fullscreen_tests)
     set_tests_properties(video_out_host_fullscreen PROPERTIES TIMEOUT 20)
     add_test_executable(video_out_output_mode_policy_tests tests/OutputModePolicy.cpp)
@@ -130,6 +131,10 @@ if(BUILD_TESTING)
         "SDL video driver for VideoOut flip tests")
     add_test(NAME video_out_host_fullscreen_window COMMAND video_out_host_fullscreen_tests window)
     set_tests_properties(video_out_host_fullscreen_window PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77 RESOURCE_LOCK videoout_app0 ENVIRONMENT "SDL_VIDEODRIVER=${ANYPS5_VIDEO_OUT_TEST_DRIVER}")
+    foreach(switchMode IN ITEMS switch_times switch_by_mac switch_refused switch_late)
+        add_test(NAME video_out_fullscreen_${switchMode} COMMAND video_out_host_fullscreen_tests ${switchMode})
+        set_tests_properties(video_out_fullscreen_${switchMode} PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77 RESOURCE_LOCK videoout_app0 ENVIRONMENT "SDL_VIDEODRIVER=${ANYPS5_VIDEO_OUT_TEST_DRIVER}")
+    endforeach()
     add_test(NAME video_out_host_fullscreen_failed_create COMMAND video_out_host_fullscreen_tests failedcreate)
     set_tests_properties(video_out_host_fullscreen_failed_create PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77 RESOURCE_LOCK videoout_app0 ENVIRONMENT "SDL_VIDEODRIVER=${ANYPS5_VIDEO_OUT_TEST_DRIVER}")
 

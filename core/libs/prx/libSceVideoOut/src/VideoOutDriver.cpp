@@ -898,6 +898,7 @@ void VideoOutDriver::presentLoop(std::stop_token token, std::promise<void>& star
                     const std::unique_ptr<char, decltype(&SDL_free)> extendedText(event.type == SDL_TEXTEDITING_EXT ? event.editExt.text : nullptr, SDL_free);
                     if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE) windowCloseSeen = true;
                     if (event.type == SDL_QUIT) return true;
+                    if (IsFullscreenShortcut(event)) continue;
                     const bool padOwnedMouse = padInput->MouseModeEnabled();
                     padInput->HandleEvent(event, window);
                     if (window.Handle() != nullptr) {
@@ -909,6 +910,7 @@ void VideoOutDriver::presentLoop(std::stop_token token, std::promise<void>& star
                         dialogInput->HandleEvent(event, SDL_GetWindowID(window.Handle()));
                     }
                 }
+                window.ServeSwitches();
                 padInput->Update(window);
                 updateDisplayRefreshRate();
                 return false;

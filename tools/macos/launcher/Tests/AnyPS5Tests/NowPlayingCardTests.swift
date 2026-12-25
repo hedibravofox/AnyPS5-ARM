@@ -210,7 +210,7 @@ final class NowPlayingCardTests: XCTestCase {
         XCTAssertEqual(try behaviour(model).first { $0.id == "nowPlayingCard" }?.detail?.hasPrefix("Shows what Spotify or Music is playing"), true)
         model.nowPlayingRead([], denied: [.spotify])
         let row = try XCTUnwrap(try behaviour(model).first { $0.id == "nowPlayingCard" })
-        XCTAssertEqual(row.detail, "macOS does not let AnyPS5 read Spotify or Music. Allow it in System Settings, Privacy & Security, Automation, AnyPS5.")
+        XCTAssertEqual(row.detail, "macOS does not let AnyPS5 for Mac read Spotify or Music. Allow it in System Settings, Privacy & Security, Automation, AnyPS5 for Mac.")
         guard case .toggle(_, let set) = row.kind else { return XCTFail("not a toggle") }
         set(false)
         XCTAssertEqual(players.forgotten, 0)

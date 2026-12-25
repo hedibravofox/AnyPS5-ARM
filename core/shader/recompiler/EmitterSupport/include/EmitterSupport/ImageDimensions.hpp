@@ -10,7 +10,6 @@ inline constexpr std::uint32_t NoImageComponent = 0xffffffffu;
 
 struct RdnaImageDimensionInfo {
     RdnaImageDimension dimension;
-    std::uint32_t spirvDimension;
     std::uint32_t coordinateComponents;
     std::uint32_t spatialComponents;
     std::uint32_t arrayed;

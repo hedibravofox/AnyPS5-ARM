@@ -52,7 +52,6 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
-#include <spirv/unified1/spirv.hpp>
 
 namespace ShaderRecompiler {
 
@@ -1901,7 +1900,7 @@ private:
             clipDistances += 2u;
         }
         if (position && clipDistances < MaxClipDistances) {
-            if (std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityClipDistance)) == target.supportedCapabilities.end()) throw std::runtime_error("MSL emitter: clipping a primitive with an all-zero clip position needs clip distances on the target device");
+            if (std::ranges::find(target.supportedCapabilities, DeviceFeature::ClipDistance) == target.supportedCapabilities.end()) throw std::runtime_error("MSL emitter: clipping a primitive with an all-zero clip position needs clip distances on the target device");
             zeroPositionClip = clipDistances;
             clipDistances += 1u;
         }
@@ -2696,7 +2695,7 @@ private:
     }
 
     bool QuadRead(std::uint32_t control) const {
-        return pixelStage && control <= 0xffu && std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityGroupNonUniformQuad)) != target.supportedCapabilities.end();
+        return pixelStage && control <= 0xffu && std::ranges::find(target.supportedCapabilities, DeviceFeature::GroupNonUniformQuad) != target.supportedCapabilities.end();
     }
 
     std::string QuadLane(const std::string& name, const std::string& value, std::uint32_t control) {
@@ -3011,7 +3010,7 @@ private:
         if (memory.kind != ResourceKind::Buffer) throw MslNotYet("buffer access of resource kind " + Decimal(static_cast<std::uint32_t>(memory.kind)));
         if (memory.gpuDescriptor) throw MslNotYet("buffer through a GPU descriptor");
         if (memory.formatted && !formats) throw MslNotYet("formatted buffer access");
-        if (memory.coherent && std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityInt64Atomics)) != target.supportedCapabilities.end()) throw MslNotYet("coherent buffer access with 64-bit atomics");
+        if (memory.coherent && std::ranges::find(target.supportedCapabilities, DeviceFeature::Int64Atomics) != target.supportedCapabilities.end()) throw MslNotYet("coherent buffer access with 64-bit atomics");
         if (memory.dataBits != 32u && !(subwords && (memory.dataBits == 8u || memory.dataBits == 16u))) throw MslNotYet("buffer access of " + Decimal(memory.dataBits) + " bits");
         const IrValue* handle = instruction.Argument(0)->Resolve();
         if (handle->Opcode() != IrOpcode::GetBufferResource || handle->ArgumentCount() != 4u) throw MslNotYet("buffer handle that is not a four-dword V#");
@@ -3638,8 +3637,8 @@ static inline uint aps5_integer_half(uint value) {
         return std::string("atomic_thread_fence(") + (target.deviceAtomicWorkgroupMemoryBarriers ? "mem_flags::mem_threadgroup" : "mem_flags::mem_device") + ", memory_order_seq_cst, thread_scope_device);";
     }
 
-    void RefuseNativeAtomics64(spv::Capability capability) const {
-        if (std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(capability)) != target.supportedCapabilities.end()) throw MslNotYet("64-bit atomics on a target with 64-bit atomics");
+    void RefuseNativeAtomics64(std::uint32_t capability) const {
+        if (std::ranges::find(target.supportedCapabilities, capability) != target.supportedCapabilities.end()) throw MslNotYet("64-bit atomics on a target with 64-bit atomics");
     }
 
     std::string Qword(const IrValue& instruction, std::size_t index) const {
@@ -4126,7 +4125,7 @@ static inline uint aps5_integer_half(uint value) {
         const auto& shaderInfo = program.Info();
         std::uint32_t aliasImage = NoTable;
         std::vector<std::uint32_t> aliasModes;
-        if (!memory.imagePacked && image.table == NoTable && !memory.imageHasMip && memory.imageDimension == image.dimension && std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityStorageImageReadWithoutFormat)) != target.supportedCapabilities.end()) {
+        if (!memory.imagePacked && image.table == NoTable && !memory.imageHasMip && memory.imageDimension == image.dimension && std::ranges::find(target.supportedCapabilities, DeviceFeature::StorageImageReadWithoutFormat) != target.supportedCapabilities.end()) {
             aliasImage = ResourceMaterializer::StorageReadImage(shaderInfo, memory.resource);
             if (aliasImage != NoTable && aliasImage < shaderInfo.runtimeImageModes.size()) {
                 const auto& aliasRuntime = shaderInfo.runtimeImageModes[aliasImage];
@@ -4539,7 +4538,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         operands.texture = Texture(image, memory.resource);
         operands.value = Arg(instruction, 2);
         if (image.atomic64) {
-            RefuseNativeAtomics64(spv::CapabilityInt64ImageEXT);
+            RefuseNativeAtomics64(DeviceFeature::Int64Image);
             atomics64 = true;
             std::vector<std::string> texel;
             for (std::uint32_t index = 0; index < info.coordinateComponents; ++index) texel.push_back(coordinate(index));
@@ -4754,7 +4753,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         std::string sampleColumn;
         if (info.multisampled != 0u) {
             if (memory.imagePacked) throw MslNotYet("packed multisampled image store");
-            if (std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityStorageImageMultisample)) != target.supportedCapabilities.end()) throw MslNotYet("multisampled image store on a target with multisampled storage images");
+            if (std::ranges::find(target.supportedCapabilities, DeviceFeature::StorageImageMultisample) != target.supportedCapabilities.end()) throw MslNotYet("multisampled image store on a target with multisampled storage images");
             if (image.targetMerge) throw MslNotYet("multisampled image store beside a color target merge");
             if (dynamicMips) throw std::runtime_error("MSL emitter: a multisampled image store through dynamic mips");
             if (addressed.multisampled == 0u || memory.imageAddressComponents <= addressed.coordinateComponents) throw std::runtime_error("MSL emitter: a multisampled image store has no sample index");
@@ -5298,7 +5297,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
                     values[index] = std::to_string(static_cast<std::int32_t>(field ^ 0x20u) - 0x20);
                 }
             } else {
-                const bool gatherExtended = std::find(target.supportedCapabilities.begin(), target.supportedCapabilities.end(), static_cast<std::uint32_t>(spv::CapabilityImageGatherExtended)) != target.supportedCapabilities.end();
+                const bool gatherExtended = std::find(target.supportedCapabilities.begin(), target.supportedCapabilities.end(), DeviceFeature::ImageGatherExtended) != target.supportedCapabilities.end();
                 const bool operand = target.nonConstantImageOffsets && gatherExtended;
                 if (!operand && !foldsOffset) throw MslNotYet("image sample with a texel offset that is not a constant");
                 if (memory.imageAddressComponents <= layout.offset) throw std::runtime_error("MSL emitter: an image address has no texel offset");
@@ -5391,7 +5390,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         std::string viewClamp;
         const bool descriptorClamp = target.shaderImageMinLod && image.table == NoTable;
         if (layout.clamp != NoImageComponent || descriptorClamp) {
-            if (std::find(target.supportedCapabilities.begin(), target.supportedCapabilities.end(), static_cast<std::uint32_t>(spv::CapabilityMinLod)) == target.supportedCapabilities.end()) throw std::runtime_error("MSL emitter: clamps an LOD without the device's shaderResourceMinLod");
+            if (std::find(target.supportedCapabilities.begin(), target.supportedCapabilities.end(), DeviceFeature::MinLod) == target.supportedCapabilities.end()) throw std::runtime_error("MSL emitter: clamps an LOD without the device's shaderResourceMinLod");
             if (layout.clamp != NoImageComponent) lodClamp = ImageAddressF32(address, memory, layout.clamp);
             if (descriptorClamp) {
                 const auto id = PipelineSpecialization::MinLodBase + memory.resource;
@@ -6221,8 +6220,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
     }
 
     bool NativeHalf() const {
-        const auto supported = [&](spv::Capability capability) { return std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(capability)) != target.supportedCapabilities.end(); };
-        return supported(spv::CapabilityFloat16) && supported(spv::CapabilityRoundingModeRTE) && (supported(spv::CapabilityDenormPreserve) || target.fusedExactArithmetic);
+        const auto supported = [&](std::uint32_t capability) { return std::ranges::find(target.supportedCapabilities, capability) != target.supportedCapabilities.end(); };
+        return supported(DeviceFeature::Float16) && supported(DeviceFeature::RoundingModeRTE) && (supported(DeviceFeature::DenormPreserve) || target.fusedExactArithmetic);
     }
 
     bool NarrowHalfNans() const {
@@ -6360,7 +6359,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
     }
 
     bool ByteStores(const MemoryInfo& memory) const {
-        const bool capable = std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityStorageBuffer8BitAccess)) != target.supportedCapabilities.end();
+        const bool capable = std::ranges::find(target.supportedCapabilities, DeviceFeature::StorageBuffer8BitAccess) != target.supportedCapabilities.end();
         return capable && !(target.coherentBufferAtomics && memory.coherent);
     }
 
@@ -7405,7 +7404,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     void AddressAtomic64(const IrValue& instruction) {
         const auto& memory = AddressMemory(instruction);
-        RefuseNativeAtomics64(spv::CapabilityInt64Atomics);
+        RefuseNativeAtomics64(DeviceFeature::Int64Atomics);
         if (memory.kind == ResourceKind::Scratch) throw MslNotYet("scratch atomic");
         if (memory.kind != ResourceKind::Global && memory.kind != ResourceKind::Flat) throw std::runtime_error("MSL emitter: an atomic on a scalar address resource");
         if (!program.Info().bdaWrites) throw std::runtime_error("MSL emitter: an address atomic in a program without BDA writes");
@@ -7544,7 +7543,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
     }
 
     void RequireBufferAtomic64(const IrValue& instruction) const {
-        RefuseNativeAtomics64(spv::CapabilityInt64Atomics);
+        RefuseNativeAtomics64(DeviceFeature::Int64Atomics);
         if (!requirements.bufferInt64AtomicsExact && !IsSplittableBufferAtomic64(&instruction)) throw std::runtime_error("MSL emitter: a 64-bit buffer atomic that cannot be split in a program without exact 64-bit atomics");
     }
 
@@ -7889,7 +7888,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             if (target.fusedExactArithmetic) return Define(instruction, "as_type<uint>(fma(as_type<half2>(" + a(0) + "), as_type<half2>(" + a(1) + "), as_type<half2>(0x80008000u)))");
             return Define(instruction, "as_type<uint>(" + Exact("spvFMul", "as_type<half2>(" + a(0) + ")", "as_type<half2>(" + a(1) + ")", "*") + ")");
         case IrOpcode::FPFma16x2:
-            if (std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityFMAKHR)) == target.supportedCapabilities.end()) throw MslNotYet("packed f16 fma without FMAKHR");
+            if (std::ranges::find(target.supportedCapabilities, DeviceFeature::FMA) == target.supportedCapabilities.end()) throw MslNotYet("packed f16 fma without FMAKHR");
             return Define(instruction, "as_type<uint>(fma(as_type<half2>(" + a(0) + "), as_type<half2>(" + a(1) + "), as_type<half2>(" + a(2) + ")))");
         case IrOpcode::LoadVectorWindow:
         case IrOpcode::StoreVectorWindow: {

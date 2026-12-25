@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Dispatch/DispatchCache.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
@@ -1538,7 +1539,7 @@ void RunAtomicTests(AgcDriver::VulkanDevice& device) {
 }
 
 void RunAtomic64Tests(AgcDriver::VulkanDevice& device) {
-    if (!TargetHasCapability(device.Target(), spv::CapabilityInt64ImageEXT)) {
+    if (!TargetHasCapability(device.Target(), ShaderRecompiler::DeviceFeature::Int64Image)) {
         std::puts("skipped the 64-bit table atomic rows, the device has no shaderImageInt64Atomics");
         return;
     }

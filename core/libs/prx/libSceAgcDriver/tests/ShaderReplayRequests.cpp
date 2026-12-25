@@ -1,7 +1,7 @@
+#include "DeviceFeature.hpp"
 #include "BdaAbi.hpp"
 #include "ControlFlow/RequestSerializer.hpp"
 #include "Recompiler.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <array>
 #include <cstddef>
 #include <cstdio>
@@ -29,7 +29,7 @@ int main(int argc, char** argv) try {
     srt[19] = 0xfacu;
     const std::array<std::uint32_t, 2> userData{0x200000u, 0u};
     const std::array<MemoryRegion, 1> regions{{{0x200000u, std::as_bytes(std::span(srt))}}};
-    const std::array<std::uint32_t, 4> capabilities{spv::CapabilityImageGatherExtended, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess};
+    const std::array<std::uint32_t, 4> capabilities{ShaderRecompiler::DeviceFeature::ImageGatherExtended, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess};
     const std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     RecompileRequest request{};
     request.shader = {ShaderStage::Compute, 0x22000u, code, 0, {}};
@@ -55,7 +55,7 @@ int main(int argc, char** argv) try {
         0xbf880006u, 0xd8d80200u, 0x03000002u, 0xbf8cc07fu, 0x4a020701u, 0xd8340000u, 0x00000102u, 0xbefe03c1u,
         0xbf8cc07fu, 0xbf8a0000u, 0xbf810000u,
     };
-    const std::array<std::uint32_t, 2> ldsCapabilities{spv::CapabilityShader, spv::CapabilityGroupNonUniform};
+    const std::array<std::uint32_t, 2> ldsCapabilities{ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::GroupNonUniform};
     const std::array<std::string_view, 1> ldsExtensions{"SPV_KHR_storage_buffer_storage_class"};
     RecompileRequest lds{};
     lds.shader = {ShaderStage::Compute, 0x20000u, ldsCode, 0, {}};

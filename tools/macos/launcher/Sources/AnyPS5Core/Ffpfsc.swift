@@ -421,7 +421,7 @@ enum Ffpfsc {
         } catch Failure.compressed {
             throw ArchiveError("\(url.lastPathComponent) is compressed")
         } catch Failure.unsupported(let what) {
-            throw ArchiveError("\(url.lastPathComponent) is not a kind AnyPS5 unpacks: \(what)")
+            throw ArchiveError("\(url.lastPathComponent) is not a kind AnyPS5 for Mac unpacks: \(what)")
         } catch Failure.damaged(let reason) {
             throw ArchiveError(message(url.lastPathComponent, reason))
         }

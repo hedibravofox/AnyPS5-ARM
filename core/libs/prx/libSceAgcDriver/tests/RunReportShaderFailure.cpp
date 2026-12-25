@@ -1,10 +1,10 @@
+#include "DeviceFeature.hpp"
 #include "Recompiler.hpp"
 #include "RdnaDecoder/DiagnosticSink.hpp"
 #include "RdnaDecoder/RdnaInstruction.hpp"
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
 #include "RdnaDecoder/RdnaProgram.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestWorkMark.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -41,7 +41,7 @@ constexpr std::array<std::uint32_t, 4> MovStore{0x7e020300u, 0xe0700000u, 0x8000
 constexpr std::array<std::uint32_t, 2> UnsupportedSop1{0xbe807e80u, 0xbf810000u};
 
 RecompileResult recompile(std::span<const std::uint32_t> code, bool useCache) {
-    const std::array<std::uint32_t, 2> capabilities{spv::CapabilityShader, spv::CapabilityGroupNonUniform};
+    const std::array<std::uint32_t, 2> capabilities{ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::GroupNonUniform};
     const std::array<std::uint32_t, 4> userData{0x10000000u, 0x00100000u, 0x40u, 0x00027facu};
     const std::array<std::string_view, 1> extensions{"SPV_KHR_storage_buffer_storage_class"};
     RecompileRequest request{};

@@ -1308,22 +1308,10 @@ void writeInspectionCapture(const std::filesystem::path& directory) {
     writer.Finish("{}");
 }
 
-void testColdPipelines() {
-    const auto* inherited = std::getenv("APS5_HEADLESS_PIPELINE_CACHE");
-    check(inherited != nullptr && std::string_view(inherited) == "1", "pipeline cache setting was not inherited");
-    Options options;
-    options.coldPipelines = true;
-    configureEnvironment(options);
-    check(std::getenv("APS5_HEADLESS_PIPELINE_CACHE") == nullptr, "cold replay kept the inherited pipeline cache setting");
+void testReplayEnvironment() {
+    check(std::getenv("APS5_FRAME_CAPTURE") != nullptr, "the capture setting was not inherited");
+    configureEnvironment();
     check(std::getenv("APS5_FRAME_CAPTURE") == nullptr, "replay kept the capture setting");
-    options.coldPipelines = false;
-    configureEnvironment(options);
-    const auto* warm = std::getenv("APS5_HEADLESS_PIPELINE_CACHE");
-    check(warm != nullptr && std::string_view(warm) == "1", "warm replay did not enable the pipeline cache");
-    setenv("APS5_HEADLESS_PIPELINE_CACHE", "0", 1);
-    options.coldPipelines = true;
-    configureEnvironment(options);
-    check(std::getenv("APS5_HEADLESS_PIPELINE_CACHE") == nullptr, "cold replay kept a present zero pipeline cache setting");
 }
 
 std::optional<std::pair<std::uint64_t, std::byte>> lastRecorded(const FrameCaptureReader& reader, const std::byte* at) {
@@ -1539,7 +1527,7 @@ int main(int argc, char** argv) {
         else if (mode == "read_trapped" || mode == "read_trapped_deferred") {
             if (!testReadTrappedPages(directory, mode == "read_trapped_deferred")) return 77;
         }
-        else if (mode == "environment") testColdPipelines();
+        else if (mode == "environment") testReplayEnvironment();
         else if (mode == "shader" || mode == "shader_host") testShaderCode(directory, mode == "shader_host");
         else throw std::runtime_error("unknown test");
         if (mode != "reservation_failure") AgcDriverShutdown_nid_postfix();

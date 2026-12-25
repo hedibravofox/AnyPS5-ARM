@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libc/include/HostThreadLocal.hpp"
 #include "Recompiler.hpp"
 #include "RdnaDecoder/DiagnosticSink.hpp"
@@ -63,7 +64,6 @@
 #include <stdexcept>
 #include <string>
 #include <ControlFlow/RequestSerializer.hpp>
-#include <spirv/unified1/spirv.hpp>
 
 namespace ShaderRecompiler {
 
@@ -157,13 +157,13 @@ ShaderStageInputInfo RequestInputInfo(const RecompileRequest& request) {
         tessellationCopy = *request.graphics->tessellation;
         tessellationCopy->instancePatches = TessellationInstancePatches(request);
         const auto& capabilities = request.target.supportedCapabilities;
-        tessellationCopy->drawParameters = std::find(capabilities.begin(), capabilities.end(), static_cast<std::uint32_t>(spv::CapabilityDrawParameters)) != capabilities.end();
+        tessellationCopy->drawParameters = std::find(capabilities.begin(), capabilities.end(), DeviceFeature::DrawParameters) != capabilities.end();
     }
     const auto* tessellation = tessellationCopy ? &*tessellationCopy : nullptr;
     const auto stage = toShaderStageKind(request.shader.stage);
     constexpr std::uint32_t CullDistanceEnables = 0x0000ff00u;
     const auto& capabilities = request.target.supportedCapabilities;
-    const bool cullDistance = std::find(capabilities.begin(), capabilities.end(), static_cast<std::uint32_t>(spv::CapabilityCullDistance)) != capabilities.end();
+    const bool cullDistance = std::find(capabilities.begin(), capabilities.end(), DeviceFeature::CullDistance) != capabilities.end();
     if (!cullDistance && request.context.vertex && (request.context.vertex->paClVsOutCntl & CullDistanceEnables) != 0u) {
         auto context = request.context;
         auto& control = context.vertex->paClVsOutCntl;
@@ -302,20 +302,20 @@ IrProgram PrepareResourceProgram(const RecompileRequest& request, ShaderPreparat
     const bool emulatedBarycentrics = stageKind == ShaderStageKind::Pixel && request.graphics.has_value() && request.graphics->emulateBarycentrics;
     translateOptions.fragmentShaderBarycentricEnabled = emulatedBarycentrics || (request.target.fragmentShaderBarycentricEnabled && !hostInterpolationFirst);
     translateOptions.relaxedFloat = request.target.relaxedFloat;
-    const auto supports = [&](spv::Capability capability) { return std::ranges::find(request.target.supportedCapabilities, static_cast<std::uint32_t>(capability)) != request.target.supportedCapabilities.end(); };
-    translateOptions.nativeFloat16 = supports(spv::CapabilityFloat16) && supports(spv::CapabilityRoundingModeRTE) && (supports(spv::CapabilityDenormPreserve) || request.target.fusedExactArithmetic);
-    translateOptions.interpolationFunctions = supports(spv::CapabilityInterpolationFunction);
+    const auto supports = [&](std::uint32_t capability) { return std::ranges::find(request.target.supportedCapabilities, capability) != request.target.supportedCapabilities.end(); };
+    translateOptions.nativeFloat16 = supports(DeviceFeature::Float16) && supports(DeviceFeature::RoundingModeRTE) && (supports(DeviceFeature::DenormPreserve) || request.target.fusedExactArithmetic);
+    translateOptions.interpolationFunctions = supports(DeviceFeature::InterpolationFunction);
     translateOptions.centerBarycentrics = translateOptions.interpolationFunctions;
-    translateOptions.nativeFloat16Fma = translateOptions.nativeFloat16 && supports(spv::CapabilityFMAKHR);
+    translateOptions.nativeFloat16Fma = translateOptions.nativeFloat16 && supports(DeviceFeature::FMA);
     translateOptions.float16HostNans = translateOptions.nativeFloat16 && request.target.float16HostNans;
     translateOptions.float16HostNanOrder = translateOptions.float16HostNans && request.target.float16HostNanOrder;
-    translateOptions.nativeInteger16 = supports(spv::CapabilityInt16);
+    translateOptions.nativeInteger16 = supports(DeviceFeature::Int16);
     translateOptions.floatMode = request.context.floatMode;
     translateOptions.float32FlushToZero = HardwareFloat32Flush(request);
-    translateOptions.float32FlushDeclared = supports(spv::CapabilityDenormFlushToZero);
+    translateOptions.float32FlushDeclared = supports(DeviceFeature::DenormFlushToZero);
     translateOptions.inputInfo = inputInfo;
     translateOptions.float32DenormPreserve = request.target.float32DenormPreserve;
-    translateOptions.float64 = supports(spv::CapabilityFloat64);
+    translateOptions.float64 = supports(DeviceFeature::Float64);
     translateOptions.coherentBufferAtomics = request.target.coherentBufferAtomics;
 
     constexpr InstructionTranslator translator;
@@ -423,7 +423,7 @@ IrProgram PrepareResourceProgram(const RecompileRequest& request, ShaderPreparat
     if (stageKind == ShaderStageKind::Pixel && !translateOptions.fragmentShaderBarycentricEnabled && !HostInterpolationChecker{}.Lower(program, *inputInfo.pixel, request.target.fragmentBarycentricBuiltins && !hostInterpolationFirst, !hostInterpolationFirst)) {
         const auto& capabilities = request.target.supportedCapabilities;
         // Host interpolation first falls back to the device's own barycentrics, which need no geometry stage.
-        if (hostInterpolationFirst || request.target.tessellation.has_value() || std::find(capabilities.begin(), capabilities.end(), static_cast<std::uint32_t>(spv::CapabilityGeometry)) != capabilities.end()) {
+        if (hostInterpolationFirst || request.target.tessellation.has_value() || std::find(capabilities.begin(), capabilities.end(), DeviceFeature::Geometry) != capabilities.end()) {
             translateOptions.fragmentShaderBarycentricEnabled = true;
             program = translator.Translate(decoded, cfg, translateOptions);
             program.Metadata().barycentricEmulation = !hostInterpolationFirst;
@@ -483,7 +483,7 @@ IrProgram PrepareResourceProgram(const RecompileRequest& request, ShaderPreparat
         for (auto& image : program.Resources().info.images) image.maxArrayLayers = request.target.maxImageArrayLayers;
     }
     static const bool narrowImageAtomicsDisabled = std::getenv("APS5_NO_NARROW_IMAGE_ATOMICS") != nullptr;
-    ResourceMaterializer::MarkNarrowImageAtomics(program, !narrowImageAtomicsDisabled && supports(spv::CapabilityStorageImageReadWithoutFormat) && supports(spv::CapabilityStorageImageWriteWithoutFormat));
+    ResourceMaterializer::MarkNarrowImageAtomics(program, !narrowImageAtomicsDisabled && supports(DeviceFeature::StorageImageReadWithoutFormat) && supports(DeviceFeature::StorageImageWriteWithoutFormat));
 
     return program;
 }
@@ -874,7 +874,7 @@ void prepareInterface(const RecompileRequest& request, IrProgram& program) {
     const auto inputInfo = RequestInputInfo(request);
     constexpr DeadCodeEliminator deadCodeEliminator;
     constexpr ResourceMaterializer resourceMaterializer;
-    const bool nativeSampleOffsets = request.target.nonConstantImageOffsets && std::find(request.target.supportedCapabilities.begin(), request.target.supportedCapabilities.end(), spv::CapabilityImageGatherExtended) != request.target.supportedCapabilities.end();
+    const bool nativeSampleOffsets = request.target.nonConstantImageOffsets && std::find(request.target.supportedCapabilities.begin(), request.target.supportedCapabilities.end(), DeviceFeature::ImageGatherExtended) != request.target.supportedCapabilities.end();
     resourceMaterializer.ApplyStaticInterface(program, nativeSampleOffsets);
 
     constexpr ConstantFolder constantFolder;
@@ -904,7 +904,7 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
     const auto inputInfo = RequestInputInfo(request);
     constexpr BindingAllocator bindingAllocator;
     program.Metadata().bindingLayoutComplete = false;
-    if (request.shader.stage == ShaderStage::Fragment && std::ranges::any_of(program.Info().outputs, [](const StageOutput& output) { return output.kind == StageOutputKind::StencilRef; }) && std::ranges::find(request.target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityStencilExportEXT)) == request.target.supportedCapabilities.end()) throw std::runtime_error("a pixel shader that exports the stencil reference needs VK_EXT_shader_stencil_export, which the device lacks");
+    if (request.shader.stage == ShaderStage::Fragment && std::ranges::any_of(program.Info().outputs, [](const StageOutput& output) { return output.kind == StageOutputKind::StencilRef; }) && std::ranges::find(request.target.supportedCapabilities, DeviceFeature::StencilExport) == request.target.supportedCapabilities.end()) throw std::runtime_error("a pixel shader that exports the stencil reference needs VK_EXT_shader_stencil_export, which the device lacks");
     auto bindings = bindingAllocator.Allocate(program, request.layout);
 
     ShaderTargetOptions targetOptions {};
@@ -1024,7 +1024,6 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
     result.meshWindowBuffer = execution.meshWindowBuffer;
     result.dispatchThreadLimit = bindings.layout.dispatchThreadLimit;
     result.splitStateLanes = execution.splitStateLanes;
-    result.scratchPoolSlotDwords = execution.scratchPoolSlotDwords;
     result.vertexOffsetSgpr = program.Info().vertexOffsetSgpr;
     result.instanceOffsetSgpr = program.Info().instanceOffsetSgpr;
     result.vertexOffsetShared = program.Info().vertexOffsetShared;

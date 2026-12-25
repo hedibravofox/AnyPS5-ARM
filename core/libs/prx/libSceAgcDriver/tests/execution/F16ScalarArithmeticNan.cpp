@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
@@ -125,7 +126,7 @@ int main() {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         const auto target = device->Target();
-        for (const auto& [capability, name] : {std::pair{spv::CapabilityFloat16, "f16 arithmetic (Float16)"}, std::pair{spv::CapabilityRoundingModeRTE, "f16 round-to-nearest-even (RoundingModeRTE)"}, std::pair{spv::CapabilityDenormPreserve, "preserved f16 denormals (DenormPreserve)"}}) {
+        for (const auto& [capability, name] : {std::pair{ShaderRecompiler::DeviceFeature::Float16, "f16 arithmetic (Float16)"}, std::pair{ShaderRecompiler::DeviceFeature::RoundingModeRTE, "f16 round-to-nearest-even (RoundingModeRTE)"}, std::pair{ShaderRecompiler::DeviceFeature::DenormPreserve, "preserved f16 denormals (DenormPreserve)"}}) {
             if (TargetHasCapability(target, capability)) continue;
             std::printf("f16 scalar arithmetic NaN tests skipped, the device lacks %s\n", name);
             return VulkanTestSkipped;

@@ -67,7 +67,6 @@ struct TestHooks {
     bool (*setDepthBoundsTestEnable)(VkCommandBuffer commands, VkBool32 enable) = nullptr;
     bool (*setStencilTestEnable)(VkCommandBuffer commands, VkBool32 enable) = nullptr;
     bool (*setStencilOp)(VkCommandBuffer commands, VkStencilFaceFlags faces, VkStencilOp failOp, VkStencilOp passOp, VkStencilOp depthFailOp, VkCompareOp compareOp) = nullptr;
-    bool (*setColorWriteMasks)(VkCommandBuffer commands, std::uint32_t first, std::span<const VkColorComponentFlags> masks) = nullptr;
     bool (*createFence)(VkDevice device, bool signaled, VkFence& fence, VkResult& result) = nullptr;
     bool (*destroyFence)(VkDevice device, VkFence fence) = nullptr;
     bool (*resetFences)(VkDevice device, std::span<const VkFence> fences, VkResult& result) = nullptr;

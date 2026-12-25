@@ -128,5 +128,39 @@ class BlobReadTests(unittest.TestCase):
         ]))
 
 
+class BrandFileTests(unittest.TestCase):
+    ALLOWED = ("docs/brand/logo-dark.svg", "tools/macos/launcher/AppIcon.iconset/icon_16x16.png",
+               "tools/macos/launcher/AppIcon.iconset/icon_512x512@2x.png")
+    REFUSED = ("docs/brand/logo-dark.png", "docs/brand/old/logo-dark.svg", "docs/logo-dark.svg", "docs/brand/Screenshot 1.svg",
+               "tools/macos/launcher/AppIcon.iconset/preview.png", "tools/macos/launcher/icon_16x16.png", "x/docs/brand/logo-dark.svg")
+
+    def test_only_the_brand_files_may_be_images(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def git(*args):
+                subprocess.run(["git", "-c", "user.name=Conventions Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", *args],
+                               cwd=root, capture_output=True, check=True)
+
+            git("init", "-q")
+            (root / "a.txt").write_text("a\n", encoding="utf-8")
+            git("add", ".")
+            git("commit", "-qm", "docs: add base")
+            git("tag", "base")
+            for path in self.ALLOWED + self.REFUSED:
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_bytes(b"\x89PNG\r\n\x1a\n\xff" if path.endswith(".png") else b"<svg/>\n")
+            git("add", ".")
+            git("commit", "-qm", "docs: add images")
+            previous = os.getcwd()
+            os.chdir(root)
+            try:
+                check = Check("base", "HEAD")
+                check.repository()
+            finally:
+                os.chdir(previous)
+        self.assertEqual({path for rule, path, _, _ in check.findings if rule == "binary"}, set(self.REFUSED))
+
+
 if __name__ == "__main__":
     unittest.main()

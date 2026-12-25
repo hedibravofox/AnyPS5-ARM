@@ -4,7 +4,6 @@ target_include_directories(agc_memory_budget_tests PRIVATE
         $<TARGET_PROPERTY:shader_recompiler_agc_driver,INTERFACE_INCLUDE_DIRECTORIES>
         ${CMAKE_SOURCE_DIR}/core/shader/recompiler
         ${ANYPS5_VULKAN_HEADERS_INCLUDE_DIR}
-        ${ANYPS5_SPIRV_HEADERS_INCLUDE_DIR}
 )
 target_link_libraries(agc_memory_budget_tests PRIVATE libSceAgcDriver libc)
 set_target_properties(agc_memory_budget_tests PROPERTIES CXX_EXTENSIONS OFF)

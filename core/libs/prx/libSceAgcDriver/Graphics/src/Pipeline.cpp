@@ -152,61 +152,6 @@ void LogComputePipelineBuildStart(const ShaderRecompiler::RecompileResult& shade
     writeBuildStart(ComputePipelineBuildStartLine(currentThreadHash(), shader));
 }
 
-void LogPipelineStatistics_nid_no_patch(const Context& context, VkPipeline pipeline, std::span<const CompiledShader> shaders) {
-    if (!context.pipelineExecutableInfo) return;
-    const auto getProperties = context.Function<PFN_vkGetPipelineExecutablePropertiesKHR>("vkGetPipelineExecutablePropertiesKHR");
-    const auto getStatistics = context.Function<PFN_vkGetPipelineExecutableStatisticsKHR>("vkGetPipelineExecutableStatisticsKHR");
-    VkPipelineInfoKHR pipelineInfo{VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR};
-    pipelineInfo.pipeline = pipeline;
-    std::uint32_t count = 0;
-    Check(getProperties(context.device, &pipelineInfo, &count, nullptr), "vkGetPipelineExecutablePropertiesKHR count");
-    std::vector<VkPipelineExecutablePropertiesKHR> properties(count, {VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR});
-    Check(getProperties(context.device, &pipelineInfo, &count, properties.data()), "vkGetPipelineExecutablePropertiesKHR");
-    properties.resize(count);
-    std::string report;
-    const auto append = [&report](const char* format, auto... values) {
-        std::array<char, 1024> line{};
-        std::snprintf(line.data(), line.size(), format, values...);
-        report += line.data();
-    };
-    for (const auto& shader : shaders) {
-        if (shader.program == nullptr) continue;
-        const auto identity = shader.program->Identity();
-        append("[pipeline-source] stage=0x%x variant=0x%llx pipelineVariant=0x%llx identity=%016llx%016llx\n", VulkanStage(shader.stage), static_cast<unsigned long long>(shader.program->variantId), static_cast<unsigned long long>(shader.program->PipelineVariantId()), static_cast<unsigned long long>(identity.high), static_cast<unsigned long long>(identity.low));
-    }
-    for (std::uint32_t index = 0; index < properties.size(); ++index) {
-        VkPipelineExecutableInfoKHR executable{VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR};
-        executable.pipeline = pipeline;
-        executable.executableIndex = index;
-        count = 0;
-        Check(getStatistics(context.device, &executable, &count, nullptr), "vkGetPipelineExecutableStatisticsKHR count");
-        std::vector<VkPipelineExecutableStatisticKHR> statistics(count, {VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR});
-        Check(getStatistics(context.device, &executable, &count, statistics.data()), "vkGetPipelineExecutableStatisticsKHR");
-        statistics.resize(count);
-        const auto& property = properties[index];
-        append("[pipeline-stats] executable=%u stages=0x%x subgroup=%u name=%s\n", index, property.stages, property.subgroupSize, property.name);
-        for (const auto& statistic : statistics) {
-            switch (statistic.format) {
-            case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR:
-                append("[pipeline-stats] executable=%u %s=%s (%s)\n", index, statistic.name, statistic.value.b32 ? "true" : "false", statistic.description);
-                break;
-            case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR:
-                append("[pipeline-stats] executable=%u %s=%lld (%s)\n", index, statistic.name, static_cast<long long>(statistic.value.i64), statistic.description);
-                break;
-            case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR:
-                append("[pipeline-stats] executable=%u %s=%llu (%s)\n", index, statistic.name, static_cast<unsigned long long>(statistic.value.u64), statistic.description);
-                break;
-            case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_FLOAT64_KHR:
-                append("[pipeline-stats] executable=%u %s=%.17g (%s)\n", index, statistic.name, statistic.value.f64, statistic.description);
-                break;
-            default:
-                throw std::runtime_error("unsupported pipeline statistic format");
-            }
-        }
-    }
-    std::fputs(report.c_str(), stderr);
-}
-
 bool HasStencil(VkFormat format) {
     return format == VK_FORMAT_D16_UNORM_S8_UINT || format == VK_FORMAT_D24_UNORM_S8_UINT || format == VK_FORMAT_D32_SFLOAT_S8_UINT || format == VK_FORMAT_S8_UINT;
 }
@@ -558,15 +503,6 @@ ColorWriteMasks channelWriteMasks(const State& state, std::span<const VkPipeline
     return masks;
 }
 
-VkPipelineColorBlendAttachmentState keyedBlend(bool dynamicColorWriteMask, VkPipelineColorBlendAttachmentState blend) {
-    if (dynamicColorWriteMask) blend.colorWriteMask = 0;
-    return blend;
-}
-
-bool AvoidsInterlockEpilog(const Context& context, std::span<const CompiledShader> shaders) {
-    return FragmentInterlock(shaders);
-}
-
 bool FallbackDepth16(const Context& context, const State& state) {
     return state.depth.has_value() && state.depth->format == VK_FORMAT_D16_UNORM_S8_UINT && HostDepthFormat(context, state.depth->format) != VK_FORMAT_D16_UNORM_S8_UINT;
 }
@@ -654,7 +590,7 @@ void RequireBarycentricText(const ShaderRecompiler::RecompileResult& vertex, con
 
 Pipeline::Pipeline(const Context& context, const State& state, const VertexInputLayout& vertexInput, const ShaderResources& resources, std::span<const CompiledShader> shaders) : Pipeline(context, state, vertexInput, resources.SetLayouts(), shaders) {}
 
-Pipeline::Pipeline(const Context& context, const State& state, const VertexInputLayout& vertexInput, const PipelineSetLayouts& resources, std::span<const CompiledShader> shaders) : context(context), _modules(shaders.size()), attachments(state.colors.size() + (state.depth ? 1u : 0u)), depthBounds(state.depth.has_value() && state.depthBoundsTest && context.depthBounds && !state.rasterizerDiscard), depthBias(state.depth.has_value() && state.depthBias), dynamicColorWriteMask(context.dynamicColorWriteMask && !AvoidsInterlockEpilog(context, shaders) && !state.rasterizerDiscard), staticDiscard(state.rasterizerDiscard) {
+Pipeline::Pipeline(const Context& context, const State& state, const VertexInputLayout& vertexInput, const PipelineSetLayouts& resources, std::span<const CompiledShader> shaders) : context(context), _modules(shaders.size()), attachments(state.colors.size() + (state.depth ? 1u : 0u)), depthBounds(state.depth.has_value() && state.depthBoundsTest && context.depthBounds && !state.rasterizerDiscard), depthBias(state.depth.has_value() && state.depthBias), staticDiscard(state.rasterizerDiscard) {
     PerformanceTimer timing("Vulkan.GraphicsPipeline");
     sampleLocationsEnabled = ValidateSampleLocations(context, state);
     const auto host = HostSampleLocationsFor(context, state);
@@ -770,7 +706,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
             VkComputePipelineCreateInfo computeInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
             computeInfo.stage = stages[index];
             computeInfo.layout = layout;
-            Check(NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, context.pipelineCache, 1, &computeInfo, nullptr, &computePipeline), "vkCreateComputePipelines emulated mesh");
+            Check(NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, VK_NULL_HANDLE, 1, &computeInfo, nullptr, &computePipeline), "vkCreateComputePipelines emulated mesh");
             stages.erase(stages.begin() + static_cast<std::ptrdiff_t>(index));
         }
         colorFormats.assign(state.blends.size(), VK_FORMAT_UNDEFINED);
@@ -816,7 +752,6 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         std::vector<VkDynamicState> dynamicStates{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
         if (depthBounds) dynamicStates.push_back(VK_DYNAMIC_STATE_DEPTH_BOUNDS);
         if (depthBias) dynamicStates.push_back(VK_DYNAMIC_STATE_DEPTH_BIAS);
-        if (dynamicColorWriteMask) dynamicStates.push_back(VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT);
         dynamicSlots = CommandState::DynamicSlots(dynamicStates);
         VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
         dynamic.dynamicStateCount = static_cast<std::uint32_t>(dynamicStates.size());
@@ -885,8 +820,8 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         const auto firstMasks = channelWriteMasks(state, state.blends, false);
         const auto secondMasks = channelWriteMasks(state, state.blends, true);
         for (std::size_t index = 0; index < firstChannels.size(); ++index) {
-            firstChannels[index].colorWriteMask = dynamicColorWriteMask ? 0u : firstMasks[index];
-            secondChannels[index].colorWriteMask = dynamicColorWriteMask ? 0u : secondMasks[index];
+            firstChannels[index].colorWriteMask = firstMasks[index];
+            secondChannels[index].colorWriteMask = secondMasks[index];
         }
         if (const auto logicOp = LogicOpFromRop(state.colorRop); logicOp != VK_LOGIC_OP_COPY) {
             blend.logicOpEnable = VK_TRUE;
@@ -896,7 +831,6 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         blend.pAttachments = firstChannels.empty() ? nullptr : firstChannels.data();
         std::copy(state.blendConstants.begin(), state.blendConstants.end(), blend.blendConstants);
         VkGraphicsPipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-        pipelineInfo.flags = context.pipelineExecutableInfo ? VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR : 0;
         if (staticDiscard) std::erase_if(stages, [](const VkPipelineShaderStageCreateInfo& stage) { return stage.stage == VK_SHADER_STAGE_FRAGMENT_BIT; });
         pipelineInfo.stageCount = static_cast<std::uint32_t>(stages.size());
         pipelineInfo.pStages = stages.data();
@@ -919,27 +853,20 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         pipelineInfo.layout = layout;
         pipelineInfo.pNext = &rendering;
         timing.Mark("modules_and_state");
-        const VkPipelineCache pipelineCache = state.stages.tessellation && !context.tessellationPipelineCache ? VK_NULL_HANDLE : context.pipelineCache;
         if (PipelineBuildStartLogging()) LogPipelineBuildStart("graphics", shaders);
-        {
-            auto pipelineCacheLock = context.LockPipelineCacheForUse();
-            Check(NativeFunction<PFN_vkCreateGraphicsPipelines>(context, "vkCreateGraphicsPipelines")(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &pipeline), "vkCreateGraphicsPipelines");
-        }
+        Check(NativeFunction<PFN_vkCreateGraphicsPipelines>(context, "vkCreateGraphicsPipelines")(context.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline), "vkCreateGraphicsPipelines");
         if (alternateAlpha) {
             blend.pAttachments = secondChannels.data();
-            auto pipelineCacheLock = context.LockPipelineCacheForUse();
-            Check(NativeFunction<PFN_vkCreateGraphicsPipelines>(context, "vkCreateGraphicsPipelines")(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &secondChannel), "vkCreateGraphicsPipelines");
+            Check(NativeFunction<PFN_vkCreateGraphicsPipelines>(context, "vkCreateGraphicsPipelines")(context.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &secondChannel), "vkCreateGraphicsPipelines");
         }
         if (state.depthBiasPerFace) {
             raster.cullMode = VK_CULL_MODE_FRONT_BIT;
-            auto pipelineCacheLock = context.LockPipelineCacheForUse();
-            Check(NativeFunction<PFN_vkCreateGraphicsPipelines>(context, "vkCreateGraphicsPipelines")(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &backFaces), "vkCreateGraphicsPipelines");
+            Check(NativeFunction<PFN_vkCreateGraphicsPipelines>(context, "vkCreateGraphicsPipelines")(context.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &backFaces), "vkCreateGraphicsPipelines");
         }
         for (const auto module : _modules) NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, module, nullptr);
         _modules.clear();
         timing.Mark("create");
         PerformanceCounters::CountPipeline();
-        LogPipelineStatistics_nid_no_patch(context, pipeline, shaders);
     } catch (...) {
         release();
         throw;
@@ -1006,7 +933,7 @@ std::vector<VkImageView> Pipeline::BoundViews(std::span<const VkImageView> targe
     return views;
 }
 
-void Pipeline::Begin(CommandState& recording, std::span<const VkImageView> targets, VkExtent2D extent, const State& state, const State* masked) const {
+void Pipeline::Begin(CommandState& recording, std::span<const VkImageView> targets, VkExtent2D extent, const State& state) const {
     CheckTargets(targets, extent, state.renderLayers);
     InlineList<Metal::PassTarget, 8> colors;
     for (std::size_t slot = 0; slot < colorSlots.size(); ++slot) {
@@ -1015,7 +942,7 @@ void Pipeline::Begin(CommandState& recording, std::span<const VkImageView> targe
     Metal::PassTargets pass{.width = extent.width, .height = extent.height, .layers = state.renderLayers, .samples = passSamples, .colors = colors.Span()};
     if (depthFormat != VK_FORMAT_UNDEFINED) pass.depth = {targets.back(), depthFormat};
     RecordBeginPass(context, recording.Commands(), pass);
-    Continue(recording, state, masked);
+    Continue(recording, state);
 }
 
 void Pipeline::setViewports(CommandState& recording, const State& state) const {
@@ -1031,32 +958,23 @@ void Pipeline::setViewports(CommandState& recording, const State& state) const {
     recording.SetViewports(context, std::span(viewports.data(), ViewportCount(state)), state.viewportScissors);
 }
 
-void Pipeline::Continue(CommandState& recording, const State& state, const State* masked) const {
+void Pipeline::Continue(CommandState& recording, const State& state) const {
     recording.BindPipeline(context, pipeline, dynamicSlots);
     setViewports(recording, state);
-    setColorWriteMasks(recording, state, masked, false);
     if (depthBias) recording.SetDepthBias(context, HostDepthBiasConstant(context, state.depth->format, state.depthBiasConstant), state.depthBiasClamp, state.depthBiasSlope);
     if (!depthBounds) return;
     const auto [minDepthBounds, maxDepthBounds] = HostDepthBounds(context, state);
     recording.SetDepthBounds(context, minDepthBounds, maxDepthBounds);
 }
 
-void Pipeline::ContinueSecondChannel(CommandState& recording, const State& state, const State* masked) const {
+void Pipeline::ContinueSecondChannel(CommandState& recording, const State& state) const {
     Require(secondChannel != VK_NULL_HANDLE, "the pipeline blends every channel in one pass");
     recording.BindPipeline(context, secondChannel, dynamicSlots);
-    setColorWriteMasks(recording, state, masked, true);
 }
 
-void Pipeline::setColorWriteMasks(CommandState& recording, const State& state, const State* masked, bool secondChannel) const {
-    if (!dynamicColorWriteMask || state.blends.empty()) return;
-    const auto masks = channelWriteMasks(state, masked != nullptr ? std::span(masked->blends) : std::span(state.blends), secondChannel);
-    recording.SetColorWriteMasks(context, std::span(masks).first(state.blends.size()));
-}
-
-void Pipeline::ContinueBackFaces(CommandState& recording, const State& state, const State* masked) const {
+void Pipeline::ContinueBackFaces(CommandState& recording, const State& state) const {
     Require(backFaces != VK_NULL_HANDLE, "the pipeline draws both faces in one pass");
     recording.BindPipeline(context, backFaces, dynamicSlots);
-    setColorWriteMasks(recording, state, masked, false);
     setViewports(recording, state);
     recording.SetDepthBias(context, HostDepthBiasConstant(context, state.depth->format, state.backDepthBiasConstant), state.depthBiasClamp, state.backDepthBiasSlope);
     if (depthBounds) {
@@ -1161,8 +1079,7 @@ std::size_t pipelineKey(std::vector<std::byte>& storage, const Context& context,
     append(key, state.depthClamp && context.depthClamp);
     append(key, state.conservativeRasterization);
     append(key, state.blends.size());
-    const bool dynamicColorWriteMask = context.dynamicColorWriteMask && !AvoidsInterlockEpilog(context, shaders);
-    for (const auto& blend : state.blends) append(key, keyedBlend(dynamicColorWriteMask, blend));
+    for (const auto& blend : state.blends) append(key, blend);
     key.Put(state.colorRop);
     key.PutBytes(state.blendConstants.data(), sizeof(state.blendConstants));
     append(key, state.samples);

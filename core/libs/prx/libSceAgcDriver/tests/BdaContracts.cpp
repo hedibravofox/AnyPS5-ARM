@@ -1,8 +1,7 @@
+#include "DeviceFeature.hpp"
 #include "BdaShader.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include "ControlFlow/RequestSerializer.hpp"
-#include <spirv/unified1/spirv.hpp>
-#include <spirv/unified1/GLSL.std.450.h>
 #include <algorithm>
 #include <cstring>
 #include <functional>
@@ -30,7 +29,7 @@ void reject(TAction action, const char* expected) {
 
 void RunBdaContractTests() {
     using namespace ShaderRecompiler;
-    const std::array<std::uint32_t, 3> capabilities{spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess};
+    const std::array<std::uint32_t, 3> capabilities{ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess};
     const std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     RecompileRequest request{};
     request.target.bdaAbiVersion = BdaAbi::Version;

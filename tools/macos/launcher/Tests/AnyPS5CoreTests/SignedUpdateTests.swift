@@ -58,9 +58,9 @@ final class SignedUpdateTests: XCTestCase {
         Data("ed25519 \(ReleaseSigning.keyID(of: signer.publicKey.rawRepresentation)) \(try signer.signature(for: sums).base64EncodedString())\n".utf8)
     }
 
-    /// AnyPS5.app at `version`, zipped as the release has it.
-    func appZip(version: String) throws -> Data {
-        let app = folder.appendingPathComponent("build/AnyPS5.app/Contents")
+    /// The app at `version`, zipped as the release has it.
+    func appZip(version: String, name: String = Updates.appName) throws -> Data {
+        let app = folder.appendingPathComponent("build/\(name)/Contents")
         try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
         let info: NSDictionary = ["CFBundleIdentifier": "org.anyps5.test", "CFBundleShortVersionString": version]
         info.write(to: app.appendingPathComponent("Info.plist"), atomically: true)
@@ -85,15 +85,19 @@ final class SignedUpdateTests: XCTestCase {
         }
     }
 
-    func testASignedUpdateIsInstalled() async throws {
-        let zip = try appZip(version: "9.9.9")
+    private func installs(_ name: String) async throws {
+        let zip = try appZip(version: "9.9.9", name: name)
         let sums = sums(["AnyPS5-macOS.zip": zip, "install.sh": Data("#!/bin/sh\n".utf8)])
         let server = try FileServer(files: ["/AnyPS5-macOS.zip": zip, "/SHA256SUMS": sums, "/SHA256SUMS.sig": try signature(sums, by: key)])
         defer { server.listener.cancel() }
         let app = try await Updates.prepare(release(server), bundleIdentifier: "org.anyps5.test", current: "0.2.17", keys: trusted)
-        XCTAssertEqual(app.lastPathComponent, "AnyPS5.app")
+        XCTAssertEqual(app.lastPathComponent, name)
         try? FileManager.default.removeItem(at: app.deletingLastPathComponent().deletingLastPathComponent())
     }
+
+    func testASignedUpdateIsInstalled() async throws { try await installs("AnyPS5 for Mac.app") }
+
+    func testASignedUpdateUnderTheFormerNameIsInstalled() async throws { try await installs("AnyPS5.app") }
 
     func testATamperedUpdateIsRefusedBeforeItIsUnpacked() async throws {
         let zip = try appZip(version: "9.9.9")
@@ -121,7 +125,7 @@ final class SignedUpdateTests: XCTestCase {
         let server = try FileServer(files: ["/AnyPS5-macOS.zip": zip])
         defer { server.listener.cancel() }
         let refused = await failure { try await Updates.prepare(self.release(server, signed: false), bundleIdentifier: "org.anyps5.test", current: "0.2.17", keys: self.trusted) }
-        XCTAssertEqual(refused, "AnyPS5 9.9.9 is not signed, so it was not installed; get it from https://example.com/release only if you trust it")
+        XCTAssertEqual(refused, "AnyPS5 for Mac 9.9.9 is not signed, so it was not installed; get it from https://example.com/release only if you trust it")
         XCTAssertTrue(server.requests.value.isEmpty)
         // A signature file that is missing on the server is no signature either.
         let missing = await failure { try await Updates.prepare(self.release(server), bundleIdentifier: "org.anyps5.test", current: "0.2.17", keys: self.trusted) }

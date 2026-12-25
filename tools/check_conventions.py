@@ -30,7 +30,7 @@ RULES = {
     "extension": ("error", "CONTRIBUTING.md#code", "Avoid non-standard extensions where standard C++ is enough"),
     "alignment": ("error", "CONTRIBUTING.md#code", "A static object aligned above 8192 bytes is not portable; align a larger block at run time inside a bigger buffer"),
     "notes-file": ("error", "CONTRIBUTING.md#branches-and-pull-requests", "Notes, investigation and agent files go in the pull request, not in the repository; only the root AGENTS.md is allowed"),
-    "binary": ("error", "docs/dev/CONVENTIONS.md", "Only UTF-8 text files in the repository; images go in the pull request"),
+    "binary": ("error", "docs/dev/CONVENTIONS.md", "Only UTF-8 text files in the repository, except the brand files; other images go in the pull request"),
     "ci-gate": ("error", "CONTRIBUTING.md#build-and-test", "A job that runs for pull requests needs a file filter: paths on the pull_request trigger, or needs eligibility and an if on its outputs"),
     "doc-link": ("error", "CONTRIBUTING.md#documentation", "Relative link to a file that does not exist"),
     "doc-anchor": ("error", "CONTRIBUTING.md#documentation", "The #fragment of a link to a Markdown file does not match any heading of that file"),
@@ -45,6 +45,7 @@ RULES = {
 
 CPP = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp"}
 ASSEMBLY = {".S", ".s", ".asm"}
+BRAND_FILE = re.compile(r"docs/brand/[a-z-]+\.svg|tools/macos/launcher/AppIcon\.iconset/icon_[0-9]+x[0-9]+(@2x)?\.png")
 IMAGES = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".svg", ".webp", ".ico", ".tga", ".dds"}
 NOTES = {".md", ".markdown", ".rst", ".log", ".patch", ".diff"}
 AGENT_FILES = {
@@ -470,6 +471,8 @@ class Check:
                 self.report("system-dependency", path, 0, "submodule outside 3rdparty/")
                 continue
             suffix = PurePosixPath(path).suffix.lower()
+            if BRAND_FILE.fullmatch(path):
+                continue
             if self.status.get(path) != "D" and (added == "-" or suffix in IMAGES or not utf8(self.blob(path))):
                 self.report("binary", path, 0)
             if self.status.get(path) in ("A", "R") and allowed_notes(path) is False:
@@ -1039,7 +1042,7 @@ def allowed_notes(path):
         return path == "AGENTS.md"
     if p.suffix.lower() not in NOTES:
         return None
-    return path in ("README.md", "CONTRIBUTING.md") or p.parts[0] == ".github" or p.parts[:2] in (("docs", "dev"), ("docs", "user"))
+    return path in ("README.md", "CONTRIBUTING.md", "docs/brand/README.md") or p.parts[0] == ".github" or p.parts[:2] in (("docs", "dev"), ("docs", "user"))
 
 
 def python_comments(text):

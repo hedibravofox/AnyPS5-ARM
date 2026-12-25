@@ -162,10 +162,7 @@ public:
             info.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, compute, "main", nullptr};
             info.layout = layout;
             VkResult created;
-            {
-                auto pipelineCacheLock = context.LockPipelineCacheForUse();
-                created = NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, context.pipelineCache, 1, &info, nullptr, &pipeline);
-            }
+            created = NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
             NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, compute, nullptr);
             Check(created, "vkCreateComputePipelines depth to storage");
         } catch (...) {
@@ -330,10 +327,7 @@ private:
         info.layout = layout;
         VkPipeline pipeline = VK_NULL_HANDLE;
         VkResult created;
-        {
-            auto pipelineCacheLock = context.LockPipelineCacheForUse();
-            created = NativeFunction<PFN_vkCreateGraphicsPipelines>(context, "vkCreateGraphicsPipelines")(context.device, context.pipelineCache, 1, &info, nullptr, &pipeline);
-        }
+        created = NativeFunction<PFN_vkCreateGraphicsPipelines>(context, "vkCreateGraphicsPipelines")(context.device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
         NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, fragment, nullptr);
         NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, vertex, nullptr);
         Check(created, "vkCreateGraphicsPipelines HTILE clear");

@@ -55,7 +55,6 @@ public:
         WriteMaskBack,
         ReferenceFront,
         ReferenceBack,
-        ColorWriteMask,
         DepthBiasEnable,
         SlotCount
     };
@@ -88,7 +87,6 @@ public:
     void SetStencilCompareMask(const Context& context, VkStencilFaceFlags faces, std::uint32_t mask);
     void SetStencilWriteMask(const Context& context, VkStencilFaceFlags faces, std::uint32_t mask);
     void SetStencilReference(const Context& context, VkStencilFaceFlags faces, std::uint32_t reference);
-    void SetColorWriteMasks(const Context& context, std::span<const VkColorComponentFlags> masks);
     void SetDepthBiasEnable(const Context& context, VkBool32 enable);
 
 private:
@@ -98,10 +96,6 @@ private:
         VkStencilOp depthFailOp;
         VkCompareOp compareOp;
         bool operator==(const StencilOps&) const = default;
-    };
-    struct ColorWriteMasks {
-        std::uint32_t count;
-        std::array<VkColorComponentFlags, 8> masks;
     };
     void wrote(std::uint32_t slots) { valid |= slots & trackable; overwritten |= slots; }
     template<typename TValue, typename TEqual, typename TEmit>
@@ -131,7 +125,6 @@ private:
     std::array<std::uint32_t, 2> compareMasks{};
     std::array<std::uint32_t, 2> writeMasks{};
     std::array<std::uint32_t, 2> references{};
-    ColorWriteMasks colorWriteMasks{};
     VkBool32 depthBiasEnable = 0;
 };
 

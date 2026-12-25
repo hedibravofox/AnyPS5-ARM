@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Submit/include/Dcb.hpp"
@@ -159,7 +160,7 @@ int main() {
         {
             const auto device = OpenVulkanTestDevice();
             if (!device) return VulkanTestSkipped;
-            cullDistance = TargetHasCapability(device->Target(), spv::CapabilityCullDistance);
+            cullDistance = TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::CullDistance);
         }
         VertexTailDraws(cullDistance);
         AgcDriverShutdown_nid_postfix();

@@ -1,55 +1,81 @@
-# AnyPS5-ARM-native
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/logo-dark.svg">
+    <img src="docs/brand/logo-light.svg" alt="AnyPS5 for Mac" width="480">
+  </picture>
+</h1>
 
-PS5 games as native Mac programs, on Apple silicon.
+<p align="center"><b>Translated, not emulated.</b></p>
 
-AnyPS5 is not an emulator. It translates a game's code to arm64 once, when the app is made, and links it with the PS5's system libraries, rewritten from scratch. The result is an ordinary Mac app: no Rosetta, no MoltenVK, no virtual machine.
+<p align="center"><sub>An independent project with no connection to Sony or Apple.</sub></p>
 
-This fork of [AnyTogether/AnyPS5-ARM](https://github.com/AnyTogether/AnyPS5-ARM) supports only macOS 15 or later on Apple silicon. Its goal is to put as few layers as possible between the game and the Mac.
+**PS5 games as native Mac apps on Apple silicon.** The game's code is translated for the Mac's chip, and its shaders are translated for Metal. There is no emulator, no virtual machine and no Rosetta.
 
-## Where we stand
+You need a Mac with Apple silicon, macOS 15 or later, and a decrypted dump of a game you own.
 
-The base is in place:
-- **Game code** is translated to arm64 once and runs as native Mac code.
-- **System libraries** all build for arm64. Some functions are still missing.
-- **Graphics** run on our own Metal driver, not on MoltenVK.
-- **Shaders** go from the PS5's format straight to Metal's language by default.
-
-## Where we are heading
-
-Five steps, in this order. When two of them compete, the earlier one comes first.
-
-| | Step | Today | Reached when |
-|---|---|---|---|
-| 1 | **Remove SPIR-V** | A shader that needs an operation the direct route cannot write yet still goes through SPIR-V | No shader goes through SPIR-V, and its code and libraries are gone |
-| 2 | **Direct Metal** | Our driver still works in Vulkan's terms, on a small Vulkan layer we wrote over Metal | The driver calls Metal itself, and no Vulkan is left |
-| 3 | **The app on this engine** | The launcher can make native apps; a first game has gone from install to play and back into its save | Games go from install to play in the launcher, and its Rosetta route is gone |
-| 4 | **Remove Linux and Windows code** | The engine builds only for the Mac; leftovers for other systems are still in the source | Only code the Mac uses is left |
-| 5 | **Performance** | Waits for the steps before it | No fixed end: it builds on the simpler engine that steps 1 to 4 leave |
-
-Steps 1 to 4 have begun. SPIR-V will go before every rare operation has a Metal version; a shader that needs a missing one then stops the program with an error that names it.
-
-How far each step is, counted from the source: **[progress page](https://hedibravofox.github.io/AnyPS5-ARM-native/)**. What each step contains: [roadmap](docs/ROADMAP.md).
-
-## Try it
-
-There are no ready-made downloads; you build it from source. You need:
-- a Mac with Apple silicon and macOS 15 or later
-- Xcode's command-line tools: `xcode-select --install`
-- the build tools: `brew install cmake ninja llvm`
-- a decrypted dump of a game you own
-
-```sh
-git clone --recursive https://github.com/hedibravofox/AnyPS5-ARM-native.git
-```
-
-Then follow **[native mode](docs/user/NATIVE.md)**, which builds the engine and turns a dump into an app. Controls and logs are in the [guide](docs/user/GUIDE.md), build options and tests in [BUILD](docs/dev/BUILD.md).
+This is an independent fork of [AnyTogether/AnyPS5-ARM](https://github.com/AnyTogether/AnyPS5-ARM), made only for the Mac. Its goal is to put as few layers as possible between the game and the Mac.
 
 ## How it works
 
-- **[Translator](tools/translator):** turns the game's x86-64 code into arm64 ([design](docs/dev/NATIVE_ARM64.md)).
-- **[System libraries](core/libs/prx):** the PS5's modules, reimplemented. A missing function stops the game and names itself; it never pretends to succeed. Known gaps are [listed](docs/dev/debt).
-- **[Graphics driver](core/libs/prx/libSceAgcDriver):** runs the game's GPU commands on Metal.
-- **[Shader recompiler](core/shader/recompiler):** translates the game's shaders for the Mac's GPU.
+The engine has three parts of its own:
+
+- **Calque** makes a native Mac (arm64) copy of the game's code.
+- **Reflet** rebuilds the game's shaders as native Metal shaders.
+- **Alliage** translates the PS5's graphics commands into native Metal.
+
+```mermaid
+flowchart LR
+    code["Game code<br/>(x86-64)"] -->|Calque, once,<br/>when the app is made| arm["Native Mac code<br/>(arm64)"]
+    shaders["Game shaders<br/>(PS5 GPU code)"] -->|Reflet, while<br/>the game runs| metal["Metal shaders"]
+    libs["PS5 system libraries"] -->|written anew| mac["Mac libraries<br/>(arm64)"]
+    arm --> app["Mac app"]
+    metal --> app
+    mac --> app
+```
+
+- **Calque, the game code:** the [translator](tools/translator) turns the whole game into arm64 code once ([design](docs/dev/NATIVE_ARM64.md)). After that, it is an ordinary Mac program.
+- **Reflet, the shaders:** the [shader translator](core/shader/recompiler) reads the PS5's GPU code and writes Metal's own language. There is no other format in between. Finished shaders are kept, so they are not translated again at the next start.
+- **System libraries:** the PS5's [modules](core/libs/prx) are written from scratch for the Mac.
+- **Alliage, the graphics:** our own [driver](core/libs/prx/libSceAgcDriver) runs the game's GPU commands on Metal, without MoltenVK.
+
+## Where we stand
+
+The way from the PS5's shaders to Metal is now direct. Until December 2026, some shaders still took a detour through SPIR-V, the shader format of Vulkan. That route is gone, together with the code and the libraries it needed.
+
+| | Step | State |
+|---|---|---|
+| 1 | **Remove SPIR-V** | ✅ Done: no shader takes that route any more. A few old names are still in the source |
+| 2 | **Direct Metal** | 🔧 In progress: the driver still works in Vulkan's terms, on a small layer of our own over Metal. That layer is being taken out piece by piece |
+| 3 | **Remove Linux and Windows code** | 🔧 In progress: only the Mac version is built; some leftovers are still in the source |
+| 4 | **Performance improvements** | ⏭️ After the steps before it |
+
+The steps are in order: when two of them compete, the earlier one comes first. What each one contains is in the [roadmap](docs/ROADMAP.md), and how far it is, counted from the source, is on the **[progress page](https://hedibravofox.github.io/AnyPS5-ARM-native/)**.
+
+## What to expect
+
+- **There is no download yet.** You build it from source.
+- **Not every game works.** Some system functions and some rare shader operations are still missing. The program then stops with an error that names what is missing; it never pretends that something worked. Known gaps are [listed](docs/dev/debt).
+- **Making an app takes time.** A large game can take about an hour to translate, once.
+- **The first start is slower,** because the game's shaders are translated then.
+
+## Try it
+
+1. Install Xcode's command-line tools and the build tools:
+
+   ```sh
+   xcode-select --install
+   brew install cmake ninja llvm
+   ```
+
+2. Get the source:
+
+   ```sh
+   git clone --recursive https://github.com/hedibravofox/AnyPS5-ARM-native.git
+   ```
+
+3. Follow **[native mode](docs/user/NATIVE.md)**. It builds the engine and turns your dump into a Mac app.
+
+Controls, settings and logs are in the [guide](docs/user/GUIDE.md), build options and tests in [BUILD](docs/dev/BUILD.md).
 
 ## Contributing
 

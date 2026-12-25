@@ -1,3 +1,4 @@
+import AnyPS5Core
 import AppKit
 
 /// Gatekeeper runs an app downloaded from the release from a randomized, read-only copy (app
@@ -32,7 +33,8 @@ enum AppLocation {
         let candidates = [URL(fileURLWithPath: "/Applications"), fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Applications")]
         for folder in candidates {
             try? fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
-            let target = folder.appendingPathComponent("AnyPS5.app")
+            let target = folder.appendingPathComponent(Updates.appName)
+            let former = folder.appendingPathComponent(Updates.formerAppName)
             do {
                 if fileManager.fileExists(atPath: target.path) { try fileManager.removeItem(at: target) }
                 try fileManager.copyItem(at: source, to: target)
@@ -45,6 +47,9 @@ enum AppLocation {
             try? clear.run()
             clear.waitUntilExit()
             if source.path != target.path { try? fileManager.trashItem(at: source, resultingItemURL: nil) }
+            if former.path != source.path, Bundle(url: former)?.bundleIdentifier == Bundle.main.bundleIdentifier {
+                try? fileManager.trashItem(at: former, resultingItemURL: nil)
+            }
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.createsNewApplicationInstance = true
             NSWorkspace.shared.openApplication(at: target, configuration: configuration) { _, _ in

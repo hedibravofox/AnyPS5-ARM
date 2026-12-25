@@ -158,11 +158,6 @@ inline void RecordSetStencilOp(const Context& context, VkCommandBuffer commands,
     Metal::SetStencilOp(commands, faces, failOp, passOp, depthFailOp, compareOp);
 }
 
-inline void RecordSetColorWriteMask(const Context& context, VkCommandBuffer commands, std::uint32_t first, std::uint32_t count, const VkColorComponentFlags* masks) {
-    static_cast<void>(context);
-    Metal::SetColorWriteMasks(commands, first, std::span(masks, count));
-}
-
 }
 
 #endif

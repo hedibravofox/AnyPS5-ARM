@@ -1,8 +1,8 @@
+#include "DeviceFeature.hpp"
 #include "BdaAbi.hpp"
 #include "MslBackend/MslEmitter.hpp"
 #include "MslText.hpp"
 #include "Recompiler.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <array>
 #include <cstdint>
 #include <iostream>
@@ -32,7 +32,7 @@ std::string ErrorOf(IrShaderStage stage, std::uint64_t program, std::uint64_t ad
 }
 
 RecompileResult CompileScratch(std::uint32_t waveSize, std::uint32_t scratchDwords) {
-    static constexpr std::array<std::uint32_t, 7> capabilities{spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformShuffle, spv::CapabilityGroupNonUniformArithmetic, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess};
+    static constexpr std::array<std::uint32_t, 7> capabilities{ShaderRecompiler::DeviceFeature::GroupNonUniform, ShaderRecompiler::DeviceFeature::GroupNonUniformBallot, ShaderRecompiler::DeviceFeature::GroupNonUniformShuffle, ShaderRecompiler::DeviceFeature::GroupNonUniformArithmetic, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess};
     static constexpr std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     const std::vector<std::uint32_t> code{0x7e0202ffu, (scratchDwords - 1u) * 4u, 0xdc704000u, 0x007d0001u, 0xbf8c0070u, 0xdc304000u, 0x027d0001u, 0xbf8c0070u, 0xbf810000u};
     const std::array<std::uint32_t, 16> userData{};

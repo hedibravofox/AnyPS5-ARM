@@ -14,27 +14,13 @@ The [compatibility list](COMPATIBILITY.md) has the games tested on this fork's n
 
 The tests that fail on macOS are in [ctest-known-failures.txt](../../.github/mac-ci/ctest-known-failures.txt).
 
-## The AnyPS5 app
+## The AnyPS5 for Mac app
 
-This section describes AnyTogether's launcher and its downloads. They bring AnyTogether's own engine, which runs games as x86-64 programs under Rosetta 2, not this fork's native engine. The launcher in this repository makes native arm64 games when its engine folder contains the translator; this fork publishes no download of it yet. To use this fork, see [Building from source](#building-from-source).
+**There is no download of this fork yet.** You build it from source: see [Building from source](#building-from-source).
 
-**AnyPS5.app** is a launcher laid out like the PS5 home screen. It finds the game dumps in a folder, unlocks (converts) them for the Mac and starts them: no Terminal, no build, no Vulkan SDK.
+This section describes the launcher whose source is in this repository. It is the work of [AnyTogether/AnyPS5-ARM](https://github.com/AnyTogether/AnyPS5-ARM), the project this fork comes from. With this fork's engine, it makes native arm64 games when its engine folder contains the translator. The app that AnyTogether offers for download is a different program: it brings AnyTogether's own engine, which runs games under Rosetta 2, and nothing from this fork.
 
-<p><a href="https://github.com/AnyTogether/AnyPS5-ARM/releases/latest/download/AnyPS5-macOS.zip"><b>⬇ Download AnyPS5 for macOS</b></a> · Apple silicon · macOS 14+</p>
-
-**Install.** The quickest way is one line in Terminal; a download through `curl` is not quarantined, so macOS opens the app without any "cannot be opened" warning:
-
-```sh
-curl -fsSL https://github.com/AnyTogether/AnyPS5-ARM/releases/latest/download/install.sh | sh
-```
-
-With [Homebrew](https://brew.sh), the cask from the [AnyTogether tap](https://github.com/AnyTogether/homebrew-tap) installs the latest release and removes the quarantine flag the same way. The launcher keeps updating itself, and `brew uninstall --zap --cask anyps5` also removes its settings, logs and caches:
-
-```sh
-brew install --cask anytogether/tap/anyps5
-```
-
-With the zip from the [latest release](https://github.com/AnyTogether/AnyPS5-ARM/releases/latest) instead, the app is not notarized, so macOS blocks it the first time: open **System Settings → Privacy & Security** and click **Open Anyway**. If it then runs from the read-only copy macOS makes of downloaded apps, the launcher offers to move itself to Applications and reopen from there.
+**AnyPS5 for Mac** is a launcher laid out like the PS5 home screen. It finds the game dumps in a folder, unlocks (converts) them for the Mac and starts them.
 
 **First start.** Pick the language, one of four animated themes (Cosmic, Aurora, Sunset, Glass) and the folder that holds your PS5 dumps. Subfolders are scanned, and games added later show up on their own.
 

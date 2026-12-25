@@ -3,7 +3,6 @@
 #include "RdnaDecoder/RdnaDescriptorFormat.hpp"
 #include "EmitterSupport/ImageDimensions.hpp"
 #include "EmitterSupport/BufferFormatInfo.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -193,13 +192,13 @@ DescriptorImageShape ImageShapeForResource(const ImageResource& image) {
     if (info.multisampled != 0u) {
         return info.arrayed != 0u ? DescriptorImageShape::Image2DMultisampleArray : DescriptorImageShape::Image2DMultisample;
     }
-    if (info.spirvDimension == spv::Dim1D) {
+    if (info.spatialComponents == 1u) {
         return info.arrayed != 0u ? DescriptorImageShape::Image1DArray : DescriptorImageShape::Image1D;
     }
-    if (info.spirvDimension == spv::Dim3D) {
+    if (info.spatialComponents == 3u) {
         return DescriptorImageShape::Image3D;
     }
-    if (info.spirvDimension == spv::Dim2D) {
+    if (info.spatialComponents == 2u) {
         // Cube images are declared and addressed as 2D arrays of faces (the backend converts
         // cube coordinates to face layers), so they bind as 2D arrays.
         if (image.cube && info.arrayed == 0u) {

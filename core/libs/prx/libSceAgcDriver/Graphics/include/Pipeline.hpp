@@ -12,7 +12,6 @@ namespace AgcDriver::Graphics {
 struct VertexInputLayout;
 class CommandState;
 
-void LogPipelineStatistics_nid_no_patch(const Context& context, VkPipeline pipeline, std::span<const CompiledShader> shaders = {});
 [[nodiscard]] bool PipelineBuildStartLogging();
 [[nodiscard]] std::string PipelineBuildStartLine(std::uint64_t thread, std::string_view kind, std::span<const CompiledShader> shaders);
 [[nodiscard]] std::string ComputePipelineBuildStartLine(std::uint64_t thread, const ShaderRecompiler::RecompileResult& shader);
@@ -29,14 +28,14 @@ public:
     VkPipelineLayout Layout() const;
     void CheckTargets(std::span<const VkImageView> targets, VkExtent2D extent, std::uint32_t layers) const;
     std::vector<VkImageView> BoundViews(std::span<const VkImageView> targets) const;
-    void Begin(CommandState& recording, std::span<const VkImageView> targets, VkExtent2D extent, const State& state, const State* masked = nullptr) const;
+    void Begin(CommandState& recording, std::span<const VkImageView> targets, VkExtent2D extent, const State& state) const;
     // The same inside a render pass another pipeline of the same attachments began (compatible by
     // construction: the attachment formats alone decide).
-    void Continue(CommandState& recording, const State& state, const State* masked = nullptr) const;
+    void Continue(CommandState& recording, const State& state) const;
     bool SplitsFaces() const { return backFaces != VK_NULL_HANDLE; }
-    void ContinueBackFaces(CommandState& recording, const State& state, const State* masked = nullptr) const;
+    void ContinueBackFaces(CommandState& recording, const State& state) const;
     bool SplitsSecondChannel() const { return secondChannel != VK_NULL_HANDLE; }
-    void ContinueSecondChannel(CommandState& recording, const State& state, const State* masked = nullptr) const;
+    void ContinueSecondChannel(CommandState& recording, const State& state) const;
     const SampleOrder& HostSampleOrder() const { return sampleOrder; }
     bool ReordersSamples() const { return Graphics::ReordersSamples(sampleOrder); }
     bool SampleLocationsEnabled() const { return sampleLocationsEnabled; }
@@ -57,7 +56,6 @@ public:
 
 private:
     void release() noexcept;
-    void setColorWriteMasks(CommandState& recording, const State& state, const State* masked, bool secondChannel) const;
     void setViewports(CommandState& recording, const State& state) const;
     Context context;
     std::vector<VkShaderModule> _modules;
@@ -71,7 +69,6 @@ private:
     std::size_t attachments = 0;
     bool depthBounds = false;
     bool depthBias = false;
-    bool dynamicColorWriteMask = false;
     bool staticDiscard = false;
     std::uint32_t dynamicSlots = 0;
     std::uint32_t passSamples = 1;

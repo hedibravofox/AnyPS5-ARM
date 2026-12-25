@@ -628,9 +628,6 @@ const AgcDriver::Metal::TestHooks* MockBufferHooks() {
         .setStencilOp = +[](VkCommandBuffer commands, VkStencilFaceFlags faces, VkStencilOp failOp, VkStencilOp passOp, VkStencilOp depthFailOp, VkCompareOp compareOp) {
             return RouteCommand<PFN_vkCmdSetStencilOpEXT>(Proc, "vkCmdSetStencilOpEXT", &AgcDriver::Graphics::DeviceFunctions::cmdSetStencilOp, commands, faces, failOp, passOp, depthFailOp, compareOp);
         },
-        .setColorWriteMasks = +[](VkCommandBuffer commands, std::uint32_t first, std::span<const VkColorComponentFlags> masks) {
-            return RouteCommand<PFN_vkCmdSetColorWriteMaskEXT>(Proc, "vkCmdSetColorWriteMaskEXT", &AgcDriver::Graphics::DeviceFunctions::cmdSetColorWriteMask, commands, first, static_cast<std::uint32_t>(masks.size()), masks.data());
-        },
         .createFence = +[](VkDevice device, bool signaled, VkFence& fence, VkResult& result) {
             const VkFenceCreateInfo info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, signaled ? static_cast<VkFenceCreateFlags>(VK_FENCE_CREATE_SIGNALED_BIT) : 0u};
             return RouteDeviceCall<PFN_vkCreateFence, Proc, HostVisibleTypes>(device, "vkCreateFence", &result, device, &info, static_cast<const VkAllocationCallbacks*>(nullptr), &fence);

@@ -57,7 +57,6 @@ void SetDepthCompareOp(VkCommandBuffer commands, VkCompareOp compare);
 void SetDepthBoundsTestEnable(VkCommandBuffer commands, VkBool32 enable);
 void SetStencilTestEnable(VkCommandBuffer commands, VkBool32 enable);
 void SetStencilOp(VkCommandBuffer commands, VkStencilFaceFlags faces, VkStencilOp failOp, VkStencilOp passOp, VkStencilOp depthFailOp, VkCompareOp compareOp);
-void SetColorWriteMasks(VkCommandBuffer commands, std::uint32_t first, std::span<const VkColorComponentFlags> masks);
 
 }
 

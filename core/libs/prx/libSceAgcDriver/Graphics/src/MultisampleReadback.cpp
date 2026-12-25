@@ -63,10 +63,7 @@ VkPipeline TextureDetiler::multisampleReadbackPipeline(std::uint32_t elementByte
     info.layout = readbackPipelineLayout;
     readbackPipelines.reserve(readbackPipelines.size() + 1u);
     VkPipeline result = VK_NULL_HANDLE;
-    {
-        auto pipelineCacheLock = context.LockPipelineCacheForUse();
-        Check(NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, context.pipelineCache, 1u, &info, nullptr, &result), "vkCreateComputePipelines multisample readback");
-    }
+    Check(NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, VK_NULL_HANDLE, 1u, &info, nullptr, &result), "vkCreateComputePipelines multisample readback");
     readbackPipelines.emplace_back(key, result);
     return result;
 }

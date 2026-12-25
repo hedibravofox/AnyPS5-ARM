@@ -275,8 +275,7 @@ VkPipeline PresentationUpscaler::pipeline(VkFormat format, Filter filter) {
     rendering.pColorAttachmentFormats = &format;
     pipelineInfo.pNext = &rendering;
     VkPipeline created = VK_NULL_HANDLE;
-    const auto lock = context.LockPipelineCacheForUse();
-    Graphics::Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, context.pipelineCache, 1, &pipelineInfo, nullptr, &created), "vkCreateGraphicsPipelines presentation upscaler");
+    Graphics::Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &created), "vkCreateGraphicsPipelines presentation upscaler");
     return pipelines.emplace(key, created).first->second;
 }
 

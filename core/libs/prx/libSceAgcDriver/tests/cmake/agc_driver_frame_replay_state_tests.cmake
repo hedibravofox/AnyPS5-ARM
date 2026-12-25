@@ -37,7 +37,7 @@ if(BUILD_TESTING)
         endif()
         if(mode STREQUAL "environment")
             set_tests_properties(agc_driver_frame_replay_${mode} PROPERTIES ENVIRONMENT
-                    "APS5_HEADLESS_PIPELINE_CACHE=1;APS5_FRAME_CAPTURE=${capture};APS5_FRAME_CAPTURE_MIN_FREE_BYTES=0")
+                    "APS5_FRAME_CAPTURE=${capture};APS5_FRAME_CAPTURE_MIN_FREE_BYTES=0")
         endif()
         if(mode STREQUAL "trace_window")
             set_tests_properties(agc_driver_frame_replay_${mode} PROPERTIES ENVIRONMENT "APS5_TRACE_DIR=${capture}-trace;APS5_TRACE_FRAMES=0:2")

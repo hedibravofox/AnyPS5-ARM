@@ -1,7 +1,7 @@
 if(BUILD_TESTING)
     foreach(components RANGE 2 4)
         foreach(mode IN ITEMS spans reference)
-            set(argument --check-spans)
+            set(argument --spans)
             set(environment "ANYPS5_NO_SHADER_CACHE=1;APS5_DRAW_PIPELINE=1;APS5_PIPELINE_DISPATCH=1")
             if(mode STREQUAL reference)
                 set(argument --reference)

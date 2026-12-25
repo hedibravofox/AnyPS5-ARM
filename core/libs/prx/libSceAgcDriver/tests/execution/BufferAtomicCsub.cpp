@@ -191,7 +191,7 @@ void CheckNoReturn(const Workgroup& workgroup) {
 void CheckNoReturnAccepted(const AgcDriver::VulkanDevice& device) {
     const auto userData = UserData();
     const auto recompiled = Recompile(device, NoReturnCode, Workgroups[0], userData);
-    Require(!recompiled.spirv.empty(), "buffer atomic csub: expected valid SPIR-V for instruction without glc");
+    Require(!recompiled.msl.empty(), "buffer atomic csub: expected Metal text for instruction without glc");
 }
 
 }

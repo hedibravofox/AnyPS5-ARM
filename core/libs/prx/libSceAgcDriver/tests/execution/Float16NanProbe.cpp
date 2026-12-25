@@ -3,6 +3,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
+#include "prx/libSceAgcDriver/tests/MslText.hpp"
 #include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <array>
@@ -51,18 +52,11 @@ std::array<std::uint32_t, 4> BufferDescriptor(const void* data, std::uint32_t by
     return {static_cast<std::uint32_t>(address), static_cast<std::uint32_t>((address >> 32u) & 0xffffu), bytes, 0x31016facu};
 }
 
-std::uint32_t Selects(std::span<const std::uint32_t> words) {
-    std::uint32_t selects = 0;
-    for (std::size_t cursor = 5; cursor < words.size();) {
-        const auto count = words[cursor] >> 16u;
-        Require(count != 0 && cursor + count <= words.size(), "f16 NaN probe: malformed SPIR-V");
-        if ((words[cursor] & 0xffffu) == spv::OpSelect) ++selects;
-        cursor += count;
-    }
-    return selects;
+std::size_t CountSelects(const std::string& text) {
+    return CountText(text, " ? ");
 }
 
-void VerifySpirv() {
+void VerifyText() {
     constexpr std::array<std::uint32_t, 12> capabilities{
         spv::CapabilityShader, spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot,
         spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess,
@@ -103,23 +97,23 @@ void VerifySpirv() {
         };
         request.useCache = false;
         request.context.floatMode = ShaderRecompiler::ShaderFloatMode{0xc0u, false, ieee, true};
-        return ShaderRecompiler::Recompile(request).spirv.Copy();
+        return MslMain(MslSource(ShaderRecompiler::Recompile(request), "f16 NaN probe"), "f16 NaN probe");
     };
     for (const auto& [code, name] : {std::pair{std::span<const std::uint32_t>(PackedCode), "packed add, mul, fma and fmac"}, std::pair{std::span<const std::uint32_t>(ScalarFmaCode), "scalar fma forms"}}) {
         const auto selected = compile(code, false, false);
         const auto host = compile(code, true, false);
-        Require(Selects(host) < Selects(selected), std::string("f16 NaN probe: the ") + name + " with float16HostNans and IEEE_MODE clear have " + std::to_string(Selects(host)) + " selects, without " + std::to_string(Selects(selected)));
+        Require(CountSelects(host) < CountSelects(selected), std::string("f16 NaN probe: the ") + name + " with float16HostNans and IEEE_MODE clear have " + std::to_string(CountSelects(host)) + " selects, without " + std::to_string(CountSelects(selected)));
     }
     const auto packedIeeeSelected = compile(PackedCode, false, true);
     const auto packedIeeeHost = compile(PackedCode, true, true);
     const auto packedClearHost = compile(PackedCode, true, false);
-    Require(Selects(packedIeeeHost) < Selects(packedIeeeSelected), "f16 NaN probe: the packed forms with float16HostNans and IEEE_MODE set have " + std::to_string(Selects(packedIeeeHost)) + " selects, without " + std::to_string(Selects(packedIeeeSelected)));
-    Require(Selects(packedIeeeHost) > Selects(packedClearHost), "f16 NaN probe: the packed forms with float16HostNans and IEEE_MODE set dropped the quieting of a NaN result");
+    Require(CountSelects(packedIeeeHost) < CountSelects(packedIeeeSelected), "f16 NaN probe: the packed forms with float16HostNans and IEEE_MODE set have " + std::to_string(CountSelects(packedIeeeHost)) + " selects, without " + std::to_string(CountSelects(packedIeeeSelected)));
+    Require(CountSelects(packedIeeeHost) > CountSelects(packedClearHost), "f16 NaN probe: the packed forms with float16HostNans and IEEE_MODE set dropped the quieting of a NaN result");
     Require(compile(ScalarFmaCode, true, true) == compile(ScalarFmaCode, false, true), "f16 NaN probe: float16HostNans changed the scalar fma forms with IEEE_MODE set");
     for (const bool ieee : {false, true}) {
         const auto host = compile(PackedCode, true, ieee);
         const auto ordered = compile(PackedCode, true, ieee, true);
-        Require(Selects(ordered) < Selects(host), std::string("f16 NaN probe: float16HostNanOrder kept the operand selection of the packed forms with IEEE_MODE ") + (ieee ? "set" : "clear"));
+        Require(CountSelects(ordered) < CountSelects(host), std::string("f16 NaN probe: float16HostNanOrder kept the operand selection of the packed forms with IEEE_MODE ") + (ieee ? "set" : "clear"));
         Require(compile(PackedCode, false, ieee, true) == compile(PackedCode, false, ieee), std::string("f16 NaN probe: float16HostNanOrder without float16HostNans changed the packed forms with IEEE_MODE ") + (ieee ? "set" : "clear"));
         Require(compile(ScalarFmaCode, true, ieee, true) == compile(ScalarFmaCode, true, ieee), std::string("f16 NaN probe: float16HostNanOrder changed the scalar fma forms with IEEE_MODE ") + (ieee ? "set" : "clear"));
     }
@@ -129,8 +123,8 @@ void VerifySpirv() {
 
 int main(int argc, char** argv) {
     try {
-        if (argc == 2 && std::string_view(argv[1]) == "--verify-spirv") {
-            VerifySpirv();
+        if (argc == 2 && std::string_view(argv[1]) == "--verify-text") {
+            VerifyText();
             std::puts("f16 NaN results drop their selection only when the target says the device returns RDNA's NaN, and keep the quieting with IEEE_MODE set");
             return 0;
         }

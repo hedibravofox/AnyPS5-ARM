@@ -477,7 +477,7 @@ void Expect(std::uint32_t tid, const std::string& name, std::uint32_t component,
 struct Compiled {
     std::size_t bindings = 0;
     std::uint32_t elements = 0;
-    ShaderRecompiler::SpirvContentHash spirv;
+    ShaderRecompiler::SpirvContentHash msl;
     std::uint64_t registeredVariant = 0;
     std::uint32_t registeredElements = 0;
     std::uint32_t preparedModes = 0;
@@ -542,14 +542,14 @@ Compiled Run(AgcDriver::VulkanDevice& device, std::uint32_t baseArray, std::uint
         }
         for (std::uint32_t component = 0; component < 4u; ++component) Expect(tid, name, component, actual[component] * 255.0f, expected[component], tolerance[component]);
     }
-    Compiled compiled{result.bindings.size(), 0u, result.spirv.ContentHash()};
+    Compiled compiled{result.bindings.size(), 0u, result.msl.ContentHash()};
     for (const auto& binding : result.bindings) compiled.elements += binding.count;
     compiled.registeredVariant = registered->variantId;
     for (const auto& binding : registered->bindings) compiled.registeredElements += binding.count;
     for (const auto& image : capture->plan->info.images) compiled.preparedModes += static_cast<std::uint32_t>(ShaderRecompiler::ResourceMaterializer::RuntimeImageModes(image).size());
     compiled.preparedEntries = snapshot.prepared->entries.size();
     compiled.promotedAtCapture = compiled.preparedEntries > beforeCapture;
-    std::printf("%s: %zu bindings, %u descriptor elements, SPIR-V %016llx%016llx\n", name, compiled.bindings, compiled.elements, static_cast<unsigned long long>(compiled.spirv.high), static_cast<unsigned long long>(compiled.spirv.low));
+    std::printf("%s: %zu bindings, %u descriptor elements, Metal text %016llx%016llx\n", name, compiled.bindings, compiled.elements, static_cast<unsigned long long>(compiled.msl.high), static_cast<unsigned long long>(compiled.msl.low));
     std::printf("registered: %u descriptor elements, prepared: %u image modes, variant %llu, capture promotion %u\n", compiled.registeredElements, compiled.preparedModes, static_cast<unsigned long long>(compiled.registeredVariant), compiled.promotedAtCapture ? 1u : 0u);
     return compiled;
 }
@@ -584,7 +584,7 @@ int main() {
         const auto pastLimit = Run(*device, basePast, ClampEdge, 0, "point image_sample_lz on a view of maxImageArrayLayers + 1 slices");
         const auto pastLimitLevel = Run(*device, basePast, ClampEdge, Bilinear, "bilinear image_sample_l at levels 0 to 3.4 on a view of maxImageArrayLayers + 1 slices", SampleLevel);
         Require(atLimit.preparedModes < pastLimit.preparedModes && atLimitLevel.preparedModes < pastLimitLevel.preparedModes, "a shader that never saw a view past maxImageArrayLayers was given the layer-row mode");
-        Require(!(atLimit.spirv == pastLimit.spirv) && !(atLimitLevel.spirv == pastLimitLevel.spirv), "a view past maxImageArrayLayers was sampled through the shader prepared for views within the limit");
+        Require(!(atLimit.msl == pastLimit.msl) && !(atLimitLevel.msl == pastLimitLevel.msl), "a view past maxImageArrayLayers was sampled through the shader prepared for views within the limit");
         Require(pastLimit.promotedAtCapture && pastLimitLevel.promotedAtCapture, "capturing the first oversized view did not promote its registered shader");
         Require(atLimit.registeredVariant != pastLimit.registeredVariant && atLimitLevel.registeredVariant != pastLimitLevel.registeredVariant, "registered shaders used the same artifact before and after layer-row promotion");
         const auto repeated = Run(*device, basePast, ClampEdge, 0, "repeated oversized view through its promoted registered shader");

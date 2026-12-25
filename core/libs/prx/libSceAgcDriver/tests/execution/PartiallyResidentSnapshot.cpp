@@ -14,7 +14,6 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "Recompiler.hpp"
-#include "SpirvBackend/SpirvModule.hpp"
 #include "VulkanTestDevice.hpp"
 #include "FixtureVulkanLoader.hpp"
 #include <SDL_loadso.h>

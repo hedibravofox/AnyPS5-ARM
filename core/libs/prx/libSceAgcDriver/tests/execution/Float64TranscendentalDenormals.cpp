@@ -139,10 +139,6 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!TargetRunsFloat64(device->Target())) {
-            std::puts("skipped, the device has no shaderFloat64");
-            return VulkanTestSkipped;
-        }
         const bool keepsDenormals = device->Target().float64DenormPreserve;
         std::uint32_t skipped = 0;
         for (std::uint32_t mode = 0; mode < Modes; ++mode) skipped += Run(*device, mode, keepsDenormals);

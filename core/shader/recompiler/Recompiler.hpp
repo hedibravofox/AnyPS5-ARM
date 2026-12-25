@@ -377,14 +377,11 @@ struct SpirvTarget {
     std::uint32_t maxImageArrayLayers = 0;
     bool narrowSubgroupClock = false;
     std::uint32_t subgroupStages = 0xffffffffu;
-    bool fixedPushSlots = false;
     // AMD's NaN payloads and f32 denormal flushes are not reproduced: on MoltenVK they more than doubled
     // large shaders, which the Metal compiler then could not build.
     bool relaxedFloat = false;
     bool float64DenormPreserve = false;
     bool meshAsCompute = false;
-    bool registrationModules = false;
-    std::uint32_t registrationWordLimit = 200000u;
     bool vertexSubgroups = true;
     bool tessellationEvaluationSubgroups = true;
     bool pixelWave32Subgroups = false;
@@ -418,8 +415,6 @@ struct SpirvTarget {
     bool spannedShuffleThroughMemory = false;
     bool spannedUnreachableStays = false;
     bool spannedUnreachableVerify = false;
-    bool mslModules = false;
-    bool omitSpirv = false;
 };
 
 struct BindingLayout {
@@ -986,7 +981,6 @@ private:
     std::shared_ptr<Holder> holder;
 };
 
-[[nodiscard]] SharedSpirv InternSpirv(std::vector<std::uint32_t> words);
 
 struct VertexInput {
     std::uint32_t location;
@@ -997,14 +991,6 @@ struct VertexInput {
     bool operator==(const VertexInput& other) const = default;
 };
 
-struct VertexInputPatch {
-    std::uint32_t location;
-    std::uint32_t word;
-    std::array<std::uint32_t, 3> values;
-
-    bool operator==(const VertexInputPatch& other) const = default;
-};
-
 enum class MeshEmulationRole : std::uint32_t { None, Compute, Passthrough };
 
 struct MeshEmulationSlots {
@@ -1012,23 +998,15 @@ struct MeshEmulationSlots {
     std::uint32_t primitives;
 };
 
-inline constexpr std::uint32_t SpirvModuleMagic = 0x07230203u;
-
 struct CompiledShaderArtifact {
-    std::vector<VertexInputPatch> vertexInputPatches;
     bool preparedVertexInputs = false;
-    SharedSpirv spirv;
     SharedSpirv msl;
-    std::uint32_t emittedSpirvWords = 0;
     std::string mslRefusal;
     ShaderModuleFacts facts;
     MslSlotUses mslSlots;
     std::uint32_t memoryOffsetDword = 0;
     std::uint32_t shaderDataDwords = 0;
     std::uint32_t imageMetadataDword = 0;
-    std::uint32_t runtimeImageCount = 0;
-    std::vector<std::uint32_t> runtimeImageResources;
-    bool registrationModule = false;
     std::uint32_t bdaAbiVersion = 0;
     std::uint32_t windowLaneGuards = 0;
     std::uint32_t descriptorFaults = 0;
@@ -1058,9 +1036,9 @@ struct CompiledShaderArtifact {
     bool atomicLockTable = false;
     std::uint64_t variantId = 0;
 
-    [[nodiscard]] bool HasModule() const { return !msl.empty() || (spirv.size() >= 5u && spirv[0] == SpirvModuleMagic); }
-    [[nodiscard]] std::span<const std::uint32_t> ModuleWords() const { return msl.empty() ? spirv.Words() : msl.Words(); }
-    [[nodiscard]] SpirvContentHash ModuleHash() const { return msl.empty() ? spirv.ContentHash() : msl.ContentHash(); }
+    [[nodiscard]] bool HasModule() const { return !msl.empty(); }
+    [[nodiscard]] std::span<const std::uint32_t> ModuleWords() const { return msl.Words(); }
+    [[nodiscard]] SpirvContentHash ModuleHash() const { return msl.ContentHash(); }
 };
 
 struct ShaderInvocation {
@@ -1130,10 +1108,8 @@ struct RecompileResult : CompiledShaderArtifact, ShaderInvocation {
             identity.high = (identity.high ^ (value + 0x7f4a7c159e3779b9ull)) * 0xc2b2ae3d27d4eb4full;
             identity.high ^= identity.high >> 31u;
         };
-        if (!msl.empty()) {
-            mix(MslModuleIdentity);
-            mix(ModuleTraits());
-        }
+        mix(MslModuleIdentity);
+        mix(ModuleTraits());
         mix(specialization.size());
         for (const auto& constant : specialization) mix(constant.id | (static_cast<std::uint64_t>(constant.value) << 32u));
         mix(hostSubgroupSize | (fullSubgroups ? 0x10000u : 0u) | (functionLdsBuffer ? 0x20000u : 0u) | (meshWindowBuffer ? 0x40000u : 0u) | (splitStateLanes != 0u ? 0x80000u : 0u) | (static_cast<std::uint64_t>(workgroupMemoryDwords) << 32u));
@@ -1251,34 +1227,8 @@ public:
     using std::runtime_error::runtime_error;
 };
 
-struct RectListShaders {
-    RecompileResult control;
-    RecompileResult evaluation;
-    RecompileResult lastVertexControl;
-};
-
-[[nodiscard]] RectListShaders BuildRectListShaders(const RecompileResult& vertex, const RecompileResult& fragment, const SpirvTarget& target);
-
 [[nodiscard]] MeshEmulationSlots EmulatedMeshSlots(const MeshConfiguration& mesh);
 [[nodiscard]] RecompileResult BuildMeshPassthroughVertexShader(const RecompileResult& mesh, const RecompileResult& fragment, const SpirvTarget& target, bool layered);
-
-struct GeometryStageLimits {
-    std::uint32_t maxGeometryInputComponents;
-    std::uint32_t maxGeometryOutputComponents;
-    std::uint32_t maxGeometryOutputVertices;
-    std::uint32_t maxGeometryTotalOutputComponents;
-    std::uint32_t maxFragmentInputComponents;
-};
-
-[[nodiscard]] RecompileResult BuildBarycentricGeometryShader(const RecompileResult& vertex, const RecompileResult& fragment, const SpirvTarget& target, const std::optional<GeometryStageLimits>& limits);
-[[nodiscard]] RecompileResult BuildTessellationCaptureGeometryShader(const MeshConfiguration& geometry, const SpirvTarget& target, const std::optional<GeometryStageLimits>& limits);
-
-struct BarycentricTessellationShaders {
-    RecompileResult control;
-    RecompileResult evaluation;
-};
-
-[[nodiscard]] BarycentricTessellationShaders BuildBarycentricTessellationShaders(const RecompileResult& vertex, const RecompileResult& fragment, const SpirvTarget& target, std::uint32_t maxFragmentInputComponents, std::uint32_t provokingVertex);
 
 }
 

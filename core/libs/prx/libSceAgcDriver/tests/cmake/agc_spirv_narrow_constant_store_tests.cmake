@@ -1,8 +1,0 @@
-add_test_executable(agc_spirv_narrow_constant_store_tests EXCLUDE_FROM_ALL tests/SpirvNarrowConstantStore.cpp)
-target_link_libraries(agc_spirv_narrow_constant_store_tests PRIVATE shader_recompiler_agc_driver libc)
-set_target_properties(agc_spirv_narrow_constant_store_tests PROPERTIES CXX_EXTENSIONS OFF)
-
-if(BUILD_TESTING)
-    agc_add_default_test(agc_spirv_narrow_constant_store_tests)
-    set_tests_properties(agc_spirv_narrow_constant_store PROPERTIES TIMEOUT 60 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
-endif()

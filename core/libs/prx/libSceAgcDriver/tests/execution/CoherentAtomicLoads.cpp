@@ -4,10 +4,8 @@
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <array>
 #include <cstdio>
-#include <cstdlib>
 #include <iostream>
 #include <span>
 #include <string>
@@ -33,39 +31,6 @@ std::array<std::uint32_t, 4> FlagsDescriptor() {
     return {static_cast<std::uint32_t>(address), static_cast<std::uint32_t>((address >> 32u) & 0xffffu) | (4u << 16u), static_cast<std::uint32_t>(Flags.size()), 0x10014204u};
 }
 
-void CheckLoads(AgcDriver::VulkanDevice& device, bool atomic) {
-    const auto descriptor = FlagsDescriptor();
-    const std::vector<std::uint32_t> userData(descriptor.begin(), descriptor.end());
-    const std::span<const std::uint32_t> code(Code);
-    const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(code)}}};
-    const ShaderRecompiler::ShaderComputeStageInfo compute{{64, 1, 1}, 0, {false, false, false}, false, 1};
-    ShaderRecompiler::RecompileRequest request{
-        {ShaderStage::Compute, reinterpret_cast<std::uintptr_t>(code.data()), code, 0, {}},
-        {64, 0, userData, compute, std::nullopt, std::nullopt, memory},
-        device.Target(),
-        {0, 0, 0, 128}
-    };
-    request.useCache = false;
-    const auto result = ShaderRecompiler::Recompile(request);
-    const auto spirv = result.spirv.Words();
-    std::size_t atomicLoads = 0;
-    std::size_t volatileLoads = 0;
-    for (std::size_t cursor = 5; cursor < spirv.size();) {
-        const auto length = spirv[cursor] >> 16u;
-        Require(length != 0 && length <= spirv.size() - cursor, "coherent atomic loads: truncated SPIR-V instruction");
-        const auto op = spirv[cursor] & 0xffffu;
-        if (op == spv::OpAtomicLoad) ++atomicLoads;
-        if (op == spv::OpLoad && length > 4u && (spirv[cursor + 4] & spv::MemoryAccessVolatileMask) != 0u) ++volatileLoads;
-        cursor += length;
-    }
-    if (atomic) {
-        Require(volatileLoads == 0u, "coherent atomic loads: a glc buffer load is still a volatile load");
-        Require(atomicLoads >= 2u, "coherent atomic loads: the glc flag load in the waiting loop is not an atomic load");
-    } else {
-        Require(volatileLoads >= 2u, "coherent atomic loads: the glc flag load in the waiting loop is not a volatile load without APS5_COHERENT_ATOMIC_LOADS or the coherent buffer atomics target");
-    }
-}
-
 void Dispatch() {
     const auto data = FlagsDescriptor();
     const auto program = reinterpret_cast<std::uintptr_t>(Code.data());
@@ -86,16 +51,15 @@ void Dispatch() {
 
 int main() {
     try {
-        bool atomic = std::getenv("APS5_COHERENT_ATOMIC_LOADS") != nullptr;
+        bool atomic = false;
         {
             const auto device = OpenVulkanTestDevice();
             if (!device) return VulkanTestSkipped;
-            atomic = atomic || device->Target().coherentBufferAtomics;
-            CheckLoads(*device, atomic);
+            atomic = device->Target().coherentBufferAtomics;
         }
         if (!atomic) {
             AgcDriverShutdown_nid_postfix();
-            std::puts("coherent atomic loads tests passed (volatile loads; the waiting dispatch runs only with atomic loads)");
+            std::puts("coherent atomic loads tests passed (coherent loads; the waiting dispatch runs only with atomic loads)");
             return 0;
         }
         Flags.fill(0u);

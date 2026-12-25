@@ -138,7 +138,7 @@ ShaderRecompiler::SpirvContentHash Run(AgcDriver::VulkanDevice& device, std::spa
         Require(invocation.has_value(), "image kind at run time: the prepared shader refused its own request");
         return *invocation->Materialize(*invocation->Capture(runtime));
     }();
-    const auto hash = result.spirv.ContentHash();
+    const auto hash = result.msl.ContentHash();
     device.Dispatch(result, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));
     device.WaitIdle();
     return hash;
@@ -159,8 +159,8 @@ void FillInput(bool compare, std::uint32_t type, float codeOffset) {
     }
 }
 
-void RequireShared(std::optional<ShaderRecompiler::SpirvContentHash>& shared, const ShaderRecompiler::SpirvContentHash& hash, bool registrationModules, const std::string& what) {
-    if (registrationModules) return;
+void RequireShared(std::optional<ShaderRecompiler::SpirvContentHash>& shared, const ShaderRecompiler::SpirvContentHash& hash, bool constants, const std::string& what) {
+    if (constants) return;
     if (!shared.has_value()) shared = hash;
     Require(*shared == hash, what + " built another module");
 }
@@ -177,7 +177,7 @@ void CheckSample(AgcDriver::VulkanDevice& device, Mode mode, std::uint32_t pushB
                 const auto expected = static_cast<float>(SliceCode(ExpectedSlice(binding.type, FaceOf(tid)))) / CodeScale;
                 Require(ResultOf(tid) == expected, what + ": layer coordinate " + std::to_string(FaceOf(tid)) + " read " + std::to_string(ResultOf(tid)) + ", expected " + std::to_string(expected));
             }
-            RequireShared(shared, hash, device.Target().registrationModules || pushBytes == PushBytesForConstants, what);
+            RequireShared(shared, hash, pushBytes == PushBytesForConstants, what);
         }
         FillInput(false, TypeCube, 0.0f);
         static_cast<void>(Run(device, SampleCode, {}, false, mode, pushBytes));
@@ -196,7 +196,7 @@ void CheckCompare(AgcDriver::VulkanDevice& device, Mode mode, std::uint32_t push
             for (std::uint32_t tid = 0; tid < Threads; ++tid) {
                 Require(ResultOf(tid) == expected, what + ": layer coordinate " + std::to_string(FaceOf(tid)) + " gave " + std::to_string(ResultOf(tid)) + ", expected " + std::to_string(expected));
             }
-            RequireShared(shared, hash, device.Target().registrationModules || pushBytes == PushBytesForConstants, what);
+            RequireShared(shared, hash, pushBytes == PushBytesForConstants, what);
         }
     }
 }

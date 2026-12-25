@@ -1,5 +1,0 @@
-if(BUILD_TESTING)
-    add_test_executable(wave32_wide_subgroup_tests ${LIBS_INCLUDE_DIR}/tests/Wave32WideSubgroup.cpp)
-    target_link_libraries(wave32_wide_subgroup_tests PRIVATE shader_recompiler_agc_driver libc)
-    add_test(NAME wave32_wide_subgroup COMMAND wave32_wide_subgroup_tests)
-endif()

@@ -267,6 +267,7 @@ std::shared_ptr<const ShaderRecompiler::RecompileResult> Driver::materializeDraw
     try {
         stageCapture.compiled = MaterializeInBackground(invocation, capture, request.context.memory, program.binary.codeAddress);
         stageCapture.capture = capture;
+        if (SkipRefusedDraws() && stageCapture.compiled->msl.empty() && !stageCapture.compiled->mslRefusal.empty()) throw std::runtime_error("cannot run on Metal: " + stageCapture.compiled->mslRefusal);
     } catch (const DrawCompilePending&) {
         throw;
     } catch (const std::exception& error) {

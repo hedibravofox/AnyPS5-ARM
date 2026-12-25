@@ -244,10 +244,6 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!TargetRunsFloat64(device->Target())) {
-            std::puts("skipped, the device has no shaderFloat64");
-            return VulkanTestSkipped;
-        }
         std::uint32_t checked = 0u;
         for (std::uint32_t rounding = 1u; rounding < 4u; ++rounding) {
             for (const std::uint32_t denormals : {0xc0u, 0xf0u}) {

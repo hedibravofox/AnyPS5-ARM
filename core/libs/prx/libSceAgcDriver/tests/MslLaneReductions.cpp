@@ -64,7 +64,6 @@ RecompileRequest Request(ShaderStage stage, std::span<const std::uint32_t> code,
     request.target.spirvVersion = 0x00010300u;
     request.target.subgroupSize = 32u;
     request.target.supportedCapabilities = Capabilities;
-    request.target.mslModules = true;
     request.target.bdaAbiVersion = BdaAbi::Version;
     request.layout.pushConstantSizeBytes = 128u;
     request.useCache = false;

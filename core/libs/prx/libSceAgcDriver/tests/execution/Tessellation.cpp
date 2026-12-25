@@ -620,7 +620,9 @@ ShaderRecompiler::RecompileResult Compile(const ShaderRecompiler::SpirvTarget& t
 void ExpectRefusal(const ShaderRecompiler::SpirvTarget& target, ShaderStage stage, std::span<const std::uint32_t> code, const std::string& reason, const PatchDraw& patches = Triangles) {
     std::uint32_t cursor = 0;
     try {
-        static_cast<void>(Compile(target, stage, code, cursor, patches));
+        const auto refusal = Compile(target, stage, code, cursor, patches).mslRefusal;
+        if (refusal.find(reason) != std::string::npos) return;
+        Require(refusal.empty(), "the Metal writer named another reason: " + refusal);
     } catch (const std::exception& error) {
         Require(std::string(error.what()).find(reason) != std::string::npos, "the refusal named another reason: " + std::string(error.what()));
         return;
@@ -630,8 +632,8 @@ void ExpectRefusal(const ShaderRecompiler::SpirvTarget& target, ShaderStage stag
 
 void RequireCompareBranches(const ShaderRecompiler::SpirvTarget& target) {
     std::uint32_t cursor = 0;
-    Require(!Compile(target, ShaderStage::TessellationEvaluation, DomainCompareBranch, cursor).spirv.empty(), "a domain program branching on a compare copied to VCC was not compiled");
-    Require(!Compile(target, ShaderStage::TessellationControl, HullCompareBranch, cursor).spirv.empty(), "a hull program branching on a compare copied to VCC was not compiled");
+    Require(!Compile(target, ShaderStage::TessellationEvaluation, DomainCompareBranch, cursor).msl.empty(), "a domain program branching on a compare copied to VCC was not compiled");
+    Require(!Compile(target, ShaderStage::TessellationControl, HullCompareBranch, cursor).msl.empty(), "a hull program branching on a compare copied to VCC was not compiled");
 }
 
 std::array<std::uint8_t, 4> PixelAt(std::uint32_t x, std::uint32_t y) {
@@ -937,7 +939,6 @@ std::string UnwrittenInputFault(const UnwrittenInput& input, std::span<const std
 }
 
 void RequireUnwrittenPixelInputs(AgcDriver::VulkanDevice& device, const ShaderRecompiler::SpirvTarget& target) {
-    Require(target.mslModules, "the unwritten pixel input test needs the MSL writer");
     for (const auto& input : UnwrittenInputs) {
         ShaderRecompiler::ShaderPixelStageInfo info{};
         const bool flat = input.inputs == 0u;
@@ -1031,29 +1032,9 @@ void RequireCounterClockwise(AgcDriver::VulkanDevice& device, const ShaderRecomp
     Require(CoveredPixels(0, false) > 100 && CoveredPixels(2, false) > 100, "counter-clockwise output did not reverse the control points' winding");
 }
 
-bool HasInstruction(std::span<const std::uint32_t> words, spv::Op opcode, std::uint32_t length, std::uint32_t operand, std::uint32_t value) {
-    for (std::size_t cursor = 5; cursor < words.size();) {
-        const auto count = words[cursor] >> 16u;
-        Require(count != 0 && cursor + count <= words.size(), "malformed SPIR-V while scanning a tessellation module");
-        if ((words[cursor] & 0xffffu) == opcode && count == length && words[cursor + operand] == value) return true;
-        cursor += count;
-    }
-    return false;
-}
-
-bool HasSpacing(const ShaderRecompiler::RecompileResult& domain, spv::ExecutionMode spacing) {
-    return HasInstruction(domain.spirv.Words(), spv::OpExecutionMode, 3u, 2u, static_cast<std::uint32_t>(spacing));
-}
-
-bool HasLevelBound(const ShaderRecompiler::RecompileResult& hull, float bound) {
-    return HasInstruction(hull.spirv.Words(), spv::OpConstant, 4u, 3u, std::bit_cast<std::uint32_t>(bound));
-}
-
 void RequireLevelClamps(AgcDriver::VulkanDevice& device, const ShaderRecompiler::SpirvTarget& target) {
     const auto center = Row(-0.5f + 1.0f / 3.0f);
     const auto stages = CompileTriangles(target, Triangles);
-    Require(HasSpacing(stages.domain, spv::ExecutionModeSpacingFractionalOdd) && !HasSpacing(stages.domain, spv::ExecutionModeSpacingEqual), "fractional-odd partitioning did not compile to fractional-odd spacing");
-    Require(HasLevelBound(stages.hull, 63.0f) && !HasLevelBound(stages.hull, 64.0f), "fractional-odd partitioning did not bound its tessellation factors at 63");
     const PatchDraw flattened{Patches, Indices, 1.0f, 1.0f};
     Draw(device, stages, VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE, flattened);
     Require(CoveredPixels(2, false) > 100 && CoveredPixels(2, true) == 0, "VGT_HOS_MAX_TESS_LEVEL 1 did not flatten the level-5 patch, centre " + PixelText(PixelAt(Column(2, 0.25f), center)));
@@ -1089,8 +1070,6 @@ void RequireIntegerPartitioning(AgcDriver::VulkanDevice& device, const ShaderRec
     const auto center = Row(-0.5f + 1.0f / 3.0f);
     const PatchDraw patches{{3u, 3u, 1u, 0u, 2u}, Indices};
     const auto stages = CompileTriangles(target, patches);
-    Require(HasSpacing(stages.domain, spv::ExecutionModeSpacingEqual) && !HasSpacing(stages.domain, spv::ExecutionModeSpacingFractionalOdd), "integer partitioning did not compile to equal spacing");
-    Require(HasLevelBound(stages.hull, 64.0f) && !HasLevelBound(stages.hull, 63.0f), "integer partitioning did not bound its tessellation factors at 64");
     Draw(device, stages, VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE, patches);
     Require(CoveredPixels(0, false) > 100 && CoveredPixels(0, true) == 0, "integer partitioning: the level-1 patch was not drawn as one flat triangle, centre " + PixelText(PixelAt(Column(0, 0.25f), center)));
     Require(CoveredPixels(1, false) == 0, "integer partitioning: the patch with level 0 was not culled");
@@ -1223,8 +1202,6 @@ void RequireFractionalEvenPartitioning(AgcDriver::VulkanDevice& device, const Sh
     Require(PixelAt(Column(2, 0.25f), below) != Background, "integer partitioning: the level-5 patch has no domain point inside it");
     const PatchDraw patches{{3u, 3u, 1u, 3u, 2u}, Indices};
     const auto stages = CompileLoweredInterior(target, patches);
-    Require(HasSpacing(stages.domain, spv::ExecutionModeSpacingFractionalEven) && !HasSpacing(stages.domain, spv::ExecutionModeSpacingFractionalOdd) && !HasSpacing(stages.domain, spv::ExecutionModeSpacingEqual), "fractional-even partitioning did not compile to fractional-even spacing");
-    Require(HasLevelBound(stages.hull, 64.0f) && !HasLevelBound(stages.hull, 63.0f), "fractional-even partitioning did not bound its tessellation factors at 64");
     Draw(device, stages, VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE, patches);
     Require(CoveredPixels(0, false) > 100 && PixelAt(Column(0, 0.25f), below) != Background, "fractional-even partitioning: the level-1 patch was not raised to level 2 with a domain point inside it");
     Require(CoveredPixels(1, false) == 0 && PixelAt(Column(1, 0.25f), below) == Background, "fractional-even partitioning: the patch with level 0 was not culled");
@@ -1347,10 +1324,7 @@ void ReplaceText(ShaderRecompiler::RecompileResult& stage, std::string_view from
 }
 
 int ReferenceChild(const std::string& mode, const std::string& path) {
-    if (mode == "check") {
-        setenv("ANYPS5_TEXT_ALONE", "1", 1);
-        for (const char* name : {"APS5_VERIFY_MSL_BINDINGS", "APS5_VERIFY_EXECUTION_VALUES", "APS5_DUMP_SPIRV"}) unsetenv(name);
-    }
+    if (mode == "check") setenv("ANYPS5_TEXT_ALONE", "1", 1);
     setenv("APS5_SYNC_DISPATCH", "1", 1);
     setenv("APS5_CHECK_REFERENCE", path.c_str(), 1);
     const auto device = OpenVulkanTestDevice();
@@ -1411,72 +1385,14 @@ ShaderRecompiler::RecompileResult CompileHull(const ShaderRecompiler::SpirvTarge
 }
 
 void RequireSingleControlPointHulls(const ShaderRecompiler::SpirvTarget& target) {
-    Require(!CompileHull(target, HullSingleInput, {1u, 3u, 1u, 2u, 2u}).spirv.empty(), "a hull that reads only the one input control point of its patch was not compiled");
-    Require(!CompileHull(target, HullSingleOutput, {1u, 1u, 1u, 2u, 2u}).spirv.empty(), "a hull with one output control point and unguarded patch outputs was not compiled");
-}
-
-void RequireMergedHullWithoutSubgroups(const ShaderRecompiler::SpirvTarget& target) {
-    std::uint32_t cursor = 0;
-    const auto hull = Compile(target, ShaderStage::TessellationControl, MergedHullCode, cursor, MergedTriangles);
-    const auto words = hull.spirv.Words();
-    for (std::size_t at = 5; at + 1u < words.size(); at += words[at] >> 16u) {
-        Require((words[at] >> 16u) != 0u, "the merged hull program compiled to a SPIR-V instruction without words");
-        Require((words[at] & 0xffffu) != spv::OpCapability || words[at + 1u] != spv::CapabilityGroupNonUniform, "the hull stage of a merged hull program declares subgroup operations, which a device without tessellation control subgroups rejects");
-    }
+    Require(!CompileHull(target, HullSingleInput, {1u, 3u, 1u, 2u, 2u}).msl.empty(), "a hull that reads only the one input control point of its patch was not compiled");
+    Require(!CompileHull(target, HullSingleOutput, {1u, 1u, 1u, 2u, 2u}).msl.empty(), "a hull with one output control point and unguarded patch outputs was not compiled");
 }
 
 void RequireMergedHullRefused(const ShaderRecompiler::SpirvTarget& target, std::span<const std::uint32_t> code, const std::string& program, const PatchDraw& patches) {
     std::uint32_t cursor = 0;
     const auto hull = Compile(target, ShaderStage::TessellationControl, code, cursor, patches);
     Require(hull.msl.empty() && hull.mslRefusal == "merged hull program", program + " is not refused as a merged hull: " + hull.mslRefusal);
-}
-
-void RequireMergedHullConstantIndices(const ShaderRecompiler::SpirvTarget& target) {
-    std::uint32_t cursor = 0;
-    const auto hull = Compile(target, ShaderStage::TessellationControl, MergedHullCode, cursor, MergedTriangles);
-    const auto words = hull.spirv.Words();
-    std::unordered_set<std::uint32_t> constants;
-    std::unordered_set<std::uint32_t> folded;
-    for (std::size_t at = 5; at + 1u < words.size(); at += words[at] >> 16u) {
-        const auto count = words[at] >> 16u;
-        Require(count != 0u && at + count <= words.size(), "the merged hull program compiled to a malformed SPIR-V instruction");
-        const auto opcode = words[at] & 0xffffu;
-        if (opcode == spv::OpConstant && count >= 3u) constants.insert(words[at + 2u]);
-        const bool integer = opcode == spv::OpIAdd || opcode == spv::OpIMul || opcode == spv::OpUDiv || opcode == spv::OpUMod || opcode == spv::OpShiftRightLogical || opcode == spv::OpBitwiseAnd;
-        const auto operand = [&](std::uint32_t id) { return constants.contains(id) || folded.contains(id); };
-        if (integer && count == 5u && operand(words[at + 3u]) && operand(words[at + 4u])) folded.insert(words[at + 2u]);
-        if (opcode == spv::OpAccessChain) {
-            for (std::uint32_t index = 4u; index < count; ++index) {
-                Require(!folded.contains(words[at + index]), "the merged hull program indexes a tessellation attribute with arithmetic on constants instead of a constant, which AMD's Windows driver reads wrongly");
-            }
-        }
-    }
-}
-
-void RequireBarrierBeforeRingReadBack(const ShaderRecompiler::SpirvTarget& target) {
-    std::uint32_t cursor = 0;
-    const auto hull = Compile(target, ShaderStage::TessellationControl, MergedHullRingReadBack, cursor, MergedLastPointLevels);
-    const auto words = hull.spirv.Words();
-    std::vector<std::uint32_t> outputs;
-    std::vector<std::size_t> barriers;
-    std::vector<std::size_t> stores;
-    std::size_t lastLoad = 0;
-    for (std::size_t at = 5; at < words.size(); at += words[at] >> 16u) {
-        const auto count = words[at] >> 16u;
-        Require(count != 0u && at + count <= words.size(), "the merged hull program compiled to a malformed SPIR-V instruction");
-        const auto opcode = words[at] & 0xffffu;
-        const auto output = [&](std::uint32_t id) { return std::find(outputs.begin(), outputs.end(), id) != outputs.end(); };
-        if (opcode == spv::OpVariable && words[at + 3u] == spv::StorageClassOutput) outputs.push_back(words[at + 2u]);
-        if (opcode == spv::OpAccessChain && output(words[at + 3u])) outputs.push_back(words[at + 2u]);
-        if (opcode == spv::OpStore && output(words[at + 1u])) stores.push_back(at);
-        if (opcode == spv::OpLoad && output(words[at + 3u])) lastLoad = at;
-        if (opcode == spv::OpControlBarrier) barriers.push_back(at);
-    }
-    const auto before = std::lower_bound(barriers.begin(), barriers.end(), lastLoad);
-    Require(lastLoad != 0u && before - barriers.begin() >= 2, "the merged hull program reading control point 2's output back has no barrier besides its s_barrier before the read");
-    const auto first = *(before - 2);
-    const auto second = *(before - 1);
-    Require(std::any_of(stores.begin(), stores.end(), [&](std::size_t store) { return store > first && store < second; }), "the merged hull program reading control point 2's output back waits at no barrier after its control-point writes");
 }
 
 void RequireRegisteredMergedStages() {
@@ -1539,7 +1455,7 @@ int main(int argc, char** argv) {
         ExpectRefusal(target, ShaderStage::Local, LocalIndexAsData, "outside a tessellation ring or LDS address");
         {
             std::uint32_t cursor = 0;
-            Require(!Compile(target, ShaderStage::Local, LocalInactiveIndex, cursor).spirv.empty(), "a local program whose relative index survives only on inactive lanes was not compiled");
+            Require(!Compile(target, ShaderStage::Local, LocalInactiveIndex, cursor).msl.empty(), "a local program whose relative index survives only on inactive lanes was not compiled");
         }
         ExpectRefusal(target, ShaderStage::Local, LocalRestoredIndex, "outside a tessellation ring or LDS address");
         ExpectRefusal(target, ShaderStage::Local, LocalObservedWindow, "outside a tessellation ring or LDS address");
@@ -1556,13 +1472,10 @@ int main(int argc, char** argv) {
         ExpectRefusal(target, ShaderStage::TessellationControl, MergedHullDivergentBarrier, "s_barrier that some invocations do not reach", MergedTriangles);
         ExpectRefusal(target, ShaderStage::TessellationControl, MergedHullOutsidePatch, "reads LDS outside its patch's control point records", MergedTriangles);
         ExpectRefusal(target, ShaderStage::TessellationControl, MergedHullReadLane, "another lane's register", MergedTriangles);
-        RequireMergedHullWithoutSubgroups(target);
-        RequireMergedHullConstantIndices(target);
         RequireMergedHullRefused(target, MergedHullCode, "merged hull program", MergedTriangles);
         RequireMergedHullRefused(target, MergedHullRegisters, "merged hull program storing its local part's registers", MergedTriangles);
         RequireMergedHullRefused(target, MergedHullHalfWords, "merged hull program passing a value through 16-bit LDS writes and reads", MergedTriangles);
         RequireMergedHullRefused(target, MergedHullHalfRecord, "merged hull program writing its own record's position in 16-bit halves", MergedTriangles);
-        RequireBarrierBeforeRingReadBack(target);
         RequireMergedHullRefused(target, MergedHullRingReadBack, "merged hull program reading control point 2's level back from the off-chip ring", MergedLastPointLevels);
         RequireCompareBranches(target);
         device.reset();

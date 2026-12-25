@@ -44,8 +44,6 @@ struct IrBindingLayout {
     std::uint32_t memoryOffsetDword = 0;
     std::uint32_t memoryOffsetCount = 0;
     bool dispatchThreadLimit = false;
-    std::uint32_t runtimeImageCount = 0;
-    std::uint32_t runtimeStateDwords = 0;
     std::uint32_t constantImageKinds = 0;
     std::vector<std::uint32_t> runtimeImageKinds;
     std::vector<std::uint32_t> userDataRegisters;
@@ -54,14 +52,8 @@ struct IrBindingLayout {
     [[nodiscard]] std::uint32_t DispatchThreadLimitDword() const {
         return memoryOffsetDword + (memoryOffsetCount + 3u) / 4u;
     }
-    [[nodiscard]] std::uint32_t ImageMetadataDword() const {
-        return DispatchThreadLimitDword() + (dispatchThreadLimit ? 3u : 0u);
-    }
-    [[nodiscard]] std::uint32_t RuntimeStateDword() const {
-        return ImageMetadataDword() + runtimeImageCount * (sizeof(RuntimeAbi::ResourceMetadata) / sizeof(std::uint32_t));
-    }
     [[nodiscard]] std::uint32_t ImageKindDword() const {
-        return RuntimeStateDword() + runtimeStateDwords;
+        return DispatchThreadLimitDword() + (dispatchThreadLimit ? 3u : 0u);
     }
     [[nodiscard]] std::uint32_t ImageKindDwords() const {
         return (static_cast<std::uint32_t>(runtimeImageKinds.size()) + RuntimeAbi::ImageKindsPerDword - 1u) / RuntimeAbi::ImageKindsPerDword;

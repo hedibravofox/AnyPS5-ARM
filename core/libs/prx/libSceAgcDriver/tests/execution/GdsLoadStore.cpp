@@ -121,7 +121,7 @@ void Run(AgcDriver::VulkanDevice& device, const Workgroup& workgroup, std::span<
     };
     request.useCache = false;
     const auto result = ShaderRecompiler::Recompile(request);
-    Require(!device.Target().mslModules || !result.msl.empty(), workgroup.Name() + ": no MSL version, " + std::string(result.mslRefusal));
+    Require(!result.msl.empty(), workgroup.Name() + ": no MSL version, " + std::string(result.mslRefusal));
     device.Dispatch(result, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));
     device.WaitIdle();
 }

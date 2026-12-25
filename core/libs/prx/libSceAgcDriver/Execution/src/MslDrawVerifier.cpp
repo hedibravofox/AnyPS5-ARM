@@ -3,6 +3,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalImages.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MslReference.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/ImageHandles.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DrawVerifier.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
@@ -74,15 +75,14 @@ public:
         info.tiling = VK_IMAGE_TILING_OPTIMAL;
         info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         try {
-            Graphics::Check(context.Function<PFN_vkCreateImage>("vkCreateImage")(context.device, &info, nullptr, &image), "vkCreateImage checked samples");
-            VkMemoryRequirements requirements{};
-            context.Function<PFN_vkGetImageMemoryRequirements>("vkGetImageMemoryRequirements")(context.device, image, &requirements);
+            image = Graphics::MakeImage(context, info, "vkCreateImage checked samples");
+            const auto requirements = Graphics::ImageRequirements(context, image);
             VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
             allocation.allocationSize = requirements.size;
             allocation.memoryTypeIndex = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
             memory = Graphics::AllocateImageMemory(context, allocation, requirements.memoryTypeBits, "vkAllocateMemory checked samples");
             bytes = requirements.size;
-            Graphics::Check(context.Function<PFN_vkBindImageMemory>("vkBindImageMemory")(context.device, image, memory, 0u), "vkBindImageMemory checked samples");
+            Graphics::BindImage(context, image, memory, 0u, "vkBindImageMemory checked samples");
         } catch (...) {
             release();
             throw;
@@ -102,16 +102,15 @@ public:
         info.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
         info.format = format;
         info.subresourceRange = {static_cast<VkImageAspectFlags>(aspect), 0u, 1u, 0u, 1u};
-        VkImageView view = VK_NULL_HANDLE;
-        Graphics::Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &info, nullptr, &view), "vkCreateImageView checked samples");
+        const auto view = Graphics::MakeImageView(context, info, "vkCreateImageView checked samples");
         views.push_back(view);
         return view;
     }
 
 private:
     void release() noexcept {
-        for (const auto view : views) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, view, nullptr);
-        if (image != VK_NULL_HANDLE) context.Function<PFN_vkDestroyImage>("vkDestroyImage")(context.device, image, nullptr);
+        for (const auto view : views) Graphics::DestroyImageView(context, view);
+        Graphics::DestroyImage(context, image);
         if (memory != VK_NULL_HANDLE) Graphics::MemoryAccounting::Free(context, memory);
     }
 

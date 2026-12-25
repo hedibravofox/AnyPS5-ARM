@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/ImageHandles.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceOverlay.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Diagnostics.hpp"
@@ -797,7 +798,7 @@ PerformanceOverlay::~PerformanceOverlay() {
 }
 
 void PerformanceOverlay::releaseTransient(Slot& slot) noexcept {
-    for (const auto view : slot.transient) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, view, nullptr);
+    for (const auto view : slot.transient) Graphics::DestroyImageView(context, view);
     slot.transient.clear();
 }
 
@@ -1071,8 +1072,7 @@ OverlayRect PerformanceOverlay::RecordRects(VkCommandBuffer commands, std::size_
         if (layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) usageInfo.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     }
     viewInfo.pNext = &usageInfo;
-    VkImageView view = VK_NULL_HANDLE;
-    Graphics::Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView performance overlay");
+    const auto view = Graphics::MakeImageView(context, viewInfo, "vkCreateImageView performance overlay");
     slot.transient.push_back(view);
     const auto right = std::min<std::int32_t>(layout.bounds.x + layout.bounds.width, static_cast<std::int32_t>(extent.width));
     const auto bottom = std::min<std::int32_t>(layout.bounds.y + layout.bounds.height, static_cast<std::int32_t>(extent.height));

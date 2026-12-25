@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/ImageHandles.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
@@ -48,7 +49,7 @@ PresentationUpscaler::PresentationUpscaler(const Graphics::Context& context, std
         samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        Graphics::Check(NativeFunction<PFN_vkCreateSampler>(context, "vkCreateSampler")(context.device, &samplerInfo, nullptr, &sampler), "vkCreateSampler presentation upscaler");
+        sampler = Graphics::MakeSampler(context, samplerInfo, "vkCreateSampler presentation upscaler");
         const VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, &sampler};
         VkDescriptorSetLayoutCreateInfo descriptorInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         descriptorInfo.bindingCount = 1;
@@ -107,7 +108,7 @@ void PresentationUpscaler::release() noexcept {
     if (descriptorPool) context.Function<PFN_vkDestroyDescriptorPool>("vkDestroyDescriptorPool")(context.device, descriptorPool, nullptr);
     if (pipelineLayout) context.Function<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout")(context.device, pipelineLayout, nullptr);
     if (descriptorLayout) context.Function<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout")(context.device, descriptorLayout, nullptr);
-    if (sampler) NativeFunction<PFN_vkDestroySampler>(context, "vkDestroySampler")(context.device, sampler, nullptr);
+    Graphics::DestroySampler(context, sampler);
     descriptorPool = VK_NULL_HANDLE;
     pipelineLayout = VK_NULL_HANDLE;
     descriptorLayout = VK_NULL_HANDLE;
@@ -127,13 +128,13 @@ VkExtent2D PresentationUpscaler::StageExtent(std::uint32_t width, std::uint32_t 
 
 void PresentationUpscaler::Release(std::size_t index) noexcept {
     if (index >= slots.size()) return;
-    for (const auto view : slots[index].transient) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, view, nullptr);
+    for (const auto view : slots[index].transient) Graphics::DestroyImageView(context, view);
     slots[index].transient.clear();
 }
 
 void PresentationUpscaler::releaseSurface(Surface& surface) noexcept {
-    if (surface.sampled) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, surface.sampled, nullptr);
-    if (surface.image) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, surface.image, nullptr);
+    Graphics::DestroyImageView(context, surface.sampled);
+    Graphics::DestroyImage(context, surface.image);
     if (surface.memory) NativeFunction<PFN_vkFreeMemory>(context, "vkFreeMemory")(context.device, surface.memory, nullptr);
     surface = Surface{};
 }
@@ -158,14 +159,13 @@ void PresentationUpscaler::ensureSurface(Surface& surface, VkFormat format, VkEx
         imageInfo.usage = usage;
         imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        Graphics::Check(NativeFunction<PFN_vkCreateImage>(context, "vkCreateImage")(context.device, &imageInfo, nullptr, &surface.image), "vkCreateImage presentation upscaler");
-        VkMemoryRequirements requirements{};
-        NativeFunction<PFN_vkGetImageMemoryRequirements>(context, "vkGetImageMemoryRequirements")(context.device, surface.image, &requirements);
+        surface.image = Graphics::MakeImage(context, imageInfo, "vkCreateImage presentation upscaler");
+        const auto requirements = Graphics::ImageRequirements(context, surface.image);
         VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         allocation.allocationSize = requirements.size;
         allocation.memoryTypeIndex = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         Graphics::Check(NativeFunction<PFN_vkAllocateMemory>(context, "vkAllocateMemory")(context.device, &allocation, nullptr, &surface.memory), "vkAllocateMemory presentation upscaler");
-        Graphics::Check(NativeFunction<PFN_vkBindImageMemory>(context, "vkBindImageMemory")(context.device, surface.image, surface.memory, 0), "vkBindImageMemory presentation upscaler");
+        Graphics::BindImage(context, surface.image, surface.memory, 0, "vkBindImageMemory presentation upscaler");
         surface.sampled = createView(surface.image, format, VK_IMAGE_USAGE_SAMPLED_BIT);
         surface.format = format;
         surface.extent = extent;
@@ -185,8 +185,7 @@ VkImageView PresentationUpscaler::createView(VkImage image, VkFormat format, VkI
     viewInfo.format = format;
     viewInfo.components = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
     viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    VkImageView view = VK_NULL_HANDLE;
-    Graphics::Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView presentation upscaler");
+    const auto view = Graphics::MakeImageView(context, viewInfo, "vkCreateImageView presentation upscaler");
     return view;
 }
 

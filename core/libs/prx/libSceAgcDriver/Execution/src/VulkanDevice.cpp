@@ -4663,9 +4663,6 @@ ShaderRecompiler::SpirvTarget VulkanDevice::buildTarget() const {
     target.waveLdsMemoryBarriers = true;
     target.ldsLockFences = true;
     target.coherentBufferAtomics = true;
-    target.mslModules = true;
-    static const bool spirvWanted = std::ranges::any_of(std::array{"APS5_VERIFY_MSL_BINDINGS", "APS5_VERIFY_EXECUTION_VALUES", "APS5_DUMP_SPIRV"}, [](const char* name) { return std::getenv(name) != nullptr; });
-    target.omitSpirv = !spirvWanted;
     target.laneOrderedLdsAtomics = true;
     target.spannedUnreachableStays = std::getenv("APS5_SPANNED_UNREACHABLE_STAYS") != nullptr;
     target.spannedUnreachableVerify = std::getenv("APS5_VERIFY_SPANNED_UNREACHABLE_STAYS") != nullptr;
@@ -4683,16 +4680,6 @@ ShaderRecompiler::SpirvTarget VulkanDevice::buildTarget() const {
     }
     if (state->tessellationShader) target.tessellation = ShaderRecompiler::TessellationTargetLimits{limits.maxTessellationPatchSize, limits.maxTessellationControlPerVertexInputComponents, limits.maxTessellationControlPerVertexOutputComponents, limits.maxTessellationControlPerPatchOutputComponents, limits.maxTessellationControlTotalOutputComponents, limits.maxTessellationEvaluationInputComponents, limits.maxTessellationEvaluationOutputComponents};
     return target;
-}
-
-std::optional<ShaderRecompiler::GeometryStageLimits> VulkanDevice::GeometryLimits() const {
-    if (!state->geometryShader) return std::nullopt;
-    const auto& limits = state->properties.limits;
-    return ShaderRecompiler::GeometryStageLimits{limits.maxGeometryInputComponents, limits.maxGeometryOutputComponents, limits.maxGeometryOutputVertices, limits.maxGeometryTotalOutputComponents, limits.maxFragmentInputComponents};
-}
-
-std::uint32_t VulkanDevice::MaxFragmentInputComponents() const {
-    return state->properties.limits.maxFragmentInputComponents;
 }
 
 bool VulkanDevice::PrimitiveListRestart() const {
@@ -6518,6 +6505,7 @@ VulkanDevice::IndirectOutcome VulkanDevice::dispatch(const ShaderRecompiler::Rec
     else std::snprintf(groupsText, sizeof(groupsText), "%ux%ux%u", x, y, z);
     APS5_LOG_OUT_DEBUG("Dispatch groups=%s moduleWords=%zu bindings=%zu pushConstants=%zu", groupsText, shader.ModuleWords().size(), shader.bindings.size(), shader.pushConstants.size());
     if (!shader.HasModule()) {
+        ShaderRecompiler::RequireMetalText(ShaderRecompiler::IrShaderStage::Compute, shader.ModuleHash().low, programAddress, shader.mslRefusal);
         throw std::runtime_error("Vulkan dispatch: the compute shader has no module");
     }
     const std::array<Graphics::CompiledShader, 1> shaders{{{ShaderRecompiler::ShaderStage::Compute, &shader, 0, registeredImageViews}}};

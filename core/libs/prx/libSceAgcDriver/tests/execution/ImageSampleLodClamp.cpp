@@ -345,19 +345,6 @@ bool MinLodSpecId(std::uint32_t id) {
     return id >= ShaderRecompiler::PipelineSpecialization::MinLodBase && id < ShaderRecompiler::PipelineSpecialization::MinLodBase + ShaderRecompiler::ShaderInfo::MaxImages;
 }
 
-std::set<std::uint32_t> MinLodSpecIds(std::span<const std::uint32_t> spirv) {
-    std::set<std::uint32_t> ids;
-    for (std::size_t word = 5; word < spirv.size();) {
-        const auto count = spirv[word] >> 16u;
-        if (count == 0u) break;
-        if ((spirv[word] & 0xffffu) == spv::OpDecorate && count >= 4u && spirv[word + 2u] == spv::DecorationSpecId) {
-            if (MinLodSpecId(spirv[word + 3u])) ids.insert(spirv[word + 3u]);
-        }
-        word += count;
-    }
-    return ids;
-}
-
 std::set<std::uint32_t> MslMinLodSpecIds(std::string_view text) {
     constexpr std::string_view prefix = "APS5_SPEC_";
     std::set<std::uint32_t> ids;
@@ -380,16 +367,13 @@ void CheckLanes(const ShaderRecompiler::SpirvTarget& deviceTarget) {
     const std::span<const std::uint32_t> code(Code);
     const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(code)}}};
     auto target = deviceTarget;
-    target.mslModules = true;
     const auto clamp = "APS5_SPEC_" + std::to_string(ShaderRecompiler::PipelineSpecialization::MinLodBase);
     target.shaderImageMinLod = false;
     const auto view = ShaderRecompiler::PrepareShader(Request(code, target, userData, memory, true));
-    Require(MinLodSpecIds(ShaderRecompiler::GetPreparedArtifact(*view).spirv.Words()).empty(), "a target without the shader clamp declares minimum LOD specialization constants");
     const auto viewText = MslText(ShaderRecompiler::GetPreparedArtifact(*view));
     RequireMslText(viewText, viewText + clamp, "a target without the shader clamp reads a minimum LOD in the Metal text", [](const std::string& text) { return MslMinLodSpecIds(text).empty(); });
     target.shaderImageMinLod = true;
     const auto shader = ShaderRecompiler::PrepareShader(Request(code, target, userData, memory, true));
-    Require(MinLodSpecIds(ShaderRecompiler::GetPreparedArtifact(*shader).spirv.Words()) == std::set<std::uint32_t>{ShaderRecompiler::PipelineSpecialization::MinLodBase}, "a target with the shader clamp does not declare exactly the image's minimum LOD specialization constant");
     const auto clampText = MslText(ShaderRecompiler::GetPreparedArtifact(*shader));
     RequireMslText(clampText, ReplaceText(clampText, "fast::max(", "fast::min("), "a target with the shader clamp does not apply exactly the image's minimum LOD in the Metal text", [&](const std::string& text) {
         return MslMinLodSpecIds(text) == std::set<std::uint32_t>{ShaderRecompiler::PipelineSpecialization::MinLodBase} && CountText(text, ", as_type<float>(" + clamp + ")) : ") != 0u && CountText(text, "fast::max(") != 0u;

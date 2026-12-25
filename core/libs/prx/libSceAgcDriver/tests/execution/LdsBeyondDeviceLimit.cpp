@@ -2,17 +2,16 @@
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
+#include "prx/libSceAgcDriver/tests/MslText.hpp"
 #include "ExecutionHelpers.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
-#include <functional>
 #include <iostream>
 #include <span>
 #include <stdexcept>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -58,53 +57,6 @@ constexpr const char* Names[Checked] = {
     "final 64-bit counter high", "ds_read_b64 above the limit, low", "ds_read_b64 above the limit, high", "own word below the limit",
 };
 
-std::uint64_t WorkgroupBytes(std::span<const std::uint32_t> words) {
-    std::unordered_map<std::uint32_t, std::span<const std::uint32_t>> types;
-    std::unordered_map<std::uint32_t, std::uint32_t> constants;
-    std::vector<std::uint32_t> pointers;
-    for (std::size_t at = 5; at < words.size();) {
-        const auto count = words[at] >> 16u;
-        Require(count != 0u && at + count <= words.size(), "lds beyond the device limit: malformed SPIR-V at word " + std::to_string(at));
-        const auto instruction = words.subspan(at, count);
-        const auto opcode = instruction[0] & 0xffffu;
-        if (opcode == OpTypeInt || opcode == OpTypeFloat || opcode == OpTypeVector || opcode == OpTypeArray || opcode == OpTypeStruct || opcode == OpTypePointer) types[instruction[1]] = instruction;
-        if (opcode == OpConstant) constants[instruction[2]] = instruction[3];
-        if (opcode == OpVariable && instruction[3] == StorageClassWorkgroup) pointers.push_back(instruction[1]);
-        at += count;
-    }
-    const std::function<std::uint64_t(std::uint32_t)> size = [&](std::uint32_t id) -> std::uint64_t {
-        const auto type = types.find(id);
-        Require(type != types.end(), "lds beyond the device limit: a Workgroup variable has a type the test does not size");
-        const auto& definition = type->second;
-        switch (definition[0] & 0xffffu) {
-        case OpTypeInt:
-        case OpTypeFloat:
-            return definition[2] / 8u;
-        case OpTypeVector:
-            return size(definition[2]) * definition[3];
-        case OpTypeArray: {
-            const auto length = constants.find(definition[3]);
-            Require(length != constants.end(), "lds beyond the device limit: a Workgroup array has a length that is not a constant");
-            return size(definition[2]) * length->second;
-        }
-        case OpTypeStruct: {
-            std::uint64_t bytes = 0;
-            for (const auto member : definition.subspan(2)) bytes += size(member);
-            return bytes;
-        }
-        default:
-            throw std::runtime_error("lds beyond the device limit: a Workgroup variable has a type the test does not size");
-        }
-    };
-    std::uint64_t total = 0;
-    for (const auto pointer : pointers) {
-        const auto type = types.find(pointer);
-        Require(type != types.end() && (type->second[0] & 0xffffu) == OpTypePointer, "lds beyond the device limit: a Workgroup variable is not a pointer");
-        total += size(type->second[3]);
-    }
-    return total;
-}
-
 ShaderRecompiler::RecompileResult Compile(std::uint32_t waveSize, std::uint32_t ldsBytes, const ShaderRecompiler::SpirvTarget& target) {
     std::vector<std::uint32_t> userData(8, 0u);
     const auto input = BufferDescriptor(Input.data(), static_cast<std::uint32_t>(Input.size() * 4u));
@@ -131,8 +83,8 @@ void Run(AgcDriver::VulkanDevice& device, std::uint32_t waveSize, const ShaderRe
     const auto limit = target.maxWorkgroupSharedMemoryBytes;
     Require(limit % 8u == 0u && limit >= 2048u, "lds beyond the device limit: unexpected maxComputeSharedMemorySize " + std::to_string(limit));
     const auto fits = [&](const ShaderRecompiler::RecompileResult& compiled, const std::string& what) {
-        const auto bytes = WorkgroupBytes(compiled.spirv.Words());
-        Require(bytes <= limit, "lds beyond the device limit " + run + ": " + what + " declares " + std::to_string(bytes) + " bytes of Workgroup memory, over the device's " + std::to_string(limit));
+        const auto bytes = MslThreadgroupBytes(MslSource(compiled, "lds beyond the device limit " + run + ": " + what));
+        Require(bytes <= limit, "lds beyond the device limit " + run + ": " + what + " declares " + std::to_string(bytes) + " bytes of threadgroup memory, over the device's " + std::to_string(limit));
     };
     const auto within = Compile(waveSize, limit - BelowLimitBytes, target);
     Require(within.workgroupMemoryDwords == 0u, "lds beyond the device limit " + run + ": LDS below the device limit left workgroup memory");

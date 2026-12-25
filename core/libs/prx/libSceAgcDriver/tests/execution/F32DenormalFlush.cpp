@@ -403,29 +403,6 @@ bool IsNan(std::uint32_t value) {
 
 bool HardwareFlush = false;
 
-std::size_t CompiledWords(AgcDriver::VulkanDevice& device, bool hardwareFlush, bool& declaresFlush) {
-    std::vector<std::uint32_t> userData(8, 0u);
-    const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(Code.data()), std::as_bytes(std::span(Code))}}};
-    const ShaderRecompiler::ShaderComputeStageInfo compute{{Threads, 1, 1}, 0u, {false, false, false}, false, 1};
-    ShaderRecompiler::RecompileRequest request{
-        {ShaderStage::Compute, reinterpret_cast<std::uintptr_t>(Code.data()), Code, 0, {}},
-        {32, 0, userData, compute, std::nullopt, std::nullopt, memory},
-        device.Target(),
-        {0, 0, 0, 128}
-    };
-    request.useCache = false;
-    request.target.float32FlushToZero = hardwareFlush;
-    const auto result = ShaderRecompiler::Recompile(request);
-    const auto words = result.spirv.Words();
-    declaresFlush = false;
-    for (std::size_t cursor = 5; cursor < words.size();) {
-        const auto count = words[cursor] >> 16u;
-        if ((words[cursor] & 0xffffu) == spv::OpExecutionMode && count == 4u && words[cursor + 2u] == spv::ExecutionModeDenormFlushToZero && words[cursor + 3u] == 32u) declaresFlush = true;
-        cursor += count;
-    }
-    return words.size();
-}
-
 void Run(AgcDriver::VulkanDevice& device, const std::optional<ShaderRecompiler::ShaderFloatMode>& floatMode, std::span<const std::uint32_t> code = Code, const std::uint32_t (*rows)[Inputs] = Rows) {
     for (std::uint32_t tid = 0; tid < Threads; ++tid) std::copy(std::begin(rows[tid]), std::end(rows[tid]), &Input[tid * Inputs]);
     Output.fill(0xdeadbeefu);
@@ -520,14 +497,6 @@ int main() {
         const bool declared = std::find(capabilities.begin(), capabilities.end(), static_cast<std::uint32_t>(spv::CapabilityDenormFlushToZero)) != capabilities.end();
         const bool native = !declared && device->Target().float32FlushToZero;
         const bool hardware = declared || native;
-        if (hardware) {
-            bool softwareDeclares = true;
-            bool hardwareDeclares = false;
-            const auto software = CompiledWords(*device, false, softwareDeclares);
-            const auto hardwareWords = CompiledWords(*device, true, hardwareDeclares);
-            Require(!softwareDeclares && hardwareDeclares == declared, declared ? "f32 denormal flush: only the hardware-flush module declares DenormFlushToZero 32" : "f32 denormal flush: a module flushed natively declares DenormFlushToZero 32 without the device capability");
-            Require(hardwareWords < software, "f32 denormal flush: the hardware-flush module is " + std::to_string(hardwareWords) + " words, the emulated one " + std::to_string(software));
-        }
         for (const std::uint32_t variant : {0u, 1u, 2u, 3u}) {
             const bool flush = (variant & 1u) != 0u;
             if (flush && !hardware) continue;

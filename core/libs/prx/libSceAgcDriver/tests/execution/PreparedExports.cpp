@@ -1,10 +1,8 @@
-#include <spirv/unified1/spirv.hpp>
 #include "VulkanTestDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderInputState.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Shaders/ShaderRegistry.hpp"
 #include "Optimization/ResourceProgram.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <array>
 #include <iostream>
@@ -32,19 +30,6 @@ void Run(AgcDriver::VulkanDevice& device, bool integer) {
     RecompileRequest request{{ShaderStage::Fragment, 0x20000, code, 0, {}}, {32, 0, {}, {}, AgcDriver::Graphics::DecodePixelStageInfo(context, {}), {}, {}}, device.Target(), PixelPushLayout(0u, device.Target())};
     const auto handle = PrepareShader(request);
     const auto& artifact = GetPreparedArtifact(*handle);
-    std::uint32_t scalarType = 0;
-    unsigned extracts = 0;
-    const auto& words = artifact.spirv.Words();
-    for (std::size_t offset = 5; offset < words.size(); offset += words[offset] >> 16u) {
-        const auto opcode = words[offset] & 0xffffu;
-        if (integer && opcode == spv::OpTypeInt && words[offset + 2] == 32 && words[offset + 3] == 0) scalarType = words[offset + 1];
-        if (!integer && opcode == spv::OpTypeFloat && words[offset + 2] == 32) scalarType = words[offset + 1];
-        if (opcode == spv::OpVectorExtractDynamic) {
-            Require(scalarType != 0 && words[offset + 1] == scalarType, "runtime export mapping uses the wrong scalar type");
-            ++extracts;
-        }
-    }
-    Require(extracts == 8, "fragment did not map both MRT outputs at runtime");
     AgcDriver::DriverDetail::ShaderSnapshot snapshot{0x20000, 0, 1, {code.begin(), code.end()}, {}};
     snapshot.prepared->entries.push_back({0, handle});
     request.shader.code = snapshot.code;
@@ -84,17 +69,8 @@ void Run(AgcDriver::VulkanDevice& device, bool integer) {
         for (const bool cached : {true, false}) {
             request.useCache = cached;
             const auto materialized = MaterializeShader(request, *capture, *handle);
-            Require(materialized->spirv.data() == pixel->spirv.data() && materialized->PipelineVariantId() == pixel->PipelineVariantId(), "export mapping did not reuse its specialized module");
-            if (device.Target().registrationModules) {
-                Require(materialized->PipelineVariantId() == first->PipelineVariantId(), "registration modules: the export mapping specialized the fragment module");
-                continue;
-            }
-            for (std::size_t cursor = 5; cursor < materialized->spirv.size();) {
-                const auto count = materialized->spirv[cursor] >> 16u;
-                Require(count != 0u && count <= materialized->spirv.size() - cursor, "invalid specialized fragment instruction");
-                Require((materialized->spirv[cursor] & 0xffffu) != static_cast<std::uint32_t>(spv::OpVectorExtractDynamic), "fragment export retained a dynamic channel selection");
-                cursor += count;
-            }
+            Require(materialized->msl.data() == pixel->msl.data() && materialized->PipelineVariantId() == pixel->PipelineVariantId(), "export mapping did not reuse its specialized module");
+            if (device.Target().registrationModules) Require(materialized->PipelineVariantId() == first->PipelineVariantId(), "registration modules: the export mapping specialized the fragment module");
         }
         request.useCache = true;
         if (integer) continue;

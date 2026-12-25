@@ -3,8 +3,6 @@
 #include "MslBackend/MslEmitter.hpp"
 #include "Optimization/ShaderStageInputInfo.hpp"
 #include "Optimization/TessellationLowering.hpp"
-#include "SpirvBackend/SpirvEmitter.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -377,21 +375,7 @@ std::uint32_t EmittedControlPoint(IrShaderStage stage, TessellationAttribute kin
     target.vulkanVersion = 0x00401000;
     target.spirvVersion = 0x00010300;
     target.subgroupSize = 64;
-    const auto metalPoint = MetalControlPoint(program, inputs, bindings, target, stage);
-    const auto words = SpirvEmitter().Emit(program, inputs, bindings, target);
-    std::unordered_map<std::uint32_t, std::uint32_t> constants;
-    for (std::size_t at = 5; at < words.size(); at += words[at] >> 16u) {
-        const auto count = words[at] >> 16u;
-        if (count == 0u || at + count > words.size()) throw std::runtime_error("the tessellation program compiled to a malformed SPIR-V instruction");
-        const auto opcode = words[at] & 0xffffu;
-        if (opcode == spv::OpConstant && count == 4u) constants[words[at + 2u]] = words[at + 3u];
-        if (opcode == spv::OpAccessChain && count == 7u) {
-            const auto point = constants.at(words[at + 4u]);
-            if (metalPoint != point) throw std::runtime_error("the Metal text reads control point " + std::to_string(metalPoint) + ", the SPIR-V module " + std::to_string(point));
-            return metalPoint;
-        }
-    }
-    throw std::runtime_error("the tessellation program reads no control point attribute");
+    return MetalControlPoint(program, inputs, bindings, target, stage);
 }
 
 std::uint32_t EmittedEvaluationControlPoint(std::uint32_t address) {

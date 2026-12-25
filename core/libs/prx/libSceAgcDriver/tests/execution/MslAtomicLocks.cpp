@@ -75,19 +75,14 @@ void Check(const AgcDriver::VulkanDevice& device, const std::string& name, std::
             {waveSize, 0, userData, compute, std::nullopt, std::nullopt, memory}, device.Target(), {0, 0, 0, 128}};
         request.useCache = false;
         const auto result = ShaderRecompiler::Recompile(request);
-        Require(!result.spirv.empty(), label + ": the program has no SPIR-V");
-        if (!device.Target().mslModules) {
-            Require(result.msl.empty(), label + ": the program was written as MSL on a SPIR-V target");
-        } else {
-            Require(!result.msl.empty(), label + ": the program was not written as MSL: " + std::string(result.mslRefusal));
-            const auto source = ShaderRecompiler::UnpackMslModuleWords(result.msl.Words()).source;
-            const auto take = gpuDescriptor ? DescriptorLockTake : LockTake;
-            std::size_t taken = 0;
-            for (auto at = source.find(take); at != std::string::npos; at = source.find(take, at + 1u)) ++taken;
-            const auto expected = gpuDescriptor && waveSize == 2u * device.Target().subgroupSize ? 2u * locks : locks;
-            Require(taken == expected, label + ": " + std::to_string(taken) + " atomics take a lock, expected " + std::to_string(expected));
-            if (gpuDescriptor) Require(source.find(DescriptorLookup) != std::string::npos, label + ": no atomic goes through the GPU descriptor");
-        }
+        Require(!result.msl.empty(), label + ": the program was not written as MSL: " + std::string(result.mslRefusal));
+        const auto source = ShaderRecompiler::UnpackMslModuleWords(result.msl.Words()).source;
+        const auto take = gpuDescriptor ? DescriptorLockTake : LockTake;
+        std::size_t taken = 0;
+        for (auto at = source.find(take); at != std::string::npos; at = source.find(take, at + 1u)) ++taken;
+        const auto expected = gpuDescriptor && waveSize == 2u * device.Target().subgroupSize ? 2u * locks : locks;
+        Require(taken == expected, label + ": " + std::to_string(taken) + " atomics take a lock, expected " + std::to_string(expected));
+        if (gpuDescriptor) Require(source.find(DescriptorLookup) != std::string::npos, label + ": no atomic goes through the GPU descriptor");
     }
 }
 

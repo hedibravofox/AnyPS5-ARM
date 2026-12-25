@@ -133,6 +133,12 @@ void expectFailure(TAction action, std::string_view reason) {
     throw std::runtime_error("expected graphics rejection: " + std::string(reason));
 }
 
+void expectMetalRefusal(const ShaderRecompiler::RecompileRequest& request, std::string_view reason) {
+    const auto result = ShaderRecompiler::Recompile(request);
+    Require(result.msl.empty(), "a program was written as Metal text instead of refused: " + std::string(reason));
+    Require(result.mslRefusal.find(reason) != std::string::npos, "unexpected Metal refusal: " + result.mslRefusal);
+}
+
 void inactiveVertexPointSizeTests() {
     const auto pointSizeState = [] {
         auto queue = makeState();
@@ -1579,7 +1585,6 @@ std::string pixelMain(std::uint32_t ena, std::uint32_t addr, std::uint32_t sourc
     request.target.subgroupSize = 64;
     request.target.fragmentShaderBarycentricEnabled = true;
     request.layout.pushConstantSizeBytes = 128;
-    request.target.mslModules = true;
     request.useCache = false;
     return MslMain(MslSource(ShaderRecompiler::Recompile(request), "the pixel input program"), "the pixel input program");
 }
@@ -1613,7 +1618,6 @@ std::size_t sampleMaskInputs(std::uint32_t inputs, std::uint16_t quadMask) {
     request.target.subgroupSize = 64;
     request.target.fragmentShaderBarycentricEnabled = true;
     request.layout.pushConstantSizeBytes = 128;
-    request.target.mslModules = true;
     request.useCache = false;
     const auto text = MslMain(MslSource(ShaderRecompiler::Recompile(request), "the sample coverage program"), "the sample coverage program");
     return CountText(text.substr(0, text.find('{')), "uint aps5_coverage [[sample_mask]]");
@@ -1668,7 +1672,6 @@ std::vector<LocatedInput> metalInputs(const ShaderRecompiler::RecompileResult& p
 
 void hostInterpolationTests(std::uint32_t inputs) {
     auto request = pixelParametersRequest(false, inputs);
-    request.target.mslModules = true;
     const auto result = ShaderRecompiler::Recompile(request);
     const auto declared = metalInputs(result);
     const auto name = "inputs " + std::to_string(inputs);
@@ -1684,7 +1687,6 @@ void requirePerVertexRefusal(const ShaderRecompiler::RecompileResult& pixel, con
 
 void explicitInterpolationTests(std::uint32_t inputs) {
     auto request = pixelParametersRequest(true, inputs);
-    request.target.mslModules = true;
     const auto result = ShaderRecompiler::Recompile(request);
     const auto name = "explicit interpolation with inputs " + std::to_string(inputs);
     requirePerVertexRefusal(result, name);
@@ -10722,8 +10724,6 @@ void barycentricEmulationTests() {
         request.target.supportedCapabilities = features;
         request.target.tessellation = TessellationTargetLimits{32, 128, 128, 120, 4096, 128, 128};
         request.target.fragmentBarycentricBuiltins = true;
-        request.target.mslModules = true;
-        request.target.omitSpirv = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = false;
         return Recompile(request);
@@ -10752,7 +10752,7 @@ void barycentricEmulationTests() {
         const std::string what = name;
         Require(pixel.barycentricEmulation.active == perVertex && std::ranges::any_of(pixel.fragmentParameters, [](const FragmentParameter& parameter) { return parameter.perVertex; }) == perVertex, what + (perVertex ? " does not read its inputs per vertex" : " reads its inputs per vertex"));
         Require(pixel.msl.empty() == perVertex && pixel.mslRefusal == (perVertex ? "per-vertex pixel input" : ""), what + (perVertex ? " was not refused for its per-vertex input" : " has no Metal text: " + pixel.mslRefusal));
-        if (!perVertex) Require(MslModuleReadsBarycentrics(pixel.msl.Words()) == barycentrics && pixel.spirv.empty(), what + (barycentrics ? " does not read Metal's barycentric coordinates" : " reads Metal's barycentric coordinates"));
+        if (!perVertex) Require(MslModuleReadsBarycentrics(pixel.msl.Words()) == barycentrics, what + (barycentrics ? " does not read Metal's barycentric coordinates" : " reads Metal's barycentric coordinates"));
     }
 }
 
@@ -11052,7 +11052,6 @@ ShaderRecompiler::RecompileResult recompilePixel(std::initializer_list<std::uint
     request.target.subgroupSize = 64;
     request.target.fragmentShaderBarycentricEnabled = true;
     request.layout.pushConstantSizeBytes = 128;
-    request.target.mslModules = true;
     request.useCache = false;
     return ShaderRecompiler::Recompile(request);
 }
@@ -11077,7 +11076,6 @@ ShaderRecompiler::RecompileRequest depthExportRequest(std::uint32_t shaderContro
     request.target.spirvVersion = 0x00010300u;
     request.target.subgroupSize = 64;
     request.layout.pushConstantSizeBytes = 128;
-    request.target.mslModules = true;
     request.useCache = false;
     return request;
 }
@@ -11085,7 +11083,6 @@ ShaderRecompiler::RecompileRequest depthExportRequest(std::uint32_t shaderContro
 ShaderRecompiler::DeserializedRequest replayMetalRequest(const ShaderRecompiler::RecompileRequest& request) {
     const ShaderRecompiler::RequestSerializer serializer;
     auto replayed = serializer.Deserialize(serializer.Serialize(request));
-    replayed.request.target.mslModules = request.target.mslModules;
     return replayed;
 }
 
@@ -11118,7 +11115,6 @@ ShaderRecompiler::RecompileRequest interpolatedAttributeRequest(std::uint32_t co
     request.target.spirvVersion = 0x00010300u;
     request.target.subgroupSize = 64;
     request.layout.pushConstantSizeBytes = 128;
-    request.target.mslModules = true;
     request.useCache = false;
     return request;
 }
@@ -11224,7 +11220,6 @@ ShaderRecompiler::RecompileRequest orderedPixelRequest(std::uint32_t shaderContr
     request.target.spirvVersion = 0x00010300u;
     request.target.subgroupSize = 64;
     request.target.supportedCapabilities = capabilities;
-    request.target.mslModules = true;
     request.layout.pushConstantSizeBytes = 128;
     request.useCache = false;
     return request;
@@ -11282,7 +11277,6 @@ ShaderRecompiler::RecompileRequest stencilRefExportRequest(std::uint32_t shaderC
     request.target.subgroupSize = 64;
     request.target.supportedCapabilities = capabilities;
     request.layout.pushConstantSizeBytes = 128;
-    request.target.mslModules = true;
     request.useCache = false;
     return request;
 }
@@ -12175,7 +12169,6 @@ ShaderRecompiler::RecompileRequest packedExportRequest(const AgcDriver::QueueSta
     request.target.spirvVersion = 0x00010300u;
     request.target.subgroupSize = 64;
     request.layout.pushConstantSizeBytes = 128;
-    request.target.mslModules = true;
     request.useCache = true;
     return request;
 }
@@ -12244,7 +12237,7 @@ void metalMergeRefusalTests() {
         ShaderPixelInputInfo pixel{};
         pixel.merges.emplace_back();
         change(pixel);
-        const auto check = [&] { ShaderRecompiler::CheckMslTargetMerges(pixel, (program & ExportsDepth) != 0u, (program & ExportsStencil) != 0u, (program & WritesMemory) != 0u); };
+        const auto check = [&] { ShaderRecompiler::CheckMslTargetMerges(pixel, (program & ExportsDepth) != 0u, (program & ExportsStencil) != 0u, (program & WritesMemory) != 0u, true); };
         try {
             if (refusal != nullptr) expectFailure(check, refusal);
             else check();
@@ -12252,6 +12245,9 @@ void metalMergeRefusalTests() {
             throw std::runtime_error(std::string("a Metal color target merge beside ") + what + ": " + error.what());
         }
     }
+    ShaderPixelInputInfo merging{};
+    merging.merges.emplace_back();
+    expectFailure([&] { ShaderRecompiler::CheckMslTargetMerges(merging, false, false, false, false); }, "needs the fragmentShaderPixelInterlock feature, which the device lacks");
 }
 
 void uintTargetTests() {
@@ -12546,13 +12542,13 @@ void unorm4_4_4_4TargetTests() {
         killing.context.pixel->earlyZ = false;
         static_cast<void>(requireMetalMerge(killing, "a killing 4_4_4_4 merge program under late tests of a draw without depth or stencil writes"));
         killing.context.pixel->targetMerges.at(0).depthStencilWrites = true;
-        expectFailure([&] { static_cast<void>(ShaderRecompiler::Recompile(killing)); }, "kills pixels under late tests of a draw writing depth or stencil");
+        expectMetalRefusal(killing, "kills pixels under late tests of a draw writing depth or stencil");
         auto earlyKilling = killing;
         earlyKilling.context.pixel->earlyZ = true;
         static_cast<void>(requireMetalMerge(earlyKilling, "a killing 4_4_4_4 merge program under early tests"));
         auto exporting = merging;
         exporting.context.pixel->depthExportEnable = true;
-        expectFailure([&] { static_cast<void>(ShaderRecompiler::Recompile(exporting)); }, "exports depth");
+        expectMetalRefusal(exporting, "exports depth");
         alignas(16) static std::array<std::uint32_t, 4> counted{};
         static const std::array<std::uint32_t, 4> counter{static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(counted.data())), static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(counted.data()) >> 32u) & 0xffffu, 16u, 0x31016facu};
         constexpr std::array<std::uint32_t, 6> countingCode{0x7e000281u, 0xe0c80000u, 0x80000000u, 0xf800180fu, 0x07060504u, 0xbf810000u};
@@ -12566,7 +12562,7 @@ void unorm4_4_4_4TargetTests() {
         counting.context.pixel->earlyZ = false;
         static_cast<void>(requireMetalMerge(counting, "a counting 4_4_4_4 merge program of a draw without depth or stencil tests"));
         counting.context.pixel->targetMerges.at(0).depthStencilTests = true;
-        expectFailure([&] { static_cast<void>(ShaderRecompiler::Recompile(counting)); }, "writes guest memory (stores, atomics or GDS) under late tests");
+        expectMetalRefusal(counting, "writes guest memory (stores, atomics or GDS) under late tests");
         counting.context.pixel->earlyZ = true;
         Require(CountText(requireMetalMerge(counting, "a counting 4_4_4_4 merge program under early tests"), "atomic_fetch_add_explicit(") == 1u, "a 4_4_4_4 merge whose shader adds to a counter under early tests did not keep its one atomic add beside the merge");
         constexpr std::array<std::uint32_t, 9> gdsReadCode{0xbefc03ffu, 0x00000100u, 0x7e000280u, 0xd8da0000u, 0x04000000u, 0xbf8c0000u, 0xf800180fu, 0x07060504u, 0xbf810000u};
@@ -12578,7 +12574,7 @@ void unorm4_4_4_4TargetTests() {
         constexpr std::array<std::uint32_t, 9> gdsAddCode{0xbefc03ffu, 0x00000100u, 0x7e000280u, 0xd8020000u, 0x00000000u, 0xbf8c0000u, 0xf800180fu, 0x07060504u, 0xbf810000u};
         auto gdsAdding = gdsReading;
         gdsAdding.shader.code = gdsAddCode;
-        expectFailure([&] { static_cast<void>(ShaderRecompiler::Recompile(gdsAdding)); }, "writes guest memory (stores, atomics or GDS) under late tests");
+        expectMetalRefusal(gdsAdding, "writes guest memory (stores, atomics or GDS) under late tests");
         auto lateMerge = counting;
         lateMerge.context.pixel->earlyZ = false;
         lateMerge.context.pixel->targetMerges = {};
@@ -12914,7 +12910,6 @@ void DualSourceBlendTests() {
     request.target.spirvVersion = 0x00010300u;
     request.target.subgroupSize = 64;
     request.layout.pushConstantSizeBytes = 128;
-    request.target.mslModules = true;
     request.useCache = true;
     auto plain = request;
     plain.context.pixel->dualSourceBlend = false;
@@ -13396,7 +13391,6 @@ bool recompilesDebugBranch(std::uint32_t opcode) {
     request.target.subgroupSize = 64;
     request.target.fragmentShaderBarycentricEnabled = true;
     request.layout.pushConstantSizeBytes = 128;
-    request.target.mslModules = true;
     request.useCache = false;
     return CountText(MslMain(MslSource(ShaderRecompiler::Recompile(request), "the debug branch program"), "the debug branch program"), "aps5_out.c0 = APS5_COLOR_0(") == 1u;
 }

@@ -21,7 +21,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <iostream>
@@ -272,19 +271,9 @@ void Draw(AgcDriver::VulkanDevice& device, std::span<const Target> targets, std:
     const ShaderRecompiler::SrtRuntime runtime{};
     const auto invocation = AgcDriver::DriverDetail::InvocationFor(snapshot, 0, fragment);
     const auto pixelResult = invocation.Materialize(*invocation.Capture(runtime));
-    Require(!target.mslModules || !pixelResult->msl.empty(), "the pixel program has no Metal text: " + pixelResult->mslRefusal);
+    Require(!pixelResult->msl.empty(), "the pixel program has no Metal text: " + pixelResult->mslRefusal);
     const bool registered = pixelResult->variantId == ShaderRecompiler::GetPreparedArtifact(*handle).variantId;
     Require(!registered, "the blending draw reused the registered pixel shader");
-    const auto words = pixelResult->spirv.Copy();
-    std::size_t begins = 0, inside = 0, outside = 0;
-    bool interlocked = false;
-    for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-        const auto op = static_cast<spv::Op>(words[at] & 0xffffu);
-        if (op == spv::OpBeginInvocationInterlockEXT) ++begins;
-        if (op == spv::OpBeginInvocationInterlockEXT || op == spv::OpEndInvocationInterlockEXT) interlocked = op == spv::OpBeginInvocationInterlockEXT;
-        if (op == spv::OpImageWrite) ++(interlocked ? inside : outside);
-    }
-    Require(begins == 1u && inside >= targets.size() && outside == 0u, "the blending draw does not store every merged target inside its one pixel interlock region");
     const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{
         {ShaderStage::Vertex, &vertexResult, 0},
         {ShaderStage::Fragment, pixelResult.get(), PixelPushOffset(vertexPush, target)}

@@ -3,7 +3,6 @@
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
 #include "ExecutionHelpers.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -35,17 +34,6 @@ alignas(256) constexpr std::array<std::uint32_t, 54> Code{
 
 constexpr const char* Names[Checked] = {"v4", "v5", "v12", "v13", "v30", "v41"};
 
-std::uint32_t FunctionVariables(std::span<const std::uint32_t> words) {
-    std::uint32_t count = 0;
-    for (std::size_t at = 5; at < words.size();) {
-        const auto length = words[at] >> 16u;
-        if (length == 0u) break;
-        if ((words[at] & 0xffffu) == spv::OpVariable && at + 3u < words.size() && words[at + 3u] == spv::StorageClassFunction) ++count;
-        at += length;
-    }
-    return count;
-}
-
 void Run(AgcDriver::VulkanDevice& device, std::uint32_t waveSize, std::uint32_t threads, std::uint32_t bounded, std::uint32_t data) {
     Output.fill(0xdeadbeefu);
     std::vector<std::uint32_t> userData(10, 0u);
@@ -64,7 +52,6 @@ void Run(AgcDriver::VulkanDevice& device, std::uint32_t waveSize, std::uint32_t 
     };
     request.useCache = false;
     const auto result = ShaderRecompiler::Recompile(request);
-    Require(FunctionVariables(result.spirv.Words()) > 8u, "vector window narrowing: wave" + std::to_string(waveSize) + " window was not split into separate slot variables");
     device.Dispatch(result, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));
     device.WaitIdle();
 }

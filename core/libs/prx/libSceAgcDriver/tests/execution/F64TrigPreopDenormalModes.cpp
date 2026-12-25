@@ -190,10 +190,6 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!TargetRunsFloat64(device->Target())) {
-            std::puts("skipped, the device has no shaderFloat64");
-            return VulkanTestSkipped;
-        }
         for (std::uint32_t denorm = 0; denorm < 4u; ++denorm) Run(*device, denorm);
         std::puts("f64 trig preop denormal mode tests passed");
         return 0;

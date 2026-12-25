@@ -41,10 +41,6 @@ int main() {
             std::printf("skipped, wave32 programs do not run on 32-lane subgroups (%u lanes)\n", target.subgroupSize);
             return VulkanTestSkipped;
         }
-        if (!target.mslModules) {
-            std::puts("skipped, the device does not take Metal shader texts");
-            return VulkanTestSkipped;
-        }
         std::vector<std::uint32_t> userData(4, 0u);
         const auto output = BufferDescriptor(Output.data(), static_cast<std::uint32_t>(Output.size() * 4u));
         std::copy(output.begin(), output.end(), userData.begin());

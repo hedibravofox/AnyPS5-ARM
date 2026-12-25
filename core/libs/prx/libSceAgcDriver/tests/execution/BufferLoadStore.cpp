@@ -313,7 +313,7 @@ void CheckRuntimeDescriptors(AgcDriver::VulkanDevice& device, std::uint32_t wave
         std::copy(input.begin(), input.end(), userData.begin());
         Output.fill(0xdeadbeefu);
         const auto result = ShaderRecompiler::Recompile(request);
-        if (first.spirv.empty()) first = result;
+        if (first.msl.empty()) first = result;
         else Require(result.cacheHit && result.variantId == first.variantId, "runtime V# changed the formatted shader artifact");
         device.Dispatch(result, 1, 1, 1);
         device.WaitIdle();

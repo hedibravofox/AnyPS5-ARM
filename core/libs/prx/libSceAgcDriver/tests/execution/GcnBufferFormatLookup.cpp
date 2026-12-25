@@ -12,9 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iostream>
-#include <set>
 #include <span>
-#include <spirv/unified1/spirv.hpp>
 #include <string>
 #include <vector>
 
@@ -109,25 +107,6 @@ ShaderRecompiler::ShaderPixelStageInfo PixelInfo() {
     return pixel;
 }
 
-std::uint32_t PrivateArrayStores(std::span<const std::uint32_t> words) {
-    std::set<std::uint32_t> arrays;
-    std::set<std::uint32_t> privateArrayPointers;
-    std::set<std::uint32_t> privateMemory;
-    std::uint32_t stores = 0;
-    for (std::size_t offset = 5; offset < words.size();) {
-        const auto count = words[offset] >> spv::WordCountShift;
-        Require(count != 0 && count <= words.size() - offset, "GCN buffer format lookup: malformed SPIR-V instruction");
-        const auto opcode = words[offset] & spv::OpCodeMask;
-        if (opcode == spv::OpTypeArray && count >= 4) arrays.insert(words[offset + 1]);
-        if (opcode == spv::OpTypePointer && count >= 4 && words[offset + 2] == spv::StorageClassPrivate && arrays.contains(words[offset + 3])) privateArrayPointers.insert(words[offset + 1]);
-        if (opcode == spv::OpVariable && count >= 4 && words[offset + 3] == spv::StorageClassPrivate && privateArrayPointers.contains(words[offset + 1])) privateMemory.insert(words[offset + 2]);
-        if ((opcode == spv::OpAccessChain || opcode == spv::OpInBoundsAccessChain) && count >= 4 && privateMemory.contains(words[offset + 3])) privateMemory.insert(words[offset + 2]);
-        if (opcode == spv::OpStore && count >= 3 && privateMemory.contains(words[offset + 1])) ++stores;
-        offset += count;
-    }
-    return stores;
-}
-
 void CheckModule(const AgcDriver::VulkanDevice& device, const LowBlock& block) {
     auto target = device.Target();
     target.registrationModules = true;
@@ -142,8 +121,6 @@ void CheckModule(const AgcDriver::VulkanDevice& device, const LowBlock& block) {
     request.useCache = false;
     const auto result = ShaderRecompiler::Recompile(request);
     Require(result.registrationModule, "GCN buffer format lookup: the pixel shader was not emitted in registration form");
-    const auto stores = PrivateArrayStores(result.spirv.Words());
-    Require(stores == 0u, "GCN buffer format lookup: the registration module stores " + std::to_string(stores) + " times into a private array to translate DATA_FORMAT and NUM_FORMAT, which drivers keep in per-invocation scratch");
 }
 
 void Draw(AgcDriver::VulkanDevice& device, const LowBlock& block, std::uint32_t dataFormat, std::uint32_t numberFormat, std::span<const ShaderRecompiler::MemoryRegion> vertexMemory, const ShaderRecompiler::RecompileResult& pixelResult, std::uint32_t vertexPush) {

@@ -52,7 +52,6 @@ void run(VulkanDevice& device) {
     request.useCache = false;
     auto result = ShaderRecompiler::Recompile(request);
     Require(!result.msl.empty(), "the program has no Metal text: " + result.mslRefusal);
-    result.spirv = ShaderRecompiler::SharedSpirv{};
     Require(result.HasModule() && result.ModuleWords().size() == result.msl.size(), "a program with only Metal text has no module or another size than its text");
 
     Require(device.ComputePipelineAhead(result) == VulkanDevice::PipelineAhead::Start, "a program with only Metal text cannot be built ahead");
@@ -79,7 +78,6 @@ ShaderRecompiler::RecompileResult MetalTextOf(ShaderRecompiler::RecompileRequest
     request.useCache = false;
     auto result = ShaderRecompiler::Recompile(request);
     Require(!result.msl.empty(), "the " + name + " program has no Metal text: " + result.mslRefusal);
-    result.spirv = ShaderRecompiler::SharedSpirv{};
     return result;
 }
 
@@ -155,10 +153,6 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!device->Target().mslModules) {
-            std::puts("skipped, the device takes no Metal text");
-            return VulkanTestSkipped;
-        }
         run(*device);
         draw(*device);
         std::puts("a compute program with only Metal text is built ahead and dispatched, and a draw of two such programs fills its target");

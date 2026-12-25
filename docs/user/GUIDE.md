@@ -14,13 +14,13 @@ The [compatibility list](COMPATIBILITY.md) has the games tested on this fork's n
 
 The tests that fail on macOS are in [ctest-known-failures.txt](../../.github/mac-ci/ctest-known-failures.txt).
 
-## The AnyPS5 app
+## The AnyPS5 for Mac app
 
 **There is no download of this fork yet.** You build it from source: see [Building from source](#building-from-source).
 
 This section describes the launcher whose source is in this repository. It is the work of [AnyTogether/AnyPS5-ARM](https://github.com/AnyTogether/AnyPS5-ARM), the project this fork comes from. With this fork's engine, it makes native arm64 games when its engine folder contains the translator. The app that AnyTogether offers for download is a different program: it brings AnyTogether's own engine, which runs games under Rosetta 2, and nothing from this fork.
 
-**AnyPS5.app** is a launcher laid out like the PS5 home screen. It finds the game dumps in a folder, unlocks (converts) them for the Mac and starts them.
+**AnyPS5 for Mac** is a launcher laid out like the PS5 home screen. It finds the game dumps in a folder, unlocks (converts) them for the Mac and starts them.
 
 **First start.** Pick the language, one of four animated themes (Cosmic, Aurora, Sunset, Glass) and the folder that holds your PS5 dumps. Subfolders are scanned, and games added later show up on their own.
 

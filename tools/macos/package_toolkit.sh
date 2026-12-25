@@ -5,7 +5,7 @@
 #     tools/macos/package_toolkit.sh <build dir> <translator build dir> <output dir>
 #
 # Writes <output dir>/AnyPS5-toolkit-macos-<release version>.zip: one folder of that name with the
-# same layout as the toolkit inside AnyPS5.app (tools/macos/toolkit_layout.sh) and a toolkit.json
+# same layout as the toolkit inside "AnyPS5 for Mac.app" (tools/macos/toolkit_layout.sh) and a toolkit.json
 # naming every file's sha256. Attach it to the release, signed with the release's other files by
 # tools/release/sign.sh (docs/dev/SIGNED_UPDATES.md); the launcher finds it by its name.
 #

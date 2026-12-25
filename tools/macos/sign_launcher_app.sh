@@ -1,8 +1,8 @@
 #!/bin/sh
-# Signs AnyPS5.app for distribution outside the App Store and, with a notary profile, has Apple
+# Signs "AnyPS5 for Mac.app" for distribution outside the App Store and, with a notary profile, has Apple
 # notarize it, so it opens without the "cannot be opened" warning.
 #
-#     tools/macos/sign_launcher_app.sh <AnyPS5.app> <identity> [<notarytool keychain profile>]
+#     tools/macos/sign_launcher_app.sh <app> <identity> [<notarytool keychain profile>]
 #
 # identity: "Developer ID Application: Name (TEAM)", or - to sign ad hoc (no notarization).
 # The profile is made once with `xcrun notarytool store-credentials <profile> ...`.
@@ -15,7 +15,7 @@ set -eu
 . "$(dirname "$0")/toolkit_layout.sh"
 
 if [ $# -lt 2 ]; then
-    echo "usage: $0 <AnyPS5.app> <identity> [<notary profile>]" >&2
+    echo "usage: $0 <app> <identity> [<notary profile>]" >&2
     exit 2
 fi
 app="$1"

@@ -11,6 +11,8 @@ import Foundation
 /// 0.2.17-nightly.20261026.1 < 0.2.17.
 public enum Updates {
     public static let assetName = "AnyPS5-macOS.zip"
+    public static let appName = "AnyPS5 for Mac.app"
+    public static let formerAppName = "AnyPS5.app"
 
     public enum Channel: String, Codable, CaseIterable, Sendable {
         case stable, nightly
@@ -217,7 +219,7 @@ public enum Updates {
                                session: URLSession = .shared, progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> URL {
         guard let download = release.download else { throw Failure(description: "the release has no \(assetName)") }
         guard let signature = release.signature else {
-            throw Failure(description: "AnyPS5 \(release.version) is not signed, so it was not installed; get it from \(release.page.absoluteString) only if you trust it")
+            throw Failure(description: "AnyPS5 for Mac \(release.version) is not signed, so it was not installed; get it from \(release.page.absoluteString) only if you trust it")
         }
         let sums: ReleaseSigning.Sums
         do {
@@ -244,14 +246,15 @@ public enum Updates {
         }
         let unpacked = folder.appendingPathComponent("app")
         try run("/usr/bin/ditto", ["-x", "-k", zip.path, unpacked.path])
-        let app = unpacked.appendingPathComponent("AnyPS5.app")
+        let named = unpacked.appendingPathComponent(appName)
+        let app = FileManager.default.fileExists(atPath: named.path) ? named : unpacked.appendingPathComponent(formerAppName)
         try check(app, bundleIdentifier: bundleIdentifier, current: current)
         return app
     }
 
     static func check(_ app: URL, bundleIdentifier: String, current: String) throws {
         guard let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")) as? [String: Any] else {
-            throw Failure(description: "the download holds no AnyPS5.app")
+            throw Failure(description: "the download holds no \(appName)")
         }
         guard info["CFBundleIdentifier"] as? String == bundleIdentifier else { throw Failure(description: "the download is another app") }
         guard let version = info["CFBundleShortVersionString"] as? String, isNewer(version, than: current) else {

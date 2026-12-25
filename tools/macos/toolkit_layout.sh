@@ -1,4 +1,4 @@
-# The engine toolkit's layout, shared by build_launcher_app.sh (the toolkit inside AnyPS5.app),
+# The engine toolkit's layout, shared by build_launcher_app.sh (the toolkit inside "AnyPS5 for Mac.app"),
 # package_toolkit.sh (the toolkit as a release download the launcher can switch to) and
 # sign_launcher_app.sh. Sourced, not run:
 #

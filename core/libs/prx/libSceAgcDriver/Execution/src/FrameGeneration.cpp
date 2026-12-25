@@ -1,4 +1,5 @@
-#include "prx/libSceAgcDriver/Graphics/include/SyncObjects.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalSync.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ImageHandles.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
@@ -162,19 +163,6 @@ FrameGenerator::FrameGenerator(const Graphics::Context& context, VkFormat format
             {"frame generation smooth", FRAME_GEN_SMOOTH_MSL}, {"frame generation interpolate", FRAME_GEN_INTERPOLATE_MSL}}};
         passes.reserve(programs.size());
         for (const auto& [name, msl] : programs) passes.emplace_back(context, Graphics::InternalComputeProgram{name, msl, {8, 8, 1}, Bindings, sizeof(PassConstants), {}});
-
-        VkCommandPoolCreateInfo commandPoolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-        commandPoolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-        commandPoolInfo.queueFamilyIndex = context.queueFamily;
-        check(NativeFunction<PFN_vkCreateCommandPool>(context, "vkCreateCommandPool")(context.device, &commandPoolInfo, nullptr, &commandPool), "vkCreateCommandPool");
-        VkCommandBufferAllocateInfo commandInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        commandInfo.commandPool = commandPool;
-        commandInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        commandInfo.commandBufferCount = Ring;
-        check(NativeFunction<PFN_vkAllocateCommandBuffers>(context, "vkAllocateCommandBuffers")(context.device, &commandInfo, commandBuffers.data()), "vkAllocateCommandBuffers");
-        for (auto& fence : fences) {
-            check(CreateFence(context, false, fence), "vkCreateFence");
-        }
     } catch (...) {
         release();
         throw;
@@ -229,17 +217,10 @@ void FrameGenerator::destroy(Image& image) noexcept {
 }
 
 void FrameGenerator::release() noexcept {
-    for (std::size_t slot = 0; slot < Ring; ++slot) {
-        if (submitted[slot] && fences[slot] != VK_NULL_HANDLE) WaitForFence(context, fences[slot]);
-        submitted[slot] = false;
+    for (auto& slot : submitted) {
+        if (slot.queue != VK_NULL_HANDLE) Metal::WaitForSerial(slot.queue, slot.serial, Metal::WaitForever);
+        slot = {};
     }
-    for (auto& fence : fences) {
-        if (fence != VK_NULL_HANDLE) DestroyFence(context, fence);
-        fence = VK_NULL_HANDLE;
-    }
-    if (commandPool != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyCommandPool>(context, "vkDestroyCommandPool")(context.device, commandPool, nullptr);
-    commandPool = VK_NULL_HANDLE;
-    commandBuffers = {};
     passes.clear();
     Graphics::DestroySampler(context, sampler);
     sampler = VK_NULL_HANDLE;
@@ -374,27 +355,17 @@ void FrameGenerator::recordNewest(VkCommandBuffer commands, VkImage target) {
 }
 
 void FrameGenerator::SubmitNewest(VkQueue queue, VkImage target, VkSemaphore done) {
-    const auto slot = cursor;
+    auto& slot = submitted[cursor];
     cursor = (cursor + 1) % Ring;
-    if (submitted[slot]) {
-        check(WaitForFence(context, fences[slot]), "vkWaitForFences");
-        submitted[slot] = false;
+    if (slot.queue != VK_NULL_HANDLE) {
+        if (Metal::WaitForSerial(slot.queue, slot.serial, Metal::WaitForever) != Metal::QueueWait::Reached) Metal::ThrowLost(slot.queue, "waiting for a generated frame's submission");
+        slot = {};
     }
-    check(ResetFence(context, fences[slot]), "vkResetFences");
-    auto commands = commandBuffers[slot];
-    check(NativeFunction<PFN_vkResetCommandBuffer>(context, "vkResetCommandBuffer")(commands, 0), "vkResetCommandBuffer");
-    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    check(NativeFunction<PFN_vkBeginCommandBuffer>(context, "vkBeginCommandBuffer")(commands, &begin), "vkBeginCommandBuffer");
-    recordNewest(commands, target);
-    check(NativeFunction<PFN_vkEndCommandBuffer>(context, "vkEndCommandBuffer")(commands), "vkEndCommandBuffer");
-    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    submit.commandBufferCount = 1;
-    submit.pCommandBuffers = &commands;
-    submit.signalSemaphoreCount = 1;
-    submit.pSignalSemaphores = &done;
-    check(NativeFunction<PFN_vkQueueSubmit>(context, "vkQueueSubmit")(queue, 1, &submit, fences[slot]), "vkQueueSubmit");
-    submitted[slot] = true;
+    const Metal::CommandList list(Metal::MakeCommandList(context.device));
+    recordNewest(list.get(), target);
+    const VkCommandBuffer commands = list.get();
+    const Metal::SubmitPoint signal{done, 0};
+    slot = {queue, Graphics::SubmitTracked(queue, std::span(&commands, 1), std::span(&signal, 1))};
 }
 
 }

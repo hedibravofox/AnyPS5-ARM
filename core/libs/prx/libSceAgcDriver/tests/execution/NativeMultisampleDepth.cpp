@@ -16,6 +16,7 @@
 #include "prx/libSceAgcDriver/Execution/include/Driver/Draw/DrawPipeline.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Synchronization/SynchronizationStatistics.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalRender.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver.hpp"
 #include "prx/libSceAgcDriver/Submit/include/Dcb.hpp"
 #include "prx/libc/include/GuestArena.hpp"
@@ -111,10 +112,8 @@ struct DepthRasterPipelines {
         for (const auto pipeline : pipelines) if (pipeline) owner.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(owner.device, pipeline, nullptr);
         for (const auto module : modules) if (module) owner.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(owner.device, module, nullptr);
         if (layout) owner.Function<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout")(owner.device, layout, nullptr);
-        if (pass) owner.Function<PFN_vkDestroyRenderPass>("vkDestroyRenderPass")(owner.device, pass, nullptr);
     }
     Context owner{};
-    VkRenderPass pass = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     std::array<VkShaderModule, 2> modules{};
     std::vector<VkPipeline> pipelines;
@@ -504,26 +503,13 @@ struct StencilUse {
 
 class DepthRaster {
 public:
-    DepthRaster(const Context& context, const DepthTarget& target, VkImageView view, std::optional<StencilUse> stencil = std::nullopt, bool perPixel = false, bool perSampleStencil = false) : context(context), extent(target.extent), samples(target.samples), stencil(stencil), perSampleStencil(perSampleStencil), shared(&Pipelines(context, target, stencil, perPixel)) {
-        VkFramebufferCreateInfo framebufferInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-        framebufferInfo.renderPass = shared->pass;
-        framebufferInfo.attachmentCount = 1u;
-        framebufferInfo.pAttachments = &view;
-        framebufferInfo.width = extent.width;
-        framebufferInfo.height = extent.height;
-        framebufferInfo.layers = 1u;
-        Check(context.Function<PFN_vkCreateFramebuffer>("vkCreateFramebuffer")(context.device, &framebufferInfo, nullptr, &framebuffer), "depth sample framebuffer");
+    DepthRaster(const Context& context, const DepthTarget& target, VkImageView view, std::optional<StencilUse> stencil = std::nullopt, bool perPixel = false, bool perSampleStencil = false) : context(context), extent(target.extent), samples(target.samples), stencil(stencil), perSampleStencil(perSampleStencil), shared(&Pipelines(context, target, stencil, perPixel)), view(view), format(target.format), hasStencil(target.stencilAddress != 0u) {
     }
     DepthRaster(const DepthRaster&) = delete;
     DepthRaster& operator=(const DepthRaster&) = delete;
-    ~DepthRaster() { context.Function<PFN_vkDestroyFramebuffer>("vkDestroyFramebuffer")(context.device, framebuffer, nullptr); }
     void Run(VkCommandBuffer commands, float offset) const {
         RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
-        VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-        begin.renderPass = shared->pass;
-        begin.framebuffer = framebuffer;
-        begin.renderArea = {{0, 0}, extent};
-        context.Function<PFN_vkCmdBeginRenderPass>("vkCmdBeginRenderPass")(commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
+        beginPass(commands);
         CommandState state;
         state.Begin(commands, false);
         for (std::uint32_t sample = 0u; sample < samples; ++sample) {
@@ -533,17 +519,13 @@ public:
             context.Function<PFN_vkCmdPushConstants>("vkCmdPushConstants")(commands, shared->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 4u, &value);
             context.Function<PFN_vkCmdDraw>("vkCmdDraw")(commands, 3u, 1u, 0u, 0u);
         }
-        context.Function<PFN_vkCmdEndRenderPass>("vkCmdEndRenderPass")(commands);
+        AgcDriver::Metal::EndRenderPass(commands);
         RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
     }
     template<typename Reference>
     void RunPerPixel(VkCommandBuffer commands, float offset, Reference reference) const {
         RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
-        VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-        begin.renderPass = shared->pass;
-        begin.framebuffer = framebuffer;
-        begin.renderArea = {{0, 0}, extent};
-        context.Function<PFN_vkCmdBeginRenderPass>("vkCmdBeginRenderPass")(commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
+        beginPass(commands);
         CommandState state;
         state.Begin(commands, false);
         for (std::uint32_t sample = 0u; sample < samples; ++sample) {
@@ -560,10 +542,20 @@ public:
                 }
             }
         }
-        context.Function<PFN_vkCmdEndRenderPass>("vkCmdEndRenderPass")(commands);
+        AgcDriver::Metal::EndRenderPass(commands);
         RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
     }
 private:
+    void beginPass(VkCommandBuffer commands) const {
+        AgcDriver::Metal::PassTargets targets;
+        targets.width = extent.width;
+        targets.height = extent.height;
+        targets.samples = samples;
+        targets.depth = {view, format};
+        targets.stencilLoad = hasStencil ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        targets.stencilStore = hasStencil ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        AgcDriver::Metal::BeginPass(commands, targets, VK_SUBPASS_CONTENTS_INLINE);
+    }
     static const DepthRasterPipelines& Pipelines(const Context& context, const DepthTarget& target, const std::optional<StencilUse>& stencil, bool perPixel) {
         const DepthRasterKey key{context.device, target.format, target.samples, target.extent.width, target.extent.height, target.stencilAddress != 0u, stencil.has_value(), stencil ? stencil->compare : VK_COMPARE_OP_NEVER, stencil ? stencil->pass : VK_STENCIL_OP_KEEP, perPixel};
         if (const auto found = depthRasterPipelines.find(key); found != depthRasterPipelines.end()) return found->second;
@@ -571,19 +563,6 @@ private:
         entry.owner.device = context.device;
         entry.owner.deviceProc = context.deviceProc;
         try {
-            const auto stencilLoad = target.stencilAddress != 0u ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-            const auto stencilStore = target.stencilAddress != 0u ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
-            const VkAttachmentDescription attachment{0u, target.format, static_cast<VkSampleCountFlagBits>(target.samples), VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, stencilLoad, stencilStore, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL};
-            const VkAttachmentReference reference{0u, VK_IMAGE_LAYOUT_GENERAL};
-            VkSubpassDescription subpass{};
-            subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-            subpass.pDepthStencilAttachment = &reference;
-            VkRenderPassCreateInfo passInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-            passInfo.attachmentCount = 1u;
-            passInfo.pAttachments = &attachment;
-            passInfo.subpassCount = 1u;
-            passInfo.pSubpasses = &subpass;
-            Check(context.Function<PFN_vkCreateRenderPass>("vkCreateRenderPass")(context.device, &passInfo, nullptr, &entry.pass), "depth sample render pass");
             const VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 4u};
             VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
             layoutInfo.pushConstantRangeCount = 1u;
@@ -638,7 +617,9 @@ private:
             info.pDepthStencilState = &depth;
             info.pColorBlendState = &blend;
             info.layout = entry.layout;
-            info.renderPass = entry.pass;
+            VkPipelineRenderingCreateInfoKHR formats{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR};
+            formats.depthAttachmentFormat = target.format;
+            info.pNext = &formats;
             entry.pipelines.resize(target.samples, VK_NULL_HANDLE);
             for (std::uint32_t sample = 0u; sample < target.samples; ++sample) {
                 const auto mask = 1u << sample;
@@ -654,7 +635,9 @@ private:
     std::optional<StencilUse> stencil;
     bool perSampleStencil;
     const DepthRasterPipelines* shared;
-    VkFramebuffer framebuffer = VK_NULL_HANDLE;
+    VkImageView view;
+    VkFormat format;
+    bool hasStencil;
 };
 
 std::array<std::uint32_t, 8> DepthSampleWords(const DepthTarget& target) {

@@ -9,42 +9,6 @@ namespace AgcDriver::Metal {
 
 namespace {
 
-VkResult VKAPI_CALL CreateRenderPass(VkDevice, const VkRenderPassCreateInfo* info, const VkAllocationCallbacks*, VkRenderPass* result) {
-    if (info->subpassCount != 1) throw MetalUnsupported("Metal backend: render passes with several subpasses are not implemented");
-    const auto& subpass = info->pSubpasses[0];
-    if (subpass.inputAttachmentCount != 0) throw MetalUnsupported("Metal backend: input attachments are not implemented");
-    auto pass = std::make_unique<RenderPass>();
-    pass->attachments.assign(info->pAttachments, info->pAttachments + info->attachmentCount);
-    for (std::uint32_t i = 0; i < subpass.colorAttachmentCount; ++i) {
-        pass->colors.push_back(subpass.pColorAttachments[i].attachment);
-        const auto resolve = subpass.pResolveAttachments != nullptr ? subpass.pResolveAttachments[i].attachment : VK_ATTACHMENT_UNUSED;
-        if (resolve != VK_ATTACHMENT_UNUSED && IntegerFormat(info->pAttachments[resolve].format)) throw MetalUnsupported("Metal backend: resolving integer color attachments is not implemented");
-        pass->resolves.push_back(resolve);
-    }
-    if (subpass.pDepthStencilAttachment != nullptr) pass->depth = subpass.pDepthStencilAttachment->attachment;
-    *result = To<VkRenderPass>(pass.release());
-    return VK_SUCCESS;
-}
-
-void VKAPI_CALL DestroyRenderPass(VkDevice, VkRenderPass pass, const VkAllocationCallbacks*) {
-    delete As<RenderPass>(pass);
-}
-
-VkResult VKAPI_CALL CreateFramebuffer(VkDevice, const VkFramebufferCreateInfo* info, const VkAllocationCallbacks*, VkFramebuffer* result) {
-    if ((info->flags & VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT) != 0) throw MetalUnsupported("Metal backend: imageless framebuffers are not implemented");
-    auto framebuffer = std::make_unique<Framebuffer>();
-    framebuffer->views.assign(info->pAttachments, info->pAttachments + info->attachmentCount);
-    framebuffer->width = info->width;
-    framebuffer->height = info->height;
-    framebuffer->layers = info->layers;
-    *result = To<VkFramebuffer>(framebuffer.release());
-    return VK_SUCCESS;
-}
-
-void VKAPI_CALL DestroyFramebuffer(VkDevice, VkFramebuffer framebuffer, const VkAllocationCallbacks*) {
-    delete As<Framebuffer>(framebuffer);
-}
-
 MTLVertexFormat VertexFormatOf(VkFormat format) {
     switch (format) {
     case VK_FORMAT_R8_UNORM: return MTLVertexFormatUCharNormalized;
@@ -270,14 +234,9 @@ struct PassFormats {
 
 PassFormats PassFormatsOf(const VkGraphicsPipelineCreateInfo& info) {
     PassFormats formats;
-    if (info.renderPass != VK_NULL_HANDLE) {
-        const auto& pass = *As<RenderPass>(info.renderPass);
-        for (const auto index : pass.colors) formats.colors.push_back(index == VK_ATTACHMENT_UNUSED ? VK_FORMAT_UNDEFINED : pass.attachments.at(index).format);
-        if (pass.depth != VK_ATTACHMENT_UNUSED) formats.depth = pass.attachments.at(pass.depth).format;
-        return formats;
-    }
+    if (info.renderPass != VK_NULL_HANDLE) throw std::runtime_error("Metal backend: a graphics pipeline names a render pass instead of target formats");
     const auto* rendering = FindIn<VkPipelineRenderingCreateInfoKHR>(info.pNext, VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR);
-    if (rendering == nullptr) throw std::runtime_error("Metal backend: a graphics pipeline without a render pass or target formats");
+    if (rendering == nullptr) throw std::runtime_error("Metal backend: a graphics pipeline without target formats");
     if (rendering->viewMask != 0) throw MetalUnsupported("Metal backend: multiview pipelines are not implemented");
     formats.colors.assign(rendering->pColorAttachmentFormats, rendering->pColorAttachmentFormats + rendering->colorAttachmentCount);
     formats.depth = rendering->depthAttachmentFormat != VK_FORMAT_UNDEFINED ? rendering->depthAttachmentFormat : rendering->stencilAttachmentFormat;
@@ -541,10 +500,6 @@ bool DrawsHoistPast(VkPipeline pipeline) {
 }
 
 void RegisterGraphicsFunctions(const Register& use) {
-    use("vkCreateRenderPass", reinterpret_cast<PFN_vkVoidFunction>(&CreateRenderPass));
-    use("vkDestroyRenderPass", reinterpret_cast<PFN_vkVoidFunction>(&DestroyRenderPass));
-    use("vkCreateFramebuffer", reinterpret_cast<PFN_vkVoidFunction>(&CreateFramebuffer));
-    use("vkDestroyFramebuffer", reinterpret_cast<PFN_vkVoidFunction>(&DestroyFramebuffer));
     use("vkCreateGraphicsPipelines", reinterpret_cast<PFN_vkVoidFunction>(&CreateGraphicsPipelines));
 }
 

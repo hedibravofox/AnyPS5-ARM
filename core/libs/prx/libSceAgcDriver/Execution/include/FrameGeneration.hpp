@@ -4,10 +4,12 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/InternalCompute.hpp"
 #include <array>
 #include <chrono>
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 namespace AgcDriver {
 
@@ -93,15 +95,13 @@ private:
         VkDeviceSize bytes = 0;
         std::uint32_t memoryType = 0;
     };
-    enum Pass : std::size_t { Luma, Coarse, Fine, Smooth, Interpolate, PassCount };
-    // The descriptor sets, for the newest frame kept in history[0] or history[1].
-    enum Set : std::size_t { PreviousL1, CurrentL1, PreviousL2, CurrentL2, CoarseSet, FineSet, SmoothSet, InterpolateSet, SetCount };
+    enum Pass : std::size_t { Luma, Coarse, Fine, Smooth, Interpolate };
 
     Image makeImage(VkFormat imageFormat, VkExtent2D imageExtent, VkImageUsageFlags usage);
     void destroy(Image& image) noexcept;
     void release() noexcept;
     void transition(VkCommandBuffer commands, Image& image, VkImageLayout layout, VkPipelineStageFlags from, VkAccessFlags fromAccess, VkPipelineStageFlags to, VkAccessFlags toAccess);
-    void dispatch(VkCommandBuffer commands, Pass pass, VkDescriptorSet set, VkExtent2D threads, const std::array<std::int32_t, 8>& integers, float t);
+    void dispatch(VkCommandBuffer commands, Pass pass, const std::array<VkImageView, 3>& inputs, const Image& target, const std::array<std::int32_t, 8>& integers, float t) const;
     void computeBarrier(VkCommandBuffer commands);
     void recordNewest(VkCommandBuffer commands, VkImage target);
 
@@ -117,12 +117,7 @@ private:
     std::uint32_t newest = 1;
     std::uint32_t kept = 0;
     VkSampler sampler = VK_NULL_HANDLE;
-    VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
-    VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
-    VkDescriptorPool pool = VK_NULL_HANDLE;
-    std::array<std::array<VkDescriptorSet, SetCount>, 2> sets{};
-    std::array<VkShaderModule, PassCount> modules{};
-    std::array<VkPipeline, PassCount> pipelines{};
+    std::vector<Graphics::InternalCompute> passes;
     VkCommandPool commandPool = VK_NULL_HANDLE;
     static constexpr std::size_t Ring = 3;
     std::array<VkCommandBuffer, Ring> commandBuffers{};

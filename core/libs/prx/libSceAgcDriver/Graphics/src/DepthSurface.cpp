@@ -5,6 +5,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DepthSurface.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/InternalCompute.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ThreadScratch.hpp"
@@ -141,77 +142,23 @@ struct RectPush {
 
 class DepthToStoragePass {
 public:
-    explicit DepthToStoragePass(const Context& context) : context(context) {
-        this->context.bufferPool.reset();
-        try {
-            const std::array<VkDescriptorSetLayoutBinding, 2> bindings{{{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}}};
-            VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-            setInfo.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-            setInfo.bindingCount = static_cast<std::uint32_t>(bindings.size());
-            setInfo.pBindings = bindings.data();
-            Check(NativeFunction<PFN_vkCreateDescriptorSetLayout>(context, "vkCreateDescriptorSetLayout")(context.device, &setInfo, nullptr, &setLayout), "vkCreateDescriptorSetLayout depth to storage");
-            const VkPushConstantRange rect{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(RectPush)};
-            VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-            layoutInfo.setLayoutCount = 1;
-            layoutInfo.pSetLayouts = &setLayout;
-            layoutInfo.pushConstantRangeCount = 1;
-            layoutInfo.pPushConstantRanges = &rect;
-            Check(NativeFunction<PFN_vkCreatePipelineLayout>(context, "vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &layout), "vkCreatePipelineLayout depth to storage");
-            const auto compute = CreateInternalShader(context, DEPTH_TO_STORAGE_MSL, {8, 8, 1}, "vkCreateShaderModule depth to storage");
-            VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-            info.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, compute, "main", nullptr};
-            info.layout = layout;
-            VkResult created;
-            created = NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
-            NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, compute, nullptr);
-            Check(created, "vkCreateComputePipelines depth to storage");
-        } catch (...) {
-            release();
-            throw;
-        }
-    }
-    ~DepthToStoragePass() { release(); }
-    DepthToStoragePass(const DepthToStoragePass&) = delete;
-    DepthToStoragePass& operator=(const DepthToStoragePass&) = delete;
+    explicit DepthToStoragePass(const Context& context) : device(context.device), pass(context, {"depth to storage", DEPTH_TO_STORAGE_MSL, {8, 8, 1}, Bindings, sizeof(RectPush), {}}) {}
 
-    VkDevice Device() const { return context.device; }
+    VkDevice Device() const { return device; }
 
     void Record(VkCommandBuffer commands, VkImageView depthPlane, VkImageView texels, std::span<const VkRect2D> rects) const {
-        const VkDescriptorImageInfo depthInfo{VK_NULL_HANDLE, depthPlane, VK_IMAGE_LAYOUT_GENERAL};
-        const VkDescriptorImageInfo texelInfo{VK_NULL_HANDLE, texels, VK_IMAGE_LAYOUT_GENERAL};
-        const std::array<VkWriteDescriptorSet, 2> writes{imageWrite(0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, depthInfo), imageWrite(1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, texelInfo)};
-        context.BindComputePipeline(commands, pipeline);
-        RecordPushDescriptorSet(context, commands, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, static_cast<std::uint32_t>(writes.size()), writes.data());
+        pass.Bind(commands, std::array{InternalBinding::Sampled(depthPlane), InternalBinding::StorageTexture(texels)});
         for (const auto& rect : rects) {
             const RectPush push{{static_cast<std::uint32_t>(rect.offset.x), static_cast<std::uint32_t>(rect.offset.y)}, {rect.extent.width, rect.extent.height}};
-            RecordPushConstants(context, commands, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-            RecordDispatch(context, commands, (rect.extent.width + 7u) / 8u, (rect.extent.height + 7u) / 8u, 1);
+            pass.Dispatch(commands, std::as_bytes(std::span(&push, 1)), (rect.extent.width + 7u) / 8u, (rect.extent.height + 7u) / 8u, 1);
         }
     }
 
 private:
-    static VkWriteDescriptorSet imageWrite(std::uint32_t binding, VkDescriptorType type, const VkDescriptorImageInfo& info) {
-        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        write.dstBinding = binding;
-        write.descriptorCount = 1;
-        write.descriptorType = type;
-        write.pImageInfo = &info;
-        return write;
-    }
+    static constexpr std::array<InternalBindingKind, 2> Bindings{InternalBindingKind::SampledImage, InternalBindingKind::StorageImage};
 
-    void release() noexcept {
-        NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, pipeline, nullptr);
-        NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, layout, nullptr);
-        NativeFunction<PFN_vkDestroyDescriptorSetLayout>(context, "vkDestroyDescriptorSetLayout")(context.device, setLayout, nullptr);
-        pipeline = VK_NULL_HANDLE;
-        layout = VK_NULL_HANDLE;
-        setLayout = VK_NULL_HANDLE;
-    }
-
-    Context context;
-    VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
-    VkPipelineLayout layout = VK_NULL_HANDLE;
-    VkPipeline pipeline = VK_NULL_HANDLE;
+    VkDevice device;
+    InternalCompute pass;
 };
 
 std::mutex& depthToStoragePassesMutex() {

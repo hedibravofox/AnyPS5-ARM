@@ -6,6 +6,7 @@
 #include <functional>
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestTextureResource.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/InternalCompute.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureFormat.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureTiling.hpp"
 #include <cstddef>
@@ -85,7 +86,7 @@ namespace AgcDriver::Graphics {
         TextureDetiler(const Context& context, Retired);
         void adopt(TextureDetiler& other) noexcept;
         bool retireToRecorders() noexcept;
-        VkPipeline multisampleReadbackPipeline(std::uint32_t elementBytes, bool depth);
+        const InternalCompute& multisampleReadbackPass(std::uint32_t elementBytes, bool depth);
         VkPipeline pipeline(TextureTileMode tileMode, std::uint32_t elementBytes, bool retile, bool thick, bool image = false);
         void release() noexcept;
         struct DescriptorRing {
@@ -125,11 +126,7 @@ namespace AgcDriver::Graphics {
         VkShaderModule imageWordModule = VK_NULL_HANDLE;
         VkShaderModule wordModule = VK_NULL_HANDLE;
         DescriptorRing imageDescriptorSets;
-        VkDescriptorSetLayout readbackDescriptorLayout = VK_NULL_HANDLE;
-        VkPipelineLayout readbackPipelineLayout = VK_NULL_HANDLE;
-        std::array<VkShaderModule, 2> readbackModules{};
-        std::vector<std::pair<std::uint32_t, VkPipeline>> readbackPipelines;
-        DescriptorRing readbackDescriptorSets;
+        std::vector<std::pair<std::uint32_t, InternalCompute>> readbackPasses;
         VkShaderModule depthConvertModule = VK_NULL_HANDLE;
         VkPipeline depthConvertPipeline = VK_NULL_HANDLE;
         VkDescriptorSetLayout depthConvertDescriptorLayout = VK_NULL_HANDLE;

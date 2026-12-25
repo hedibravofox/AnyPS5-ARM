@@ -248,6 +248,7 @@ set(agcDriverSources
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/UnitShadow.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/Sampler.cpp
         ${agcMslHeaders}
+        ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/InternalCompute.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/InternalShader.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Eq/src/Event.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Eq/src/Query.cpp

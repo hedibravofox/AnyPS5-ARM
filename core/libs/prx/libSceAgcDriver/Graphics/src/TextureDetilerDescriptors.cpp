@@ -15,7 +15,6 @@ void TextureDetiler::BeginBatch() {
     resetRing(descriptorSets, "vkResetDescriptorPool texture detiler");
     resetRing(cmaskDescriptorSets, "vkResetDescriptorPool CMASK clear");
     resetRing(imageDescriptorSets, "vkResetDescriptorPool texture detiler");
-    resetRing(readbackDescriptorSets, "vkResetDescriptorPool multisample readback");
     resetRing(depthConvertDescriptorSets, "vkResetDescriptorPool depth convert");
 }
 

@@ -738,14 +738,11 @@ def compare(entry, macros):
 
 
 def commands(build, names):
-    database = build / "compile_commands.json"
-    if not database.exists():
-        listing = subprocess.run(["ninja", "-C", str(build), "-t", "compdb"], capture_output=True, text=True, check=True).stdout
-        database.write_text(listing)
+    listing = subprocess.run(["ninja", "-C", str(build), "-t", "compdb"], capture_output=True, text=True, check=True).stdout
     source = Path(next(line.split("=", 1)[1] for line in (build / "CMakeCache.txt").read_text().splitlines() if line.startswith("CMAKE_HOME_DIRECTORY:")))
     roots = [str(source / "core/libs/prx" / name) + os.sep for name in names] if names else [str(source / "core/libs/prx") + os.sep]
     chosen = {}
-    for entry in json.loads(database.read_text()):
+    for entry in json.loads(listing):
         file = str(Path(entry["directory"], entry["file"]).resolve())
         if file.startswith(tuple(roots)) and "/tests/" not in file and file.endswith((".c", ".cc", ".cpp")):
             test_target = "test" in Path(entry.get("output", "")).parent.as_posix()

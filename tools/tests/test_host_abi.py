@@ -1,6 +1,7 @@
 from pathlib import Path
 import contextlib
 import io
+import json
 import shlex
 import subprocess
 import sys
@@ -84,6 +85,17 @@ class HostAbiTests(unittest.TestCase):
                 self.assertIn(f"bad.c: {side}: error: broken", errors.getvalue())
                 self.assertIn(f"bad.c: {side}: error: broken", report.read_text())
                 self.assertFalse(output.exists())
+
+    def test_the_sources_come_from_ninja_and_not_from_an_older_list(self):
+        root = self.root.resolve()
+        build, sources = root / "build", root / "core/libs/prx/libc"
+        build.mkdir()
+        (build / "CMakeCache.txt").write_text(f"CMAKE_HOME_DIRECTORY:INTERNAL={root}\n")
+        entries = [{"directory": str(build), "file": str(sources / name), "command": f"clang -c {name}", "output": "core/libc.o"} for name in ("old.c", "new.c")]
+        (build / "compile_commands.json").write_text(json.dumps(entries[:1]))
+        with mock.patch.object(tool.subprocess, "run", return_value=mock.Mock(stdout=json.dumps(entries))) as ninja:
+            self.assertEqual([Path(entry["file"]).name for entry in tool.commands(build, None)], ["old.c", "new.c"])
+        self.assertEqual(ninja.call_args.args[0], ["ninja", "-C", str(build), "-t", "compdb"])
 
 
 if __name__ == "__main__":

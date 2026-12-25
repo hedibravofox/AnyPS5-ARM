@@ -2,6 +2,7 @@
 #include "prx/libSceAgcDriver/Execution/include/FrameGeneration.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Fsr1Upscaler.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalRender.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceOverlay.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PresentationPass.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PresentationUpscaler.hpp"
@@ -1223,35 +1224,6 @@ Words clearedDepth(const Context& context, VkExtent2D extent, VkRect2D rect, flo
     Target target(context, VK_FORMAT_D32_SFLOAT, extent, CopyUsage | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
     const View view(context, target.Handle(), VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT);
     Buffer output(context, texels * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-    VkAttachmentDescription attachment{};
-    attachment.format = VK_FORMAT_D32_SFLOAT;
-    attachment.samples = VK_SAMPLE_COUNT_1_BIT;
-    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    attachment.finalLayout = VK_IMAGE_LAYOUT_GENERAL;
-    const VkAttachmentReference reference{0, VK_IMAGE_LAYOUT_GENERAL};
-    VkSubpassDescription subpass{};
-    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-    subpass.pDepthStencilAttachment = &reference;
-    VkRenderPassCreateInfo passInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-    passInfo.attachmentCount = 1;
-    passInfo.pAttachments = &attachment;
-    passInfo.subpassCount = 1;
-    passInfo.pSubpasses = &subpass;
-    VkRenderPass pass = VK_NULL_HANDLE;
-    Check(context.Function<PFN_vkCreateRenderPass>("vkCreateRenderPass")(context.device, &passInfo, nullptr, &pass), "vkCreateRenderPass");
-    const auto attached = view.Handle();
-    VkFramebufferCreateInfo frameInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-    frameInfo.renderPass = pass;
-    frameInfo.attachmentCount = 1;
-    frameInfo.pAttachments = &attached;
-    frameInfo.width = extent.width;
-    frameInfo.height = extent.height;
-    frameInfo.layers = 1;
-    VkFramebuffer framebuffer = VK_NULL_HANDLE;
-    Check(context.Function<PFN_vkCreateFramebuffer>("vkCreateFramebuffer")(context.device, &frameInfo, nullptr, &framebuffer), "vkCreateFramebuffer");
     const VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4};
     VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     layoutInfo.pushConstantRangeCount = 1;
@@ -1292,27 +1264,28 @@ Words clearedDepth(const Context& context, VkExtent2D extent, VkRect2D rect, flo
     info.pMultisampleState = &multisample;
     info.pDepthStencilState = &depthState;
     info.layout = layout;
-    info.renderPass = pass;
+    VkPipelineRenderingCreateInfoKHR formats{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR};
+    formats.depthAttachmentFormat = VK_FORMAT_D32_SFLOAT;
+    info.pNext = &formats;
     VkPipeline pipeline = VK_NULL_HANDLE;
     Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline), "vkCreateGraphicsPipelines");
     {
         CommandBatch batch(context);
         const auto commands = batch.Handle();
-        VkClearValue clear{};
-        clear.depthStencil.depth = background;
-        VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-        begin.renderPass = pass;
-        begin.framebuffer = framebuffer;
-        begin.renderArea = {{0, 0}, extent};
-        begin.clearValueCount = 1;
-        begin.pClearValues = &clear;
-        context.Function<PFN_vkCmdBeginRenderPass>("vkCmdBeginRenderPass")(commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
+        AgcDriver::Metal::PassTargets targets;
+        targets.width = extent.width;
+        targets.height = extent.height;
+        targets.depth = {view.Handle(), VK_FORMAT_D32_SFLOAT, VK_ATTACHMENT_LOAD_OP_CLEAR};
+        targets.depth.clear.depthStencil.depth = background;
+        targets.stencilLoad = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        targets.stencilStore = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        AgcDriver::Metal::BeginPass(commands, targets, VK_SUBPASS_CONTENTS_INLINE);
         CommandState recording;
         recording.Begin(commands);
         recording.BindPipeline(context, pipeline, 0);
         context.Function<PFN_vkCmdPushConstants>("vkCmdPushConstants")(commands, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4, &depth);
         context.Function<PFN_vkCmdDraw>("vkCmdDraw")(commands, 3, 1, 0, 0);
-        context.Function<PFN_vkCmdEndRenderPass>("vkCmdEndRenderPass")(commands);
+        AgcDriver::Metal::EndRenderPass(commands);
         transition(context, commands, target.Handle(), VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_DEPTH_BIT);
         copyImage(context, commands, output, target, extent, false, VK_IMAGE_ASPECT_DEPTH_BIT);
         submit(context, batch);
@@ -1321,8 +1294,6 @@ Words clearedDepth(const Context& context, VkExtent2D extent, VkRect2D rect, flo
     context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, fragment, nullptr);
     context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, vertex, nullptr);
     context.Function<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout")(context.device, layout, nullptr);
-    context.Function<PFN_vkDestroyFramebuffer>("vkDestroyFramebuffer")(context.device, framebuffer, nullptr);
-    context.Function<PFN_vkDestroyRenderPass>("vkDestroyRenderPass")(context.device, pass, nullptr);
     Words result(texels);
     std::memcpy(result.data(), output.Bytes().data(), texels * 4u);
     return result;

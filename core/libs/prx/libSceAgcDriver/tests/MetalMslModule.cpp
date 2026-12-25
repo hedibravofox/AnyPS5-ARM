@@ -355,7 +355,6 @@ void GraphicsPipelinesKeepTheStoresAnswer() {
     LOAD(vkCreateInstance);
     LOAD(vkEnumeratePhysicalDevices);
     LOAD(vkCreateDevice);
-    LOAD(vkCreateRenderPass);
     LOAD(vkCreatePipelineLayout);
     LOAD(vkCreateShaderModule);
     LOAD(vkCreateGraphicsPipelines);
@@ -382,26 +381,6 @@ void GraphicsPipelinesKeepTheStoresAnswer() {
     VkDevice device = VK_NULL_HANDLE;
     Expect(vkCreateDevice(physical, &deviceInfo, nullptr, &device) == VK_SUCCESS, "vkCreateDevice failed");
 
-    VkAttachmentDescription color{};
-    color.format = VK_FORMAT_R8G8B8A8_UNORM;
-    color.samples = VK_SAMPLE_COUNT_1_BIT;
-    color.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    color.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    color.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    color.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    const VkAttachmentReference colorReference{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-    VkSubpassDescription subpass{};
-    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-    subpass.colorAttachmentCount = 1;
-    subpass.pColorAttachments = &colorReference;
-    VkRenderPassCreateInfo passInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-    passInfo.attachmentCount = 1;
-    passInfo.pAttachments = &color;
-    passInfo.subpassCount = 1;
-    passInfo.pSubpasses = &subpass;
-    VkRenderPass pass = VK_NULL_HANDLE;
-    Expect(vkCreateRenderPass(device, &passInfo, nullptr, &pass) == VK_SUCCESS, "vkCreateRenderPass failed");
     const VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     VkPipelineLayout layout = VK_NULL_HANDLE;
     Expect(vkCreatePipelineLayout(device, &layoutInfo, nullptr, &layout) == VK_SUCCESS, "vkCreatePipelineLayout failed");
@@ -414,7 +393,7 @@ void GraphicsPipelinesKeepTheStoresAnswer() {
         Expect(vkCreateShaderModule(device, &moduleInfo, nullptr, &made) == VK_SUCCESS, "vkCreateShaderModule failed");
         return made;
     };
-    const auto hoists = [&](bool fragmentStores) {
+    const auto hoists = [&](bool fragmentStores, VkRenderPass pass = VK_NULL_HANDLE) {
         const auto vertex = module(GraphicsModule(CornerSource, "corner", false));
         const auto fragment = module(GraphicsModule(PaintSource, "paint", fragmentStores));
         std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
@@ -429,6 +408,11 @@ void GraphicsPipelinesKeepTheStoresAnswer() {
         pipelineInfo.pStages = stages.data();
         pipelineInfo.pColorBlendState = &blending;
         pipelineInfo.layout = layout;
+        constexpr VkFormat color = VK_FORMAT_R8G8B8A8_UNORM;
+        VkPipelineRenderingCreateInfoKHR formats{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR};
+        formats.colorAttachmentCount = 1;
+        formats.pColorAttachmentFormats = &color;
+        pipelineInfo.pNext = &formats;
         pipelineInfo.renderPass = pass;
         VkPipeline pipeline = VK_NULL_HANDLE;
         Expect(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline) == VK_SUCCESS, "vkCreateGraphicsPipelines failed");
@@ -440,6 +424,13 @@ void GraphicsPipelinesKeepTheStoresAnswer() {
     };
     Expect(hoists(false), "draws do not hoist past a pipeline whose MSL stages store nothing");
     Expect(!hoists(true), "draws hoist past a pipeline whose MSL fragment stage stores");
+    std::string refusal;
+    try {
+        hoists(false, reinterpret_cast<VkRenderPass>(std::uintptr_t{1}));
+    } catch (const std::exception& error) {
+        refusal = error.what();
+    }
+    Expect(refusal.find("names a render pass") != std::string::npos, "a pipeline takes a render pass: " + refusal);
 }
 
 void AModuleRunsOnTheDevice() {

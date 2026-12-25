@@ -6803,6 +6803,10 @@ VKAPI_ATTR void VKAPI_CALL mockUpdateDescriptorSets(VkDevice, std::uint32_t coun
     }
 }
 
+VKAPI_ATTR void VKAPI_CALL mockCmdPushDescriptorSet(VkCommandBuffer, VkPipelineBindPoint, VkPipelineLayout, std::uint32_t, std::uint32_t count, const VkWriteDescriptorSet* writes) {
+    mockUpdateDescriptorSets(VK_NULL_HANDLE, count, writes, 0, nullptr);
+}
+
 VKAPI_ATTR void VKAPI_CALL mockCmdBindDescriptorSets(VkCommandBuffer, VkPipelineBindPoint point, VkPipelineLayout, std::uint32_t first, std::uint32_t count, const VkDescriptorSet*, std::uint32_t, const std::uint32_t*) {
     mock.boundPoint = point;
     mock.boundFirst = first;
@@ -7005,6 +7009,7 @@ PFN_vkVoidFunction VKAPI_CALL mockProc(VkDevice, const char* name) {
         {"vkDestroySampler", reinterpret_cast<PFN_vkVoidFunction>(mockDestroySampler)},
         {"vkUpdateDescriptorSets", reinterpret_cast<PFN_vkVoidFunction>(mockUpdateDescriptorSets)},
         {"vkCmdBindDescriptorSets", reinterpret_cast<PFN_vkVoidFunction>(mockCmdBindDescriptorSets)},
+        {"vkCmdPushDescriptorSetKHR", reinterpret_cast<PFN_vkVoidFunction>(mockCmdPushDescriptorSet)},
         {"vkCreateGraphicsPipelines", reinterpret_cast<PFN_vkVoidFunction>(mockCreateGraphicsPipelines)},
         {"vkCreatePipelineLayout", reinterpret_cast<PFN_vkVoidFunction>(mockCreatePipelineLayout)},
         {"vkDestroyPipelineLayout", reinterpret_cast<PFN_vkVoidFunction>(mockDestroyPipelineLayout)},
@@ -15815,13 +15820,7 @@ int main(int argc, char** argv) {
                 return capture;
             },
             [] { return mock.pipelineCreateCount; },
-            [] { return mock.pipelineSpecializations.back(); },
-            [] { return mock.descriptorPools.size(); },
-            [] {
-                std::uint32_t resets = 0;
-                for (const auto& [handle, pool] : mock.descriptorPools) resets += pool.resets;
-                return resets;
-            }
+            [] { return mock.pipelineSpecializations.back(); }
         });
         std::cout << "Graphics validation tests passed\n";
         return 0;

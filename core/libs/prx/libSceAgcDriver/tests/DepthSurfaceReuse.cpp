@@ -68,7 +68,7 @@ std::uint32_t dispatches = 0;
 std::uint32_t shaderModulesCreated = 0;
 std::uint32_t shaderModulesDestroyed = 0;
 std::uint32_t pipelinesBound = 0;
-std::uint32_t descriptorSetsBound = 0;
+std::uint32_t descriptorSetsPushed = 0;
 std::uint32_t pushConstantsRecorded = 0;
 bool failNextComputePipeline = false;
 bool failDepthConvertValidation = false;
@@ -214,21 +214,8 @@ VKAPI_ATTR VkResult VKAPI_CALL createComputePipelines(VkDevice, VkPipelineCache,
     return VK_SUCCESS;
 }
 VKAPI_ATTR void VKAPI_CALL destroyPipeline(VkDevice, VkPipeline, const VkAllocationCallbacks*) {}
-VKAPI_ATTR VkResult VKAPI_CALL createDescriptorPool(VkDevice, const VkDescriptorPoolCreateInfo*, const VkAllocationCallbacks*, VkDescriptorPool* pool) {
-    *pool = newHandle<VkDescriptorPool>();
-    return VK_SUCCESS;
-}
-VKAPI_ATTR VkResult VKAPI_CALL resetDescriptorPool(VkDevice, VkDescriptorPool, VkDescriptorPoolResetFlags) {
-    return VK_SUCCESS;
-}
-VKAPI_ATTR void VKAPI_CALL destroyDescriptorPool(VkDevice, VkDescriptorPool, const VkAllocationCallbacks*) {}
-VKAPI_ATTR VkResult VKAPI_CALL allocateDescriptorSets(VkDevice, const VkDescriptorSetAllocateInfo*, VkDescriptorSet* set) {
-    *set = newHandle<VkDescriptorSet>();
-    return VK_SUCCESS;
-}
-VKAPI_ATTR void VKAPI_CALL updateDescriptorSets(VkDevice, std::uint32_t, const VkWriteDescriptorSet*, std::uint32_t, const VkCopyDescriptorSet*) {}
 VKAPI_ATTR void VKAPI_CALL cmdBindPipeline(VkCommandBuffer, VkPipelineBindPoint, VkPipeline) { ++pipelinesBound; }
-VKAPI_ATTR void VKAPI_CALL cmdBindDescriptorSets(VkCommandBuffer, VkPipelineBindPoint, VkPipelineLayout, std::uint32_t, std::uint32_t, const VkDescriptorSet*, std::uint32_t, const std::uint32_t*) { ++descriptorSetsBound; }
+VKAPI_ATTR void VKAPI_CALL cmdPushDescriptorSet(VkCommandBuffer, VkPipelineBindPoint, VkPipelineLayout, std::uint32_t, std::uint32_t, const VkWriteDescriptorSet*) { ++descriptorSetsPushed; }
 VKAPI_ATTR void VKAPI_CALL cmdPushConstants(VkCommandBuffer, VkPipelineLayout, VkShaderStageFlags, std::uint32_t, std::uint32_t, const void*) { ++pushConstantsRecorded; }
 VKAPI_ATTR void VKAPI_CALL cmdDispatch(VkCommandBuffer, std::uint32_t, std::uint32_t, std::uint32_t) {
     ++dispatches;
@@ -328,13 +315,8 @@ PFN_vkVoidFunction VKAPI_CALL deviceProc(VkDevice, const char* name) {
         {"vkCreateShaderModule", reinterpret_cast<PFN_vkVoidFunction>(createShaderModule)},
         {"vkCreateComputePipelines", reinterpret_cast<PFN_vkVoidFunction>(createComputePipelines)},
         {"vkDestroyPipeline", reinterpret_cast<PFN_vkVoidFunction>(destroyPipeline)},
-        {"vkCreateDescriptorPool", reinterpret_cast<PFN_vkVoidFunction>(createDescriptorPool)},
-        {"vkResetDescriptorPool", reinterpret_cast<PFN_vkVoidFunction>(resetDescriptorPool)},
-        {"vkDestroyDescriptorPool", reinterpret_cast<PFN_vkVoidFunction>(destroyDescriptorPool)},
-        {"vkAllocateDescriptorSets", reinterpret_cast<PFN_vkVoidFunction>(allocateDescriptorSets)},
-        {"vkUpdateDescriptorSets", reinterpret_cast<PFN_vkVoidFunction>(updateDescriptorSets)},
         {"vkCmdBindPipeline", reinterpret_cast<PFN_vkVoidFunction>(cmdBindPipeline)},
-        {"vkCmdBindDescriptorSets", reinterpret_cast<PFN_vkVoidFunction>(cmdBindDescriptorSets)},
+        {"vkCmdPushDescriptorSetKHR", reinterpret_cast<PFN_vkVoidFunction>(cmdPushDescriptorSet)},
         {"vkCmdPushConstants", reinterpret_cast<PFN_vkVoidFunction>(cmdPushConstants)},
         {"vkCmdDispatch", reinterpret_cast<PFN_vkVoidFunction>(cmdDispatch)},
         {"vkDestroyDescriptorSetLayout", reinterpret_cast<PFN_vkVoidFunction>(destroyDescriptorSetLayout)},
@@ -1100,7 +1082,6 @@ void TestD16DepthConvertEdgeCases(const Context& context) {
     failNextComputePipeline = false;
     {
         TextureDetiler detiler(context);
-        const auto initialModules = shaderModulesCreated;
         Buffer source(context, 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
         Buffer destination(context, 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
         CommandBatch batch(context);
@@ -1113,13 +1094,13 @@ void TestD16DepthConvertEdgeCases(const Context& context) {
             pipelineFailed = true;
         }
         Require(pipelineFailed && !failNextComputePipeline, "the injected depth-convert pipeline creation failure did not trigger");
-        Require(shaderModulesCreated == initialModules + 1u, "a failed depth-convert pipeline creation did not retain one shader module");
+        Require(shaderModulesCreated == 1u && shaderModulesDestroyed == 1u, "a failed depth-convert pipeline creation did not free its shader module");
         dispatches = 0;
         detiler.DispatchDepthConvert(batch.Handle(), source.Handle(), 0, destination.Handle(), 0, 2, 1, 4, 8, VK_FORMAT_D24_UNORM_S8_UINT, true, registerValidation);
-        Require(shaderModulesCreated == initialModules + 1u && dispatches == 1u, "retrying depth-convert pipeline creation created a duplicate shader module instead of reusing the existing handle");
+        Require(shaderModulesCreated == 2u && shaderModulesDestroyed == 2u && dispatches == 1u, "retrying depth-convert pipeline creation did not record one dispatch or left a shader module behind");
 
         pipelinesBound = 0;
-        descriptorSetsBound = 0;
+        descriptorSetsPushed = 0;
         pushConstantsRecorded = 0;
         dispatches = 0;
         bool registrationFailed = false;
@@ -1131,7 +1112,7 @@ void TestD16DepthConvertEdgeCases(const Context& context) {
             registrationFailed = std::string_view(error.what()).find("simulated registration failure") != std::string_view::npos;
         }
         Require(registrationFailed, "a throwing registerValidation callback did not propagate out of DispatchDepthConvert");
-        Require(pipelinesBound == 0u && descriptorSetsBound == 0u && pushConstantsRecorded == 0u && dispatches == 0u, "a failing registerValidation callback still recorded compute commands");
+        Require(pipelinesBound == 0u && descriptorSetsPushed == 0u && pushConstantsRecorded == 0u && dispatches == 0u, "a failing registerValidation callback still recorded compute commands");
     }
     Require(shaderModulesDestroyed == shaderModulesCreated, "TextureDetiler teardown leaked a shader module after pipeline creation retry");
 

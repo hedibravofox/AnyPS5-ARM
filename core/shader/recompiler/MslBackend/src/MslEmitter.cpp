@@ -1927,7 +1927,6 @@ private:
         if (!program.Resources().srtPlanComplete || !program.Resources().resourceTrackingComplete || !program.Metadata().shaderInfoComplete || !program.Metadata().bindingLayoutComplete) throw std::runtime_error("MSL emitter requires a fully planned native shader program");
         ValidateProgram(program, true);
         requirements = AnalyzeProgramRequirements(program);
-        if (target.registrationModules) throw MslNotYet("registration modules");
         faults = program.Info().usesDma || program.Info().usesFaultBuffer;
         faultBuffer = HasDescriptor(RuntimeAbi::Binding::FaultBuffer);
         if (faultBuffer) UseBinding(RuntimeAbi::Binding::FaultBuffer, 0u);

@@ -87,7 +87,7 @@ void Fill(bool layered, std::uint32_t pipeXor, std::uint32_t round) {
     FillWith(layered, pipeXor, 20u, 4u, [round](std::uint32_t x, std::uint32_t y, std::uint32_t layer) { return Mapping(x, y, layer, round); });
 }
 
-ShaderRecompiler::RecompileResult Compile(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> code, std::span<const std::uint32_t> image, bool registration) {
+ShaderRecompiler::RecompileResult Compile(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> code, std::span<const std::uint32_t> image) {
     std::vector<std::uint32_t> userData(16u);
     const auto input = Buffer(Input.data(), sizeof(Input));
     const auto output = Buffer(Output.data(), Threads * 16u);
@@ -97,12 +97,11 @@ ShaderRecompiler::RecompileResult Compile(AgcDriver::VulkanDevice& device, std::
     const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(code)}}};
     const ShaderRecompiler::ShaderComputeStageInfo compute{{Threads, 1u, 1u}, 0u, {false, false, false}, false, 1u};
     auto target = device.Target();
-    target.registrationModules = registration;
     ShaderRecompiler::RecompileRequest request{{ShaderRecompiler::ShaderStage::Compute, reinterpret_cast<std::uintptr_t>(code.data()), code, 0u, {}}, {32u, 0u, userData, compute, std::nullopt, std::nullopt, memory}, target, {0u, 0u, 0u, 128u}};
     return ShaderRecompiler::Recompile(request);
 }
 
-void Run(AgcDriver::VulkanDevice& device, bool layered, bool registration, std::uint32_t pipeXor) {
+void Run(AgcDriver::VulkanDevice& device, bool layered, std::uint32_t pipeXor) {
     auto code = Code;
     if (layered) code[4] = 0xf0001f28u;
     ShaderRecompiler::CompiledShaderArtifact first;
@@ -116,7 +115,7 @@ void Run(AgcDriver::VulkanDevice& device, bool layered, bool registration, std::
         }
         Output.fill(Sentinel);
         const auto swizzle = round == 4u ? 4u | (1u << 3u) | (4u << 6u) : 4u;
-        const auto shader = Compile(device, code, Image(layered, pipeXor, swizzle), registration);
+        const auto shader = Compile(device, code, Image(layered, pipeXor, swizzle));
         if (first.variantId == 0u) first = shader;
         else Require(shader.cacheHit && shader.variantId == first.variantId, "FMASK data or channel selectors changed the compiled shader artifact");
         device.Dispatch(shader, 1u, 1u, 1u);
@@ -133,7 +132,7 @@ void Run(AgcDriver::VulkanDevice& device, bool layered, bool registration, std::
             Output.fill(Sentinel);
             bool rejected = false;
             try {
-                const auto invalid = Compile(device, code, compressed, registration);
+                const auto invalid = Compile(device, code, compressed);
                 device.Dispatch(invalid, 1u, 1u, 1u);
                 device.WaitIdle();
             } catch (const std::runtime_error& error) {
@@ -204,7 +203,7 @@ std::uint64_t Expanded(const NarrowFmask& fmask, FmaskWord stored) {
     return static_cast<std::uint64_t>(low) | (static_cast<std::uint64_t>(high) << 32u);
 }
 
-void RunNarrow(AgcDriver::VulkanDevice& device, const NarrowFmask& fmask, bool layered, bool registration) {
+void RunNarrow(AgcDriver::VulkanDevice& device, const NarrowFmask& fmask, bool layered) {
     auto code = Code;
     if (layered) code[4] = 0xf0001f28u;
     Require(Expanded(fmask, FmaskWord{static_cast<std::uint32_t>(fmask.identity), static_cast<std::uint32_t>(fmask.identity >> 32u)}) == fmask.expandedIdentity, "FMASK " + std::to_string(fmask.format) + " reference does not expand PAL's identity value");
@@ -217,7 +216,7 @@ void RunNarrow(AgcDriver::VulkanDevice& device, const NarrowFmask& fmask, bool l
             Input[lane * 4u + 3u] = 0u;
         }
         Output.fill(Sentinel);
-        const auto shader = Compile(device, code, Image(layered, 0u, fmask.samples > 8u ? 0xfacu : 4u, fmask.format), registration);
+        const auto shader = Compile(device, code, Image(layered, 0u, fmask.samples > 8u ? 0xfacu : 4u, fmask.format));
         device.Dispatch(shader, 1u, 1u, 1u);
         device.WaitIdle();
         for (std::uint32_t lane = 0; lane < Threads; ++lane) {
@@ -239,13 +238,11 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        for (const bool registration : {false, true}) {
-            for (const bool layered : {false, true}) {
-                for (const auto pipeXor : {0u, 0xf00u}) Run(*device, layered, registration, pipeXor);
-                for (const auto& fmask : NarrowFormats) RunNarrow(*device, fmask, layered, registration);
-            }
+        for (const bool layered : {false, true}) {
+            for (const auto pipeXor : {0u, 0xf00u}) Run(*device, layered, pipeXor);
+            for (const auto& fmask : NarrowFormats) RunNarrow(*device, fmask, layered);
         }
-        std::cout << "FMASK image reads passed: 136 dispatches, 17408 component checks, 8 compression refusals\n";
+        std::cout << "FMASK image reads passed: 68 dispatches, 8704 component checks, 4 compression refusals\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

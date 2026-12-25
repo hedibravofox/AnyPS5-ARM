@@ -221,7 +221,7 @@ int main() {
             for (const auto mode : {Mode::Uncached, Mode::Direct, Mode::Captured, Mode::Prepared}) {
                 std::optional<ShaderRecompiler::SpirvContentHash> shared;
                 const auto same = [&](const ShaderRecompiler::SpirvContentHash& hash, const std::string& what) {
-                    if (device->Target().registrationModules || pushBytes == PushBytesForConstants) return;
+                    if (pushBytes == PushBytesForConstants) return;
                     if (!shared.has_value()) shared = hash;
                     Require(*shared == hash, what + " built another module with " + std::to_string(pushBytes) + " push bytes");
                 };

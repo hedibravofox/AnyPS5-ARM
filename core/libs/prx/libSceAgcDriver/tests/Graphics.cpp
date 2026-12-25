@@ -12239,7 +12239,6 @@ void unorm4_4_4_4TargetTests() {
         merging.context.pixel->targetMerges = AgcDriver::Graphics::ExportTargetMerges(partial);
         const std::array<std::uint32_t, 3> capabilities{ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::FragmentShaderPixelInterlock, ShaderRecompiler::DeviceFeature::StorageImageReadWithoutFormat};
         merging.target.supportedCapabilities = capabilities;
-        merging.target.registrationWordLimit = 1u << 20u;
         const ShaderRecompiler::RequestSerializer mergeSerializer;
         Require(mergeSerializer.Deserialize(mergeSerializer.Serialize(merging)).request.context.pixel->targetMerges == merging.context.pixel->targetMerges, "the 4_4_4_4 target merge was lost in serialization");
         auto unmerged = merging;

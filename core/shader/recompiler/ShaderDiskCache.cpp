@@ -600,9 +600,6 @@ void encodeArtifact(Writer& writer, const CompiledShaderArtifact& result, WordSt
     writer.Value(result.memoryOffsetDword);
     writer.Value(result.shaderDataDwords);
     writer.Value(result.imageMetadataDword);
-    writer.Value(result.runtimeImageCount);
-    writer.Values(std::span<const std::uint32_t>(result.runtimeImageResources));
-    writer.Value(result.registrationModule);
     writer.Value(result.preparedVertexInputs);
     writer.List(result.vertexInputs, [](Writer& out, const VertexInput& attribute) {
         out.Value(attribute.location);
@@ -671,9 +668,6 @@ void decodeArtifact(Reader& reader, CompiledShaderArtifact& result, WordStorage 
     reader.Value(result.memoryOffsetDword);
     reader.Value(result.shaderDataDwords);
     reader.Value(result.imageMetadataDword);
-    reader.Value(result.runtimeImageCount);
-    reader.Values(result.runtimeImageResources);
-    reader.Value(result.registrationModule);
     reader.Value(result.preparedVertexInputs);
     reader.List(result.vertexInputs, 16, [](Reader& in, VertexInput& attribute) {
         in.Value(attribute.location);
@@ -819,8 +813,6 @@ void encodeLayout(Writer& writer, const IrBindingLayout& layout) {
     writer.Value(layout.memoryOffsetDword);
     writer.Value(layout.memoryOffsetCount);
     writer.Value(layout.dispatchThreadLimit);
-    writer.Value(layout.runtimeImageCount);
-    writer.Value(layout.runtimeStateDwords);
     writer.Value(layout.constantImageKinds);
     writer.Values(std::span<const std::uint32_t>(layout.runtimeImageKinds));
     writer.Values(std::span<const std::uint32_t>(layout.userDataRegisters));
@@ -835,8 +827,6 @@ void decodeLayout(Reader& reader, IrBindingLayout& layout) {
     reader.Value(layout.memoryOffsetDword);
     reader.Value(layout.memoryOffsetCount);
     reader.Value(layout.dispatchThreadLimit);
-    reader.Value(layout.runtimeImageCount);
-    reader.Value(layout.runtimeStateDwords);
     reader.Value(layout.constantImageKinds);
     reader.Values(layout.runtimeImageKinds);
     reader.Values(layout.userDataRegisters);

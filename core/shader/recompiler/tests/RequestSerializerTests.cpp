@@ -143,6 +143,12 @@ void InsertPixelDefaultsAfterFrontFace(std::vector<std::uint8_t>& bytes, bool sa
     bytes.insert(bytes.begin() + 317u, tail.begin(), tail.end());
 }
 
+void ClearRegistrationFields(std::vector<std::uint8_t>& bytes) {
+    const auto first = bytes.end() - 7;
+    Require(*first == 1u && first[1] == 0x39u && first[2] == 0x30u && first[3] == 0u && first[4] == 0u);
+    std::fill(first, first + 5, std::uint8_t{0});
+}
+
 void AppendVertexTail(std::vector<std::uint8_t>& bytes) {
     bytes.insert(bytes.end(), sizeof(std::uint64_t) + 1u + 5u + 1u + 1u, 0u);
     bytes.insert(bytes.end(), {0u, 0u, 0u, 0x80u, 0x3fu, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u});
@@ -337,62 +343,58 @@ std::string SerializeVersion56(const ShaderRecompiler::RecompileRequest& request
 
 void VerifyTargetOptions() {
     const ShaderRecompiler::RequestSerializer serializer;
-    for (const bool fixed : {true, false}) {
-        for (const std::uint32_t layers : {4097u, 0u, 1u, 2048u, 0xffffffffu}) {
-            for (const bool widen : {false, true}) {
-                for (const bool narrow : {false, true}) {
-                    ShaderRecompiler::RecompileRequest request{};
-                    request.target.fixedPushSlots = fixed;
-                    request.target.maxImageArrayLayers = layers;
-                    request.target.float16WidenNans = widen;
-                    request.target.float16NarrowNans = narrow;
-                    const auto encoded = serializer.Serialize(request);
-                    const auto replay = serializer.Deserialize(encoded);
-                    if (replay.request.target.fixedPushSlots != fixed) throw std::runtime_error("shader request changed fixedPushSlots");
-                    Require(replay.request.target.maxImageArrayLayers == layers);
-                    Require(replay.request.target.float16WidenNans == widen && replay.request.target.float16NarrowNans == narrow);
-                    Require(serializer.Serialize(replay.request) == encoded);
-                    auto bytes = Version63Bytes(StripForkTail(DecodeBase64(encoded)));
-                    Require(bytes[4] == 63u && bytes.back() == 0u);
-                    for (std::size_t missing = 1u; missing <= 6u; ++missing) {
-                        auto truncated = bytes;
-                        truncated.resize(truncated.size() - missing);
-                        bool rejected = false;
-                        try {
-                            static_cast<void>(serializer.Deserialize(EncodeBase64(truncated)));
-                        } catch (const std::runtime_error& error) {
-                            rejected = std::string_view(error.what()) == "RequestSerializer: truncated data";
-                        }
-                        Require(rejected);
+    for (const std::uint32_t layers : {4097u, 0u, 1u, 2048u, 0xffffffffu}) {
+        for (const bool widen : {false, true}) {
+            for (const bool narrow : {false, true}) {
+                ShaderRecompiler::RecompileRequest request{};
+                request.target.maxImageArrayLayers = layers;
+                request.target.float16WidenNans = widen;
+                request.target.float16NarrowNans = narrow;
+                const auto encoded = serializer.Serialize(request);
+                const auto replay = serializer.Deserialize(encoded);
+                Require(replay.request.target.maxImageArrayLayers == layers);
+                Require(replay.request.target.float16WidenNans == widen && replay.request.target.float16NarrowNans == narrow);
+                Require(serializer.Serialize(replay.request) == encoded);
+                auto bytes = Version63Bytes(StripForkTail(DecodeBase64(encoded)));
+                Require(bytes[4] == 63u && bytes.back() == 0u);
+                for (std::size_t missing = 1u; missing <= 6u; ++missing) {
+                    auto truncated = bytes;
+                    truncated.resize(truncated.size() - missing);
+                    bool rejected = false;
+                    try {
+                        static_cast<void>(serializer.Deserialize(EncodeBase64(truncated)));
+                    } catch (const std::runtime_error& error) {
+                        rejected = std::string_view(error.what()) == "RequestSerializer: truncated data";
                     }
-                    auto legacy62Bytes = bytes;
-                    legacy62Bytes[4] = 62u;
-                    const auto legacy62 = serializer.Deserialize(EncodeBase64(legacy62Bytes));
-                    Require(legacy62.request.target.fixedPushSlots == fixed && legacy62.request.target.maxImageArrayLayers == layers && !legacy62.request.graphics.has_value());
-                    bytes.pop_back();
-                    bytes[4] = 57u;
-                    const auto legacy57 = serializer.Deserialize(EncodeBase64(bytes));
-                    Require(legacy57.request.target.fixedPushSlots == fixed && legacy57.request.target.maxImageArrayLayers == layers && !legacy57.request.target.spannedAnySubgroup);
-                    Require(legacy57.request.target.float16WidenNans == widen && legacy57.request.target.float16NarrowNans == narrow);
-                    bytes.resize(bytes.size() - 5u);
-                    bytes[4] = 56u;
-                    const auto legacy56 = serializer.Deserialize(EncodeBase64(bytes));
-                    Require(!legacy56.request.target.fixedPushSlots && legacy56.request.target.maxImageArrayLayers == 0u);
-                    Require(legacy56.request.target.float16WidenNans == widen && legacy56.request.target.float16NarrowNans == narrow);
-                    bytes[4] = 55u;
-                    const auto legacy55 = serializer.Deserialize(EncodeBase64(bytes));
-                    Require(!legacy55.request.target.fixedPushSlots && legacy55.request.target.maxImageArrayLayers == 0u);
-                    Require(legacy55.request.target.float16WidenNans == widen && legacy55.request.target.float16NarrowNans == narrow);
-                    bytes[4] = 54u;
-                    const auto legacy54 = serializer.Deserialize(EncodeBase64(bytes));
-                    Require(!legacy54.request.target.fixedPushSlots && legacy54.request.target.maxImageArrayLayers == 0u);
-                    Require(legacy54.request.target.float16WidenNans == widen && legacy54.request.target.float16NarrowNans == narrow);
-                    bytes.resize(bytes.size() - 2u);
-                    bytes[4] = 53u;
-                    const auto legacy53 = serializer.Deserialize(EncodeBase64(bytes));
-                    Require(!legacy53.request.target.fixedPushSlots && legacy53.request.target.maxImageArrayLayers == 0u);
-                    Require(!legacy53.request.target.float16WidenNans && !legacy53.request.target.float16NarrowNans);
+                    Require(rejected);
                 }
+                auto legacy62Bytes = bytes;
+                legacy62Bytes[4] = 62u;
+                const auto legacy62 = serializer.Deserialize(EncodeBase64(legacy62Bytes));
+                Require(legacy62.request.target.maxImageArrayLayers == layers && !legacy62.request.graphics.has_value());
+                bytes.pop_back();
+                bytes[4] = 57u;
+                const auto legacy57 = serializer.Deserialize(EncodeBase64(bytes));
+                Require(legacy57.request.target.maxImageArrayLayers == layers && !legacy57.request.target.spannedAnySubgroup);
+                Require(legacy57.request.target.float16WidenNans == widen && legacy57.request.target.float16NarrowNans == narrow);
+                bytes.resize(bytes.size() - 5u);
+                bytes[4] = 56u;
+                const auto legacy56 = serializer.Deserialize(EncodeBase64(bytes));
+                Require(legacy56.request.target.maxImageArrayLayers == 0u);
+                Require(legacy56.request.target.float16WidenNans == widen && legacy56.request.target.float16NarrowNans == narrow);
+                bytes[4] = 55u;
+                const auto legacy55 = serializer.Deserialize(EncodeBase64(bytes));
+                Require(legacy55.request.target.maxImageArrayLayers == 0u);
+                Require(legacy55.request.target.float16WidenNans == widen && legacy55.request.target.float16NarrowNans == narrow);
+                bytes[4] = 54u;
+                const auto legacy54 = serializer.Deserialize(EncodeBase64(bytes));
+                Require(legacy54.request.target.maxImageArrayLayers == 0u);
+                Require(legacy54.request.target.float16WidenNans == widen && legacy54.request.target.float16NarrowNans == narrow);
+                bytes.resize(bytes.size() - 2u);
+                bytes[4] = 53u;
+                const auto legacy53 = serializer.Deserialize(EncodeBase64(bytes));
+                Require(legacy53.request.target.maxImageArrayLayers == 0u);
+                Require(!legacy53.request.target.float16WidenNans && !legacy53.request.target.float16NarrowNans);
             }
         }
     }
@@ -556,6 +558,7 @@ int VerifyVersion56Compatibility() {
             if (fixture.pixel) upgraded.insert(upgraded.begin() + 258u, {0u, 0u, 0u});
             if (fixture.pixel) InsertPixelDefaultsAfterFrontFace(upgraded);
             if (fixture.tessellation) upgraded.insert(upgraded.end() - 35u, 6u, 0u);
+            ClearRegistrationFields(upgraded);
             AppendVertexTail(upgraded);
             upgraded.push_back(0u);
             upgraded.push_back(0u);
@@ -605,6 +608,7 @@ int VerifyVersion56Compatibility() {
                 layered.insert(layered.begin() + 259u, {0u, 0u});
                 InsertPixelDefaultsAfterFrontFace(layered);
                 if (fixture.tessellation) layered.insert(layered.end() - 35u, 6u, 0u);
+                ClearRegistrationFields(layered);
                 AppendVertexTail(layered);
                 layered.push_back(0u);
                 layered.push_back(0u);
@@ -639,6 +643,7 @@ int VerifyVersion56Compatibility() {
             InsertMeshBarycentricFlag(bytes);
             bytes.insert(bytes.begin() + 259u, {0u, 0u});
             InsertPixelDefaultsAfterFrontFace(bytes);
+            ClearRegistrationFields(bytes);
             AppendVertexTail(bytes);
             bytes.push_back(0u);
             bytes.push_back(0u);
@@ -781,6 +786,7 @@ int VerifyVersion56Compatibility() {
                 }
                 if (fixture.tessellation) upgraded.insert(upgraded.end() - 35u, 1u, 0u);
                 main38.insert(main38.end(), sizeof(std::uint64_t) + 1u + 5u + 1u, 0u);
+                ClearRegistrationFields(upgraded);
                 AppendVertexTail(upgraded);
                 upgraded.push_back(0u);
                 upgraded.push_back(0u);
@@ -886,6 +892,7 @@ int VerifyVersion56Compatibility() {
                         InsertPixelDefaultsAfterFrontFace(main25);
                     }
                     if (fixture.tessellation) main25.insert(main25.end() - 35u, 1u, 0u);
+                    ClearRegistrationFields(main25);
                     AppendVertexTail(main25);
                     main25.push_back(0u);
                     main25.push_back(0u);
@@ -1345,7 +1352,6 @@ void VerifySingleSampleVersion63() {
     request.context.pixel->alphaToCoverage = true;
     request.context.pixel->ditheredAlphaToCoverage = true;
     request.target.maxImageArrayLayers = 4097u;
-    request.target.fixedPushSlots = true;
     request.target.spannedAnySubgroup = true;
     std::vector<std::uint8_t> first;
     std::size_t ditherByte = 0u;
@@ -1357,7 +1363,7 @@ void VerifySingleSampleVersion63() {
         Require(bytes[4] == 63u);
         const auto replay = serializer.Deserialize(EncodeBase64(bytes));
         Require(replay.request.context.pixel->singleSampleDither == mode && replay.request.context.pixel->ditheredAlphaSamples == 1u);
-        Require(replay.request.target.maxImageArrayLayers == 4097u && replay.request.target.fixedPushSlots && replay.request.target.spannedAnySubgroup);
+        Require(replay.request.target.maxImageArrayLayers == 4097u && replay.request.target.spannedAnySubgroup);
         Require(StripForkTail(DecodeBase64(serializer.Serialize(replay.request))) == current);
         for (const auto version : {53u, 54u, 55u, 56u, 57u, 62u}) {
             auto previous = bytes;
@@ -1392,7 +1398,7 @@ void VerifySingleSampleVersion63() {
             else if (version < 62u) legacy.pop_back();
             const auto replay = serializer.Deserialize(EncodeBase64(legacy));
             Require(replay.request.context.pixel->ditheredAlphaSamples == samples && replay.request.context.pixel->singleSampleDither == ShaderRecompiler::SingleSampleDither::None);
-            Require(replay.request.target.maxImageArrayLayers == (version >= 57u ? 4097u : 0u) && replay.request.target.fixedPushSlots == (version >= 57u) && replay.request.target.spannedAnySubgroup == (version >= 62u));
+            Require(replay.request.target.maxImageArrayLayers == (version >= 57u ? 4097u : 0u) && replay.request.target.spannedAnySubgroup == (version >= 62u));
         }
     }
     for (const auto [version, dither] : {std::pair{63u, 5u}, std::pair{68u, 3u}}) {

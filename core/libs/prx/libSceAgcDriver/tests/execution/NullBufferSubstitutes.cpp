@@ -132,7 +132,6 @@ int main(int argc, char** argv) {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        std::printf("null buffer substitutes registrationModules=%d\n", device->Target().registrationModules);
         for (const auto mode : {Mode::Direct, Mode::Captured, Mode::Prepared}) {
             if (argc > 1 && ((std::string(argv[1]) == "--captured" && mode != Mode::Captured) || (std::string(argv[1]) == "--prepared" && mode != Mode::Prepared))) continue;
             BoundThenNull(*device, mode);

@@ -229,7 +229,6 @@ void Dispatch(AgcDriver::VulkanDevice& device, std::uint8_t* texels, std::span<c
     };
     request.useCache = false;
     const auto result = ShaderRecompiler::Recompile(request);
-    Require(!result.registrationModule, "image store unorm rounding: the compute shader was emitted in registration form");
     device.Dispatch(result, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));
     device.WaitIdle();
     AgcDriver::Graphics::StorageTexture::FlushPending(reinterpret_cast<std::uintptr_t>(texels), TexelBytes, nullptr, "test");
@@ -305,7 +304,6 @@ void DrawCase(AgcDriver::VulkanDevice& device, std::uint8_t* texels, const Case&
     };
     fragment.useCache = false;
     const auto pixelResult = ShaderRecompiler::Recompile(fragment);
-    Require(pixelResult.registrationModule == target.registrationModules, std::string("image store unorm rounding: the pixel shader was ") + (target.registrationModules ? "not " : "") + "emitted in registration form");
     const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{
         {ShaderStage::Vertex, &vertexResult, 0},
         {ShaderStage::Fragment, &pixelResult, PixelPushOffset(vertexPush, target)}
@@ -379,19 +377,18 @@ int main() {
             Store(*device, texels, format);
             CheckTexels(texels, format);
         }
-        const std::string pixelShader = device->Target().registrationModules ? "pixel shader, registration module" : "pixel shader, specialized module";
         std::string failures;
         for (const auto& entry : Cases) {
             StoreCase(*device, texels, entry);
             const auto compute = CaseMismatch(texels, entry, 2u, "compute shader, specialized module");
             DrawCase(*device, texels, entry);
-            const auto pixel = CaseMismatch(texels, entry, Height, pixelShader);
+            const auto pixel = CaseMismatch(texels, entry, Height, "pixel shader, specialized module");
             for (const auto& failure : {compute, pixel}) {
                 if (!failure.empty()) failures += (failures.empty() ? "" : "\n") + failure;
             }
         }
         Require(failures.empty(), failures);
-        std::printf("image store unorm rounding tests passed (compute shader, specialized module; %s)\n", pixelShader.c_str());
+        std::printf("image store unorm rounding tests passed (compute shader, specialized module; pixel shader, specialized module)\n");
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

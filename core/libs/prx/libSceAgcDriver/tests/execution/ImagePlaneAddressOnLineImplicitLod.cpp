@@ -91,7 +91,7 @@ void FillTexture() {
     }
 }
 
-std::uint64_t Draw(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> pixelCode, float firstCoordinateScale, std::uint32_t swizzle = 0xfacu, bool spillImageData = false) {
+void Draw(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> pixelCode, float firstCoordinateScale, std::uint32_t swizzle = 0xfacu) {
     const auto& target = device.Target();
     Pixels.fill(std::byte{0});
 
@@ -131,24 +131,7 @@ std::uint64_t Draw(AgcDriver::VulkanDevice& device, std::span<const std::uint32_
         target,
         PixelPushLayout(vertexPush, target)
     };
-    const auto hasShaderDataBinding = [](const ShaderRecompiler::RecompileResult& result) {
-        return std::any_of(result.bindings.begin(), result.bindings.end(), [](const auto& binding) {
-            return binding.role == ShaderRecompiler::DescriptorRole::ShaderData;
-        });
-    };
-    if (spillImageData) {
-        const auto full = ShaderRecompiler::Recompile(fragment);
-        const auto bytes = full.shaderDataDwords * static_cast<std::uint32_t>(sizeof(std::uint32_t));
-        Require(full.runtimeImageCount > 0u, "the fixture did not emit runtime image metadata");
-        Require(bytes > 0u && bytes <= fragment.layout.pushConstantSizeBytes, "the fixture's complete image data does not fit its fragment slot");
-        Require(full.pushConstants.size() == bytes && !hasShaderDataBinding(full), "image metadata that fits the fragment slot must use push constants");
-        fragment.layout.pushConstantSizeBytes = bytes - sizeof(std::uint32_t);
-    }
     const auto pixelResult = ShaderRecompiler::Recompile(fragment);
-    Require(!target.registrationModules || pixelResult.registrationModule, "line swizzle did not exercise its requested registration module");
-    if (spillImageData) {
-        Require(pixelResult.runtimeImageCount > 0u && pixelResult.pushConstants.empty() && hasShaderDataBinding(pixelResult), "image metadata that exceeds the fragment slot must use the shader data binding");
-    }
     const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{
         {ShaderStage::Vertex, &vertexResult, 0},
         {ShaderStage::Fragment, &pixelResult, PixelPushOffset(vertexPush, target)}
@@ -172,7 +155,6 @@ std::uint64_t Draw(AgcDriver::VulkanDevice& device, std::span<const std::uint32_
     const AgcDriver::Pm4::DrawParameters draw{0, static_cast<std::uint32_t>(Triangle.size()), 0, 1, 0, false};
     device.Draw(state, draw, shaders);
     device.WaitIdle();
-    return pixelResult.variantId;
 }
 
 void Check(std::uint32_t level, std::uint32_t swizzle = 0xfacu) {
@@ -220,29 +202,22 @@ int main() {
             Check(level);
         }
         const float scale = 1.0f / static_cast<float>(Size);
-        const auto original = Draw(*device, PixelCode, scale);
+        Draw(*device, PixelCode, scale);
         Check(0u);
         constexpr std::array<std::uint32_t, 6> selectors{0u, 1u, 4u, 5u, 6u, 7u};
         for (std::uint32_t rotation = 0; rotation < selectors.size(); ++rotation) {
             std::uint32_t swizzle = 0u;
             for (std::uint32_t component = 0; component < 4u; ++component) swizzle |= selectors[(rotation + component) % selectors.size()] << (component * 3u);
-            const auto artifact = Draw(*device, PixelCode, scale, swizzle);
-            Require(!device->Target().registrationModules || artifact == original, "line swizzle changes did not reuse their registered fragment artifact");
+            Draw(*device, PixelCode, scale, swizzle);
             Check(0u, swizzle);
         }
         for (std::uint32_t pattern = 0; pattern < 16u; ++pattern) {
             std::uint32_t swizzle = 0u;
             for (std::uint32_t component = 0; component < 4u; ++component) swizzle |= ((pattern >> component) & 1u) << (component * 3u);
-            const auto artifact = Draw(*device, PixelCode, scale, swizzle);
-            Require(!device->Target().registrationModules || artifact == original, "constant swizzle changes did not reuse their registered fragment artifact");
+            Draw(*device, PixelCode, scale, swizzle);
             Check(0u, swizzle);
         }
-        if (device->Target().registrationModules) {
-            Draw(*device, PixelCode, scale, 0xfa9u, true);
-            Check(0u, 0xfa9u);
-        }
-        const auto restored = Draw(*device, PixelCode, scale);
-        Require(!device->Target().registrationModules || restored == original, "line swizzle did not restore its original registered artifact");
+        Draw(*device, PixelCode, scale);
         Check(0u);
         Draw(*device, BiasZeroPixelCode, scale);
         CheckBias(0u, scale, 0.0f);

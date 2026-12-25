@@ -38,10 +38,6 @@ alignas(256) constexpr std::array<std::uint32_t, 4> PixelCode{
     0x7e0e02f2u, 0xf800180fu, 0x07070707u, 0xbf810000u,
 };
 
-alignas(256) constexpr std::array<std::uint32_t, 9> PixelLoadCode{
-    0xe0300000u, 0x80010100u, 0xbf8c0f70u, 0xe0700000u, 0x80020100u, 0x7e0e02f2u, 0xf800180fu, 0x07070707u, 0xbf810000u,
-};
-
 class LowBlock {
 public:
     LowBlock() : block(static_cast<std::uint32_t*>(GuestArena::GuestArenaAllocate_nid_postfix(BlockBytes, BlockBytes))) {
@@ -107,22 +103,6 @@ ShaderRecompiler::ShaderPixelStageInfo PixelInfo() {
     return pixel;
 }
 
-void CheckModule(const AgcDriver::VulkanDevice& device, const LowBlock& block) {
-    auto target = device.Target();
-    target.registrationModules = true;
-    const auto userData = UserData(block, 4u, 4u);
-    const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(PixelLoadCode.data()), std::as_bytes(std::span(PixelLoadCode))}}};
-    ShaderRecompiler::RecompileRequest request{
-        {ShaderStage::Fragment, reinterpret_cast<std::uintptr_t>(PixelLoadCode.data()), PixelLoadCode, 0, {}},
-        {64u, 0, userData, std::nullopt, PixelInfo(), std::nullopt, memory},
-        target,
-        PixelPushLayout(0u, target)
-    };
-    request.useCache = false;
-    const auto result = ShaderRecompiler::Recompile(request);
-    Require(result.registrationModule, "GCN buffer format lookup: the pixel shader was not emitted in registration form");
-}
-
 void Draw(AgcDriver::VulkanDevice& device, const LowBlock& block, std::uint32_t dataFormat, std::uint32_t numberFormat, std::span<const ShaderRecompiler::MemoryRegion> vertexMemory, const ShaderRecompiler::RecompileResult& pixelResult, std::uint32_t vertexPush) {
     Pixels.fill(std::byte{0x40});
     std::copy(InputWords.begin(), InputWords.end(), block.Input().begin());
@@ -131,7 +111,6 @@ void Draw(AgcDriver::VulkanDevice& device, const LowBlock& block, std::uint32_t 
     const auto vertexResult = ShaderRecompiler::Recompile(VertexRequest(userData, device.Target(), vertexMemory));
     const auto what = "DATA_FORMAT " + std::to_string(dataFormat) + " NUM_FORMAT " + std::to_string(numberFormat);
     Require(static_cast<std::uint32_t>(vertexResult.pushConstants.size()) == vertexPush, "GCN buffer format lookup, " + what + ": the vertex push constants changed size");
-    if (device.Target().registrationModules) Require(!vertexResult.registrationModule, "GCN buffer format lookup, " + what + ": registration modules: the vertex module was emitted in registration form");
     const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{
         {ShaderStage::Vertex, &vertexResult, 0},
         {ShaderStage::Fragment, &pixelResult, PixelPushOffset(vertexPush, device.Target())}
@@ -176,7 +155,6 @@ int main() {
             return VulkanTestSkipped;
         }
         const std::array<ShaderRecompiler::MemoryRegion, 1> vertexMemory{{{reinterpret_cast<std::uintptr_t>(VertexCode.data()), std::as_bytes(std::span(VertexCode))}}};
-        CheckModule(*device, block);
         const auto firstUserData = UserData(block, 4u, 4u);
         const auto vertexPush = static_cast<std::uint32_t>(ShaderRecompiler::Recompile(VertexRequest(firstUserData, device->Target(), vertexMemory)).pushConstants.size());
         const std::vector<std::uint32_t> pixelUserData(8, 0u);

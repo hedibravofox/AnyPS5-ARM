@@ -1,0 +1,5 @@
+# libSceAgcDriver
+
+## add Functional
+
+- [Texture slopes that change between runs](../../../core/libs/prx/libSceAgcDriver/Execution/src/MslReference.cpp) (libSceAgcDriver, macOS) - a draw repeated from the same memory can give another colour at a few texels, because the slopes the GPU takes from a 2x2 pixel block (`dfdx`, `dfdy`, the implicit texture level) change. Seen on an Apple M5 Pro (macOS 27.3) in GTA V with SPIR-V and Metal text: 132 of 57,450 draws, never in depth. Inputs never varied; without slopes nothing did. The two texts can also settle on different values: in one draw Metal always gave one, SPIR-V mostly another, and SPIR-V gave Metal's in all 32 runs once it also wrote a slope. That the compiler's choice of when neighbour pixels end decides this is an inference, not a measurement. Not shown for tessellated draws. So a difference at a few such texels need not be a translation fault: repeat the draw before judging it. Closes when: the cause is known or the slopes are stable. Labels: gpu, macos

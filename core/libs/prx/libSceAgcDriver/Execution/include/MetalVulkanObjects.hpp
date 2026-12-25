@@ -325,6 +325,7 @@ constexpr std::uint32_t MaxVertexBindings = 21;
 constexpr std::uint32_t TessellatedVertexBindings = 14;
 
 struct Pipeline {
+    std::shared_ptr<Pipeline> self;
     VkPipelineBindPoint bindPoint = VK_PIPELINE_BIND_POINT_COMPUTE;
     id<MTLComputePipelineState> compute = nil;
     MTLSize workgroup{1, 1, 1};
@@ -410,6 +411,12 @@ Object* As(Handle handle) {
 template <typename Handle, typename Object>
 Handle To(Object* object) {
     return reinterpret_cast<Handle>(object);
+}
+
+inline VkPipeline PublishPipeline(std::unique_ptr<Pipeline> pipeline) {
+    auto* published = pipeline.get();
+    published->self = std::move(pipeline);
+    return To<VkPipeline>(published);
 }
 
 template <typename Struct>

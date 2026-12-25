@@ -942,7 +942,7 @@ id<MTLDepthStencilState> Encoding::SharedDepthStencil(const DepthStencilKey& key
 }
 
 struct PipelineRecord {
-    Pipeline* pipeline = nullptr;
+    std::shared_ptr<Pipeline> pipeline;
     VkPipelineBindPoint point = VK_PIPELINE_BIND_POINT_GRAPHICS;
 };
 
@@ -953,6 +953,7 @@ struct SetsRecord {
     std::uint32_t first = 0;
     std::uint32_t count = 0;
     std::array<std::pair<id<MTLBuffer>, NSUInteger>, InlineSets> bound{};
+    std::shared_ptr<ArgumentChunk> chunk;
 };
 
 constexpr std::uint32_t InlineVertexBuffers = 4;
@@ -1067,6 +1068,7 @@ struct CommandBuffer {
     std::vector<id<MTLBuffer>> chunks;
     std::size_t chunk = 0;
     NSUInteger chunkUsed = 0;
+    bool oneTime = false;
     MTLRenderPassDescriptor* openPass = nil;
     bool openPassBare = false;
     std::uint32_t barePassSamples = 0;
@@ -1084,10 +1086,10 @@ void Apply(Encoding& encoding, const std::function<void(Encoding&)>& command) {
 
 void Apply(Encoding& encoding, const PipelineRecord& record) {
     if (record.point == VK_PIPELINE_BIND_POINT_COMPUTE) {
-        encoding.computePipeline = record.pipeline;
+        encoding.computePipeline = record.pipeline.get();
         encoding.computeBindings.dirty = true;
     } else {
-        encoding.graphicsPipeline = record.pipeline;
+        encoding.graphicsPipeline = record.pipeline.get();
         encoding.graphicsDirty = true;
     }
 }
@@ -1266,7 +1268,7 @@ void HoistPassKernels(Encoding& encoding, const std::vector<Command>& commands, 
     for (std::size_t index = begin + 1; index < commands.size() && !tessellated; ++index) {
         const auto& command = commands[index];
         if (std::holds_alternative<PassEndRecord>(command) || std::holds_alternative<PassBeginRecord>(command) || std::holds_alternative<std::function<void(Encoding&)>>(command)) break;
-        if (const auto* bound = std::get_if<PipelineRecord>(&command); bound != nullptr && bound->point == VK_PIPELINE_BIND_POINT_GRAPHICS) pipeline = bound->pipeline;
+        if (const auto* bound = std::get_if<PipelineRecord>(&command); bound != nullptr && bound->point == VK_PIPELINE_BIND_POINT_GRAPHICS) pipeline = bound->pipeline.get();
         if ((std::holds_alternative<DrawRecord>(command) || std::holds_alternative<DrawIndexedRecord>(command)) && pipeline != nullptr && pipeline->tessellation) tessellated = true;
     }
     if (!tessellated) return;
@@ -1405,8 +1407,10 @@ void VKAPI_CALL FreeCommandBuffers(VkDevice, VkCommandPool pool, std::uint32_t c
     }
 }
 
-VkResult VKAPI_CALL BeginCommandBuffer(VkCommandBuffer buffer, const VkCommandBufferBeginInfo*) {
-    ResetBuffer(*As<CommandBuffer>(buffer));
+VkResult VKAPI_CALL BeginCommandBuffer(VkCommandBuffer buffer, const VkCommandBufferBeginInfo* info) {
+    auto& recording = *As<CommandBuffer>(buffer);
+    ResetBuffer(recording);
+    recording.oneTime = (info->flags & VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT) != 0;
     return VK_SUCCESS;
 }
 
@@ -2327,8 +2331,8 @@ VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubm
                 part.waits.push_back({&semaphore, semaphore.timeline ? timeline->pWaitSemaphoreValues[w] : semaphore.binaryValue});
             }
             for (std::uint32_t b = 0; b < submit.commandBufferCount; ++b) {
-                const auto& buffer = *As<CommandBuffer>(submit.pCommandBuffers[b]);
-                part.lists.push_back(buffer.commands);
+                auto& buffer = *As<CommandBuffer>(submit.pCommandBuffers[b]);
+                part.lists.push_back(buffer.oneTime ? std::exchange(buffer.commands, std::make_shared<std::vector<Command>>()) : buffer.commands);
                 pools.insert(pools.end(), buffer.pools.begin(), buffer.pools.end());
                 part.uploads.insert(part.uploads.end(), buffer.uploads.begin(), buffer.uploads.end());
             }
@@ -2696,7 +2700,7 @@ void BindPipeline(VkCommandBuffer commands, VkPipelineBindPoint point, VkPipelin
         auto& recording = *As<CommandBuffer>(commands);
         recording.graphicsPipeline = bound;
     }
-    Record(commands, PipelineRecord{bound, point});
+    Record(commands, PipelineRecord{bound != nullptr ? bound->self : nullptr, point});
 }
 
 void BindDescriptorSets(VkCommandBuffer commands, VkPipelineBindPoint point, std::uint32_t first, std::span<const VkDescriptorSet> sets) {
@@ -3219,6 +3223,7 @@ void BindArguments(VkCommandBuffer commands, VkPipelineBindPoint point, std::uin
     CheckBindPoint(point);
     if (index >= MaxDescriptorSets) throw std::runtime_error("Metal backend: an argument slice is bound past the last set");
     SetsRecord record{point, index, 1};
+    record.chunk = slice.chunk;
     record.bound[0] = slice ? std::pair<id<MTLBuffer>, NSUInteger>{slice.chunk->buffer, slice.offset} : std::pair<id<MTLBuffer>, NSUInteger>{nil, 0};
     Record(commands, std::move(record));
 }

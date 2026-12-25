@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -882,12 +883,61 @@ constexpr std::array<UnwrittenInput, 6> UnwrittenInputs{{
     {"linear location 1", {0xc8080400u, 0xc8090401u, 0xc80c0500u, 0xc80d0501u, 0xc8100600u, 0xc8110601u, 0xc8140700u, 0xc8150701u, 0xf800180fu, UnwrittenExport, 0xbf810000u}, 0x1u, ShaderRecompiler::PixelInputBit(ShaderRecompiler::PixelInput::LinearCenter), true},
 }};
 
+std::string UnwrittenInputFault(const UnwrittenInput& input, std::span<const std::byte> pixels) {
+    constexpr std::array<double, 3> PlateauByPatch{0.0, 0.0, 204.0};
+    constexpr std::array<bool, 3> DrawnPatches{true, false, true};
+    constexpr double Ring = 102.0;
+    constexpr double Tolerance = 2.0;
+    constexpr double Edge = 0.005;
+    const bool exported = (input.setting & 1u) == 0u;
+    const bool flat = input.inputs == 0u;
+    for (std::uint32_t y = 0; y < Height; ++y) {
+        for (std::uint32_t x = 0; x < Width; ++x) {
+            const auto offset = (static_cast<std::size_t>(y) * Width + x) * 4u;
+            const std::array<std::uint8_t, 4> pixel{std::to_integer<std::uint8_t>(pixels[offset]), std::to_integer<std::uint8_t>(pixels[offset + 1]), std::to_integer<std::uint8_t>(pixels[offset + 2]), std::to_integer<std::uint8_t>(pixels[offset + 3])};
+            const auto fault = [&](const std::string& expected) { return "pixel (" + std::to_string(x) + ", " + std::to_string(y) + ") is " + PixelText(pixel) + ", expected " + expected; };
+            const double clipX = (x + 0.5) * 2.0 / Width - 1.0;
+            const double clipY = 1.0 - (y + 0.5) * 2.0 / Height;
+            std::optional<std::uint32_t> patch;
+            double smallest = -1.0;
+            for (std::uint32_t candidate = 0; candidate < DrawnPatches.size(); ++candidate) {
+                if (!DrawnPatches[candidate]) continue;
+                const double top = clipY + 0.5;
+                const double right = (clipX + 0.9 - 0.6 * candidate) / 0.5 - top * 0.5;
+                const double weight = std::min({top, right, 1.0 - top - right});
+                if (weight <= smallest) continue;
+                smallest = weight;
+                patch = candidate;
+            }
+            if (!patch || smallest < -Edge) {
+                if (pixel != Background) return fault("the background");
+                continue;
+            }
+            if (pixel == Background) {
+                if (smallest > Edge) return fault("a drawn pixel");
+                continue;
+            }
+            if (!exported) {
+                if (pixel != std::array<std::uint8_t, 4>{0, 0, 0, 0}) return fault("the default (0, 0, 0, 0) of an input the domain program does not export");
+                continue;
+            }
+            if (pixel[0] != 255 || pixel[2] != 0 || pixel[3] != 255) return fault("red 255, blue 0 and alpha 255");
+            const double slope = 255.0 * 3.0 * std::max(smallest, 0.0);
+            const double plateau = PlateauByPatch[*patch];
+            const auto near = [&](double value) { return std::abs(pixel[1] - value) <= Tolerance; };
+            if (!flat || plateau == 0.0) {
+                if (!near(std::min(slope, plateau))) return fault("green " + std::to_string(std::min(slope, plateau)));
+                continue;
+            }
+            const bool vertexValue = (near(0.0) && slope <= Ring + Tolerance) || (near(Ring) && slope <= plateau + Tolerance) || (near(plateau) && slope >= Ring - Tolerance);
+            if (!vertexValue) return fault("green of a corner of its triangle, 0, 102 or 204, at slope " + std::to_string(slope));
+        }
+    }
+    return {};
+}
+
 void RequireUnwrittenPixelInputs(AgcDriver::VulkanDevice& device, const ShaderRecompiler::SpirvTarget& target) {
     Require(target.mslModules, "the unwritten pixel input test needs the MSL writer");
-    auto spirvTarget = target;
-    spirvTarget.mslModules = false;
-    std::uint32_t drawn = 0;
-    std::uint32_t refused = 0;
     for (const auto& input : UnwrittenInputs) {
         ShaderRecompiler::ShaderPixelStageInfo info{};
         const bool flat = input.inputs == 0u;
@@ -899,64 +949,33 @@ void RequireUnwrittenPixelInputs(AgcDriver::VulkanDevice& device, const ShaderRe
         info.noPerspective = input.noPerspective;
         info.targetOutputMode[0] = 9;
         info.targetExportMapping.fill(0xe4u);
-        alignas(256) std::array<std::uint32_t, 13> metal{};
-        alignas(256) std::array<std::uint32_t, 13> spirv{};
-        const auto length = static_cast<std::size_t>(std::ranges::find(input.code, 0xbf810000u) - input.code.begin());
-        std::copy_n(input.code.begin(), length, metal.begin());
-        metal[length] = 0xbf810000u;
-        std::copy_n(input.code.begin(), length, spirv.begin());
-        spirv[length] = 0xbf800000u;
-        spirv[length + 1] = 0xbf810000u;
-        const auto compile = [&](const ShaderRecompiler::SpirvTarget& route, std::span<const std::uint32_t> pixel) {
-            std::uint32_t cursor = 0u;
-            auto local = Compile(route, ShaderStage::Local, LocalCode, cursor);
-            auto hull = Compile(route, ShaderStage::TessellationControl, HullCode, cursor);
-            auto domain = Compile(route, ShaderStage::TessellationEvaluation, DomainCode, cursor);
-            const auto inputs = AgcDriver::Graphics::DefaultUnexportedInputs(info, domain.parameterExports);
-            auto fragment = Compile(route, ShaderStage::Fragment, pixel, cursor, Triangles, 0u, &inputs);
-            return Stages{std::move(local), std::move(hull), std::move(domain), std::move(fragment)};
-        };
-        const auto onMetal = compile(target, std::span(metal).first(length + 1));
-        Require(!onMetal.fragment.msl.empty(), std::string(input.name) + ": the pixel program has no MSL module: " + onMetal.fragment.mslRefusal);
-        if (TessellationTextRequested()) RequireText(onMetal);
-        const auto onSpirv = compile(spirvTarget, std::span(spirv).first(length + 2));
-        Require(onSpirv.fragment.msl.empty(), std::string(input.name) + ": the SPIR-V route compiled an MSL module");
-        const auto attempt = [&](const Stages& stages) {
-            try {
-                Draw(device, stages, VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE);
-            } catch (const std::exception& error) {
-                return std::string(error.what());
-            }
-            return std::string();
-        };
-        const auto metalOutcome = attempt(onMetal);
-        const auto fromMetal = Pixels;
-        const auto spirvOutcome = attempt(onSpirv);
-        Require(metalOutcome == spirvOutcome, std::string(input.name) + ": the routes disagree, MSL \"" + metalOutcome + "\", SPIR-V \"" + spirvOutcome + "\"");
-        std::printf("%s: %s\n", input.name, metalOutcome.empty() ? "drawn" : metalOutcome.c_str());
-        if (!metalOutcome.empty()) {
-            ++refused;
-            continue;
+        alignas(256) std::array<std::uint32_t, 12> code = input.code;
+        const auto length = static_cast<std::size_t>(std::ranges::find(code, 0xbf810000u) - code.begin()) + 1u;
+        std::uint32_t cursor = 0u;
+        auto local = Compile(target, ShaderStage::Local, LocalCode, cursor);
+        auto hull = Compile(target, ShaderStage::TessellationControl, HullCode, cursor);
+        auto domain = Compile(target, ShaderStage::TessellationEvaluation, DomainCode, cursor);
+        const auto inputs = AgcDriver::Graphics::DefaultUnexportedInputs(info, domain.parameterExports);
+        auto fragment = Compile(target, ShaderStage::Fragment, std::span(code).first(length), cursor, Triangles, 0u, &inputs);
+        const Stages stages{std::move(local), std::move(hull), std::move(domain), std::move(fragment)};
+        RequireText(stages);
+        Draw(device, stages, VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE);
+        const auto fault = UnwrittenInputFault(input, Pixels);
+        Require(fault.empty(), std::string(input.name) + ": " + fault);
+        const auto center = (static_cast<std::size_t>(Row(-0.5f + 1.0f / 3.0f)) * Width + Column(2, 0.25f)) * 4u;
+        for (std::size_t channel = 0; channel < 4; ++channel) {
+            auto changed = Pixels;
+            changed[center + channel] ^= std::byte{8};
+            Require(!UnwrittenInputFault(input, changed).empty(), std::string(input.name) + ": a wrong value in channel " + std::to_string(channel) + " is not noticed");
         }
-        ++drawn;
-        std::size_t covered = 0;
-        for (std::size_t offset = 0; offset < Pixels.size(); offset += 4) {
-            if (PixelAt(static_cast<std::uint32_t>(offset / 4 % Width), static_cast<std::uint32_t>(offset / 4 / Width)) != Background) ++covered;
-            for (std::size_t c = 0; c < 4; ++c) {
-                Require(fromMetal[offset + c] == Pixels[offset + c], std::string(input.name) + ": pixel " + std::to_string(offset / 4) + " is " + PixelText(PixelAt(static_cast<std::uint32_t>(offset / 4 % Width), static_cast<std::uint32_t>(offset / 4 / Width))) + " on SPIR-V and differs on MSL");
-            }
+        for (const auto& other : UnwrittenInputs) {
+            if (((other.setting ^ input.setting) & 1u) != 0u) Require(!UnwrittenInputFault(other, Pixels).empty(), std::string(input.name) + ": its picture passes as the one of " + other.name);
         }
-        Require(covered != 0, std::string(input.name) + ": the draw covered no pixel");
-        if (input.setting & 1u) {
-            for (std::size_t offset = 0; offset < Pixels.size(); offset += 4) {
-                const auto pixel = PixelAt(static_cast<std::uint32_t>(offset / 4 % Width), static_cast<std::uint32_t>(offset / 4 / Width));
-                Require(pixel == Background || pixel == std::array<std::uint8_t, 4>{0, 0, 0, 0}, std::string(input.name) + ": an unexported input does not read its default (0, 0, 0, 0) but " + PixelText(pixel));
-            }
-        }
+        std::printf("%s: drawn as expected\n", input.name);
     }
     const auto routes = ShaderRecompiler::ShaderRouteSummary();
-    Require(drawn == UnwrittenInputs.size() && refused == 0 && routes.find("pixel in a tessellated pipeline") == std::string::npos && routes.find("pixel ") < routes.find(", on SPIR-V "), "the pixel programs of the tessellated pipelines did not take their MSL modules: " + routes);
-    std::printf("Tessellation unwritten pixel inputs: %u drawn equal on MSL and SPIR-V\n", drawn);
+    Require(routes.find("pixel in a tessellated pipeline") == std::string::npos && routes.find("pixel ") < routes.find(", on SPIR-V "), "the pixel programs of the tessellated pipelines did not take their MSL modules: " + routes);
+    std::printf("Tessellation unwritten pixel inputs: %zu drawn with the expected values\n", UnwrittenInputs.size());
 }
 
 std::uint32_t CoveredPixels(std::uint32_t patch, bool interior) {

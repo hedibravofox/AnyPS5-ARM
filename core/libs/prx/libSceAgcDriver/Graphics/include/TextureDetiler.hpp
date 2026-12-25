@@ -12,6 +12,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -67,7 +69,6 @@ namespace AgcDriver::Graphics {
             std::uint32_t compared = 0;
         };
         static WordGroupProbeResult ProbeWordGroups(const Context& context);
-        // Recycles the descriptor sets of the previous batch; call before recording a new command batch.
         void BeginBatch();
         void DispatchCmaskClear(VkCommandBuffer commands, VkBuffer cmask, std::uint64_t cmaskOffset, std::size_t cmaskBytes, VkImageView view, std::uint32_t width, std::uint32_t height, std::uint32_t elementBytes, const std::array<std::uint32_t, 2>& clearWords, bool write);
         std::uint32_t CmaskErrors();
@@ -82,56 +83,31 @@ namespace AgcDriver::Graphics {
 
     private:
         friend struct TextureDetilerTestAccess;
-        struct Retired {};
-        TextureDetiler(const Context& context, Retired);
-        void adopt(TextureDetiler& other) noexcept;
-        bool retireToRecorders() noexcept;
-        const InternalCompute& multisampleReadbackPass(std::uint32_t elementBytes, bool depth);
-        VkPipeline pipeline(TextureTileMode tileMode, std::uint32_t elementBytes, bool retile, bool thick, bool image = false);
-        void release() noexcept;
-        struct DescriptorRing {
-            std::vector<VkDescriptorPool> pools;
-            std::vector<std::uint64_t> serials;
-            std::vector<bool> standaloneUsers;
-            std::size_t current = 0;
-            std::uint32_t used = 0;
+        struct DetilePass {
+            std::uint32_t key;
+            bool words;
+            InternalCompute pass;
         };
-        VkDescriptorSet allocateSet(bool image = false);
-        VkDescriptorSet allocateFrom(DescriptorRing& ring, VkDescriptorSetLayout layout, const std::vector<VkDescriptorPoolSize>& sizes, const char* createWhat, const char* allocateWhat, const char* resetWhat);
-        void resetRing(DescriptorRing& ring, const char* resetWhat);
+        struct Passes {
+            std::vector<DetilePass> detile;
+            std::vector<std::pair<std::uint32_t, InternalCompute>> readback;
+            std::optional<InternalCompute> bc1Decode;
+            std::optional<InternalCompute> repack;
+            std::optional<InternalCompute> depthConvert;
+            std::optional<InternalCompute> cmaskClear;
+            std::optional<InternalCompute> htileCheck;
+            std::unique_ptr<Buffer> cmaskErrors;
+        };
+        void retireToRecorders() noexcept;
+        void bind(const InternalCompute& pass, VkCommandBuffer commands, std::span<const InternalBinding> bindings);
+        const InternalCompute& multisampleReadbackPass(std::uint32_t elementBytes, bool depth);
+        const InternalCompute& detilePass(TextureTileMode tileMode, std::uint32_t elementBytes, bool retile, bool thick, bool image = false);
         void checkWindow(const TileMipLayout& layout, const DetileWindow& window, std::uint32_t& columnEnd, std::uint32_t& rowEnd) const;
 
         const Context context;
-        VkDescriptorSetLayout descriptorLayout = VK_NULL_HANDLE;
-        VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
-        VkShaderModule module = VK_NULL_HANDLE;
-        VkPipeline bc1DecodePipeline = VK_NULL_HANDLE;
-        std::vector<std::pair<std::uint32_t, VkPipeline>> pipelines;
+        std::shared_ptr<Passes> passes;
         std::vector<std::pair<std::uint32_t, GcnTileGeometry>> gcnGeometries;
         std::uint32_t layerBankXor(TextureTileMode tileMode, std::uint32_t elementBytes, const TileMipLayout& layout, std::uint32_t layer);
-        DescriptorRing descriptorSets;
-        VkDescriptorSetLayout cmaskDescriptorLayout = VK_NULL_HANDLE;
-        VkPipelineLayout cmaskPipelineLayout = VK_NULL_HANDLE;
-        VkPipeline cmaskPipeline = VK_NULL_HANDLE;
-        DescriptorRing cmaskDescriptorSets;
-        std::unique_ptr<Buffer> cmaskErrors;
-        VkDescriptorSetLayout htileCheckDescriptorLayout = VK_NULL_HANDLE;
-        VkPipelineLayout htileCheckPipelineLayout = VK_NULL_HANDLE;
-        VkPipeline htileCheckPipeline = VK_NULL_HANDLE;
-        VkDescriptorSetLayout imageDescriptorLayout = VK_NULL_HANDLE;
-        VkPipelineLayout imagePipelineLayout = VK_NULL_HANDLE;
-        VkShaderModule imageModule = VK_NULL_HANDLE;
-        VkShaderModule repackModule = VK_NULL_HANDLE;
-        VkPipeline repackPipeline = VK_NULL_HANDLE;
-        VkShaderModule imageWordModule = VK_NULL_HANDLE;
-        VkShaderModule wordModule = VK_NULL_HANDLE;
-        DescriptorRing imageDescriptorSets;
-        std::vector<std::pair<std::uint32_t, InternalCompute>> readbackPasses;
-        VkShaderModule depthConvertModule = VK_NULL_HANDLE;
-        VkPipeline depthConvertPipeline = VK_NULL_HANDLE;
-        VkDescriptorSetLayout depthConvertDescriptorLayout = VK_NULL_HANDLE;
-        VkPipelineLayout depthConvertPipelineLayout = VK_NULL_HANDLE;
-        DescriptorRing depthConvertDescriptorSets;
         std::atomic<std::uint32_t> standaloneBatches{0};
         std::vector<std::pair<Recorder*, std::uint64_t>> recorders;
     };

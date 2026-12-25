@@ -6,6 +6,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalTestHooks.hpp"
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -20,6 +21,7 @@ constexpr auto DrainAge = std::chrono::seconds(1);
 
 struct Submitted {
     VkFence fence = VK_NULL_HANDLE;
+    std::optional<Metal::QueueSerial> serial;
     bool known = false;
 };
 
@@ -106,7 +108,8 @@ VKAPI_ATTR void VKAPI_CALL deferringNativeFreeMemory(VkDevice device, VkDeviceMe
     MemoryAccounting::Free(free, device, memory, allocator);
 }
 
-VkResult trackSubmit(PFN_vkQueueSubmit submit, VkQueue queue, std::uint32_t count, const VkSubmitInfo* submits, VkFence fence) {
+template<typename TSubmit>
+void trackSubmission(VkQueue queue, const TSubmit& submit) {
     auto& state = registry();
     Submitted* entry = nullptr;
     {
@@ -118,12 +121,27 @@ VkResult trackSubmit(PFN_vkQueueSubmit submit, VkQueue queue, std::uint32_t coun
             state.untracked = true;
         }
     }
-    const auto result = submit(queue, count, submits, fence);
-    std::lock_guard lock(state.mutex);
-    --state.submitting;
-    if (entry == nullptr) return result;
-    if (result == VK_SUCCESS) *entry = {fence, fence != VK_NULL_HANDLE};
-    else entry->known = false;
+    const auto finish = [&](const Submitted& submitted) {
+        std::lock_guard lock(state.mutex);
+        --state.submitting;
+        if (entry != nullptr) *entry = submitted;
+    };
+    Submitted submitted;
+    try {
+        submitted = submit();
+    } catch (...) {
+        finish({});
+        throw;
+    }
+    finish(submitted);
+}
+
+VkResult trackSubmit(PFN_vkQueueSubmit submit, VkQueue queue, std::uint32_t count, const VkSubmitInfo* submits, VkFence fence) {
+    auto result = VK_SUCCESS;
+    trackSubmission(queue, [&] {
+        result = submit(queue, count, submits, fence);
+        return result == VK_SUCCESS ? Submitted{fence, std::nullopt, fence != VK_NULL_HANDLE} : Submitted{};
+    });
     return result;
 }
 
@@ -201,7 +219,8 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL deferringDeviceProc(VkDevice device, co
 bool queuesIdle(const Context& context, const Registry& state) {
     if (state.submitting != 0 || state.untracked || state.devices.size() != 1) return false;
     for (const auto& [queue, submitted] : state.queues) {
-        if (!submitted.known || FenceStatus(context, submitted.fence) != VK_SUCCESS) return false;
+        if (!submitted.known) return false;
+        if (submitted.serial ? Metal::ReachedSerial(queue) < *submitted.serial : FenceStatus(context, submitted.fence) != VK_SUCCESS) return false;
     }
     return true;
 }
@@ -310,6 +329,16 @@ PFN_vkFreeMemory DeferringNativeFreeMemory() {
 
 PFN_vkQueueSubmit TrackedNativeQueueSubmit() {
     return &trackedNativeQueueSubmit;
+}
+
+Metal::QueueSerial SubmitTracked(VkQueue queue, std::span<const VkCommandBuffer> lists) {
+    if (!deferring()) return Metal::SubmitLists(queue, lists);
+    Metal::QueueSerial serial;
+    trackSubmission(queue, [&] {
+        serial = Metal::SubmitLists(queue, lists);
+        return Submitted{VK_NULL_HANDLE, serial, true};
+    });
+    return serial;
 }
 
 void ForgetSubmittedFence(VkFence fence) {

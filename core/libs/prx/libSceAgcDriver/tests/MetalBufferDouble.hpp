@@ -12,7 +12,9 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <span>
 #include <utility>
+#include <vector>
 
 inline bool MakeBufferThroughProcs(PFN_vkGetDeviceProcAddr proc, VkDevice device, std::uint64_t memoryBytes, std::uint64_t bufferBytes, VkBufferUsageFlags usage, std::uint32_t memoryType, std::uint32_t hostVisibleTypes, AgcDriver::Metal::MadeBuffer& made, VkResult& result) {
     const auto function = [&]<typename TFunction>(const char* name) { return reinterpret_cast<TFunction>(proc(device, name)); };
@@ -385,6 +387,193 @@ bool RouteDeviceCall(VkDevice device, const char* name, VkResult* result, TArgum
     return true;
 }
 
+inline std::atomic<const AgcDriver::Metal::TestHooks*>& SubmitObserver() {
+    static std::atomic<const AgcDriver::Metal::TestHooks*> hooks{nullptr};
+    return hooks;
+}
+
+struct SubmitObserverScope {
+    explicit SubmitObserverScope(const AgcDriver::Metal::TestHooks& hooks) : previous(SubmitObserver().exchange(&hooks)) {}
+    ~SubmitObserverScope() { SubmitObserver().store(previous); }
+    SubmitObserverScope(const SubmitObserverScope&) = delete;
+    SubmitObserverScope& operator=(const SubmitObserverScope&) = delete;
+    const AgcDriver::Metal::TestHooks* previous;
+};
+
+inline bool& InObservedSubmit() {
+    thread_local bool inside = false;
+    return inside;
+}
+
+struct ObservedSubmitGuard {
+    ObservedSubmitGuard() : previous(std::exchange(InObservedSubmit(), true)) {}
+    ~ObservedSubmitGuard() { InObservedSubmit() = previous; }
+    ObservedSubmitGuard(const ObservedSubmitGuard&) = delete;
+    ObservedSubmitGuard& operator=(const ObservedSubmitGuard&) = delete;
+    bool previous;
+};
+
+template<auto Member, typename... TArguments>
+bool ObserveSubmit(TArguments&&... arguments) {
+    if (InObservedSubmit()) return false;
+    const auto* observer = SubmitObserver().load();
+    return observer != nullptr && observer->*Member != nullptr && (observer->*Member)(std::forward<TArguments>(arguments)...);
+}
+
+struct RoutedList {
+    VkDevice device = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+};
+
+struct RoutedSubmission {
+    std::uint64_t serial = 0;
+    VkCommandBuffer commands = VK_NULL_HANDLE;
+    RoutedList list;
+};
+
+struct RoutedQueue {
+    std::uint64_t submitted = 0;
+    std::uint64_t reached = 0;
+    std::vector<RoutedSubmission> pending;
+    void Reach(std::uint64_t serial) {
+        reached = std::max(reached, serial);
+        std::erase_if(pending, [&](const RoutedSubmission& submission) { return submission.serial <= reached; });
+    }
+};
+
+struct RoutedSubmits {
+    std::recursive_mutex mutex;
+    std::map<VkCommandBuffer, RoutedList> lists;
+    std::map<VkQueue, RoutedQueue> queues;
+};
+
+inline RoutedSubmits& RoutedSubmitState() {
+    static RoutedSubmits state;
+    return state;
+}
+
+inline void CheckRoutedSubmit(VkResult result, const char* name) {
+    if (result != VK_SUCCESS) throw std::runtime_error(std::string("mock submit queue: ") + name + ": Vulkan result " + std::to_string(result));
+}
+
+template<PFN_vkGetDeviceProcAddr Proc, std::uint32_t HostVisibleTypes>
+struct RoutedSubmitCalls {
+    template<typename TFunction>
+    static TFunction Of(VkDevice device, const char* name) {
+        const auto found = reinterpret_cast<TFunction>(RoutedDeviceFunction<Proc, HostVisibleTypes>(device, name));
+        if (found == nullptr) throw std::logic_error(std::string("the mock device proc has no ") + name);
+        return found;
+    }
+
+    static bool Make(VkDevice device, VkCommandBuffer& commands) {
+        if (!IsMockHandle(device)) return false;
+        VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        allocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        allocation.commandBufferCount = 1;
+        VkCommandBuffer made = VK_NULL_HANDLE;
+        CheckRoutedSubmit(Of<PFN_vkAllocateCommandBuffers>(device, "vkAllocateCommandBuffers")(device, &allocation, &made), "vkAllocateCommandBuffers");
+        RoutedList list{device};
+        const VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        if (const auto result = Of<PFN_vkCreateFence>(device, "vkCreateFence")(device, &fence, nullptr, &list.fence); result != VK_SUCCESS) {
+            Of<PFN_vkFreeCommandBuffers>(device, "vkFreeCommandBuffers")(device, VK_NULL_HANDLE, 1, &made);
+            CheckRoutedSubmit(result, "vkCreateFence");
+        }
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        if (const auto result = Of<PFN_vkBeginCommandBuffer>(device, "vkBeginCommandBuffer")(made, &begin); result != VK_SUCCESS) {
+            Free(made, list);
+            CheckRoutedSubmit(result, "vkBeginCommandBuffer");
+        }
+        auto& state = RoutedSubmitState();
+        std::lock_guard lock(state.mutex);
+        state.lists.insert_or_assign(made, list);
+        commands = made;
+        return true;
+    }
+
+    static void Free(VkCommandBuffer commands, const RoutedList& list) {
+        Of<PFN_vkFreeCommandBuffers>(list.device, "vkFreeCommandBuffers")(list.device, VK_NULL_HANDLE, 1, &commands);
+        Of<PFN_vkDestroyFence>(list.device, "vkDestroyFence")(list.device, list.fence, nullptr);
+    }
+
+    static bool Destroy(VkCommandBuffer commands) {
+        auto& state = RoutedSubmitState();
+        std::lock_guard lock(state.mutex);
+        const auto found = state.lists.find(commands);
+        if (found == state.lists.end()) return false;
+        const auto list = found->second;
+        state.lists.erase(found);
+        for (auto& [queue, routed] : state.queues) std::erase_if(routed.pending, [&](const RoutedSubmission& submission) { return submission.commands == commands; });
+        Free(commands, list);
+        return true;
+    }
+
+    static bool Submit(VkQueue queue, std::span<const VkCommandBuffer> lists, std::span<const AgcDriver::Metal::SubmitPoint> waits, std::span<const AgcDriver::Metal::SubmitPoint> signals, AgcDriver::Metal::QueueSerial& serial) {
+        if (!IsMockHandle(queue)) return false;
+        if (lists.size() != 1 || !waits.empty() || !signals.empty()) throw std::logic_error("the mock submit queue takes one list without waits or signals");
+        auto& state = RoutedSubmitState();
+        std::lock_guard lock(state.mutex);
+        const auto list = state.lists.at(lists.front());
+        CheckRoutedSubmit(Of<PFN_vkEndCommandBuffer>(list.device, "vkEndCommandBuffer")(lists.front()), "vkEndCommandBuffer");
+        VkSubmitInfo submission{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        submission.commandBufferCount = 1;
+        submission.pCommandBuffers = lists.data();
+        CheckRoutedSubmit(Of<PFN_vkQueueSubmit>(list.device, "vkQueueSubmit")(queue, 1, &submission, list.fence), "vkQueueSubmit");
+        auto& routed = state.queues[queue];
+        serial = {++routed.submitted};
+        routed.pending.push_back({serial.value, lists.front(), list});
+        return true;
+    }
+
+    static bool Last(VkQueue queue, AgcDriver::Metal::QueueSerial& serial) {
+        if (!IsMockHandle(queue)) return false;
+        auto& state = RoutedSubmitState();
+        std::lock_guard lock(state.mutex);
+        serial = {state.queues[queue].submitted};
+        return true;
+    }
+
+    static bool Reached(VkQueue queue, AgcDriver::Metal::QueueSerial& serial) {
+        if (!IsMockHandle(queue)) return false;
+        auto& state = RoutedSubmitState();
+        std::lock_guard lock(state.mutex);
+        auto& routed = state.queues[queue];
+        while (!routed.pending.empty()) {
+            const auto first = routed.pending.front();
+            if (Of<PFN_vkGetFenceStatus>(first.list.device, "vkGetFenceStatus")(first.list.device, first.list.fence) != VK_SUCCESS) break;
+            routed.Reach(first.serial);
+        }
+        serial = {routed.pending.empty() ? routed.submitted : routed.reached};
+        return true;
+    }
+
+    static bool Wait(VkQueue queue, AgcDriver::Metal::QueueSerial serial, std::uint64_t timeout, AgcDriver::Metal::QueueWait& outcome) {
+        if (!IsMockHandle(queue)) return false;
+        auto& state = RoutedSubmitState();
+        std::lock_guard lock(state.mutex);
+        auto& routed = state.queues[queue];
+        outcome = AgcDriver::Metal::QueueWait::Reached;
+        const auto found = std::find_if(routed.pending.begin(), routed.pending.end(), [&](const RoutedSubmission& submission) { return submission.serial == serial.value; });
+        if (found == routed.pending.end()) return true;
+        const auto result = Of<PFN_vkWaitForFences>(found->list.device, "vkWaitForFences")(found->list.device, 1, &found->list.fence, VK_TRUE, timeout);
+        if (result == VK_SUCCESS) routed.Reach(serial.value);
+        else outcome = result == VK_TIMEOUT ? AgcDriver::Metal::QueueWait::TimedOut : AgcDriver::Metal::QueueWait::Lost;
+        return true;
+    }
+
+    static bool Idle(VkQueue queue, AgcDriver::Metal::QueueWait& outcome) {
+        if (!IsMockHandle(queue)) return false;
+        const auto result = reinterpret_cast<PFN_vkQueueWaitIdle>(RoutedHandleFunction<Proc>(queue, "vkQueueWaitIdle"))(queue);
+        if (result != VK_ERROR_DEVICE_LOST) CheckRoutedSubmit(result, "vkQueueWaitIdle");
+        outcome = result == VK_SUCCESS ? AgcDriver::Metal::QueueWait::Reached : AgcDriver::Metal::QueueWait::Lost;
+        auto& state = RoutedSubmitState();
+        std::lock_guard lock(state.mutex);
+        auto& routed = state.queues[queue];
+        if (result == VK_SUCCESS) routed.Reach(routed.submitted);
+        return true;
+    }
+};
+
 template<PFN_vkGetDeviceProcAddr Proc, std::uint32_t HostVisibleTypes = ~0u>
 const AgcDriver::Metal::TestHooks* MockBufferHooks() {
     static const AgcDriver::Metal::TestHooks hooks{
@@ -735,6 +924,33 @@ const AgcDriver::Metal::TestHooks* MockBufferHooks() {
         },
         .copyQueryPoolResults = +[](VkCommandBuffer commands, VkQueryPool pool, std::uint32_t first, std::uint32_t count, VkBuffer destination, std::uint64_t offset, std::uint64_t stride, VkQueryResultFlags flags) {
             return RouteUnobservedCommand<PFN_vkCmdCopyQueryPoolResults>(Proc, "vkCmdCopyQueryPoolResults", commands, pool, first, count, destination, static_cast<VkDeviceSize>(offset), static_cast<VkDeviceSize>(stride), flags);
+        },
+        .makeCommandList = +[](VkDevice device, VkCommandBuffer& commands) {
+            return ObserveSubmit<&AgcDriver::Metal::TestHooks::makeCommandList>(device, commands) || (!InObservedSubmit() && RoutedSubmitCalls<Proc, HostVisibleTypes>::Make(device, commands));
+        },
+        .destroyCommandList = +[](VkCommandBuffer commands) {
+            return ObserveSubmit<&AgcDriver::Metal::TestHooks::destroyCommandList>(commands) || (!InObservedSubmit() && RoutedSubmitCalls<Proc, HostVisibleTypes>::Destroy(commands));
+        },
+        .submitLists = +[](VkQueue queue, std::span<const VkCommandBuffer> lists, std::span<const AgcDriver::Metal::SubmitPoint> waits, std::span<const AgcDriver::Metal::SubmitPoint> signals, AgcDriver::Metal::QueueSerial& serial) {
+            return ObserveSubmit<&AgcDriver::Metal::TestHooks::submitLists>(queue, lists, waits, signals, serial) || (!InObservedSubmit() && RoutedSubmitCalls<Proc, HostVisibleTypes>::Submit(queue, lists, waits, signals, serial));
+        },
+        .lastSubmitted = +[](VkQueue queue, AgcDriver::Metal::QueueSerial& serial) {
+            return ObserveSubmit<&AgcDriver::Metal::TestHooks::lastSubmitted>(queue, serial) || (!InObservedSubmit() && RoutedSubmitCalls<Proc, HostVisibleTypes>::Last(queue, serial));
+        },
+        .reachedSerial = +[](VkQueue queue, AgcDriver::Metal::QueueSerial& serial) {
+            return ObserveSubmit<&AgcDriver::Metal::TestHooks::reachedSerial>(queue, serial) || (!InObservedSubmit() && RoutedSubmitCalls<Proc, HostVisibleTypes>::Reached(queue, serial));
+        },
+        .waitForSerial = +[](VkQueue queue, AgcDriver::Metal::QueueSerial serial, std::uint64_t timeout, AgcDriver::Metal::QueueWait& outcome) {
+            return ObserveSubmit<&AgcDriver::Metal::TestHooks::waitForSerial>(queue, serial, timeout, outcome) || (!InObservedSubmit() && RoutedSubmitCalls<Proc, HostVisibleTypes>::Wait(queue, serial, timeout, outcome));
+        },
+        .waitUntilIdle = +[](VkQueue queue, AgcDriver::Metal::QueueWait& outcome) {
+            return ObserveSubmit<&AgcDriver::Metal::TestHooks::waitUntilIdle>(queue, outcome) || (!InObservedSubmit() && RoutedSubmitCalls<Proc, HostVisibleTypes>::Idle(queue, outcome));
+        },
+        .queueLost = +[](VkQueue queue, bool& lost) {
+            if (ObserveSubmit<&AgcDriver::Metal::TestHooks::queueLost>(queue, lost)) return true;
+            if (InObservedSubmit() || !IsMockHandle(queue)) return false;
+            lost = false;
+            return true;
         },
     };
     return &hooks;

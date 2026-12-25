@@ -36,7 +36,7 @@ Unimplemented exports in these libraries stop the game, as everywhere in AnyPS5.
 ```
  game ─ HLE libraries ─ bridge client (libSceNetCtl)
                               │  loopback TCP, framed, per-start secret
-                         launcher (AnyPS5.app)
+                         launcher (AnyPS5 for Mac)
              ┌────────────────┼──────────────────────┐
      AnyTogether API     realtime socket       WebRTC data channels / QUIC
   (game sessions,       (invitations,         to the other player's launcher,

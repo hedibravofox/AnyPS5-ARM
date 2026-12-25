@@ -131,7 +131,7 @@ final class SavesSurviveModelTests: XCTestCase {
         XCTAssertFalse(model.outdatedGames.contains { $0.id == game.id })
         XCTAssertTrue(model.olderKind(game))
         model.open(.gameSettings)
-        XCTAssertEqual(model.panelCategories().first?.rows.contains { $0.id == "makeNative" }, true)
+        XCTAssertEqual(model.panelCategories().first?.rows.contains { $0.id == "playOlder" }, true)
         XCTAssertEqual(model.panelCategories().first?.rows.contains { $0.id == "reinstall" }, false)
 
         let native = Installer.bundle(for: game, root: root, kind: .native)

@@ -4,6 +4,12 @@ import XCTest
 
 @MainActor
 final class NativeEngineChoiceTests: XCTestCase {
+    private final class StoppedUnlock: UnlockWork {
+        func pause() {}
+        func resume() {}
+        func cancel() {}
+    }
+
     private func toolkit(native: Bool, version: String) throws -> Toolkit {
         let fileManager = FileManager.default
         let root = fileManager.temporaryDirectory.appendingPathComponent("engine-choice-\(UUID().uuidString)")
@@ -38,36 +44,35 @@ final class NativeEngineChoiceTests: XCTestCase {
 
     private func rows(_ model: AppModel) -> [PanelRow] { model.engineRows() }
 
-    func testAnOlderChosenEngineIsNamedAndOneActionSwitches() throws {
+    private func defaultChoices(_ model: AppModel) throws -> (names: [String], selected: Int) {
+        let row = try XCTUnwrap(rows(model).first { $0.id == "engineDefault" })
+        var found: (names: [String], selected: Int)?
+        if case .choice(let options, let selected, _) = row.kind { found = (options, selected) }
+        return try XCTUnwrap(found)
+    }
+
+    func testTheNativeEngineIsTheDefaultWhenAnOlderOneWasChosen() throws {
         let model = try model()
         let game = try XCTUnwrap(model.games.first)
-        XCTAssertEqual(model.toolkit(for: game)?.kind, .rosetta)
-        let row = try XCTUnwrap(rows(model).first)
-        XCTAssertEqual(row.id, "engineUseNative")
-        guard case .action(_, let run) = row.kind else { return XCTFail("no action") }
-        run()
-        XCTAssertNil(model.preferences.engine)
         XCTAssertEqual(model.toolkit(for: game)?.kind, .native)
-        XCTAssertNotNil(model.customToolkit)
-        XCTAssertFalse(rows(model).contains { $0.id == "engineUseNative" })
-    }
-
-    func testItIsSaidOncePerOlderEngineAndNothingChanges() throws {
-        let model = try model()
-        model.tellOlderEngine()
-        XCTAssertEqual(model.preferences.olderEngineTold, "0.2.43-bbbbbbbbbbbb")
+        XCTAssertEqual(model.defaultEngine, .builtIn)
         XCTAssertEqual(model.preferences.engine, "custom")
-        XCTAssertEqual(model.toast?.text, TNative.text(.olderEngine))
-        model.toast = nil
-        model.tellOlderEngine()
-        XCTAssertNil(model.toast)
+        let choices = try defaultChoices(model)
+        XCTAssertEqual(choices.names, [model.engineName(.builtIn)])
+        XCTAssertEqual(choices.selected, 0)
     }
 
-    func testANativeFolderOrAnOlderAppSaysNothing() throws {
+    func testAGamesOwnOlderEngineStaysChosen() throws {
+        let model = try model()
+        let game = try XCTUnwrap(model.games.first)
+        model.update(game) { $0.engine = "custom" }
+        XCTAssertEqual(model.toolkit(for: game)?.kind, .rosetta)
+    }
+
+    func testANativeFolderOrAnOlderAppKeepsTheChosenDefault() throws {
         for model in [try model(customNative: true), try model(builtInNative: false)] {
-            model.tellOlderEngine()
-            XCTAssertNil(model.preferences.olderEngineTold)
-            XCTAssertFalse(rows(model).contains { $0.id == "engineUseNative" })
+            XCTAssertEqual(model.defaultEngine, .custom)
+            XCTAssertEqual(try defaultChoices(model).selected, 1)
         }
     }
 
@@ -93,6 +98,25 @@ final class NativeEngineChoiceTests: XCTestCase {
         XCTAssertEqual(model.state(of: game), .installed(outdated: false))
     }
 
+    func testTheMainButtonInstallsAnOlderGameAndTheOlderCopyStaysPlayable() throws {
+        let model = try model()
+        let game = try XCTUnwrap(model.games.first)
+        try installOlderCopy(of: game, in: model)
+        model.update(game) { $0.engine = "custom" }
+        var started: [String] = []
+        model.unlockStarter = { game, _ in
+            started.append(game.id)
+            return StoppedUnlock()
+        }
+        XCTAssertTrue(model.canPlayOlder(game, .installed(outdated: false)))
+        XCTAssertTrue(model.canPlayOlder(game, .failed("x")))
+        XCTAssertFalse(model.canPlayOlder(game, .queued))
+        model.primaryAction(game)
+        XCTAssertEqual(started, [game.id])
+        XCTAssertEqual(model.toolkit(for: game)?.kind, .native)
+        XCTAssertNil(model.starting)
+    }
+
     private func settingsRowIDs(_ model: AppModel) -> [String] {
         model.open(.settings)
         return model.panelCategories().flatMap(\.rows).map(\.id)
@@ -109,7 +133,7 @@ final class NativeEngineChoiceTests: XCTestCase {
         for asItIs in [false, true] {
             model.toast = nil
             model.play(game, asItIs: asItIs)
-            XCTAssertEqual(model.toast?.text, "\(game.name) was made with the older engine and needs Rosetta, which this Mac does not have. You can make it again as a native version.")
+            XCTAssertEqual(model.toast?.text, "\(game.name) was made with the older engine and needs Rosetta, which this Mac does not have. Choose Install to make its native version.")
             XCTAssertNil(model.starting)
             XCTAssertFalse(settingsRowIDs(model).contains("rosetta"))
         }

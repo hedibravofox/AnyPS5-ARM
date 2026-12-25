@@ -122,7 +122,6 @@ struct Preferences: Codable, Equatable {
     /// Settings › Engine › Update from Git Before Playing: the checkout's remote asked before each
     /// game starts; nil is off, as on Windows and Linux.
     var engineGitBeforePlay: Bool?
-    var olderEngineTold: String?
     /// Settings → Game Library: new games unlocked in the background (PrepareQueue); nil means on.
     var prepareNewGames: Bool?
     /// Settings › Library › Emulator games: the games folders' PS1, PS2 and PS3 discs are listed
@@ -1931,7 +1930,7 @@ final class AppModel: ObservableObject {
         switch result {
         case .success:
             Sounds.shared.play(.unlocked)
-            show(game.name + " · " + T.text(.ready), symbol: "lock.open.fill")
+            show(game.name + " · " + T.text(.ready), symbol: "checkmark.circle.fill")
             if playAfterUnlock == id {
                 playAfterUnlock = nil
                 play(game)
@@ -2629,6 +2628,8 @@ final class AppModel: ObservableObject {
             if let platform = game.retro?.platform { chooseStandaloneEmulator(platform) }
         case .installed where game.retro != nil:
             play(game)
+        case .installed where canMakeNative(game), .failed where canMakeNative(game):
+            makeNative(game)
         case .installed:
             // A copy made by another engine is rebuilt on the way (play); a game someone the
             // user knows already plays asks first whether to join theirs.

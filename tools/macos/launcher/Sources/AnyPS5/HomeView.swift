@@ -469,8 +469,6 @@ struct TileRow: View {
                                 .foregroundStyle(.white)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
-                            // The state is only an icon here (the hero says it in words). A plain
-                            // locked game shows none, its tile carries the padlock already.
                             if tile.folder == nil { StateLabel(state: model.state(of: game), game: game, iconOnly: true) }
                         }
                         .legible(12)
@@ -548,7 +546,7 @@ struct GameTile: View {
         case .locked, .unreadable, .failed:
             ZStack(alignment: .bottomTrailing) {
                 Color.black.opacity(0.42)
-                Image(systemName: state == .unreadable ? "xmark.octagon.fill" : (state == .locked ? "lock.fill" : "exclamationmark.triangle.fill"))
+                Image(systemName: state == .unreadable ? "xmark.octagon.fill" : (state == .locked ? "arrow.down" : "exclamationmark.triangle.fill"))
                     .font(.system(size: size * 0.13, weight: .semibold))
                     .foregroundStyle(.white)
                     .padding(size * 0.08)
@@ -592,8 +590,6 @@ struct StateLabel: View {
     let state: GameState
     /// The game it is about, for what the background preparation adds.
     var game: Game? = nil
-    /// Only the state's icon, no words (the tile row). A plain locked game shows none there, its
-    /// tile carries the padlock already. The words stay the icon's accessibility label.
     var iconOnly = false
     @EnvironmentObject private var model: AppModel
     @Environment(\.scale) private var scale
@@ -602,7 +598,7 @@ struct StateLabel: View {
         let (symbol, text, tint): (String, String, Color) = {
             switch state {
             case .locked where model.prepare.pending.contains(game?.id ?? ""): return ("clock", TPrep.text(.waitingToPrepare), .white.opacity(0.75))
-            case .locked: return ("lock.fill", T.text(.locked), .white.opacity(0.75))
+            case .locked: return ("arrow.down.circle", T.text(.locked), .white.opacity(0.75))
             case .unreadable: return ("xmark.octagon.fill", T.text(.unreadableDump), Color(red: 1, green: 0.6, blue: 0.55))
             case .needsEmulator: return ("gearshape.fill", TRetro.text(.retroEmulatorNeeded), .white.opacity(0.75))
             case .queued: return ("clock", T.text(.queued), .white.opacity(0.75))
@@ -613,6 +609,7 @@ struct StateLabel: View {
                 return model.prepare.paused ? ("pause.circle.fill", TPrep.text(.preparingPaused), .white.opacity(0.75)) : ("arrow.down.circle.fill", TPrep.text(.preparing), model.accent)
             case .installing(let step, _): return ("arrow.down.circle.fill", step.title, model.accent)
             case .failed: return ("exclamationmark.triangle.fill", T.text(.failed), Color(red: 1, green: 0.6, blue: 0.55))
+            case .installed where game.map(model.canMakeNative) == true: return ("arrow.down.circle", T.text(.locked), .white.opacity(0.75))
             case .installed(let outdated): return (outdated ? "arrow.triangle.2.circlepath" : "checkmark.circle.fill", outdated ? T.text(.updateAvailable) : T.text(.ready), outdated ? Color(red: 1, green: 0.82, blue: 0.4) : .white.opacity(0.75))
             case .starting: return ("hourglass", T.text(.starting), model.accent)
             case .running: return ("play.circle.fill", T.text(.running), model.accent)
@@ -636,7 +633,6 @@ struct StateLabel: View {
         }
     }
 
-    /// The tile row shows no icon for a plain locked game: its tile carries the padlock already.
     static func iconOnlyHidden(_ state: GameState, waitingToPrepare: Bool) -> Bool {
         if case .locked = state { return !waitingToPrepare }
         return false
@@ -719,6 +715,13 @@ struct HeroInfo: View {
                         .textSelection(.enabled)
                         .frame(maxWidth: 520 * scale, alignment: .leading)
                         .legible(12)
+                } else if installsNative(state) {
+                    Text(TNative.text(.installDetail))
+                        .font(.display(14 * scale))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .lineLimit(4)
+                        .frame(maxWidth: 520 * scale, alignment: .leading)
+                        .legible(12)
                 } else if let diagnosis = model.diagnoses[game.id] {
                     Label(diagnosis.summary, systemImage: "exclamationmark.triangle.fill")
                         .font(.display(14 * scale))
@@ -764,9 +767,14 @@ struct HeroInfo: View {
         }
     }
 
+    private func installsNative(_ state: GameState) -> Bool {
+        if case .installed = state { return model.canMakeNative(game) }
+        return false
+    }
+
     private func primaryTitle(_ state: GameState) -> String {
         switch state {
-        case .installed: return T.text(.play)
+        case .installed: return installsNative(state) ? T.text(.unlock) : T.text(.play)
         case .needsEmulator: return TRetro.text(.retroChooseEmulator)
         case .locked, .unreadable: return T.text(.unlock)
         case .failed: return T.text(.retry)
@@ -807,9 +815,9 @@ struct HeroInfo: View {
 
     private func primarySymbol(_ state: GameState) -> String {
         switch state {
-        case .installed: return "play.fill"
+        case .installed: return installsNative(state) ? "square.and.arrow.down" : "play.fill"
         case .needsEmulator: return "gearshape.fill"
-        case .locked, .unreadable: return "lock.open.fill"
+        case .locked, .unreadable: return "square.and.arrow.down"
         case .failed: return "arrow.clockwise"
         case .installing, .queued: return "xmark"
         case .starting: return "hourglass"

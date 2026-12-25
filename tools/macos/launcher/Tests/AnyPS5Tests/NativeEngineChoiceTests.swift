@@ -71,10 +71,7 @@ final class NativeEngineChoiceTests: XCTestCase {
         }
     }
 
-    func testAnInstalledOlderGameOffersItsNativeVersionWhateverEngineIsChosen() throws {
-        let model = try model()
-        let game = try XCTUnwrap(model.games.first)
-        XCTAssertFalse(model.canMakeNative(game))
+    private func installOlderCopy(of game: Game, in model: AppModel, toolkit: String = "0.2.43-bbbbbbbbbbbb") throws {
         let root = try XCTUnwrap(model.root(of: game))
         let bundle = Installer.bundle(for: game, root: root, kind: .rosetta)
         let resources = bundle.appendingPathComponent("Contents/Resources")
@@ -83,10 +80,52 @@ final class NativeEngineChoiceTests: XCTestCase {
         try Data().write(to: bundle.appendingPathComponent("Contents/MacOS/eboot"))
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        try encoder.encode(InstallRecord(source: game.folder.path, titleID: game.titleID, toolkit: "0.2.43-bbbbbbbbbbbb", date: Date())).write(to: resources.appendingPathComponent("anyps5-install.json"))
+        try encoder.encode(InstallRecord(source: game.folder.path, titleID: game.titleID, toolkit: toolkit, date: Date())).write(to: resources.appendingPathComponent("anyps5-install.json"))
         model.preview(games: model.games, root: root)
+    }
+
+    func testAnInstalledOlderGameOffersItsNativeVersionWhateverEngineIsChosen() throws {
+        let model = try model()
+        let game = try XCTUnwrap(model.games.first)
+        XCTAssertFalse(model.canMakeNative(game))
+        try installOlderCopy(of: game, in: model)
         XCTAssertTrue(model.canMakeNative(game))
         XCTAssertEqual(model.state(of: game), .installed(outdated: false))
+    }
+
+    private func settingsRowIDs(_ model: AppModel) -> [String] {
+        model.open(.settings)
+        return model.panelCategories().flatMap(\.rows).map(\.id)
+    }
+
+    func testAnOlderGameWithoutRosettaSaysHowToGoOnAndDoesNotStart() throws {
+        let saved = T.language
+        defer { T.language = saved }
+        T.language = .english
+        let model = try model()
+        let game = try XCTUnwrap(model.games.first)
+        try installOlderCopy(of: game, in: model)
+        model.rosettaInstalled = { false }
+        for asItIs in [false, true] {
+            model.toast = nil
+            model.play(game, asItIs: asItIs)
+            XCTAssertEqual(model.toast?.text, "\(game.name) was made with the older engine and needs Rosetta, which this Mac does not have. You can make it again as a native version.")
+            XCTAssertNil(model.starting)
+            XCTAssertFalse(settingsRowIDs(model).contains("rosetta"))
+        }
+        XCTAssertTrue(model.canMakeNative(game))
+    }
+
+    func testAnOlderGameWithRosettaGoesOnToItsRebuild() throws {
+        let model = try model()
+        let game = try XCTUnwrap(model.games.first)
+        try installOlderCopy(of: game, in: model, toolkit: "0.2.42-cccccccccccc")
+        model.rosettaInstalled = { true }
+        XCTAssertTrue(model.needsRebuild(game))
+        model.play(game)
+        XCTAssertFalse(model.rosettaMissing)
+        XCTAssertTrue(settingsRowIDs(model).contains("rosetta"))
+        XCTAssertEqual(model.toast?.text, PT.format(.rebuildingFirst, game.name))
     }
 
     func testUpdateFromGitRestsWhileTheAppsEngineIsNative() throws {

@@ -371,9 +371,7 @@ extension AppModel {
         // Now playing, after Discord's two rows, as on Windows and Linux.
         if let discord = behaviour.firstIndex(where: { $0.id == "discordJoin" }) { behaviour.insert(contentsOf: nowPlayingSettingsRows(), at: discord + 1) }
         let rosettaUsed = builtInToolkit?.kind != .native || installedRecords.values.contains { ($0.kind ?? .rosetta) == .rosetta }
-        if rosettaUsed, rosettaMissing {
-            behaviour.append(PanelRow(id: "rosetta", title: T.text(.rosettaInstall), detail: T.text(.rosettaMissing), symbol: "cpu", kind: .action(destructive: false) { [weak self] in self?.installRosetta() }))
-        } else if rosettaUsed {
+        if rosettaUsed, !rosettaMissing {
             behaviour.append(PanelRow(id: "rosetta", title: T.text(.rosettaInstalled), symbol: "checkmark.seal", kind: .info("")))
         }
 

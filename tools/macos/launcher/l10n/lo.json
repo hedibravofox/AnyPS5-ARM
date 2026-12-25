@@ -177,8 +177,6 @@
   "profileName": "ຊື່ໂປຣໄຟລ໌",
   "behaviour": "ພຶດຕິກຳ",
   "hideWhilePlaying": "ເຊື່ອງຕົວເປີດເກມ (Launcher) ໃນຂະນະທີ່ເກມກຳລັງເຮັດວຽກຢູ່",
-  "rosettaMissing": "ເກມຕ່າງໆເຮັດວຽກຜ່ານ Rosetta, ເຊິ່ງ Mac ເຄື່ອງນີ້ຍັງບໍ່ທັນມີ.",
-  "rosettaInstall": "ຕິດຕັ້ງ Rosetta",
   "rosettaInstalled": "ຕິດຕັ້ງ Rosetta ແລ້ວ",
   "moveToApplications": "ຍ້າຍ AnyPS5 ໄປໄວ້ໃນໂຟນເດີ Applications (ແອັບພລິເຄຊັນ)",
   "moveToApplicationsText": "macOS ຈະເປີດແອັບທີ່ດາວໂຫຼດມາ ຈາກສຳເນົາທີ່ຖືກລັອກໄວ້ ແລະ ອ່ານໄດ້ພຽງຢ່າງດຽວ (read-only). ໃຫ້ຂ້ອຍຍ້າຍມັນໄປໄວ້ໃນໂຟນເດີ Applications (ແອັບພລິເຄຊັນ) ແລ້ວເປີດຂຶ້ນມາໃໝ່, ເພື່ອບໍ່ໃຫ້ມັນມາລົບກວນເຈົ້າອີກ.",

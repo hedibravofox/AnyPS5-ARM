@@ -31,6 +31,8 @@ struct AddressEntry {
 };
 
 inline constexpr std::uint32_t BufferIndex = 0u;
+inline constexpr std::uint32_t MeshRecordsBufferIndex = 2u;
+inline constexpr std::uint32_t MeshRecordsSlots = 3u;
 inline constexpr std::uint32_t AddressBytes = sizeof(AddressEntry);
 inline constexpr std::uint32_t HandleBytes = 8u;
 inline constexpr std::uint32_t SlotBytes = 8u;

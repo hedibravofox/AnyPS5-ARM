@@ -515,6 +515,9 @@ void encodeBinding(Writer& writer, const DescriptorBinding& binding) {
     writer.Flags(binding.bufferRead);
     writer.Values(std::span<const std::uint32_t>(binding.bufferExtent));
     writer.List(binding.imageOverwrites, [](Writer& out, const ImageOverwrite& proof) { encodeOverwrite(out, proof); });
+    writer.Value(binding.tableOffset);
+    writer.Value(binding.tableStride);
+    writer.Value(binding.tableElements);
 }
 
 void decodeBinding(Reader& reader, DescriptorBinding& binding) {
@@ -546,6 +549,9 @@ void decodeBinding(Reader& reader, DescriptorBinding& binding) {
     reader.Flags(binding.bufferRead);
     reader.Values(binding.bufferExtent);
     reader.List(binding.imageOverwrites, 133, [](Reader& in, ImageOverwrite& proof) { decodeOverwrite(in, proof); });
+    reader.Value(binding.tableOffset);
+    reader.Value(binding.tableStride);
+    reader.Value(binding.tableElements);
 }
 
 void encodeSlotUses(Writer& writer, const MslSlotUses& slots) {

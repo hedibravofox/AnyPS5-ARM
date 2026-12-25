@@ -1624,7 +1624,7 @@ public:
             if (inputInfo.pixel->QuadMasked()) result.source += QuadCoverage();
         } else if (meshStage) {
             meshEntry = MeshEntry();
-            result.source += std::string(MslMeshPrelude()) + MslMeshInterface(meshLayout);
+            result.source += MslMeshSlots(target.argumentTable) + std::string(MslMeshPrelude()) + MslMeshInterface(meshLayout);
             result.source += "static void aps5_guest_mesh(" + Parameters(ParameterUse::GuestVertex) + ", constant aps5_mesh_slot* aps5_records, thread aps5_mesh_lane* aps5_mesh" + (ldsDwords != 0u ? ", threadgroup uint* aps5_lds" : "") + ")\n{\n";
         } else {
             result.source += "kernel void main0(";

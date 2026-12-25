@@ -189,6 +189,19 @@ void CheckMesh() {
     request.layout.pushConstantSizeBytes = MeshDrawPushOffsetBytes;
     request.graphics = GraphicsCompileContext{0u, {}, MeshConfiguration{4u, 1u, 3u, 3u, 1u, 64u, 128u, 0u, 4u}, std::nullopt, {}};
     const auto forms = CheckForms(request, "a mesh program");
+    const auto placed = [](const std::string& source) {
+        for (std::uint32_t slot = 0; slot < ArgumentTableAbi::MeshRecordsSlots; ++slot) {
+            if (CountText(source, "#define APS5_SLOT_2_" + std::to_string(slot) + " " + std::to_string(slot) + "u\n") != 1u) return false;
+        }
+        return CountText(source, "#define APS5_SLOT_2_") == ArgumentTableAbi::MeshRecordsSlots;
+    };
+    Check(placed(forms.source), "a mesh program does not place its records itself");
+    const auto passthrough = [&](bool argumentTable) {
+        auto target = request.target;
+        target.argumentTable = argumentTable;
+        return MslSource(BuildMeshPassthroughVertexShader(forms.result, {}, target, false), "a mesh pass-through");
+    };
+    Check(CountText(passthrough(false), "#define APS5_SLOT_2_") == 0u && placed(passthrough(true)), "a mesh pass-through does not place its records in the new form alone");
     Check(CountText(forms.source, "APS5_SLOT_2_") != 0u && CountText(forms.source, "aps5_records [[buffer(2)]]") == 1u && CountText(forms.source, "aps5_set0 [[buffer(0)]]") == 1u, "a mesh program does not keep its records beside its table");
 }
 

@@ -35,7 +35,7 @@ RecompileResult BuildMeshPassthroughVertexShader(const RecompileResult& mesh, co
         parameters.push_back({input.location, static_cast<std::uint32_t>(found - mesh.parameterExports.begin()) + 1u, found == mesh.parameterExports.end()});
     }
     const auto recordSlots = static_cast<std::uint32_t>(mesh.parameterExports.size()) + 1u;
-    std::vector<std::uint32_t> key{recordSlots, layered ? 1u : 0u, mesh.hostSubgroupSize};
+    std::vector<std::uint32_t> key{recordSlots, (layered ? 1u : 0u) | (target.argumentTable ? 2u : 0u), mesh.hostSubgroupSize};
     for (const auto& parameter : parameters) key.insert(key.end(), {parameter.location, parameter.slot, parameter.missing ? 1u : 0u});
     static std::mutex cacheMutex;
     static std::map<std::vector<std::uint32_t>, RecompileResult> cache;
@@ -44,7 +44,7 @@ RecompileResult BuildMeshPassthroughVertexShader(const RecompileResult& mesh, co
     RecompileResult result;
     NoteCompiledProgram(false);
     result.meshEmulation = MeshEmulationRole::Passthrough;
-    auto written = MslMeshPassthrough(recordSlots, parameters, layered);
+    auto written = MslMeshPassthrough(recordSlots, parameters, layered, target.argumentTable);
     result.msl = PackMslModuleWords(written);
     result.facts = std::move(written.facts);
     result.hostSubgroupSize = mesh.hostSubgroupSize;

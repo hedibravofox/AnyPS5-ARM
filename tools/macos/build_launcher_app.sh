@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds AnyPS5.app, the PS5-style launcher that finds game dumps, unlocks (converts) them and starts them.
+# Builds "AnyPS5 for Mac.app", the PS5-style launcher that finds game dumps, unlocks (converts) them and starts them.
 #
 #     tools/macos/build_launcher_app.sh <build dir> <translator build dir> <output dir>
 #
@@ -18,7 +18,7 @@ translator="$(cd "$2" && pwd)"
 mkdir -p "$3"
 output="$(cd "$3" && pwd)"
 source="$root/tools/macos/launcher"
-app="$output/AnyPS5.app"
+app="$output/AnyPS5 for Mac.app"
 version="$(toolkit_release_version "$root")"
 # The release keys the app trusts for its updates (docs/dev/SIGNED_UPDATES.md) must be the ones
 # in tools/release/release-signing.pub.
@@ -84,8 +84,8 @@ cat > "$app/Contents/Info.plist" <<EOF
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>AnyPS5</string>
-    <key>CFBundleDisplayName</key><string>AnyPS5</string>
+    <key>CFBundleName</key><string>AnyPS5 for Mac</string>
+    <key>CFBundleDisplayName</key><string>AnyPS5 for Mac</string>
     <key>CFBundleIdentifier</key><string>org.anyps5.launcher</string>
     <key>CFBundleExecutable</key><string>AnyPS5</string>
     <key>CFBundlePackageType</key><string>APPL</string>
@@ -97,9 +97,9 @@ cat > "$app/Contents/Info.plist" <<EOF
     <key>NSHighResolutionCapable</key><true/>
     <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
     <key>GCSupportsControllerUserInteraction</key><true/>
-    <key>NSMicrophoneUsageDescription</key><string>AnyPS5 sends your voice to your friends in AnyTogether parties and calls while your microphone is on.</string>
-    <key>NSAppleEventsUsageDescription</key><string>AnyPS5 asks Spotify and Music what is playing and sends them play, pause, next and previous for the Now playing card in the menu over a game.</string>
-    <key>NSLocalNetworkUsageDescription</key><string>AnyPS5 finds your phone on this network so it can be used as a controller.</string>
+    <key>NSMicrophoneUsageDescription</key><string>AnyPS5 for Mac sends your voice to your friends in AnyTogether parties and calls while your microphone is on.</string>
+    <key>NSAppleEventsUsageDescription</key><string>AnyPS5 for Mac asks Spotify and Music what is playing and sends them play, pause, next and previous for the Now playing card in the menu over a game.</string>
+    <key>NSLocalNetworkUsageDescription</key><string>AnyPS5 for Mac finds your phone on this network so it can be used as a controller.</string>
     <key>NSBonjourServices</key><array><string>_anyps5-remote._tcp</string></array>
     <key>CFBundleURLTypes</key>
     <array>

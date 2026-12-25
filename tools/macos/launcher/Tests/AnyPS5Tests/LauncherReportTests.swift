@@ -51,7 +51,7 @@ final class LauncherReportTests: XCTestCase {
         await found(model, crash)
         XCTAssertEqual(model.overlay, .launcherReport)
         XCTAssertEqual(model.menuIndex, 0, "Save Report first")
-        XCTAssertEqual(model.launcherReport?.headline, "AnyPS5 closed unexpectedly")
+        XCTAssertEqual(model.launcherReport?.headline, "AnyPS5 for Mac closed unexpectedly")
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "nothing is written before the user presses it")
         XCTAssertTrue(model.handle(.select))
         XCTAssertEqual(opened, [], "no page opens")
@@ -77,10 +77,10 @@ final class LauncherReportTests: XCTestCase {
     func testAStallShowsItsLength() async throws {
         let model = try model()
         await found(model, LauncherProblem(kind: .hang, at: Date(), version: "0.2.26", platform: "macOS", stalledMs: 12_300, recovered: true))
-        XCTAssertEqual(model.launcherReport?.headline, "AnyPS5 froze for 12 seconds")
+        XCTAssertEqual(model.launcherReport?.headline, "AnyPS5 for Mac froze for 12 seconds")
         let stuck = try self.model()
         await found(stuck, LauncherProblem(kind: .hang, at: Date(), version: "0.2.26", platform: "macOS", stalledMs: 6_000))
-        XCTAssertEqual(stuck.launcherReport?.headline, "AnyPS5 froze and was closed")
+        XCTAssertEqual(stuck.launcherReport?.headline, "AnyPS5 for Mac froze and was closed")
     }
 
     func testNotNowPutsItAsideAndEscJustCloses() async throws {

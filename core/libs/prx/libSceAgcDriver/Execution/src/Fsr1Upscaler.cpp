@@ -1,4 +1,4 @@
-#include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/ImageHandles.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Fsr1Upscaler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
@@ -10,7 +10,6 @@
 #include <span>
 #include <stdexcept>
 #include <stdint.h>
-#include <string>
 #include <utility>
 
 #define A_CPU 1
@@ -55,10 +54,6 @@ bool narrow(VkFormat format) {
     }
 }
 
-void check(VkResult result, const char* operation) {
-    if (result != VK_SUCCESS) throw std::runtime_error(std::string("FSR 1: ") + operation + " failed (" + std::to_string(static_cast<int>(result)) + ")");
-}
-
 }
 
 Fsr1Upscaler::Fsr1Upscaler(const Graphics::Context& context, VkFormat destinationFormat, float sharpness) : context(context), sharpness(sharpness) {
@@ -79,7 +74,7 @@ Fsr1Upscaler::Fsr1Upscaler(const Graphics::Context& context, VkFormat destinatio
         samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
         samplerInfo.addressModeU = samplerInfo.addressModeV = samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         samplerInfo.maxLod = 0.0f;
-        check(NativeFunction<PFN_vkCreateSampler>(context, "vkCreateSampler")(context.device, &samplerInfo, nullptr, &sampler), "vkCreateSampler");
+        sampler = Graphics::MakeSampler(context, samplerInfo, "vkCreateSampler FSR 1");
         passes.reserve(2);
         passes.emplace_back(context, Graphics::InternalComputeProgram{"FSR 1 EASU", FSR1_EASU_MSL, {8, 8, 1}, Bindings, sizeof(EasuConstants), {}});
         passes.emplace_back(context, Graphics::InternalComputeProgram{"FSR 1 RCAS", FSR1_RCAS_MSL, {8, 8, 1}, Bindings, sizeof(RcasConstants), {}});
@@ -115,22 +110,21 @@ Fsr1Upscaler::Image Fsr1Upscaler::makeImage(VkExtent2D extent, VkImageUsageFlags
     info.usage = usage;
     info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    check(NativeFunction<PFN_vkCreateImage>(context, "vkCreateImage")(context.device, &info, nullptr, &made.image), "vkCreateImage");
+    made.image = Graphics::MakeImage(context, info, "vkCreateImage FSR 1");
     try {
-        VkMemoryRequirements requirements{};
-        NativeFunction<PFN_vkGetImageMemoryRequirements>(context, "vkGetImageMemoryRequirements")(context.device, made.image, &requirements);
+        const auto requirements = Graphics::ImageRequirements(context, made.image);
         VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         allocation.allocationSize = requirements.size;
         allocation.memoryTypeIndex = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         made.memory = Graphics::AllocateImageMemory(context, allocation, requirements.memoryTypeBits, "vkAllocateMemory FSR 1", &made.memoryType);
         made.bytes = allocation.allocationSize;
-        check(NativeFunction<PFN_vkBindImageMemory>(context, "vkBindImageMemory")(context.device, made.image, made.memory, 0), "vkBindImageMemory");
+        Graphics::BindImage(context, made.image, made.memory, 0, "vkBindImageMemory FSR 1");
         VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         viewInfo.image = made.image;
         viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
         viewInfo.format = workFormat;
         viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &made.view), "vkCreateImageView");
+        made.view = Graphics::MakeImageView(context, viewInfo, "vkCreateImageView FSR 1");
     } catch (...) {
         destroy(made);
         throw;
@@ -139,8 +133,8 @@ Fsr1Upscaler::Image Fsr1Upscaler::makeImage(VkExtent2D extent, VkImageUsageFlags
 }
 
 void Fsr1Upscaler::destroy(Image& image) noexcept {
-    if (image.view != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, image.view, nullptr);
-    if (image.image != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, image.image, nullptr);
+    Graphics::DestroyImageView(context, image.view);
+    Graphics::DestroyImage(context, image.image);
     if (image.memory != VK_NULL_HANDLE) Graphics::ReleaseImageMemory(context, image.memory, image.bytes, image.memoryType);
     image = Image{};
 }
@@ -154,7 +148,7 @@ void Fsr1Upscaler::releaseImages() noexcept {
 void Fsr1Upscaler::release() noexcept {
     releaseImages();
     passes.clear();
-    if (sampler != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroySampler>(context, "vkDestroySampler")(context.device, sampler, nullptr);
+    Graphics::DestroySampler(context, sampler);
     sampler = VK_NULL_HANDLE;
 }
 

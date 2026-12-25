@@ -484,10 +484,6 @@ ProgramRequirements AnalyzeProgramRequirements(const IrProgram& program) {
                     if (program.Info().scratchDwords == 0u) {
                         throw std::runtime_error("scratch operation has no per-thread storage");
                     }
-                    requirements.functionScratch = true;
-                }
-                if (program.Resources().memoryInfo.at(memoryIndex).kind == ResourceKind::Flat && program.Resources().stage == IrShaderStage::Compute && program.Info().scratchDwords != 0u) {
-                    requirements.functionScratch = true;
                 }
                 if (program.Resources().memoryInfo.at(memoryIndex).kind == ResourceKind::Flat && program.Resources().stage == IrShaderStage::Compute && addressAccess == AddressAccess::Atomic && inst->Type() == IrType::U64) {
                     requirements.ldsLock = true;

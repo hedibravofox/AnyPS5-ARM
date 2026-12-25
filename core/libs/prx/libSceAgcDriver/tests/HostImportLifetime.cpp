@@ -192,7 +192,6 @@ public:
         Require(tracking == nullptr, "host import tracking is already active");
         tracking = &calls;
         context.deviceProc = deviceProc;
-        context.functions = nullptr;
         std::lock_guard gpu(GpuMutex());
         recorder = std::make_unique<Recorder>(context);
         recorder->Activate();

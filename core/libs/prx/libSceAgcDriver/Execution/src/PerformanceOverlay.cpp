@@ -5,6 +5,7 @@
 #include "prx/libSceAgcDriver/Execution/include/Presentation.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PqToSdr.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalCompute.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RenderCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/shaders/PerformanceOverlayFrag_msl.h"
@@ -1084,11 +1085,11 @@ OverlayRect PerformanceOverlay::RecordRects(VkCommandBuffer commands, std::size_
     state.SetViewport(context, {0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f});
     state.SetScissor(context, area);
     const OverlayParameters parameters{OverlayPalette(format, colorSpace), {static_cast<float>(extent.width), static_cast<float>(extent.height)}};
-    context.Function<PFN_vkCmdPushConstants>("vkCmdPushConstants")(commands, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(parameters), &parameters);
+    Metal::PushConstants(commands, 0, std::as_bytes(std::span(&parameters, 1)));
     const VkBuffer buffer = slot.rects->Handle();
     const VkDeviceSize offset = 0;
-    context.Function<PFN_vkCmdBindVertexBuffers>("vkCmdBindVertexBuffers")(commands, 0, 1, &buffer, &offset);
-    context.Function<PFN_vkCmdDraw>("vkCmdDraw")(commands, 4, static_cast<std::uint32_t>(layout.rects.size()), 0, 0);
+    Metal::BindVertexBuffers(commands, 0, std::span(&buffer, 1), std::span(&offset, 1));
+    Metal::Draw(commands, 4, static_cast<std::uint32_t>(layout.rects.size()), 0, 0);
     Graphics::RecordEndRenderPass(context, commands);
     return layout.bounds;
 }

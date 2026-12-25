@@ -240,7 +240,6 @@ struct DeferredFreeFixture {
     explicit DeferredFreeFixture(const AgcDriver::Graphics::Context& device) : context(device), deferring(device) {
         using namespace AgcDriver::Graphics;
         deferring.deviceProc = DeferDestructionToIdle(context.device, context.deviceProc);
-        deferring.functions = nullptr;
         Require(deferring.deviceProc != nullptr, "deferred destruction was not set up for the Metal device");
         Require(DeferredObjects(context.device) == 0, "a new deferred destruction registry held objects");
         tracked = TrackSubmissionsForDeferredDestruction();

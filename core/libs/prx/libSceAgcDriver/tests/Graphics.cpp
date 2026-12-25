@@ -10007,7 +10007,6 @@ void sampleOrderTests() {
     {
         auto context = capable();
         const auto stateHooks = CommandStateLog::stateFunctions();
-        context.functions = &stateHooks;
         const ObservedFunctionsScope observing(&stateHooks);
         context.deviceProc = depthOrderProc;
         const MockCommandProcScope commandsThrough10519(depthOrderProc);
@@ -10063,7 +10062,6 @@ void staticDiscardPipelineTests() {
     auto context = mockContext();
     context.depthBounds = true;
     const auto functions = CommandStateLog::stateFunctions();
-    context.functions = &functions;
     const ObservedFunctionsScope observing(&functions);
     context.limits.maxColorAttachments = 1;
     context.limits.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT;
@@ -14841,7 +14839,6 @@ void commandStateTests() {
     constexpr auto both = VK_STENCIL_FACE_FRONT_AND_BACK;
     const auto functions = stateFunctions();
     auto context = mockContext();
-    context.functions = &functions;
     const ObservedFunctionsScope observing(&functions);
     stateLog.clear();
     statePipelines.clear();
@@ -15061,7 +15058,6 @@ void commandStateTests() {
         pipelineContext.deviceProc = sampleLocationProc;
         const MockCommandProcScope commandsThrough16441(sampleLocationProc);
         pipelineContext.device = makeHandle<VkDevice>();
-        pipelineContext.functions = &functions;
         pipelineContext.depthBounds = true;
         pipelineContext.limits.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT;
         pipelineContext.limits.framebufferDepthSampleCounts = VK_SAMPLE_COUNT_1_BIT;

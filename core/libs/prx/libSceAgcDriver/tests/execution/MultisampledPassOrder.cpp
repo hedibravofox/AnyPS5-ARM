@@ -54,7 +54,6 @@ public:
         Context captured = base;
         captured.bufferPool.reset();
         captured.deviceProc = resolve;
-        captured.functions = nullptr;
         return captured;
     }
     static std::vector<Barrier> Take() { return std::exchange(barriers, {}); }

@@ -3441,7 +3441,7 @@ void ShaderResources::buildComplete() {
                 writes.push_back(write);
             }
             if (keptWrites.empty()) {
-                NativeResolved(context, &DeviceFunctions::updateDescriptorSets, "vkUpdateDescriptorSets")(context.device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
+                NativeFunction<PFN_vkUpdateDescriptorSets>(context, "vkUpdateDescriptorSets")(context.device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
             } else {
                 std::vector<VkWriteDescriptorSet> made;
                 made.reserve(writes.size());
@@ -3453,7 +3453,7 @@ void ShaderResources::buildComplete() {
                     }
                     made.push_back(writes[index]);
                 }
-                if (!made.empty()) NativeResolved(context, &DeviceFunctions::updateDescriptorSets, "vkUpdateDescriptorSets")(context.device, static_cast<std::uint32_t>(made.size()), made.data(), 0, nullptr);
+                if (!made.empty()) NativeFunction<PFN_vkUpdateDescriptorSets>(context, "vkUpdateDescriptorSets")(context.device, static_cast<std::uint32_t>(made.size()), made.data(), 0, nullptr);
             }
             for (auto& table : tableWrites) table.written = table.recorded;
         }
@@ -5970,7 +5970,7 @@ DescriptorCache::SetAllocation DescriptorCache::Allocate(VkDescriptorSetLayout l
         if (capacity == ChainPoolSizes.end() || size.descriptorCount > capacity->descriptorCount) fits = false;
     }
     std::lock_guard lock(mutex);
-    const auto allocate = NativeResolved(context, &DeviceFunctions::allocateDescriptorSets, "vkAllocateDescriptorSets");
+    const auto allocate = NativeFunction<PFN_vkAllocateDescriptorSets>(context, "vkAllocateDescriptorSets");
     const std::uint32_t variable = variableCount.value_or(0u);
     VkDescriptorSetVariableDescriptorCountAllocateInfoEXT variableInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO_EXT};
     variableInfo.descriptorSetCount = 1;
@@ -8576,7 +8576,7 @@ std::size_t ShaderResources::writeDrawSets(DrawBindings& result, const BdaResour
         }
     }
     Require(nextWrite == writes.end(), "draw snapshot writes disagree with their descriptor bindings");
-    NativeResolved(context, &DeviceFunctions::updateDescriptorSets, "vkUpdateDescriptorSets")(context.device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
+    NativeFunction<PFN_vkUpdateDescriptorSets>(context, "vkUpdateDescriptorSets")(context.device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
     if (sliced) {
         VerifyArgumentSlice(result.slices[0], result.allocation.set);
         VerifyArgumentSlice(result.slices[1], result.fragmentAllocation.set);
@@ -8648,7 +8648,7 @@ void ShaderResources::prepareFaultSlot() const {
         write.pBufferInfo = &descriptorBuffers[fault.buffer];
         writes.push_back(write);
     }
-    if (!writes.empty()) NativeResolved(context, &DeviceFunctions::updateDescriptorSets, "vkUpdateDescriptorSets")(context.device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
+    if (!writes.empty()) NativeFunction<PFN_vkUpdateDescriptorSets>(context, "vkUpdateDescriptorSets")(context.device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
 }
 
 void ShaderResources::requireGuestBuffers(std::span<const MovedBuffer> moved) const {

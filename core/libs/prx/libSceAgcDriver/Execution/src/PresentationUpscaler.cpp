@@ -5,6 +5,7 @@
 #include "prx/libSceAgcDriver/Execution/include/AspectFit.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PresentationPass.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalCompute.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RenderCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/shaders/FsrEasuFrag_msl.h"
@@ -308,9 +309,9 @@ void PresentationUpscaler::draw(VkCommandBuffer commands, VkPipeline drawing, Vk
     const VkRect2D scissor{{0, 0}, extent};
     recording.SetViewport(context, viewport);
     recording.SetScissor(context, scissor);
-    context.Function<PFN_vkCmdBindDescriptorSets>("vkCmdBindDescriptorSets")(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &set, 0, nullptr);
-    context.Function<PFN_vkCmdPushConstants>("vkCmdPushConstants")(commands, pipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, size, parameters);
-    context.Function<PFN_vkCmdDraw>("vkCmdDraw")(commands, 3, 1, 0, 0);
+    Metal::BindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, 0, std::span(&set, 1));
+    Metal::PushConstants(commands, 0, std::span(static_cast<const std::byte*>(parameters), size));
+    Metal::Draw(commands, 3, 1, 0, 0);
     Graphics::RecordEndRenderPass(context, commands);
 }
 

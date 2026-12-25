@@ -80,7 +80,6 @@ void Scenario(Graphics::Context context, bool fail) {
     GuestAllocations::Mutation().Add(block.get(), blockBytes, true, false, true);
     const auto unregister = [&](std::byte*) { GuestAllocations::Mutation().Remove(block.get()); };
     std::unique_ptr<std::byte, decltype(unregister)> registered(block.get(), unregister);
-    context.functions = nullptr;
     context.deviceProc = &Resolve;
     std::uint32_t hostVisibleTypes = 0;
     for (std::uint32_t type = 0; type < context.memory.memoryTypeCount; ++type) {

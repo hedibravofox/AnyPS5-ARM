@@ -68,7 +68,7 @@ struct StateTrace {
     PFN_vkCmdSetScissor scissor = nullptr;
     std::uint32_t viewports = 0;
     std::uint32_t scissors = 0;
-    AgcDriver::Graphics::DeviceFunctions functions;
+    ObservedCommands functions;
 };
 
 StateTrace Trace;
@@ -88,12 +88,11 @@ AgcDriver::Graphics::Context TracedContext(const AgcDriver::VulkanDevice& device
     auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(device);
     Trace.viewport = reinterpret_cast<PFN_vkCmdSetViewport>(context.deviceProc(context.device, "vkCmdSetViewport"));
     Trace.scissor = reinterpret_cast<PFN_vkCmdSetScissor>(context.deviceProc(context.device, "vkCmdSetScissor"));
-    Trace.functions = context.functions != nullptr ? *context.functions : AgcDriver::Graphics::DeviceFunctions{};
+    Trace.functions = {};
     Trace.functions.cmdSetViewport = SetViewport;
     Trace.functions.cmdSetScissor = SetScissor;
     Trace.viewports = 0;
     Trace.scissors = 0;
-    context.functions = &Trace.functions;
     ObservedFunctions().store(&Trace.functions);
     return context;
 }

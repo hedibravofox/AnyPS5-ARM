@@ -1,8 +1,8 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
 #include "prx/libSceAgcDriver/tests/MslText.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -158,7 +158,7 @@ std::size_t Run(AgcDriver::VulkanDevice& device, const std::vector<std::uint32_t
         {0, 0, 0, 128}
     };
     std::vector<std::uint32_t> capabilities(request.target.supportedCapabilities.begin(), request.target.supportedCapabilities.end());
-    if (!int16) std::erase(capabilities, static_cast<std::uint32_t>(spv::CapabilityInt16));
+    if (!int16) std::erase(capabilities, ShaderRecompiler::DeviceFeature::Int16);
     request.target.supportedCapabilities = capabilities;
     request.useCache = false;
     const auto result = ShaderRecompiler::Recompile(request);
@@ -190,7 +190,7 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!TargetHasCapability(device->Target(), spv::CapabilityInt16)) {
+        if (!TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::Int16)) {
             std::puts("skipped, the device has no shaderInt16");
             return VulkanTestSkipped;
         }

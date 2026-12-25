@@ -1,6 +1,6 @@
+#include "DeviceFeature.hpp"
 #include "MslText.hpp"
 #include "Recompiler.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -73,8 +73,8 @@ void Require(bool condition, const std::string& message) {
 }
 
 std::string Compile(std::span<const std::uint32_t> body, const Options& options) {
-    std::vector<std::uint32_t> capabilities{spv::CapabilityShader, spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformShuffle, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess};
-    if (options.arithmetic) capabilities.push_back(spv::CapabilityGroupNonUniformArithmetic);
+    std::vector<std::uint32_t> capabilities{ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::GroupNonUniform, ShaderRecompiler::DeviceFeature::GroupNonUniformBallot, ShaderRecompiler::DeviceFeature::GroupNonUniformShuffle, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess};
+    if (options.arithmetic) capabilities.push_back(ShaderRecompiler::DeviceFeature::GroupNonUniformArithmetic);
     const std::array<std::uint32_t, 4> userData{};
     const std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     std::vector<std::uint32_t> code{AddressZero, DataOne};

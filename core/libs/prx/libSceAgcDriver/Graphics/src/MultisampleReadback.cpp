@@ -1,6 +1,4 @@
-#include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/ComputeCommands.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/InternalCompute.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/shaders/MultisampleReadbackDepth_msl.h"
@@ -8,6 +6,8 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <span>
+#include <string_view>
 
 namespace AgcDriver::Graphics {
 namespace {
@@ -25,50 +25,13 @@ std::uint32_t readbackElementBytes(VkFormat format) {
 
 }
 
-VkPipeline TextureDetiler::multisampleReadbackPipeline(std::uint32_t elementBytes, bool depth) {
+const InternalCompute& TextureDetiler::multisampleReadbackPass(std::uint32_t elementBytes, bool depth) {
     const auto key = elementBytes | (depth ? 32u : 0u);
-    for (const auto& entry : readbackPipelines) if (entry.first == key) return entry.second;
-    if (readbackDescriptorLayout == VK_NULL_HANDLE) {
-        const std::array<VkDescriptorSetLayoutBinding, 2> bindings{{
-            {0u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1u, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-            {1u, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1u, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}
-        }};
-        VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        info.bindingCount = static_cast<std::uint32_t>(bindings.size());
-        info.pBindings = bindings.data();
-        Check(NativeFunction<PFN_vkCreateDescriptorSetLayout>(context, "vkCreateDescriptorSetLayout")(context.device, &info, nullptr, &readbackDescriptorLayout), "vkCreateDescriptorSetLayout multisample readback");
-    }
-    if (readbackPipelineLayout == VK_NULL_HANDLE) {
-        const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0u, 7u * sizeof(std::uint32_t)};
-        VkPipelineLayoutCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        info.setLayoutCount = 1u;
-        info.pSetLayouts = &readbackDescriptorLayout;
-        info.pushConstantRangeCount = 1u;
-        info.pPushConstantRanges = &push;
-        Check(NativeFunction<PFN_vkCreatePipelineLayout>(context, "vkCreatePipelineLayout")(context.device, &info, nullptr, &readbackPipelineLayout), "vkCreatePipelineLayout multisample readback");
-    }
-    auto& module = readbackModules[depth ? 1u : 0u];
-    if (module == VK_NULL_HANDLE) {
-        module = depth ? CreateInternalShader(context, MULTISAMPLE_READBACK_DEPTH_MSL, {64, 1, 1}, "vkCreateShaderModule multisample readback")
-                       : CreateInternalShader(context, MULTISAMPLE_READBACK_UINT_MSL, {64, 1, 1}, "vkCreateShaderModule multisample readback");
-    }
-    const VkSpecializationMapEntry entry{0u, 0u, sizeof(elementBytes)};
-    const VkSpecializationInfo specialization{1u, &entry, sizeof(elementBytes), &elementBytes};
-    VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-    info.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-    info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-    info.stage.module = module;
-    info.stage.pName = "main";
-    info.stage.pSpecializationInfo = &specialization;
-    info.layout = readbackPipelineLayout;
-    readbackPipelines.reserve(readbackPipelines.size() + 1u);
-    VkPipeline result = VK_NULL_HANDLE;
-    {
-        auto pipelineCacheLock = context.LockPipelineCacheForUse();
-        Check(NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, context.pipelineCache, 1u, &info, nullptr, &result), "vkCreateComputePipelines multisample readback");
-    }
-    readbackPipelines.emplace_back(key, result);
-    return result;
+    for (const auto& entry : readbackPasses) if (entry.first == key) return entry.second;
+    constexpr std::array<InternalBindingKind, 2> bindings{InternalBindingKind::StorageBuffer, InternalBindingKind::SampledImage};
+    const std::array<std::uint32_t, 1> constants{elementBytes};
+    readbackPasses.emplace_back(key, InternalCompute(context, {"multisample readback", depth ? std::string_view(MULTISAMPLE_READBACK_DEPTH_MSL) : std::string_view(MULTISAMPLE_READBACK_UINT_MSL), {64, 1, 1}, bindings, 7u * sizeof(std::uint32_t), constants}));
+    return readbackPasses.back().second;
 }
 
 void TextureDetiler::DispatchMultisampleReadback(VkCommandBuffer commands, VkFormat format, VkBuffer destination, std::uint64_t offset, std::uint64_t bytes, VkImageView arrayView, std::uint32_t width, std::uint32_t height, std::uint32_t layers, std::uint32_t fragments, std::uint32_t firstElement, std::uint32_t elements) {
@@ -90,20 +53,11 @@ void TextureDetiler::DispatchMultisampleReadback(VkCommandBuffer commands, VkFor
     Require(groupsX != 0u, "device has no multisample readback workgroups");
     const auto groupsY = (groups + groupsX - 1u) / groupsX;
     Require(groupsY <= context.limits.maxComputeWorkGroupCount[1] && groupsX * groupsY * 64u <= std::numeric_limits<std::uint32_t>::max(), "multisample readback dispatch exceeds device limits");
-    const auto pipeline = multisampleReadbackPipeline(elementBytes, format == VK_FORMAT_D32_SFLOAT);
-    const auto set = allocateFrom(readbackDescriptorSets, readbackDescriptorLayout, {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 64u}, {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 64u}}, "vkCreateDescriptorPool multisample readback", "vkAllocateDescriptorSets multisample readback", "vkResetDescriptorPool multisample readback");
-    const VkDescriptorBufferInfo buffer{destination, offset, bytes};
-    const VkDescriptorImageInfo image{VK_NULL_HANDLE, arrayView, VK_IMAGE_LAYOUT_GENERAL};
-    const std::array<VkWriteDescriptorSet, 2> writes{{
-        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0u, 0u, 1u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &buffer, nullptr},
-        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1u, 0u, 1u, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &image, nullptr, nullptr}
-    }};
-    NativeFunction<PFN_vkUpdateDescriptorSets>(context, "vkUpdateDescriptorSets")(context.device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0u, nullptr);
-    context.BindComputePipeline(commands, pipeline);
-    RecordBindDescriptorSets(context, commands, VK_PIPELINE_BIND_POINT_COMPUTE, readbackPipelineLayout, 0u, 1u, &set, 0u, nullptr);
+    const auto& pass = multisampleReadbackPass(elementBytes, format == VK_FORMAT_D32_SFLOAT);
+    useActiveRecorder();
+    pass.Bind(commands, std::array{InternalBinding::Storage(destination, offset, bytes), InternalBinding::Sampled(arrayView)});
     const std::array<std::uint32_t, 7> push{width, height, layers, fragments, firstElement, elements, static_cast<std::uint32_t>(groupsX * 64u)};
-    RecordPushConstants(context, commands, readbackPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, sizeof(push), push.data());
-    RecordDispatch(context, commands, static_cast<std::uint32_t>(groupsX), static_cast<std::uint32_t>(groupsY), 1u);
+    pass.Dispatch(commands, std::as_bytes(std::span(push)), static_cast<std::uint32_t>(groupsX), static_cast<std::uint32_t>(groupsY), 1u);
 }
 
 }

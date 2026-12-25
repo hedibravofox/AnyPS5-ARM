@@ -1,10 +1,10 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Float16ConversionProbe.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
 #include "prx/libSceAgcDriver/tests/MslText.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -126,10 +126,10 @@ void CheckMslConversion(const ShaderRecompiler::RecompileResult& result, const s
 
 void VerifyText() {
     constexpr std::array<std::uint32_t, 11> capabilities{
-        spv::CapabilityShader, spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot,
-        spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess,
-        spv::CapabilityDenormPreserve, spv::CapabilitySignedZeroInfNanPreserve, spv::CapabilityFloat16,
-        spv::CapabilityRoundingModeRTE, spv::CapabilityInt16,
+        ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::GroupNonUniform, ShaderRecompiler::DeviceFeature::GroupNonUniformBallot,
+        ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess,
+        ShaderRecompiler::DeviceFeature::DenormPreserve, ShaderRecompiler::DeviceFeature::SignedZeroInfNanPreserve, ShaderRecompiler::DeviceFeature::Float16,
+        ShaderRecompiler::DeviceFeature::RoundingModeRTE, ShaderRecompiler::DeviceFeature::Int16,
     };
     constexpr std::array<std::string_view, 5> extensions{
         "SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage", "SPV_KHR_float_controls",
@@ -245,7 +245,7 @@ int main(int argc, char** argv) {
         if (!device) return VulkanTestSkipped;
         const auto target = device->Target();
         const bool widen = target.float16DenormPreserve;
-        const bool narrow = TargetHasCapability(target, spv::CapabilityFloat16) && TargetHasCapability(target, spv::CapabilityRoundingModeRTE) && TargetHasCapability(target, spv::CapabilityDenormPreserve);
+        const bool narrow = TargetHasCapability(target, ShaderRecompiler::DeviceFeature::Float16) && TargetHasCapability(target, ShaderRecompiler::DeviceFeature::RoundingModeRTE) && TargetHasCapability(target, ShaderRecompiler::DeviceFeature::DenormPreserve);
         if (widen) Widen(*device, target);
         if (narrow) Narrow(*device, target);
         std::printf("f16 conversion probe tests passed (%s, %s)\n", widen ? "f16 to f32 compared" : "no native f16 to f32", narrow ? "f32 to f16 compared" : "no native f32 to f16");

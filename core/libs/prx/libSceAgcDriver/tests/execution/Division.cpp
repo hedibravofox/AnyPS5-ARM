@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
@@ -9,7 +10,6 @@
 #include <iostream>
 #include <optional>
 #include <span>
-#include <spirv/unified1/spirv.hpp>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -814,7 +814,7 @@ void CheckFmasNan(AgcDriver::VulkanDevice& device, const std::optional<ShaderRec
 
 bool HasFloat64(AgcDriver::VulkanDevice& device) {
     const auto& capabilities = device.Target().supportedCapabilities;
-    return std::find(capabilities.begin(), capabilities.end(), static_cast<std::uint32_t>(spv::CapabilityFloat64)) != capabilities.end();
+    return std::find(capabilities.begin(), capabilities.end(), ShaderRecompiler::DeviceFeature::Float64) != capabilities.end();
 }
 
 void CheckFmasDenormals(AgcDriver::VulkanDevice& device) {

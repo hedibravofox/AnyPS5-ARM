@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Shaders/ShaderRegistry.hpp"
@@ -468,11 +469,11 @@ int OverdrawBenchmark() {
     setenv("APS5_PROFILE_GPU", "1", 1);
     const auto device = OpenVulkanTestDevice();
     if (!device) return VulkanTestSkipped;
-    if (!TargetHasCapability(device->Target(), spv::CapabilityFragmentShaderPixelInterlockEXT) || !TargetHasCapability(device->Target(), spv::CapabilityStorageImageReadWithoutFormat)) {
+    if (!TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::FragmentShaderPixelInterlock) || !TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::StorageImageReadWithoutFormat)) {
         std::puts("skipped, the device lacks fragmentShaderPixelInterlock or shaderStorageImageReadWithoutFormat");
         return VulkanTestSkipped;
     }
-    if (!TargetHasCapability(device->Target(), spv::CapabilityStorageImageReadWithoutFormat)) {
+    if (!TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::StorageImageReadWithoutFormat)) {
         std::puts("skipped, the device lacks shaderStorageImageReadWithoutFormat");
         return VulkanTestSkipped;
     }
@@ -603,11 +604,11 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--benchmark-overdraw") return OverdrawBenchmark();
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!TargetHasCapability(device->Target(), spv::CapabilityFragmentShaderPixelInterlockEXT)) {
+        if (!TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::FragmentShaderPixelInterlock)) {
             std::puts("skipped, the device lacks fragmentShaderPixelInterlock");
             return VulkanTestSkipped;
         }
-        if (!TargetHasCapability(device->Target(), spv::CapabilityStorageImageReadWithoutFormat)) {
+        if (!TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::StorageImageReadWithoutFormat)) {
             std::puts("skipped, the device lacks shaderStorageImageReadWithoutFormat");
             return VulkanTestSkipped;
         }
@@ -644,7 +645,7 @@ int main(int argc, char** argv) {
         Sequence(*device, block, layout, color, chain, 60u, "a source-over blend, a plain write, an additive and a subtracting blend drawn back to back");
         SameDrawOverdraw(*device, block, layout, color, 0.25f, 0.75f, 70u);
         SameDrawOverdraw(*device, block, layout, color, 0.75f, 0.25f, 71u);
-        if (!TargetHasCapability(device->Target(), spv::CapabilityGeometry) && !TargetHasCapability(device->Target(), spv::CapabilityShaderViewportIndexLayerEXT)) {
+        if (!TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::Geometry) && !TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::ShaderViewportIndexLayer)) {
             std::puts("layered 11_11_10 float blend tests skipped, the device cannot read gl_Layer in a pixel shader");
             return 0;
         }

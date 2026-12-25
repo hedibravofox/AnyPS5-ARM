@@ -220,11 +220,7 @@ void TextureDetiler::adopt(TextureDetiler& other) noexcept {
     imageWordModule = std::exchange(other.imageWordModule, VK_NULL_HANDLE);
     wordModule = std::exchange(other.wordModule, VK_NULL_HANDLE);
     imageDescriptorSets = std::exchange(other.imageDescriptorSets, {});
-    readbackDescriptorLayout = std::exchange(other.readbackDescriptorLayout, VK_NULL_HANDLE);
-    readbackPipelineLayout = std::exchange(other.readbackPipelineLayout, VK_NULL_HANDLE);
-    readbackModules = std::exchange(other.readbackModules, {});
-    readbackPipelines = std::exchange(other.readbackPipelines, {});
-    readbackDescriptorSets = std::exchange(other.readbackDescriptorSets, {});
+    readbackPasses = std::move(other.readbackPasses);
     depthConvertDescriptorLayout = std::exchange(other.depthConvertDescriptorLayout, VK_NULL_HANDLE);
     depthConvertPipelineLayout = std::exchange(other.depthConvertPipelineLayout, VK_NULL_HANDLE);
     depthConvertModule = std::exchange(other.depthConvertModule, VK_NULL_HANDLE);
@@ -234,16 +230,12 @@ void TextureDetiler::adopt(TextureDetiler& other) noexcept {
 
 void TextureDetiler::release() noexcept {
     if (bc1DecodePipeline) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, bc1DecodePipeline, nullptr);
-    for (const auto pool : readbackDescriptorSets.pools) NativeFunction<PFN_vkDestroyDescriptorPool>(context, "vkDestroyDescriptorPool")(context.device, pool, nullptr);
-    for (const auto& entry : readbackPipelines) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, entry.second, nullptr);
-    for (const auto shader : readbackModules) if (shader) NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, shader, nullptr);
+    readbackPasses.clear();
     for (const auto pool : depthConvertDescriptorSets.pools) NativeFunction<PFN_vkDestroyDescriptorPool>(context, "vkDestroyDescriptorPool")(context.device, pool, nullptr);
     if (depthConvertPipeline) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, depthConvertPipeline, nullptr);
     if (depthConvertModule) NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, depthConvertModule, nullptr);
     if (depthConvertPipelineLayout) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, depthConvertPipelineLayout, nullptr);
     if (depthConvertDescriptorLayout) NativeFunction<PFN_vkDestroyDescriptorSetLayout>(context, "vkDestroyDescriptorSetLayout")(context.device, depthConvertDescriptorLayout, nullptr);
-    if (readbackPipelineLayout) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, readbackPipelineLayout, nullptr);
-    if (readbackDescriptorLayout) NativeFunction<PFN_vkDestroyDescriptorSetLayout>(context, "vkDestroyDescriptorSetLayout")(context.device, readbackDescriptorLayout, nullptr);
     for (const auto pool : cmaskDescriptorSets.pools) NativeFunction<PFN_vkDestroyDescriptorPool>(context, "vkDestroyDescriptorPool")(context.device, pool, nullptr);
     if (cmaskPipeline) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, cmaskPipeline, nullptr);
     if (cmaskPipelineLayout) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, cmaskPipelineLayout, nullptr);
@@ -341,10 +333,7 @@ VkPipeline TextureDetiler::pipeline(TextureTileMode tileMode, std::uint32_t elem
     createInfo.stage = stage;
     createInfo.layout = image ? imagePipelineLayout : pipelineLayout;
     VkPipeline result = VK_NULL_HANDLE;
-    {
-        auto pipelineCacheLock = context.LockPipelineCacheForUse();
-        Check(NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, context.pipelineCache, 1, &createInfo, nullptr, &result), "vkCreateComputePipelines");
-    }
+    Check(NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, VK_NULL_HANDLE, 1, &createInfo, nullptr, &result), "vkCreateComputePipelines");
     pipelines.emplace_back(key, result);
     return result;
 }
@@ -456,8 +445,7 @@ void TextureDetiler::DispatchRepack(VkCommandBuffer commands, VkBuffer source, s
         VkComputePipelineCreateInfo createInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         createInfo.stage = stage;
         createInfo.layout = pipelineLayout;
-        auto pipelineCacheLock = context.LockPipelineCacheForUse();
-        Check(NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, context.pipelineCache, 1, &createInfo, nullptr, &repackPipeline), "vkCreateComputePipelines repack");
+        Check(NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, VK_NULL_HANDLE, 1, &createInfo, nullptr, &repackPipeline), "vkCreateComputePipelines repack");
     }
     const auto alignment = std::max<VkDeviceSize>(context.limits.minStorageBufferOffsetAlignment, 4);
     const auto sourceDescriptorOffset = sourceOffset - sourceOffset % alignment;
@@ -513,8 +501,7 @@ void TextureDetiler::DispatchDepthConvert(VkCommandBuffer commands, VkBuffer sou
         VkComputePipelineCreateInfo createInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         createInfo.stage = stage;
         createInfo.layout = depthConvertPipelineLayout;
-        auto pipelineCacheLock = context.LockPipelineCacheForUse();
-        Check(NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, context.pipelineCache, 1, &createInfo, nullptr, &depthConvertPipeline), "vkCreateComputePipelines depth convert");
+        Check(NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, VK_NULL_HANDLE, 1, &createInfo, nullptr, &depthConvertPipeline), "vkCreateComputePipelines depth convert");
     }
     auto fault = std::make_shared<Buffer>(context, 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     std::memset(fault->Bytes().data(), 0, 4);
@@ -597,10 +584,7 @@ void TextureDetiler::DispatchCmaskClear(VkCommandBuffer commands, VkBuffer cmask
         pipelineInfo.stage.pName = "main";
         pipelineInfo.layout = cmaskPipelineLayout;
         VkResult created;
-        {
-            auto pipelineCacheLock = context.LockPipelineCacheForUse();
-            created = NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, context.pipelineCache, 1, &pipelineInfo, nullptr, &cmaskPipeline);
-        }
+        created = NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &cmaskPipeline);
         NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, cmaskModule, nullptr);
         Check(created, "vkCreateComputePipelines CMASK clear");
         cmaskErrors = std::make_unique<Buffer>(context, 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
@@ -677,10 +661,7 @@ void TextureDetiler::DispatchHtileCheck(VkCommandBuffer commands, VkBuffer htile
         pipelineInfo.stage.pName = "main";
         pipelineInfo.layout = htileCheckPipelineLayout;
         VkResult created;
-        {
-            auto pipelineCacheLock = context.LockPipelineCacheForUse();
-            created = NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, context.pipelineCache, 1, &pipelineInfo, nullptr, &htileCheckPipeline);
-        }
+        created = NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &htileCheckPipeline);
         NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, checkModule, nullptr);
         Check(created, "vkCreateComputePipelines HTILE clear check");
     }
@@ -800,12 +781,11 @@ void TextureDetiler::DispatchBc1Decode(VkCommandBuffer commands, VkBuffer source
     if (bc1DecodePipeline == VK_NULL_HANDLE) {
         const auto create = NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines");
         const auto destroy = NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule");
-        auto pipelineCacheLock = context.LockPipelineCacheForUse();
         const auto shader = CreateInternalShader(context, BC1_DECODE_MSL, {64, 1, 1}, "vkCreateShaderModule BC1 decode");
         VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         info.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, shader, "main", nullptr};
         info.layout = pipelineLayout;
-        const auto result = create(context.device, context.pipelineCache, 1, &info, nullptr, &bc1DecodePipeline);
+        const auto result = create(context.device, VK_NULL_HANDLE, 1, &info, nullptr, &bc1DecodePipeline);
         destroy(context.device, shader, nullptr);
         Check(result, "vkCreateComputePipelines BC1 decode");
     }

@@ -472,7 +472,7 @@ std::filesystem::path ReportPath(const std::filesystem::path& reference) {
 std::set<std::string> CacheFiles(const std::filesystem::path& cache) {
     std::set<std::string> files;
     for (const auto& entry : std::filesystem::recursive_directory_iterator(cache)) {
-        if (entry.is_regular_file() && entry.path().filename().string().rfind("vk-pipelines-", 0) != 0) files.insert(std::filesystem::relative(entry.path(), cache).generic_string());
+        if (entry.is_regular_file()) files.insert(std::filesystem::relative(entry.path(), cache).generic_string());
     }
     return files;
 }

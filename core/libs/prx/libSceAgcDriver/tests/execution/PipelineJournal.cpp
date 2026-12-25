@@ -430,7 +430,7 @@ void HeldModuleTests() {
 }
 
 // --benchmark [count]: `count` distinct compute programs, dispatched for the first time on three
-// devices in turn. The first device starts without the driver's pipeline cache file (a driver with
+// devices in turn. The first device starts without a journal (a driver with
 // an on-disk shader cache of its own, lavapipe's Mesa cache here, still serves from it unless that
 // is disabled too, MESA_SHADER_CACHE_DISABLE=true, where the driver's compile dominates); it leaves
 // the driver's cache and the journal warm. The second replays the journal before its dispatches.

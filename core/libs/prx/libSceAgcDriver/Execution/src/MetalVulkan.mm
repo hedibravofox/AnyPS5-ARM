@@ -946,10 +946,6 @@ constexpr char CreateComputePipelinesName[] = "vkCreateComputePipelines";
 constexpr char DestroyPipelineName[] = "vkDestroyPipeline";
 constexpr char CreateShaderModuleName[] = "vkCreateShaderModule";
 constexpr char DestroyShaderModuleName[] = "vkDestroyShaderModule";
-constexpr char CreatePipelineCacheName[] = "vkCreatePipelineCache";
-constexpr char DestroyPipelineCacheName[] = "vkDestroyPipelineCache";
-constexpr char GetPipelineCacheDataName[] = "vkGetPipelineCacheData";
-constexpr char MergePipelineCachesName[] = "vkMergePipelineCaches";
 
 template<const char* Name, typename TFunction>
 std::pair<std::string_view, PFN_vkVoidFunction> RoutedEntry() {
@@ -1012,10 +1008,6 @@ PFN_vkVoidFunction NativeDeviceFunction(const char* name) {
         RoutedEntry<DestroyPipelineName, PFN_vkDestroyPipeline>(),
         RoutedEntry<CreateShaderModuleName, PFN_vkCreateShaderModule>(),
         RoutedEntry<DestroyShaderModuleName, PFN_vkDestroyShaderModule>(),
-        RoutedEntry<CreatePipelineCacheName, PFN_vkCreatePipelineCache>(),
-        RoutedEntry<DestroyPipelineCacheName, PFN_vkDestroyPipelineCache>(),
-        RoutedEntry<GetPipelineCacheDataName, PFN_vkGetPipelineCacheData>(),
-        RoutedEntry<MergePipelineCachesName, PFN_vkMergePipelineCaches>(),
     };
     const auto found = natives.find(name);
     if (found == natives.end()) throw std::logic_error(std::string("Metal backend: no native device function ") + name);

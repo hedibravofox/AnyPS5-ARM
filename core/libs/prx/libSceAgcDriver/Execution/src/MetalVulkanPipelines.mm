@@ -125,26 +125,6 @@ void VKAPI_CALL DestroyPipelineLayout(VkDevice, VkPipelineLayout layout, const V
     delete As<PipelineLayout>(layout);
 }
 
-struct PipelineCache {};
-
-VkResult VKAPI_CALL CreatePipelineCache(VkDevice, const VkPipelineCacheCreateInfo*, const VkAllocationCallbacks*, VkPipelineCache* result) {
-    *result = To<VkPipelineCache>(new PipelineCache);
-    return VK_SUCCESS;
-}
-
-void VKAPI_CALL DestroyPipelineCache(VkDevice, VkPipelineCache cache, const VkAllocationCallbacks*) {
-    delete As<PipelineCache>(cache);
-}
-
-VkResult VKAPI_CALL GetPipelineCacheData(VkDevice, VkPipelineCache, std::size_t* size, void*) {
-    *size = 0;
-    return VK_SUCCESS;
-}
-
-VkResult VKAPI_CALL MergePipelineCaches(VkDevice, VkPipelineCache, std::uint32_t, const VkPipelineCache*) {
-    return VK_SUCCESS;
-}
-
 }
 
 static const char* StageText(VkShaderStageFlagBits stage) {
@@ -424,10 +404,6 @@ void RegisterPipelineFunctions(const Register& use) {
     use("vkGetDescriptorSetLayoutSupport", reinterpret_cast<PFN_vkVoidFunction>(&GetDescriptorSetLayoutSupport));
     use("vkCreatePipelineLayout", reinterpret_cast<PFN_vkVoidFunction>(&CreatePipelineLayout));
     use("vkDestroyPipelineLayout", reinterpret_cast<PFN_vkVoidFunction>(&DestroyPipelineLayout));
-    use("vkCreatePipelineCache", reinterpret_cast<PFN_vkVoidFunction>(&CreatePipelineCache));
-    use("vkDestroyPipelineCache", reinterpret_cast<PFN_vkVoidFunction>(&DestroyPipelineCache));
-    use("vkGetPipelineCacheData", reinterpret_cast<PFN_vkVoidFunction>(&GetPipelineCacheData));
-    use("vkMergePipelineCaches", reinterpret_cast<PFN_vkVoidFunction>(&MergePipelineCaches));
     use("vkCreateComputePipelines", reinterpret_cast<PFN_vkVoidFunction>(&CreateComputePipelines));
     use("vkDestroyPipeline", reinterpret_cast<PFN_vkVoidFunction>(&DestroyPipeline));
     use("vkCreateDescriptorPool", reinterpret_cast<PFN_vkVoidFunction>(&CreateDescriptorPool));

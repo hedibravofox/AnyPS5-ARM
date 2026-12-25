@@ -90,7 +90,6 @@ struct Options {
     std::filesystem::path shaderCode;
     std::size_t submits = 0;
     bool traceSerials = false;
-    bool coldPipelines = false;
 };
 
 class Frames {
@@ -1357,7 +1356,7 @@ struct Replay {
 
 int usage() {
     std::fprintf(stderr, "usage: agc_frame_replay <capture directory> [--no-pace] [--pace-timeout-ms <n>] [--no-release] [--release-after-ms <n>] [--strict]\n"
-                         "                        [--repeat <n>] [--cold-pipelines] [--dump <address>:<bytes>:<file>]...\n"
+                         "                        [--repeat <n>] [--dump <address>:<bytes>:<file>]...\n"
                          "  replays the driver calls and guest memory that APS5_FRAME_CAPTURE=<directory> recorded, through this\n"
                          "  build's AGC driver with no title running, and prints one JSON line with the frame times\n"
                          "  --no-pace           issues calls without waiting for the in-flight depth the title had\n"
@@ -1373,7 +1372,6 @@ int usage() {
                          "                      with n > 1 the frame times come from passes 2 to n, after the first warmed the caches\n"
                          "  --delta-cache-mib <n> keeps up to n MiB of decoded memory deltas after their first use, so passes after\n"
                          "                      the first do not decompress them again (8192; 0 decodes every delta each time)\n"
-                         "  --cold-pipelines    starts with an empty Vulkan pipeline cache instead of the title's pipeline cache file\n"
                          "  --shaders           replays nothing and maps no guest memory; lists each shader registration with its code\n"
                          "                      address, size and code hash as the snapshot and the captured writes before it hold them,\n"
                          "                      and how many registrations share that code\n"
@@ -1822,10 +1820,8 @@ int run(const Options& options) {
     return replay.unfinished == 0 ? 0 : 3;
 }
 
-void configureEnvironment(const Options& options) {
+void configureEnvironment() {
     unsetenv("APS5_FRAME_CAPTURE");
-    if (options.coldPipelines) unsetenv("APS5_HEADLESS_PIPELINE_CACHE");
-    else setenv("APS5_HEADLESS_PIPELINE_CACHE", "1", 1);
 }
 
 }
@@ -1862,7 +1858,6 @@ int main(int argc, char** argv) {
             const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), options.submits);
             if (error != std::errc{} || end != value.data() + value.size() || options.submits == 0) return usage();
         } else if (argument == "--trace-serials") options.traceSerials = true;
-        else if (argument == "--cold-pipelines") options.coldPipelines = true;
         else if (argument == "--dump" && index + 1 < count) options.dumps.push_back(parseDump(paths[++index]));
         else if (argument == "--frames" && index + 1 < count) options.frames = paths[++index];
         else if (argument == "--no-journal-wait") options.journalWait = false;
@@ -1870,7 +1865,7 @@ int main(int argc, char** argv) {
         else return usage();
     }
     if (options.directory.empty()) return usage();
-    configureEnvironment(options);
+    configureEnvironment();
     int code = 2;
     const bool listing = options.shaders || options.submits != 0;
     try {

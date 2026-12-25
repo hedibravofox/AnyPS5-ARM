@@ -4,7 +4,6 @@ if(BUILD_TESTING)
             $<TARGET_PROPERTY:shader_recompiler_agc_driver,INTERFACE_INCLUDE_DIRECTORIES>
             ${CMAKE_SOURCE_DIR}/core/shader/recompiler
             ${ANYPS5_VULKAN_HEADERS_INCLUDE_DIR}
-            ${ANYPS5_SPIRV_HEADERS_INCLUDE_DIR}
     )
     target_link_libraries(agc_oracle_code_object_tests PRIVATE libc)
     set_target_properties(agc_oracle_code_object_tests PROPERTIES CXX_EXTENSIONS OFF)

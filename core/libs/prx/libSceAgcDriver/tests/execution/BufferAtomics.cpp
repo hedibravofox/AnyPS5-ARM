@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
@@ -120,7 +121,7 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!TargetHasCapability(device->Target(), spv::CapabilityInt64Atomics)) {
+        if (!TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::Int64Atomics)) {
             std::puts("skipped, the device has no shaderBufferInt64Atomics");
             return VulkanTestSkipped;
         }

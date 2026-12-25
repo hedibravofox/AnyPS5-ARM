@@ -1,6 +1,6 @@
+#include "DeviceFeature.hpp"
 #include "MslText.hpp"
 #include "Recompiler.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <array>
 #include <cstdint>
 #include <iostream>
@@ -27,7 +27,7 @@ void requireMslClipDistances(const ShaderRecompiler::RecompileResult& result, st
 
 constexpr std::array<std::uint32_t, 3> PositionExport{0xf80008cfu, 0u, 0xbf810000u};
 
-constexpr std::array<std::uint32_t, 1> VertexCapabilities{spv::CapabilityClipDistance};
+constexpr std::array<std::uint32_t, 1> VertexCapabilities{ShaderRecompiler::DeviceFeature::ClipDistance};
 
 ShaderRecompiler::RecompileRequest baseRequest(ShaderRecompiler::ShaderStage stage) {
     using namespace ShaderRecompiler;
@@ -54,7 +54,7 @@ constexpr std::array<std::uint32_t, 7> DistanceExports{0xf80000dfu, 0u, 0xf80000
 
 void verifyGuestClipDistances() {
     using namespace ShaderRecompiler;
-    static constexpr std::array<std::uint32_t, 2> capabilities{spv::CapabilityClipDistance, spv::CapabilityCullDistance};
+    static constexpr std::array<std::uint32_t, 2> capabilities{ShaderRecompiler::DeviceFeature::ClipDistance, ShaderRecompiler::DeviceFeature::CullDistance};
     for (const auto [enabled, expected] : {std::pair{0x007fu, 8u}, std::pair{0x00ffu, 8u}, std::pair{0xf007u, 4u}, std::pair{0xf00fu, 4u}}) {
         auto request = baseRequest(ShaderStage::Vertex);
         request.shader.code = DistanceExports;

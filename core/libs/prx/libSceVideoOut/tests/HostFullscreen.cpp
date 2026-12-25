@@ -1,9 +1,18 @@
 #include "prx/libSceVideoOut/include/DisplayWindow.hpp"
 #include "prx/libSceVideoOut/include/HostFullscreen.hpp"
+#include "prx/libSceVideoOut/include/MainThread.hpp"
+#include "tests/HostMainThread.hpp"
+#include "prx/libSceVideoOut/include/MacFullscreen.hpp"
+#include "SDL_syswm.h"
+#import <AppKit/AppKit.h>
+#import <objc/runtime.h>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <chrono>
+#include <algorithm>
+#include <functional>
+#include <thread>
 #include <unistd.h>
 #include <cstdlib>
 #include <cstring>
@@ -22,6 +31,9 @@ public:
     bool fullscreen = false;
     bool restoresSize = true;
     bool failTransition = false;
+    bool slow = false;
+    bool switching = false;
+    bool asked = false;
     bool failCursor = false;
     HostWindowSize size{1280, 720};
     HostWindowSize desktop{1920, 1080};
@@ -32,9 +44,20 @@ public:
     int sizeCalls = 0;
 
     bool IsFullscreen() const override { return fullscreen; }
+    bool IsSwitching() const override { return switching; }
     void SetFullscreen(bool value) override {
-        if (failTransition) throw std::runtime_error("transition refused");
         fullscreenCalls++;
+        asked = value;
+        switching = true;
+        if (!slow) Answer();
+    }
+    void StopWaiting() override { switching = false; }
+    void Answer() {
+        switching = false;
+        if (failTransition) return;
+        Become(asked);
+    }
+    void Become(bool value) {
         if (value) {
             beforeFullscreen = size;
             size = desktop;
@@ -104,25 +127,125 @@ static void AdoptTest() {
 }
 
 static void FailureTest() {
+    using Clock = HostFullscreenState::Clock;
+    Clock::time_point now{};
     FakeWindow window;
     window.restoresSize = false;
     HostFullscreenState state(window);
-    state.Adopt(HostFullscreenMode::Windowed, window.size);
+    const auto giveUp = [&] {
+        for (int step = 0; step < 100; ++step) state.Update(now += HostFullscreenState::RetryPause);
+    };
+    state.Adopt(HostFullscreenMode::Windowed, window.size, now);
     window.size = {800, 600};
     window.failTransition = true;
-    bool thrown = false;
-    try {
-        state.Toggle();
-    } catch (const std::runtime_error&) {
-        thrown = true;
-    }
-    Require(thrown && !window.fullscreen, "a refused transition was swallowed");
+    state.Toggle(now);
+    Require(window.fullscreenCalls == 1 && !state.Settled(), "a refused transition is not asked for again");
+    state.Update(now + HostFullscreenState::RetryPause - std::chrono::milliseconds(1));
+    Require(window.fullscreenCalls == 1, "a refused transition was asked for again at once");
+    giveUp();
+    Require(window.fullscreenCalls == HostFullscreenState::SwitchTries && state.Settled(), "a refused transition was not given up");
+    Require(!window.fullscreen && window.size == HostWindowSize{800, 600} && window.sizeCalls == 0, "a refused transition changed the window");
     window.failTransition = false;
     window.size = {0, 0};
-    state.Toggle();
+    state.Toggle(now);
     Require(window.fullscreen, "toggle did not work after a refused transition");
-    state.Toggle();
+    state.Toggle(now);
     Require(!window.fullscreen && window.size == HostWindowSize{1280, 720}, "a refused transition overwrote the saved windowed size");
+    state.Toggle(now);
+    window.failTransition = true;
+    const int sizeCalls = window.sizeCalls;
+    state.Toggle(now);
+    giveUp();
+    Require(window.fullscreen && window.sizeCalls == sizeCalls && state.Settled(), "a refused way back resized the fullscreen window");
+    state.Toggle(now);
+    window.failTransition = false;
+    state.Update(now += HostFullscreenState::RetryPause);
+    Require(!window.fullscreen && state.Settled(), "the second try did not leave fullscreen");
+    window.failTransition = true;
+    state.Toggle(now);
+    const int calls = window.fullscreenCalls;
+    state.Toggle(now);
+    giveUp();
+    Require(!window.fullscreen && window.fullscreenCalls == calls && state.Settled(), "toggling back did not end the tries");
+}
+
+static void SlowSwitchTest() {
+    using Clock = HostFullscreenState::Clock;
+    const Clock::time_point start{};
+    FakeWindow window;
+    window.slow = true;
+    HostFullscreenState state(window);
+    state.Adopt(HostFullscreenMode::Borderless, window.size, start);
+    Require(!window.fullscreen && window.fullscreenCalls == 1 && !state.Settled(), "a slow start did not go on in the window");
+    state.Update(start + std::chrono::seconds(4));
+    Require(window.fullscreenCalls == 1 && !state.Settled(), "a slow switch was asked for twice");
+    window.Answer();
+    state.Update(start + std::chrono::seconds(5));
+    Require(window.fullscreen && state.Settled(), "a slow switch was not taken over");
+    state.Toggle(start + std::chrono::seconds(6));
+    window.Answer();
+    state.Update(start + std::chrono::seconds(7));
+    Require(!window.fullscreen && window.size == HostWindowSize{1280, 720} && state.Settled(), "a slow way back lost the windowed size");
+}
+
+static void RepeatedToggleTest() {
+    using Clock = HostFullscreenState::Clock;
+    const Clock::time_point now{};
+    FakeWindow window;
+    window.slow = true;
+    HostFullscreenState state(window);
+    state.Adopt(HostFullscreenMode::Windowed, window.size, now);
+    state.Toggle(now);
+    state.Toggle(now);
+    Require(window.fullscreenCalls == 1, "a second toggle cut into the running switch");
+    window.Answer();
+    state.Update(now);
+    Require(window.fullscreenCalls == 2 && !window.asked, "the second toggle was lost");
+    window.Answer();
+    state.Update(now);
+    Require(!window.fullscreen && state.Settled(), "two quick toggles did not end in the window");
+    state.Toggle(now);
+    state.Toggle(now);
+    state.Toggle(now);
+    window.Answer();
+    state.Update(now);
+    Require(window.fullscreen && window.fullscreenCalls == 3 && state.Settled(), "three quick toggles did not end in fullscreen after one switch");
+}
+
+static void UnansweredSwitchTest() {
+    using Clock = HostFullscreenState::Clock;
+    const Clock::time_point start{};
+    FakeWindow window;
+    window.slow = true;
+    HostFullscreenState state(window);
+    state.Adopt(HostFullscreenMode::Windowed, window.size, start);
+    state.Toggle(start);
+    state.Update(start + HostFullscreenState::SwitchLimit - std::chrono::milliseconds(1));
+    Require(!state.Settled(), "an unanswered switch was given up early");
+    state.Update(start + HostFullscreenState::SwitchLimit);
+    Require(state.Settled() && !window.fullscreen && window.sizeCalls == 0, "an unanswered switch was not given up");
+    state.Toggle(start + std::chrono::seconds(20));
+    window.Answer();
+    state.Update(start + std::chrono::seconds(21));
+    Require(window.fullscreen && state.Settled(), "toggle did not work after an unanswered switch");
+}
+
+static void SwitchByMacTest() {
+    FakeWindow window;
+    HostFullscreenState state(window);
+    state.Adopt(HostFullscreenMode::Windowed, window.size);
+    window.Become(true);
+    state.Update();
+    Require(window.fullscreen && window.fullscreenCalls == 0, "a switch by macOS was undone");
+    state.Toggle();
+    Require(!window.fullscreen && window.fullscreenCalls == 1, "toggle did not leave the fullscreen macOS entered");
+    window.switching = true;
+    state.Toggle();
+    Require(window.fullscreenCalls == 1, "toggle cut into a switch by macOS");
+    window.switching = false;
+    window.Become(true);
+    state.Update();
+    Require(window.fullscreen && window.fullscreenCalls == 1 && state.Settled(), "toggle during a switch by macOS did not end in fullscreen");
 }
 
 static void CursorTest() {
@@ -221,7 +344,7 @@ static void BorderlessCoverTest() {
 }
 
 static bool Fullscreen(const DisplayWindow& window) {
-    return (SDL_GetWindowFlags(window.Handle()) & SDL_WINDOW_FULLSCREEN) != 0;
+    return window.IsFullscreen();
 }
 
 static bool DisplayRequired() {
@@ -327,6 +450,16 @@ static void SetFullscreenSetting(const char* value) {
     Require(seen != nullptr && std::strcmp(seen, value) == 0, "the fullscreen setting did not reach the environment that production reads");
 }
 
+static void Settle(DisplayWindow& window) {
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!window.IsSettled()) {
+        Require(std::chrono::steady_clock::now() < limit, "the window did not settle in five seconds");
+        SDL_PumpEvents();
+        window.ServeSwitches();
+        SDL_Delay(1);
+    }
+}
+
 static int WindowTest() {
     OwnedDirectory owned;
     if (!VideoAvailable()) return 77;
@@ -338,14 +471,17 @@ static int WindowTest() {
             SDL_QuitSubSystem(SDL_INIT_VIDEO);
             return 77;
         }
+        Settle(window);
         Require(!Fullscreen(window), "windowed mode opened fullscreen");
         Require((SDL_GetWindowFlags(window.Handle()) & (SDL_WINDOW_METAL | SDL_WINDOW_VULKAN)) == SDL_WINDOW_METAL, "the window was not created for Metal alone");
         SDL_GetWindowSize(window.Handle(), &windowed.width, &windowed.height);
         window.ToggleFullscreen();
+        Settle(window);
         Require(Fullscreen(window), "F11 did not enter fullscreen");
         Require(SDL_ShowCursor(SDL_QUERY) == SDL_DISABLE, "the cursor stayed visible in fullscreen with no mouse open");
         window.UpdateTitle();
         window.ToggleFullscreen();
+        Settle(window);
         Require(!Fullscreen(window), "F11 did not leave fullscreen");
         Require(SDL_ShowCursor(SDL_QUERY) == SDL_ENABLE, "the cursor stayed hidden after leaving fullscreen");
         HostWindowSize back;
@@ -358,9 +494,11 @@ static int WindowTest() {
             SDL_QuitSubSystem(SDL_INIT_VIDEO);
             return 77;
         }
+        Settle(window);
         HostWindowSize before;
         SDL_GetWindowSize(window.Handle(), &before.width, &before.height);
         window.ToggleBorderless();
+        Settle(window);
         Require(Borderless(window) && !Fullscreen(window), "ToggleBorderless did not remove the decorations without fullscreen");
         SDL_Rect display{};
         Require(SDL_GetDisplayBounds(SDL_GetWindowDisplayIndex(window.Handle()), &display) == 0, "the display bounds were not readable");
@@ -371,13 +509,17 @@ static int WindowTest() {
         SDL_GetWindowSize(window.Handle(), &covered.width, &covered.height);
         Require(x == display.x && y == display.y && covered.width == display.w && covered.height == display.h, "the borderless window does not cover its display");
         window.ToggleBorderless();
+        Settle(window);
         HostWindowSize back;
         SDL_GetWindowSize(window.Handle(), &back.width, &back.height);
         Require(!Borderless(window) && back == before, "leaving borderless did not restore the windowed size");
         window.ToggleBorderless();
+        Settle(window);
         window.ToggleFullscreen();
+        Settle(window);
         Require(Fullscreen(window) && !Borderless(window), "F11 while borderless did not leave borderless before entering fullscreen");
         window.ToggleFullscreen();
+        Settle(window);
         Require(!Fullscreen(window) && !Borderless(window), "F11 did not leave fullscreen");
     }
     SetFullscreenSetting("borderless");
@@ -387,8 +529,10 @@ static int WindowTest() {
             SDL_QuitSubSystem(SDL_INIT_VIDEO);
             return 77;
         }
+        Settle(window);
         Require(Fullscreen(window), "borderless mode did not open fullscreen");
         window.ToggleFullscreen();
+        Settle(window);
         HostWindowSize back;
         SDL_GetWindowSize(window.Handle(), &back.width, &back.height);
         Require(!Fullscreen(window) && back == windowed, "leaving a fullscreen start did not give the creation size");
@@ -401,8 +545,10 @@ static int WindowTest() {
             SDL_QuitSubSystem(SDL_INIT_VIDEO);
             return 77;
         }
+        Settle(window);
         Require(Borderless(window) && !Fullscreen(window), "ANYPS5_WINDOW_MODE=borderless did not start borderless");
         window.ToggleBorderless();
+        Settle(window);
         Require(!Borderless(window) && !Fullscreen(window), "F2 did not leave a borderless start");
     }
     SetFullscreenSetting("borderless");
@@ -412,6 +558,7 @@ static int WindowTest() {
             SDL_QuitSubSystem(SDL_INIT_VIDEO);
             return 77;
         }
+        Settle(window);
         Require(Fullscreen(window) && !Borderless(window), "a fullscreen start did not take precedence over a borderless window mode");
     }
     SetFullscreenSetting("windowed");
@@ -422,6 +569,7 @@ static int WindowTest() {
             SDL_QuitSubSystem(SDL_INIT_VIDEO);
             return 77;
         }
+        Settle(window);
         Require(!Borderless(window) && !Fullscreen(window), "a window mode other than borderless started borderless");
     }
     SetFullscreenSetting("yes");
@@ -431,6 +579,7 @@ static int WindowTest() {
             SDL_QuitSubSystem(SDL_INIT_VIDEO);
             return 77;
         }
+        Settle(window);
         Require(Fullscreen(window), "a legacy non-empty value did not open fullscreen");
     }
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
@@ -440,7 +589,204 @@ static int WindowTest() {
 #undef main
 
 
+static bool ScreenIsInUse() {
+    if (CGDisplayIsAsleep(CGMainDisplayID())) return false;
+    const CFDictionaryRef session = CGSessionCopyCurrentDictionary();
+    if (session == nullptr) return false;
+    const auto locked = static_cast<CFBooleanRef>(CFDictionaryGetValue(session, CFSTR("CGSSessionScreenIsLocked")));
+    const bool inUse = locked == nullptr || !CFBooleanGetValue(locked);
+    CFRelease(session);
+    return inUse;
+}
+
+static double TimedOnMainThread(const char* what, const std::function<void()>& function) {
+    const auto start = std::chrono::steady_clock::now();
+    OnMainThread(function);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    std::printf("%s: %.2f s\n", what, seconds);
+    std::fflush(stdout);
+    return seconds;
+}
+
+static void ServeWindowEvents(std::chrono::milliseconds time) {
+    const auto end = std::chrono::steady_clock::now() + time;
+    while (std::chrono::steady_clock::now() < end) {
+        OnMainThread([] {
+            SDL_Event event;
+            while (SDL_PollEvent(&event)) {}
+        });
+        ::usleep(16000);
+    }
+}
+
+static void ShortcutEventTest() {
+    SDL_Event event{};
+    event.type = SDL_KEYDOWN;
+    event.key.keysym.scancode = SDL_SCANCODE_F;
+    Require(!IsFullscreenShortcut(event), "F alone was taken for the fullscreen shortcut");
+    event.key.keysym.mod = KMOD_LCTRL;
+    Require(!IsFullscreenShortcut(event), "Ctrl+F was taken for the fullscreen shortcut");
+    event.key.keysym.mod = KMOD_RGUI;
+    Require(!IsFullscreenShortcut(event), "Cmd+F was taken for the fullscreen shortcut");
+    event.key.keysym.mod = KMOD_LCTRL | KMOD_RGUI | KMOD_CAPS;
+    Require(IsFullscreenShortcut(event), "Ctrl+Cmd+F was not taken for the fullscreen shortcut");
+    event.type = SDL_KEYUP;
+    Require(!IsFullscreenShortcut(event), "releasing F is kept from the title");
+}
+
+static NSWindow* CocoaWindowOf(const DisplayWindow& window) {
+    SDL_SysWMinfo info;
+    SDL_VERSION(&info.version);
+    Require(SDL_GetWindowWMInfo(window.Handle(), &info) == SDL_TRUE, "the Cocoa window was not readable");
+    return info.info.cocoa.window;
+}
+
+static IMP macSwitch = nullptr;
+
+static void RefusedSwitch(id self, SEL, id) {
+    const bool leaving = ([static_cast<NSWindow*>(self) styleMask] & NSWindowStyleMaskFullScreen) != 0;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSNotificationCenter defaultCenter] postNotificationName:leaving ? @"NSWindowDidFailToExitFullScreenNotification" : @"NSWindowDidFailToEnterFullScreenNotification" object:self];
+    });
+}
+
+static void UnansweredSwitch(id, SEL, id) {}
+
+static void LateSwitch(id self, SEL command, id sender) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        reinterpret_cast<void (*)(id, SEL, id)>(macSwitch)(self, command, sender);
+    });
+}
+
+static void ReplaceMacSwitch(const DisplayWindow& window, IMP replacement) {
+    Class type = object_getClass(CocoaWindowOf(window));
+    const Method original = class_getInstanceMethod([NSWindow class], @selector(toggleFullScreen:));
+    macSwitch = method_getImplementation(original);
+    class_replaceMethod(type, @selector(toggleFullScreen:), replacement != nullptr ? replacement : macSwitch, method_getTypeEncoding(original));
+}
+
+static void PressShortcut(const DisplayWindow& window) {
+    NSEvent* const event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:NSEventModifierFlagControl | NSEventModifierFlagCommand timestamp:0 windowNumber:CocoaWindowOf(window).windowNumber context:nil characters:@"f" charactersIgnoringModifiers:@"f" isARepeat:NO keyCode:3];
+    Require([NSApp.mainMenu performKeyEquivalent:event], "the menu did not take Ctrl+Cmd+F");
+}
+
+static constexpr double PauseLimit = 0.25;
+
+static double Switched(DisplayWindow& window, const char* what, bool fullscreen, double limit, const std::function<void()>& function) {
+    const auto start = std::chrono::steady_clock::now();
+    double longest = 0;
+    const auto step = [&](const std::function<void()>& work) {
+        const auto before = std::chrono::steady_clock::now();
+        OnMainThread(work);
+        longest = std::max(longest, std::chrono::duration<double>(std::chrono::steady_clock::now() - before).count());
+    };
+    const auto elapsed = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); };
+    step(function);
+    bool settled = false;
+    while (!settled) {
+        Require(elapsed() < limit, (std::string("too slow: ") + what).c_str());
+        step([&] {
+            SDL_Event event;
+            while (SDL_PollEvent(&event) != 0) {}
+            window.ServeSwitches();
+            settled = window.IsSettled();
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(4));
+    }
+    const double seconds = elapsed();
+    std::printf("%s: %.2f s, longest pause %.3f s\n", what, seconds, longest);
+    std::fflush(stdout);
+    Require(longest < PauseLimit, (std::string("the picture stopped too long: ") + what).c_str());
+    Require(OnMainThread([&] { return window.IsFullscreen() == fullscreen; }), (std::string("the window is in the wrong mode after: ") + what).c_str());
+    ServeWindowEvents(std::chrono::milliseconds(300));
+    return seconds;
+}
+
+static constexpr double UsualLimit = 5.0;
+
+static void SwitchTimes(DisplayWindow& window) {
+    Switched(window, "leave fullscreen", false, UsualLimit, [&] { window.ToggleFullscreen(); });
+    Switched(window, "enter fullscreen", true, UsualLimit, [&] { window.ToggleFullscreen(); });
+    Switched(window, "leave and enter at once", true, UsualLimit, [&] {
+        window.ToggleFullscreen();
+        window.ToggleFullscreen();
+    });
+    Switched(window, "leave for borderless", false, UsualLimit, [&] { window.ToggleBorderless(); });
+    Require(OnMainThread([&] { return Borderless(window); }), "F2 in fullscreen did not end borderless");
+    Switched(window, "enter from borderless", true, UsualLimit, [&] { window.ToggleFullscreen(); });
+}
+
+static void SwitchByMac(DisplayWindow& window) {
+    Switched(window, "leave with Ctrl+Cmd+F", false, UsualLimit, [&] {
+        PressShortcut(window);
+        window.ServeSwitches();
+    });
+    Switched(window, "enter with Ctrl+Cmd+F", true, UsualLimit, [&] {
+        PressShortcut(window);
+        window.ServeSwitches();
+    });
+    Switched(window, "leave with F11", false, UsualLimit, [&] { window.ToggleFullscreen(); });
+    Switched(window, "enter with the green button", true, UsualLimit, [&] { [CocoaWindowOf(window) toggleFullScreen:nil]; });
+    Switched(window, "leave after the green button", false, UsualLimit, [&] { window.ToggleFullscreen(); });
+}
+
+static void SwitchRefused(DisplayWindow& window) {
+    OnMainThread([&] { ReplaceMacSwitch(window, reinterpret_cast<IMP>(RefusedSwitch)); });
+    Switched(window, "a refused way out", true, UsualLimit, [&] { window.ToggleFullscreen(); });
+    Switched(window, "a way out that is refused once", false, UsualLimit, [&] {
+        window.ToggleFullscreen();
+        ReplaceMacSwitch(window, nullptr);
+    });
+    Switched(window, "enter again", true, UsualLimit, [&] { window.ToggleFullscreen(); });
+    OnMainThread([&] { ReplaceMacSwitch(window, nullptr); });
+    Switched(window, "leave after a refusal", false, UsualLimit, [&] { window.ToggleFullscreen(); });
+    OnMainThread([&] { ReplaceMacSwitch(window, reinterpret_cast<IMP>(UnansweredSwitch)); });
+    Switched(window, "a way in without an answer", false, 12.0, [&] { window.ToggleFullscreen(); });
+    OnMainThread([&] { ReplaceMacSwitch(window, nullptr); });
+    Switched(window, "enter after no answer", true, UsualLimit, [&] { window.ToggleFullscreen(); });
+}
+
+static void SwitchLate(DisplayWindow& window) {
+    OnMainThread([&] { ReplaceMacSwitch(window, reinterpret_cast<IMP>(LateSwitch)); });
+    const double seconds = Switched(window, "leave two seconds late", false, UsualLimit, [&] { window.ToggleFullscreen(); });
+    Require(seconds >= 1.9, "the late switch was not late");
+    OnMainThread([&] { ReplaceMacSwitch(window, nullptr); });
+}
+
+template <void (*Steps)(DisplayWindow&)>
+static int SwitchTest(int, char**) {
+    ::alarm(25);
+    if (!ScreenIsInUse()) {
+        std::printf("skipped, the screen is locked or asleep\n");
+        return 77;
+    }
+    OwnedDirectory owned;
+    const bool cocoa = OnMainThread([] { return VideoAvailable() && std::strcmp(SDL_GetCurrentVideoDriver(), "cocoa") == 0; });
+    if (!cocoa) {
+        std::printf("skipped, no window of the desktop\n");
+        return 77;
+    }
+    SetFullscreenSetting("borderless");
+    DisplayWindow window;
+    bool opened = false;
+    const double start = TimedOnMainThread("open the window", [&] { opened = Open(window); });
+    if (!opened) return 77;
+    Require(start < 2.0, "opening the window waited for fullscreen");
+    Switched(window, "start in fullscreen", true, UsualLimit, [] {});
+    Steps(window);
+    OnMainThread([&] {
+        window.Destroy();
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    });
+    return 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc > 1 && std::strcmp(argv[1], "switch_times") == 0) return RunWithHostMainThread<SwitchTest<SwitchTimes>>(argc, argv);
+    if (argc > 1 && std::strcmp(argv[1], "switch_by_mac") == 0) return RunWithHostMainThread<SwitchTest<SwitchByMac>>(argc, argv);
+    if (argc > 1 && std::strcmp(argv[1], "switch_refused") == 0) return RunWithHostMainThread<SwitchTest<SwitchRefused>>(argc, argv);
+    if (argc > 1 && std::strcmp(argv[1], "switch_late") == 0) return RunWithHostMainThread<SwitchTest<SwitchLate>>(argc, argv);
+    ShortcutEventTest();
     if (argc > 1 && std::strcmp(argv[1], "window") == 0) return WindowTest();
     if (argc > 1 && std::strcmp(argv[1], "failedcreate") == 0) return FailedCreateTest();
     ParseTest();
@@ -453,6 +799,10 @@ int main(int argc, char** argv) {
     RestoreSizeTest();
     AdoptTest();
     FailureTest();
+    SlowSwitchTest();
+    RepeatedToggleTest();
+    UnansweredSwitchTest();
+    SwitchByMacTest();
     CursorTest();
     ReleaseFailureTest();
     BorderlessCoverTest();

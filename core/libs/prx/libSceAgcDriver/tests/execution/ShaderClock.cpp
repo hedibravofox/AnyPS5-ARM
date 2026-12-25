@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
@@ -101,7 +102,7 @@ int main() {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         WrappingClock = device->DeviceName().starts_with("llvmpipe");
-        if (!TargetHasCapability(device->Target(), spv::CapabilityShaderClockKHR)) {
+        if (!TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::ShaderClock)) {
             std::puts("skipped, the device lacks shaderSubgroupClock or shaderDeviceClock");
             return VulkanTestSkipped;
         }

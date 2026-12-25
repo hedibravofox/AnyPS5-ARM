@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Driver.hpp"
 #include "prx/libSceAgcDriver/Submit/include/Dcb.hpp"
@@ -222,7 +223,7 @@ int main(int argc, char** argv) {
         {
             const auto device = OpenVulkanTestDevice();
             if (!device) return VulkanTestSkipped;
-            nativeStencilExport = TargetHasCapability(device->Target(), spv::CapabilityStencilExportEXT);
+            nativeStencilExport = TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::StencilExport);
         }
         bool expectedRefusal = false;
         if (argc == 3 && std::string_view(argv[1]) == "--case") {

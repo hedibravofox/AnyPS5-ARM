@@ -172,8 +172,7 @@ FrameGenerator::FrameGenerator(const Graphics::Context& context, VkFormat format
             pipelineInfo.stage.module = modules[pass];
             pipelineInfo.stage.pName = "main";
             pipelineInfo.layout = pipelineLayout;
-            auto pipelineCacheLock = context.LockPipelineCacheForUse();
-            check(context.Function<PFN_vkCreateComputePipelines>("vkCreateComputePipelines")(context.device, context.pipelineCache, 1, &pipelineInfo, nullptr, &pipelines[pass]), "vkCreateComputePipelines");
+            check(context.Function<PFN_vkCreateComputePipelines>("vkCreateComputePipelines")(context.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipelines[pass]), "vkCreateComputePipelines");
         }
 
         const std::array<VkDescriptorPoolSize, 2> sizes{{{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 * 2 * SetCount}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 * SetCount}}};

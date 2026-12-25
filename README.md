@@ -46,9 +46,8 @@ The way from the PS5's shaders to Metal is now direct. Until December 2026, some
 |---|---|---|
 | 1 | **Remove SPIR-V** | ✅ Done: no shader takes that route any more. A few old names are still in the source |
 | 2 | **Direct Metal** | 🔧 In progress: the driver still works in Vulkan's terms, on a small layer of our own over Metal. That layer is being taken out piece by piece |
-| 3 | **The app on this engine** | 🔧 In progress: the launcher can make native apps; its old Rosetta route still has to go |
-| 4 | **Remove Linux and Windows code** | 🔧 In progress: only the Mac version is built; some leftovers are still in the source |
-| 5 | **Performance** | ⏭️ After the steps before it |
+| 3 | **Remove Linux and Windows code** | 🔧 In progress: only the Mac version is built; some leftovers are still in the source |
+| 4 | **Performance improvements** | ⏭️ After the steps before it |
 
 The steps are in order: when two of them compete, the earlier one comes first. What each one contains is in the [roadmap](docs/ROADMAP.md), and how far it is, counted from the source, is on the **[progress page](https://hedibravofox.github.io/AnyPS5-ARM-native/)**.
 

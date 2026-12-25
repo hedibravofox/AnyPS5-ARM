@@ -1,6 +1,6 @@
 # Roadmap
 
-The goal is to translate PS5 games to the Mac with the fewest layers between the game and the Mac. The five steps below are in order: when two of them compete, the earlier one comes first. How far each one is, counted from the source: [progress page](https://hedibravofox.github.io/AnyPS5-ARM-native/).
+The goal is to translate PS5 games to the Mac with the fewest layers between the game and the Mac. The four steps below are in order: when two of them compete, the earlier one comes first. How far each one is, counted from the source: [progress page](https://hedibravofox.github.io/AnyPS5-ARM-native/).
 
 ✅ done · 🔧 in progress · ⏭️ next
 
@@ -13,8 +13,12 @@ A game's x86-64 code is translated once, when its app is made. Design: [NATIVE_A
 | ✅ | The engine builds for arm64 only, and CI tests that build. |
 | ✅ | The translator and the packaging steps are on main ([native mode](user/NATIVE.md)). |
 | ✅ | Exceptions, context switches, V8's built-in routines and MMX. |
+| ✅ | The launcher makes native apps when its engine folder contains the translator. |
+| ✅ | A first game from install to play in the launcher, then a new start and its save again. |
 | 🔧 | The instructions and system functions that further games need. |
 | 🔧 | The tests that fail only in the arm64 build, listed in [ctest-known-failures.txt](../.github/mac-ci/ctest-known-failures.txt). |
+| 🔧 | More games, and the app in daily use. |
+| ⏭️ | The launcher's Rosetta route goes. |
 
 ## 1. Remove SPIR-V ✅
 
@@ -38,23 +42,14 @@ Old names such as `SpirvTarget` are still in the source. They go with the Vulkan
 | 🔧 | The rest of the pipelines, images and memory, command recording and presentation, one group at a time. |
 | ⏭️ | The Vulkan layer, its headers and names go. |
 
-## 3. The app on this engine 🔧
-
-| | Step |
-|---|---|
-| ✅ | The launcher makes native apps when its engine folder contains the translator. |
-| ✅ | A first game from install to play in the launcher, then a new start and its save again. |
-| 🔧 | More games, and the app in daily use. |
-| ⏭️ | The launcher's Rosetta route goes. |
-
-## 4. Remove Linux and Windows code 🔧
+## 3. Remove Linux and Windows code 🔧
 
 | | Step |
 |---|---|
 | ✅ | The builds for other systems and the x86-64 macOS build. |
 | 🔧 | The code only those builds used, in the engine, the tests and the tools. |
 
-## 5. Performance ⏭️
+## 4. Performance improvements ⏭️
 
 | | Step |
 |---|---|

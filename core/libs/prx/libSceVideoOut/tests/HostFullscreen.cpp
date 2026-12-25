@@ -5,6 +5,7 @@
 #include "prx/libSceVideoOut/include/MacFullscreen.hpp"
 #include "SDL_syswm.h"
 #import <AppKit/AppKit.h>
+#include <IOKit/IOKitLib.h>
 #import <objc/runtime.h>
 #include <cstdio>
 #include <filesystem>
@@ -591,11 +592,20 @@ static int WindowTest() {
 
 static bool ScreenIsInUse() {
     if (CGDisplayIsAsleep(CGMainDisplayID())) return false;
-    const CFDictionaryRef session = CGSessionCopyCurrentDictionary();
-    if (session == nullptr) return false;
-    const auto locked = static_cast<CFBooleanRef>(CFDictionaryGetValue(session, CFSTR("CGSSessionScreenIsLocked")));
-    const bool inUse = locked == nullptr || !CFBooleanGetValue(locked);
-    CFRelease(session);
+    const io_registry_entry_t root = IORegistryGetRootEntry(kIOMainPortDefault);
+    const CFTypeRef locked = IORegistryEntryCreateCFProperty(root, CFSTR("IOConsoleLocked"), kCFAllocatorDefault, 0);
+    const CFTypeRef users = IORegistryEntryCreateCFProperty(root, CFSTR("IOConsoleUsers"), kCFAllocatorDefault, 0);
+    IOObjectRelease(root);
+    bool inUse = false;
+    if (users != nullptr && CFGetTypeID(users) == CFArrayGetTypeID()) {
+        for (id user in (__bridge NSArray*)users) {
+            if (![user isKindOfClass:[NSDictionary class]] || ![user[@"kCGSSessionOnConsoleKey"] boolValue]) continue;
+            inUse = ![user[@"CGSSessionScreenIsLocked"] boolValue];
+        }
+    }
+    if (locked != nullptr && CFGetTypeID(locked) == CFBooleanGetTypeID() && CFBooleanGetValue(static_cast<CFBooleanRef>(locked))) inUse = false;
+    if (users != nullptr) CFRelease(users);
+    if (locked != nullptr) CFRelease(locked);
     return inUse;
 }
 

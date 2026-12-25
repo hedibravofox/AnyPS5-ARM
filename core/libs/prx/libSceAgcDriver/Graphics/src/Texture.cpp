@@ -6384,7 +6384,7 @@ void StorageTexture::FlushDumpSelected(const char* reason) {
             if (auto* recorder = Recorder::Active(); recorder != nullptr && recorder->Recording()) recorder->Submit();
             for (const auto& texture : selected) {
                 const auto& context = texture->context;
-                Check(NativeFunction<PFN_vkDeviceWaitIdle>(context, "vkDeviceWaitIdle")(context.device), "private image readback wait");
+                if (Metal::WaitUntilIdle(context.queue) != Metal::QueueWait::Reached) Metal::ThrowLost(context.queue, "waiting for a private image readback");
                 Buffer host(context, static_cast<std::size_t>(texture->sliceLinearBytes * texture->arrayLayers), VK_BUFFER_USAGE_TRANSFER_DST_BIT);
                 CommandBatch batch(context);
                 const auto commands = batch.Handle();

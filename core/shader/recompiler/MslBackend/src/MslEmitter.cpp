@@ -1560,6 +1560,7 @@ public:
         result.workgroup = hostWorkgroup;
         result.appends = AppendOutputs();
         result.storesMemory = StoresMemory();
+        if (target.argumentTable) result.argumentTable = ArgumentTableLayoutFor(program.Metadata().bindings, program.Resources().stage);
         result.readsBarycentrics = usesBarycentric || usesLinearBarycentric;
         result.facts = Facts();
         result.source.reserve(Prelude.size() + body.size() + 2048);
@@ -1623,7 +1624,7 @@ public:
             if (inputInfo.pixel->QuadMasked()) result.source += QuadCoverage();
         } else if (meshStage) {
             meshEntry = MeshEntry();
-            result.source += std::string(MslMeshPrelude()) + MslMeshInterface(meshLayout);
+            result.source += MslMeshSlots(target.argumentTable) + std::string(MslMeshPrelude()) + MslMeshInterface(meshLayout);
             result.source += "static void aps5_guest_mesh(" + Parameters(ParameterUse::GuestVertex) + ", constant aps5_mesh_slot* aps5_records, thread aps5_mesh_lane* aps5_mesh" + (ldsDwords != 0u ? ", threadgroup uint* aps5_lds" : "") + ")\n{\n";
         } else {
             result.source += "kernel void main0(";
@@ -1955,6 +1956,7 @@ private:
         deviceLds = program.Info().sharedMemoryBytes != 0u;
         if (deviceLds) {
             if (stage != IrShaderStage::Compute) throw std::runtime_error("MSL emitter: device memory LDS outside a compute program");
+            usesSet |= target.argumentTable;
             usesGroup = true;
         }
         const auto& order = program.BlockOrder();
@@ -2050,6 +2052,7 @@ private:
     void PrepareSplitState() {
         if (!faults || !faultBuffer) throw std::runtime_error("MSL emitter: a split state program without a fault buffer");
         splitState = true;
+        usesSet |= target.argumentTable;
         usesGroup = true;
         usesOrigin = true;
         loopLimit = SplitLoopLimit;
@@ -2062,7 +2065,7 @@ private:
     std::string SplitStateStart() const {
         using namespace SplitStateAbi;
         const auto word = [](std::uint32_t index) { return "aps5_split[" + Decimal(index) + "u]"; };
-        std::string text = "    device uint* const aps5_split = aps5_set3.state;\n";
+        std::string text = "    device uint* const aps5_split = " + (target.argumentTable ? HeadSlot(ArgumentTableAbi::Head::SplitState) : std::string("aps5_set3.state")) + ";\n";
         text += "    const uint aps5_split_launched = aps5_group.x + aps5_origin.x;\n";
         text += "    const uint aps5_split_group = " + word(GroupListDword) + " != 0u ? aps5_split[" + word(GroupListOffsetDword) + " + aps5_split_launched] : aps5_split_launched;\n";
         text += "    const uint aps5_split_linear = " + word(GroupBaseDword) + " + aps5_split_group;\n";
@@ -2540,6 +2543,45 @@ private:
 
     std::uint32_t BindingNumber(RuntimeAbi::Binding kind) const {
         return NativeBinding(program.Resources().stage, kind);
+    }
+
+    std::string ElementPlace(RuntimeAbi::Binding kind, std::uint32_t element) {
+        if (target.argumentTable) return Decimal(element) + "u";
+        const auto index = PipelineSpecialization::DescriptorIndex(static_cast<std::uint32_t>(kind), element);
+        dispatchSpecs.emplace(index, element);
+        heapElements[BindingNumber(kind)].insert(index);
+        return Spec(index);
+    }
+
+    static std::string HeadSlot(ArgumentTableAbi::Head head) {
+        return "aps5_set0.slot[" + Decimal(ArgumentTableAbi::HeadOffset(head) / ArgumentTableAbi::SlotBytes) + "u]";
+    }
+
+    static RuntimeAbi::Binding KindOf(std::uint32_t number) {
+        if (number == RuntimeAbi::ImageStorageTableBinding) return RuntimeAbi::Binding::ImageStorageTable;
+        if (number == RuntimeAbi::ImageTableBinding) return RuntimeAbi::Binding::ImageTable;
+        return static_cast<RuntimeAbi::Binding>(number % static_cast<std::uint32_t>(RuntimeAbi::Binding::Count));
+    }
+
+    std::string TableDefinitions() const {
+        const auto layout = ArgumentTableLayoutFor(program.Metadata().bindings, program.Resources().stage);
+        std::string text;
+        for (const auto& [number, last] : usedBindings) {
+            const auto suffix = "0_" + Decimal(number);
+            const auto slot = "APS5_SLOT_" + suffix;
+            const auto head = ArgumentTableAbi::HeadOf(KindOf(number));
+            const auto range = std::ranges::find(layout.kinds, number, &ArgumentTableAbi::KindRange::binding);
+            if (!head && (range == layout.kinds.end() || last >= range->count)) throw std::runtime_error("MSL emitter: an element lies outside of its argument table");
+            const auto offset = head ? ArgumentTableAbi::HeadOffset(*head) : range->offset;
+            text += "#define " + slot + " " + Decimal(offset / ArgumentTableAbi::SlotBytes) + "u\n";
+            text += "#define APS5_BUFFER_" + suffix + "(element) (aps5_set0.slot[" + slot + " + (element) * 2u])\n";
+            text += "#define APS5_BUFFER_BYTES_" + suffix + "(element) (reinterpret_cast<constant uint*>(&aps5_set0.slot[" + slot + " + (element) * 2u + 1u])[0])\n";
+            text += "#define APS5_IMAGE_" + suffix + "(element) (reinterpret_cast<constant aps5_image_" + suffix + "*>(&aps5_set0.slot[" + slot + " + (element)])->t)\n";
+            text += "#define APS5_TABLE_" + suffix + "(type, element) (reinterpret_cast<device const type*>(aps5_set0.slot[" + slot + "])[(element)].t)\n";
+        }
+        for (const auto& [number, type] : imageKinds) text += "struct aps5_image_0_" + Decimal(number) + " {\n    " + type + " t [[id(0)]];\n};\n";
+        text += "struct aps5_set0_slots {\n    device uint* slot [[id(0)]] [" + Decimal(layout.bytes / ArgumentTableAbi::SlotBytes) + "];\n};\n";
+        return text + "\n";
     }
 
     std::string UseBinding(RuntimeAbi::Binding kind, std::uint32_t element) {
@@ -3588,7 +3630,7 @@ static inline uint aps5_integer_half(uint value) {
 
     std::string DeviceLdsStart() const {
         std::string text = "    const uint aps5_lds_group = (aps5_group.z * aps5_groups.y + aps5_group.y) * aps5_groups.x + aps5_group.x;\n";
-        text += "    device uint* const aps5_lds = aps5_set1.memory + aps5_lds_group * " + Decimal(WorkgroupMemoryStrideDwords(program.Info())) + "u;\n";
+        text += "    device uint* const aps5_lds = " + (target.argumentTable ? HeadSlot(ArgumentTableAbi::Head::WorkgroupMemory) : std::string("aps5_set1.memory")) + " + aps5_lds_group * " + Decimal(WorkgroupMemoryStrideDwords(program.Info())) + "u;\n";
         return text;
     }
 
@@ -3705,12 +3747,10 @@ static inline uint aps5_integer_half(uint value) {
         const auto found = std::find(group->resources.begin(), group->resources.end(), resource);
         if (found == group->resources.end()) throw std::runtime_error("MSL emitter: an image is absent from its descriptor group");
         const auto element = static_cast<std::uint32_t>(found - group->resources.begin()) + offset;
-        const auto index = PipelineSpecialization::DescriptorIndex(static_cast<std::uint32_t>(kind), element);
-        dispatchSpecs.emplace(index, element);
+        const auto place = ElementPlace(kind, element);
         const auto binding = UseBinding(kind, 0u);
-        heapElements[BindingNumber(kind)].insert(index);
         imageKinds[BindingNumber(kind)] = type;
-        return "APS5_IMAGE_0_" + binding + "(" + Spec(index) + ")";
+        return "APS5_IMAGE_0_" + binding + "(" + place + ")";
     }
 
     std::string ImageAddressComponent(const IrValue& address, const MemoryInfo& memory, std::uint32_t component) const {
@@ -4836,12 +4876,10 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto found = std::find(group->resources.begin(), group->resources.end(), sampler);
         if (found == group->resources.end()) throw std::runtime_error("MSL emitter: a sampler is absent from its descriptor group");
         const auto element = static_cast<std::uint32_t>(found - group->resources.begin()) + (point ? 1u : 0u);
-        const auto index = PipelineSpecialization::DescriptorIndex(static_cast<std::uint32_t>(kind), element);
-        dispatchSpecs.emplace(index, element);
+        const auto place = ElementPlace(kind, element);
         const auto binding = UseBinding(kind, 0u);
-        heapElements[BindingNumber(kind)].insert(index);
         imageKinds[BindingNumber(kind)] = "sampler";
-        return "APS5_IMAGE_0_" + binding + "(" + Spec(index) + ")";
+        return "APS5_IMAGE_0_" + binding + "(" + place + ")";
     }
 
     static MemoryInfo GuestImageMemory(const MemoryInfo& encoded, const ImageResource& image) {
@@ -8495,7 +8533,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             const auto kind = DescriptorBindingForImage(image);
             const auto group = std::ranges::find(descriptors, kind, [](const auto& descriptor) { return descriptor.kind; });
             const auto element = static_cast<std::uint32_t>(std::ranges::find(group->resources, resource) - group->resources.begin());
-            mergeTextures.push_back({"APS5_SLOT_0_" + Decimal(BindingNumber(kind)) + " + " + Spec(PipelineSpecialization::DescriptorIndex(static_cast<std::uint32_t>(kind), element)), TextureType(image)});
+            mergeTextures.push_back({"APS5_SLOT_0_" + Decimal(BindingNumber(kind)) + " + " + (target.argumentTable ? Decimal(element) + "u" : Spec(PipelineSpecialization::DescriptorIndex(static_cast<std::uint32_t>(kind), element))), TextureType(image)});
         }
         usesPosition = true;
     }
@@ -8727,9 +8765,10 @@ static inline float aps5_quantize(float texel, uint4 words) {
         for (const auto& [id, value] : dispatchSpecs) {
             text += "#ifndef " + Spec(id) + "\n#define " + Spec(id) + " " + Hex(value) + "\n#endif\n";
         }
-        if (deviceLds) text += "struct aps5_lds_slots {\n    device uint* memory [[id(0)]];\n};\n";
-        if (splitState) text += "struct aps5_split_slots {\n    device uint* state [[id(0)]];\n};\n";
+        if (deviceLds && !target.argumentTable) text += "struct aps5_lds_slots {\n    device uint* memory [[id(0)]];\n};\n";
+        if (splitState && !target.argumentTable) text += "struct aps5_split_slots {\n    device uint* state [[id(0)]];\n};\n";
         if (!usesSet) return text + "\n";
+        if (target.argumentTable) return text + TableDefinitions();
         std::string slots = "1u";
         for (const auto& [binding, last] : usedBindings) {
             const auto suffix = "0_" + Decimal(binding);
@@ -8798,6 +8837,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto fault = Decimal(BindingNumber(RuntimeAbi::Binding::FaultBuffer));
         const auto word = [](std::size_t offset) { return Decimal(static_cast<std::uint32_t>(offset / sizeof(std::uint32_t))) + "u"; };
         std::string text = "#if APS5_MSL_RECT_LIST\n";
+        if (target.argumentTable && !usedBindings.contains(BindingNumber(RuntimeAbi::Binding::FaultBuffer))) text += "#define APS5_SLOT_0_" + fault + " " + Decimal(ArgumentTableAbi::HeadOffset(ArgumentTableAbi::Head::FaultBuffer) / ArgumentTableAbi::SlotBytes) + "u\n";
         text += "#ifndef APS5_SLOT_0_" + fault + "\n#error a rect list needs the fault buffer in its vertex stage\n#endif\n";
         text += "#if !defined(APS5_MSL_RECT_FLAT) || !defined(APS5_MSL_RECT_FLAT_VERTEX)\n#error a rect list needs the flat parameters of its pixel stage\n#endif\n";
         text += "#ifndef APS5_MSL_RECT_DRAW_BUFFER\n#error a rect list needs the buffer that describes its draw\n#endif\n";
@@ -8862,9 +8902,9 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (usesBaseInstance) parameters.push_back("uint aps5_base_instance [[base_instance]]");
         if (!usesSet && use == ParameterUse::RectListEntry) parameters.push_back("constant aps5_rect_slots& aps5_set0 [[buffer(" + Decimal(RuntimeAbi::DescriptorSet) + ")]]");
         if (usesSet) parameters.push_back(std::string(mergeTextures.empty() ? "constant aps5_set0_slots& aps5_set0" : "constant aps5_merge_slots& aps5_merges") + " [[buffer(" + Decimal(RuntimeAbi::DescriptorSet) + ")]]");
-        if (deviceLds) parameters.push_back("constant aps5_lds_slots& aps5_set1 [[buffer(" + Decimal(WorkgroupMemoryDescriptorSet) + ")]]");
+        if (deviceLds && !target.argumentTable) parameters.push_back("constant aps5_lds_slots& aps5_set1 [[buffer(" + Decimal(WorkgroupMemoryDescriptorSet) + ")]]");
         if (deviceLds) parameters.push_back("uint3 aps5_groups [[threadgroups_per_grid]]");
-        if (splitState) parameters.push_back("constant aps5_split_slots& aps5_set3 [[buffer(" + Decimal(SplitStateAbi::DescriptorSet) + ")]]");
+        if (splitState && !target.argumentTable) parameters.push_back("constant aps5_split_slots& aps5_set3 [[buffer(" + Decimal(SplitStateAbi::DescriptorSet) + ")]]");
         if (usesPush) parameters.push_back("constant uint* aps5_push [[buffer(8)]]");
         if (usesGroup) parameters.push_back("uint3 aps5_group [[threadgroup_position_in_grid]]");
         if (usesLocal) parameters.push_back("uint3 aps5_local [[thread_position_in_threadgroup]]");
@@ -8950,7 +8990,10 @@ struct MslModuleLayout {
     std::size_t sourceWords = 0;
     std::size_t appendWords = 0;
 
+    std::size_t tableWords = 0;
+
     std::size_t Appends() const { return MslModuleHeaderWords + entryWords + sourceWords + 1u; }
+    std::size_t Table() const { return Appends() + appendWords; }
 };
 
 MslModuleLayout ModuleLayout(std::span<const std::uint32_t> words) {
@@ -8962,8 +9005,29 @@ MslModuleLayout ModuleLayout(std::span<const std::uint32_t> words) {
     if (layout.entryBytes == 0 || rest < layout.entryWords || rest - layout.entryWords <= layout.sourceWords) throw mismatch();
     rest -= layout.entryWords + layout.sourceWords + 1u;
     layout.appendWords = words[layout.Appends() - 1u];
-    if (rest != layout.appendWords) throw mismatch();
+    if (rest < layout.appendWords) throw mismatch();
+    rest -= layout.appendWords;
+    if ((words[8] & MslModuleArgumentTableFlag) != 0u) {
+        if (rest < 2u || (rest - 2u) % 3u != 0u || (rest - 2u) / 3u != words[layout.Table() + 1u]) throw mismatch();
+        layout.tableWords = rest;
+        rest = 0;
+    }
+    if (rest != 0u) throw mismatch();
     return layout;
+}
+
+std::vector<std::uint32_t> TableWords(const std::optional<ArgumentTableAbi::Layout>& table) {
+    if (!table) return {};
+    std::vector<std::uint32_t> words{table->bytes, static_cast<std::uint32_t>(table->kinds.size())};
+    for (const auto& kind : table->kinds) words.insert(words.end(), {kind.binding, kind.offset, kind.count});
+    return words;
+}
+
+std::optional<ArgumentTableAbi::Layout> ParseTable(std::span<const std::uint32_t> words) {
+    if (words.empty()) return std::nullopt;
+    ArgumentTableAbi::Layout table{words[0], {}};
+    for (std::size_t at = 2; at < words.size(); at += 3u) table.kinds.push_back({words[at], words[at + 1u], words[at + 2u]});
+    return table;
 }
 
 std::vector<MslAppendOutput> ParseAppends(std::span<const std::uint32_t> words) {
@@ -8998,7 +9062,8 @@ std::vector<std::uint32_t> PackMslModuleWords(const MslProgram& program) {
     const auto entryWords = WordsFor(program.entryPoint.size());
     const auto sourceWords = WordsFor(program.source.size());
     const auto appends = AppendWords(program.appends);
-    std::vector<std::uint32_t> words(MslModuleHeaderWords + entryWords + sourceWords + 1u + appends.size(), 0u);
+    const auto table = TableWords(program.argumentTable);
+    std::vector<std::uint32_t> words(MslModuleHeaderWords + entryWords + sourceWords + 1u + appends.size() + table.size(), 0u);
     words[0] = MslModuleMagic;
     words[1] = MslModuleFormat;
     words[2] = program.tessellationModes;
@@ -9007,12 +9072,12 @@ std::vector<std::uint32_t> PackMslModuleWords(const MslProgram& program) {
     words[5] = program.workgroup[2];
     words[6] = static_cast<std::uint32_t>(program.entryPoint.size());
     words[7] = static_cast<std::uint32_t>(program.source.size());
-    words[8] = (program.storesMemory ? MslModuleStoresMemoryFlag : 0u) | (program.expandsRectLists ? MslModuleExpandsRectListsFlag : 0u) | (program.readsBarycentrics ? MslModuleReadsBarycentricsFlag : 0u) | (program.pullsVertexAttributes ? MslModulePullsVertexAttributesFlag : 0u) | (program.drawsRectLists ? MslModuleDrawsRectListsFlag : 0u) | (static_cast<std::uint32_t>(program.rectListRefusal) << MslModuleRectListRefusalShift);
+    words[8] = (program.storesMemory ? MslModuleStoresMemoryFlag : 0u) | (program.expandsRectLists ? MslModuleExpandsRectListsFlag : 0u) | (program.readsBarycentrics ? MslModuleReadsBarycentricsFlag : 0u) | (program.pullsVertexAttributes ? MslModulePullsVertexAttributesFlag : 0u) | (program.drawsRectLists ? MslModuleDrawsRectListsFlag : 0u) | (program.argumentTable ? MslModuleArgumentTableFlag : 0u) | (static_cast<std::uint32_t>(program.rectListRefusal) << MslModuleRectListRefusalShift);
     std::memcpy(words.data() + MslModuleHeaderWords, program.entryPoint.data(), program.entryPoint.size());
     std::memcpy(words.data() + MslModuleHeaderWords + entryWords, program.source.data(), program.source.size());
     auto tail = words.begin() + static_cast<std::ptrdiff_t>(MslModuleHeaderWords + entryWords + sourceWords);
     *tail++ = static_cast<std::uint32_t>(appends.size());
-    std::copy(appends.begin(), appends.end(), tail);
+    std::copy(table.begin(), table.end(), std::copy(appends.begin(), appends.end(), tail));
     return words;
 }
 
@@ -9029,13 +9094,19 @@ MslProgram UnpackMslModuleWords(std::span<const std::uint32_t> words) {
     program.rectListRefusal = static_cast<MslRectListRefusal>((words[8] >> MslModuleRectListRefusalShift) & 0xffu);
     program.entryPoint.assign(reinterpret_cast<const char*>(words.data() + MslModuleHeaderWords), layout.entryBytes);
     program.source.assign(reinterpret_cast<const char*>(words.data() + MslModuleHeaderWords + layout.entryWords), layout.sourceBytes);
-    program.appends = ParseAppends(words.subspan(layout.Appends()));
+    program.appends = ParseAppends(words.subspan(layout.Appends(), layout.appendWords));
+    program.argumentTable = ParseTable(words.subspan(layout.Table(), layout.tableWords));
     return program;
 }
 
 bool MslModuleStoresMemory(std::span<const std::uint32_t> words) {
     ModuleLayout(words);
     return (words[8] & MslModuleStoresMemoryFlag) != 0u;
+}
+
+std::optional<ArgumentTableAbi::Layout> MslModuleArgumentTable(std::span<const std::uint32_t> words) {
+    const auto layout = ModuleLayout(words);
+    return ParseTable(words.subspan(layout.Table(), layout.tableWords));
 }
 
 bool MslModuleExpandsRectLists(std::span<const std::uint32_t> words) {

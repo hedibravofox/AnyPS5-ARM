@@ -21,6 +21,9 @@ concurrency:
 
 env:
   APS5_VERIFY_MSL_BINDINGS: 1
+  # The emulator host's fixture sessions and fake host, which the launcher's tests play against.
+  RETRO_HOST_REPOSITORY: https://github.com/AnyTogether/anyps5-retro-host.git
+  RETRO_HOST_COMMIT: 44060c080daa514049df228f1827f1dced925f6a
   KNOWN_FAILURES: .github/mac-ci/ctest-known-failures.txt
   # The tests of the GPU libraries (AGC driver, VideoOut): only the Metal step of the Mac job runs them.
   GPU_TESTS: '^(agc_|video_out|guest_video)'
@@ -39,6 +42,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       engine: ${{ steps.filter.outputs.engine }}
+      launcher: ${{ steps.filter.outputs.launcher }}
       own: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       # The pull request's merge commit (or the pushed commit) and its first parent are enough to list
@@ -54,7 +58,7 @@ jobs:
         run: |
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || [ "$GITHUB_EVENT_NAME" = schedule ] || ! git rev-parse -q --verify HEAD^1 >/dev/null; then
             echo "Running every part"
-            printf 'engine=true\n' >> "$GITHUB_OUTPUT"
+            printf 'engine=true\nlauncher=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git diff --no-renames --name-only HEAD^1 HEAD > changed.txt
@@ -63,6 +67,7 @@ jobs:
           match() { grep -Eq "$1|$ci" changed.txt && echo true || echo false; }
           {
             echo "engine=$(match '^(core|cmake|3rdparty)/|(^|/)CMakeLists\.txt$|\.cmake$|^\.gitmodules$|^tools/(check_skips|select_tests)\.py$')"
+            echo "launcher=$(match '^tools/macos/|^tools/release/')"
           } | tee -a "$GITHUB_OUTPUT"
 
   # ---------------------------------------------------------------- engine
@@ -307,14 +312,58 @@ jobs:
             build/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
 
+  # ---------------------------------------------------------------- Mac launcher
+
+  # On GitHub's Mac, so that nothing appears on the screen of this fork's own Mac.
+  launcher:
+    name: Mac launcher (swift test)
+    needs: eligibility
+    if: needs.eligibility.outputs.launcher == 'true'
+    # Liquid Glass (glassEffect) needs the macOS 26 SDK.
+    runs-on: ${{ needs.eligibility.outputs.own == 'true' && fromJSON('["self-hosted","macOS","ARM64","anyps5"]') || 'macos-26' }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: tools/macos/launcher
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select the newest Xcode
+        if: runner.environment == 'github-hosted'
+        run: |
+          xcode=$(ls -d /Applications/Xcode_*.app | grep -iv beta | sort -V | tail -1)
+          sudo xcode-select -s "$xcode"
+      # This fork's own Mac keeps its build and the packages in the runner's folder instead.
+      - uses: actions/cache@v6.1.0
+        if: runner.environment == 'github-hosted'
+        with:
+          path: tools/macos/launcher/.build
+          key: launcher-spm-${{ runner.os }}-${{ hashFiles('tools/macos/launcher/Package.resolved') }}-${{ github.sha }}
+          restore-keys: launcher-spm-${{ runner.os }}-${{ hashFiles('tools/macos/launcher/Package.resolved') }}-
+      # The emulator host client's conformance test plays every launcher session of the pinned commit
+      # against its fake host.
+      - name: Fetch the emulator host's fixtures and fake host
+        run: |
+          rm -rf "$RUNNER_TEMP/retro-host"
+          git init -q "$RUNNER_TEMP/retro-host"
+          git -C "$RUNNER_TEMP/retro-host" fetch -q --depth 1 "$RETRO_HOST_REPOSITORY" "$RETRO_HOST_COMMIT"
+          git -C "$RUNNER_TEMP/retro-host" checkout -q FETCH_HEAD
+          echo "ANYPS5_RETRO_HOST_CHECKOUT=$RUNNER_TEMP/retro-host" >> "$GITHUB_ENV"
+      # On this fork's own Mac the tests get their own home folder, and a sandbox keeps them from
+      # writing elsewhere, reaching other computers, asking for permissions and using the GPU.
+      - name: Run the launcher's tests
+        timeout-minutes: 35
+        run: ../../../.github/mac-ci/launcher-tests.sh
+
   # ---------------------------------------------------------------- summary
 
   ci-ok:
     name: ci-ok
     # Runs every time: a failed or cancelled job must fail this check, never skip it. The outputs
     # are named only so upstream's ci-gate convention sees the gate.
-    if: always() || needs.eligibility.outputs.engine
-    needs: [eligibility, engine-macos]
+    if: always() || needs.eligibility.outputs.engine || needs.eligibility.outputs.launcher
+    needs: [eligibility, engine-macos, launcher]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

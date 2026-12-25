@@ -313,6 +313,60 @@ void CheckRetile(TextureDetiler& reader, const Surface& surface) {
     }
 }
 
+class PipelineReleaseProbe {
+public:
+    explicit PipelineReleaseProbe(PFN_vkGetDeviceProcAddr functions) : hooked(remember(functions)) {}
+    static std::uint32_t Released() { return released; }
+
+private:
+    static PFN_vkGetDeviceProcAddr remember(PFN_vkGetDeviceProcAddr functions) {
+        resolver = functions;
+        released = 0u;
+        return resolve;
+    }
+    static VKAPI_ATTR void VKAPI_CALL destroy(VkDevice device, VkPipeline pipeline, const VkAllocationCallbacks* callbacks) {
+        if (pipeline != VK_NULL_HANDLE) ++released;
+        reinterpret_cast<PFN_vkDestroyPipeline>(resolver(device, "vkDestroyPipeline"))(device, pipeline, callbacks);
+    }
+    static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL resolve(VkDevice device, const char* name) {
+        if (std::strcmp(name, "vkDestroyPipeline") == 0) return reinterpret_cast<PFN_vkVoidFunction>(destroy);
+        return resolver(device, name);
+    }
+    static inline PFN_vkGetDeviceProcAddr resolver = nullptr;
+    static inline std::uint32_t released = 0u;
+    MockNativeProcScope hooked;
+};
+
+void CheckRetirement(const Surface& surface) {
+    const auto& context = surface.context;
+    const auto elements = surface.width * surface.height * surface.layers * surface.samples;
+    const auto expected = surface.Expected(0u, elements);
+    Buffer output(context, expected.size(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    auto* previous = Recorder::Active();
+    {
+        const PipelineReleaseProbe probe(context.deviceProc);
+        {
+            Recorder recorder(context);
+            recorder.Activate();
+            {
+                TextureDetiler retired(context);
+                const auto commands = recorder.Commands();
+                RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+                retired.DispatchMultisampleReadback(commands, surface.format, output.Handle(), 0u, expected.size(), surface.arrayView, surface.width, surface.height, surface.layers, surface.samples, 0u, elements);
+                RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
+            }
+            Require(recorder.Recording(), "the recorded readback was submitted before its detiler was destroyed");
+            Require(probe.Released() == 0u, "a destroyed detiler released the pipeline of a recorded readback before it ran");
+            recorder.Sync();
+        }
+        Require(probe.Released() == 1u, "the pipeline of a readback was not released once after its recorder was destroyed");
+    }
+    if (previous != nullptr) previous->Activate();
+    output.Invalidate();
+    Require(std::equal(expected.begin(), expected.end(), output.Bytes().begin()), "a readback recorded by a destroyed detiler changed a rendered sample");
+    std::puts("multisample readback by a destroyed detiler passed");
+}
+
 template<typename TAction>
 void Refused(TAction action, const char* expected) {
     std::string reason;
@@ -387,6 +441,7 @@ int main(int argc, char** argv) {
             CheckReadback(reader, surface, 1u, elements - 3u, 1u);
             CheckReadback(reader, surface, 0u, elements, 1u);
             if (samples == 4u && bytes == 4u) CheckRefusals(reader, surface);
+            if (samples == 4u && bytes == 4u) CheckRetirement(surface);
             std::printf("multisample readback %s: samples=%u elements=%u layers=%u full/partial/sentinels/reuse/2d=passed storage-usage=0\n", mode.c_str(), samples, elements, surface.layers);
             ++checked;
         }

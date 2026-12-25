@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderInputState.hpp"
@@ -7,7 +8,6 @@
 #include "SceShaders.hpp"
 #include "MslBackend/MslEmitter.hpp"
 #include "VulkanTestDevice.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -1118,7 +1118,7 @@ void RequireInstancedRelativePatches(AgcDriver::VulkanDevice& device, const Shad
     const PatchDraw shared{{3u, 3u, 1u, 2u, 2u, 4u, 8u}, Indices, 1.0f, 64.0f, 2u, 1u};
     ExpectRefusal(target, ShaderStage::TessellationEvaluation, DomainRelativeData, "domain program uses its relative patch index as data in an instanced draw", shared);
     std::vector<std::uint32_t> capabilities(target.supportedCapabilities.begin(), target.supportedCapabilities.end());
-    std::erase(capabilities, static_cast<std::uint32_t>(spv::CapabilityDrawParameters));
+    std::erase(capabilities, ShaderRecompiler::DeviceFeature::DrawParameters);
     auto withoutDrawParameters = target;
     withoutDrawParameters.supportedCapabilities = capabilities;
     ExpectRefusal(withoutDrawParameters, ShaderStage::TessellationControl, HullRelativeData, "shaderDrawParameters", shared);

@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ShaderMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
@@ -34,7 +35,6 @@
 #include "ImageTableAbi.hpp"
 #include "ShaderDiskCache.hpp"
 #include <limits>
-#include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <set>
 #include <ranges>
@@ -99,7 +99,7 @@ void operator delete(void* allocation, const std::nothrow_t&) noexcept {
 namespace {
 
 ShaderRecompiler::SpirvTarget BufferTarget() {
-    static constexpr std::array<std::uint32_t, 6> capabilities{spv::CapabilityShader, spv::CapabilityImageGatherExtended, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess, spv::CapabilityClipDistance};
+    static constexpr std::array<std::uint32_t, 6> capabilities{ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::ImageGatherExtended, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess, ShaderRecompiler::DeviceFeature::ClipDistance};
     static constexpr std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     ShaderRecompiler::SpirvTarget target{};
     target.bdaAbiVersion = ShaderRecompiler::BdaAbi::Version;
@@ -1570,7 +1570,7 @@ void verifyTypeZeroImageMaterialization() {
     static const auto srtAddress = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(srt.data()));
     const std::array<std::uint32_t, 4> outputV{static_cast<std::uint32_t>(outputAddress), static_cast<std::uint32_t>((outputAddress >> 32u) & 0xffffu), 16u, 0xfacu};
     const std::array<std::uint32_t, 2> userData{static_cast<std::uint32_t>(srtAddress), static_cast<std::uint32_t>(srtAddress >> 32u)};
-    const std::array<std::uint32_t, 4> capabilities{29u, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess};
+    const std::array<std::uint32_t, 4> capabilities{29u, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess};
     const std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     RecompileRequest request{};
     request.shader = {ShaderStage::Compute, 0x23001u, code, 0, {}};
@@ -2766,7 +2766,7 @@ void verifySnapshotAllocationMoves() {
     });
     const auto tableAddress = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(table));
     const std::array<std::uint32_t, 2> userData{static_cast<std::uint32_t>(tableAddress), static_cast<std::uint32_t>(tableAddress >> 32u)};
-    const std::array<std::uint32_t, 4> capabilities{29u, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess};
+    const std::array<std::uint32_t, 4> capabilities{29u, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess};
     const std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     RecompileRequest request{};
     request.shader = {ShaderStage::Compute, 0x23001u, code, 0, {}};
@@ -2883,7 +2883,7 @@ void CompileDescriptorWeb(const std::vector<std::uint32_t>& code, std::uint32_t 
     std::copy(second.begin(), second.end(), srt.begin() + 24);
     const auto srtAddress = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(srt.data()));
     const std::array<std::uint32_t, 2> userData{static_cast<std::uint32_t>(srtAddress), static_cast<std::uint32_t>(srtAddress >> 32u)};
-    const std::array<std::uint32_t, 4> capabilities{29u, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess};
+    const std::array<std::uint32_t, 4> capabilities{29u, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess};
     const std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     RecompileRequest request{};
     request.shader = {ShaderStage::Compute, address, code, 0, {}};
@@ -2965,7 +2965,7 @@ void verifyOutOfRangeConstantReads() {
     std::copy(second.begin(), second.end(), srt.begin() + 24);
     const auto srtAddress = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(srt.data()));
     const std::array<std::uint32_t, 2> userData{static_cast<std::uint32_t>(srtAddress), static_cast<std::uint32_t>(srtAddress >> 32u)};
-    const std::array<std::uint32_t, 4> capabilities{29u, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess};
+    const std::array<std::uint32_t, 4> capabilities{29u, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess};
     const std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     RecompileRequest request{};
     request.shader = {ShaderStage::Compute, 0x23000u, code, 0, {}};
@@ -3104,7 +3104,7 @@ void verifyLaneMaskGuardedDescriptorSources() {
     };
     const auto srtAddress = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(srt.data()));
     const std::array<std::uint32_t, 2> userData{static_cast<std::uint32_t>(srtAddress), static_cast<std::uint32_t>(srtAddress >> 32u)};
-    const std::array<std::uint32_t, 4> capabilities{29u, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess};
+    const std::array<std::uint32_t, 4> capabilities{29u, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess};
     const std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     RecompileRequest request{};
     const std::vector<std::uint32_t> code{0xf4000400u, 0xfa000050u, 0xf4080500u, 0xfa000020u, 0xf4080600u, 0xfa000040u, 0xbf8cc07fu, 0xd40d006au, 0x00002080u, 0xbf860006u, 0xf40c0200u, 0xfa000000u, 0xbf8cc07fu, 0xf09c0f08u, 0x00a20000u, 0xbf8c3f70u, 0xe0700000u, 0x80060000u, 0xbf810000u};
@@ -3167,7 +3167,7 @@ void verifyExecGuardedDescriptorSources() {
     };
     const auto srtAddress = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(srt.data()));
     const std::array<std::uint32_t, 2> userData{static_cast<std::uint32_t>(srtAddress), static_cast<std::uint32_t>(srtAddress >> 32u)};
-    const std::array<std::uint32_t, 4> capabilities{29u, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess};
+    const std::array<std::uint32_t, 4> capabilities{29u, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess};
     const std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     RecompileRequest request{};
     const std::vector<std::uint32_t> code{0xf4000400u, 0xfa000050u, 0xf4080500u, 0xfa000020u, 0xf4080600u, 0xfa000040u, 0xbf8cc07fu, 0x7da80010u, 0xbf880006u, 0xf40c0200u, 0xfa000000u, 0xbf8cc07fu, 0xf09c0f08u, 0x00a20000u, 0xbf8c3f70u, 0xe0700000u, 0x80060000u, 0xbf810000u};
@@ -3238,7 +3238,7 @@ void verifyPendingBranchCapture() {
     const auto srtAddress = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(srt.data()));
     conditionAddress = flagsAddress;
     const std::array<std::uint32_t, 2> userData{static_cast<std::uint32_t>(srtAddress), static_cast<std::uint32_t>(srtAddress >> 32u)};
-    const std::array<std::uint32_t, 4> capabilities{29u, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess};
+    const std::array<std::uint32_t, 4> capabilities{29u, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess};
     const std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     RecompileRequest request{};
     const std::vector<std::uint32_t> code{0xf4080700u, 0xfa000060u, 0xf4080500u, 0xfa000020u, 0xf4080600u, 0xfa000040u, 0xbf8cc07fu, 0xf420040eu, 0xfa000000u, 0xbf8cc07fu, 0xbf068010u, 0xbf850006u, 0xf40c0200u, 0xfa000000u, 0xbf8cc07fu, 0xf09c0f08u, 0x00a20000u, 0xbf8c3f70u, 0xe0700000u, 0x80060000u, 0xbf810000u};
@@ -3313,7 +3313,7 @@ void verifyGuardedDescriptorSources() {
     };
     const auto srtAddress = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(srt.data()));
     const std::array<std::uint32_t, 2> userData{static_cast<std::uint32_t>(srtAddress), static_cast<std::uint32_t>(srtAddress >> 32u)};
-    const std::array<std::uint32_t, 4> capabilities{29u, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess};
+    const std::array<std::uint32_t, 4> capabilities{29u, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess};
     const std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     RecompileRequest request{};
     const std::vector<std::uint32_t> code{0xf4000400u, 0xfa000050u, 0xf4080500u, 0xfa000020u, 0xf4080600u, 0xfa000040u, 0xbf8cc07fu, 0xbf068010u, 0xbf850006u, 0xf40c0200u, 0xfa000000u, 0xbf8cc07fu, 0xf09c0f08u, 0x00a20000u, 0xbf8c3f70u, 0xe0700000u, 0x80060000u, 0xbf810000u};
@@ -3468,7 +3468,7 @@ void verifySrtTape() {
     const auto srtAddress = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(srt.data()));
     const std::array<std::uint32_t, 2> userData{static_cast<std::uint32_t>(srtAddress), static_cast<std::uint32_t>(srtAddress >> 32u)};
     const std::array<std::uint32_t, 2> nullUserData{0u, 0u};
-    const std::array<std::uint32_t, 4> capabilities{29u, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess};
+    const std::array<std::uint32_t, 4> capabilities{29u, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess};
     const std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     const auto requestFor = [&](std::uint64_t address, const std::vector<std::uint32_t>& code) {
         RecompileRequest request{};
@@ -3610,7 +3610,7 @@ std::vector<std::uint32_t> TableLoadCode(std::vector<std::uint32_t> code) {
 
 ShaderRecompiler::RecompileRequest TableRequest(const std::vector<std::uint32_t>& code, const std::array<std::uint32_t, 2>& userData, std::uint32_t subgroupSize = 32u) {
     using namespace ShaderRecompiler;
-    static constexpr std::array<std::uint32_t, 4> capabilities{29u, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess};
+    static constexpr std::array<std::uint32_t, 4> capabilities{29u, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess};
     static constexpr std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     std::uint64_t hash = 0xcbf29ce484222325ull;
     for (const auto word : code) hash = (hash ^ word) * 0x100000001b3ull;
@@ -6142,7 +6142,7 @@ void verifyImageTableRegistration() {
     auto atomic64Code = storeCode;
     atomic64Code[8] = 0xf0440308u;
     guest.heap[0] = TableT(texture.bytes.data(), TableFormat32_32UInt, TableType2D);
-    static constexpr std::array<std::uint32_t, 5> int64ImageCapabilities{29u, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess, spv::CapabilityInt64ImageEXT};
+    static constexpr std::array<std::uint32_t, 5> int64ImageCapabilities{29u, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess, ShaderRecompiler::DeviceFeature::Int64Image};
     auto atomic64Request = TableRequest(atomic64Code, userData);
     atomic64Request.target.supportedCapabilities = int64ImageCapabilities;
     const auto atomic64 = CompileTable(atomic64Request);
@@ -7049,7 +7049,7 @@ void verifyDescriptorPhis() {
     std::copy(second.begin(), second.end(), srt.begin() + 24);
     const auto srtAddress = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(srt.data()));
     const std::array<std::uint32_t, 2> userData{static_cast<std::uint32_t>(srtAddress), static_cast<std::uint32_t>(srtAddress >> 32u)};
-    const std::array<std::uint32_t, 4> capabilities{29u, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess};
+    const std::array<std::uint32_t, 4> capabilities{29u, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess};
     const std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     const auto makeRequest = [&](std::span<const std::uint32_t> code, std::uint32_t waveSize = 32u) {
         RecompileRequest request{};
@@ -7343,7 +7343,7 @@ void verifyUniformTableImage() {
     std::copy(outputV.begin(), outputV.end(), guest.srt.begin() + 12);
     const auto srtAddress = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(guest.srt.data()));
     std::array<std::uint32_t, 3> userData{static_cast<std::uint32_t>(srtAddress), static_cast<std::uint32_t>(srtAddress >> 32u), 2u};
-    const std::array<std::uint32_t, 4> capabilities{29u, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess};
+    const std::array<std::uint32_t, 4> capabilities{29u, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess};
     const std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     const std::vector<std::uint32_t> code{0xf4080100u, 0xfa000000u, 0xf4080200u, 0xfa000010u, 0xf4080700u, 0xfa000030u, 0x9310b002u, 0xf42c0502u, 0x20000010u, 0xf09c0f08u, 0x00450000u, 0xe0700000u, 0x80070000u, 0xbf810000u};
     RecompileRequest request{};
@@ -7401,7 +7401,7 @@ void verifyUndefinedImageFormats() {
     };
     const auto srtAddress = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(srt.data()));
     const std::array<std::uint32_t, 2> userData{static_cast<std::uint32_t>(srtAddress), static_cast<std::uint32_t>(srtAddress >> 32u)};
-    const std::array<std::uint32_t, 4> capabilities{29u, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess};
+    const std::array<std::uint32_t, 4> capabilities{29u, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess};
     const std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     const auto makeRequest = [&](const std::vector<std::uint32_t>& code, std::uint64_t address) {
         RecompileRequest request{};
@@ -7511,7 +7511,7 @@ void verifyLaneSelectedDescriptors() {
     std::copy(second.begin(), second.end(), srt.begin() + 24);
     const auto srtAddress = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(srt.data()));
     const std::array<std::uint32_t, 2> userData{static_cast<std::uint32_t>(srtAddress), static_cast<std::uint32_t>(srtAddress >> 32u)};
-    const std::array<std::uint32_t, 4> capabilities{29u, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess};
+    const std::array<std::uint32_t, 4> capabilities{29u, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess};
     const std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     RecompileRequest request{};
     request.shader = {ShaderStage::Compute, 0x22000u, code, 0, {}};
@@ -7690,8 +7690,8 @@ void verifyFusedExactArithmetic() {
 
 void verifyHalfWaveReduction() {
     using namespace ShaderRecompiler;
-    static constexpr std::array<std::uint32_t, 5> capabilities{spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformShuffle, spv::CapabilityGroupNonUniformArithmetic, spv::CapabilityClipDistance};
-    static constexpr std::array<std::uint32_t, 6> quadCapabilities{spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformShuffle, spv::CapabilityGroupNonUniformArithmetic, spv::CapabilityGroupNonUniformQuad, spv::CapabilityClipDistance};
+    static constexpr std::array<std::uint32_t, 5> capabilities{ShaderRecompiler::DeviceFeature::GroupNonUniform, ShaderRecompiler::DeviceFeature::GroupNonUniformBallot, ShaderRecompiler::DeviceFeature::GroupNonUniformShuffle, ShaderRecompiler::DeviceFeature::GroupNonUniformArithmetic, ShaderRecompiler::DeviceFeature::ClipDistance};
+    static constexpr std::array<std::uint32_t, 6> quadCapabilities{ShaderRecompiler::DeviceFeature::GroupNonUniform, ShaderRecompiler::DeviceFeature::GroupNonUniformBallot, ShaderRecompiler::DeviceFeature::GroupNonUniformShuffle, ShaderRecompiler::DeviceFeature::GroupNonUniformArithmetic, ShaderRecompiler::DeviceFeature::GroupNonUniformQuad, ShaderRecompiler::DeviceFeature::ClipDistance};
     const auto pixelWith = [](std::span<const std::uint32_t> code, std::uint32_t subgroupSize, std::span<const std::uint32_t> supported) {
         ShaderPixelStageInfo info{};
         info.inputAddr = PixelInputBit(PixelInput::PositionX);
@@ -7832,7 +7832,7 @@ void verifyHalfWaveReduction() {
 
 void verifyEntryLaneProofBudget() {
     using namespace ShaderRecompiler;
-    static constexpr std::array<std::uint32_t, 5> capabilities{spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformShuffle, spv::CapabilityGroupNonUniformArithmetic, spv::CapabilityClipDistance};
+    static constexpr std::array<std::uint32_t, 5> capabilities{ShaderRecompiler::DeviceFeature::GroupNonUniform, ShaderRecompiler::DeviceFeature::GroupNonUniformBallot, ShaderRecompiler::DeviceFeature::GroupNonUniformShuffle, ShaderRecompiler::DeviceFeature::GroupNonUniformArithmetic, ShaderRecompiler::DeviceFeature::ClipDistance};
     std::vector<std::uint32_t> code{0xbe98047eu, 0x7e160f00u, 0x8786187eu, 0xbeea287eu, 0xd501000du, 0x001a16c1u};
     for (const auto control : {0xff01110du, 0xff01120du, 0xff01140du, 0xff01180du}) code.insert(code.end(), {0x261a1afau, control});
     code.insert(code.end(), {0xd778100cu, 0x0305830du, 0x261a190du, 0xbefe046au, 0xd7600006u, 0x00013f0du, 0xd7600007u, 0x00017f0du, 0x83880706u, 0x7e020208u, 0xf800180fu, 0x01010101u, 0xbf810000u});
@@ -7867,7 +7867,7 @@ void verifyEntryLaneProofBudget() {
 
 void verifyNarrowVertexWave() {
     using namespace ShaderRecompiler;
-    static constexpr std::array<std::uint32_t, 5> capabilities{spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformShuffle, spv::CapabilityGroupNonUniformArithmetic, spv::CapabilityClipDistance};
+    static constexpr std::array<std::uint32_t, 5> capabilities{ShaderRecompiler::DeviceFeature::GroupNonUniform, ShaderRecompiler::DeviceFeature::GroupNonUniformBallot, ShaderRecompiler::DeviceFeature::GroupNonUniformShuffle, ShaderRecompiler::DeviceFeature::GroupNonUniformArithmetic, ShaderRecompiler::DeviceFeature::ClipDistance};
     static constexpr std::array<std::uint32_t, 4> userData{0u, 0u, 0u, 0x2020u};
     const auto vertex = [](std::span<const std::uint32_t> code, std::uint32_t waveSize, std::uint32_t subgroupSize, std::uint32_t userDataBase) {
         RecompileRequest request{};
@@ -7909,7 +7909,7 @@ void verifyNarrowVertexWave() {
 
 void verifySingleLaneCrossLaneReads() {
     using namespace ShaderRecompiler;
-    static constexpr std::array<std::uint32_t, 5> capabilities{spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformShuffle, spv::CapabilityGroupNonUniformArithmetic, spv::CapabilityClipDistance};
+    static constexpr std::array<std::uint32_t, 5> capabilities{ShaderRecompiler::DeviceFeature::GroupNonUniform, ShaderRecompiler::DeviceFeature::GroupNonUniformBallot, ShaderRecompiler::DeviceFeature::GroupNonUniformShuffle, ShaderRecompiler::DeviceFeature::GroupNonUniformArithmetic, ShaderRecompiler::DeviceFeature::ClipDistance};
     struct alignas(256) Texture { std::array<std::uint8_t, 4096> bytes{}; };
     static Texture texture;
     const auto textureBase = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(texture.bytes.data()));
@@ -8023,7 +8023,7 @@ void verifySingleLaneCrossLaneReads() {
 
 void verifySingleLaneVertexWave() {
     using namespace ShaderRecompiler;
-    static constexpr std::array<std::uint32_t, 5> capabilities{spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformShuffle, spv::CapabilityGroupNonUniformArithmetic, spv::CapabilityClipDistance};
+    static constexpr std::array<std::uint32_t, 5> capabilities{ShaderRecompiler::DeviceFeature::GroupNonUniform, ShaderRecompiler::DeviceFeature::GroupNonUniformBallot, ShaderRecompiler::DeviceFeature::GroupNonUniformShuffle, ShaderRecompiler::DeviceFeature::GroupNonUniformArithmetic, ShaderRecompiler::DeviceFeature::ClipDistance};
     const auto vertex = [](std::span<const std::uint32_t> code, std::uint32_t subgroupSize, bool vertexSubgroups) {
         RecompileRequest request{};
         request.shader = {ShaderStage::Vertex, 0x58000u, code, 0, {}};
@@ -8186,7 +8186,7 @@ void verifySingleLaneVertexWave() {
 
 void verifySingleLaneElectedAtomicMax() {
     using namespace ShaderRecompiler;
-    static constexpr std::array<std::uint32_t, 7> capabilities{spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformShuffle, spv::CapabilityGroupNonUniformArithmetic, spv::CapabilityGroupNonUniformShuffleRelative, spv::CapabilityClipDistance, spv::CapabilityInt64};
+    static constexpr std::array<std::uint32_t, 7> capabilities{ShaderRecompiler::DeviceFeature::GroupNonUniform, ShaderRecompiler::DeviceFeature::GroupNonUniformBallot, ShaderRecompiler::DeviceFeature::GroupNonUniformShuffle, ShaderRecompiler::DeviceFeature::GroupNonUniformArithmetic, ShaderRecompiler::DeviceFeature::GroupNonUniformShuffleRelative, ShaderRecompiler::DeviceFeature::ClipDistance, ShaderRecompiler::DeviceFeature::Int64};
     static const std::vector<std::uint32_t> userData{0x10000u, 0u, 0x100u, 0x31016facu, 0x20000u, 0x100000u, 0x1000u, 0x31016facu};
     const auto compiled = [](std::span<const std::uint32_t> code) {
         RecompileRequest request{};
@@ -8258,7 +8258,7 @@ void verifySingleLaneElectedAtomicMax() {
 
 void verifySingleLaneDomainWave() {
     using namespace ShaderRecompiler;
-    static constexpr std::array<std::uint32_t, 5> capabilities{spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformShuffle, spv::CapabilityGroupNonUniformArithmetic, spv::CapabilityClipDistance};
+    static constexpr std::array<std::uint32_t, 5> capabilities{ShaderRecompiler::DeviceFeature::GroupNonUniform, ShaderRecompiler::DeviceFeature::GroupNonUniformBallot, ShaderRecompiler::DeviceFeature::GroupNonUniformShuffle, ShaderRecompiler::DeviceFeature::GroupNonUniformArithmetic, ShaderRecompiler::DeviceFeature::ClipDistance};
     const auto domain = [](std::span<const std::uint32_t> code, std::uint32_t subgroupSize, bool domainSubgroups) {
         RecompileRequest request{};
         request.shader = {ShaderStage::TessellationEvaluation, 0x58000u, code, 0, {}};
@@ -9864,7 +9864,7 @@ void verifyPixelInputs() {
     auto bothRequest = twoParameterRequest(bothPairs);
     // The barycentric fallback needs a device with geometry shaders; without them (MoltenVK) the fork
     // keeps host interpolation (Recompile).
-    static constexpr std::array<std::uint32_t, 1> geometry{static_cast<std::uint32_t>(spv::CapabilityGeometry)};
+    static constexpr std::array<std::uint32_t, 1> geometry{ShaderRecompiler::DeviceFeature::Geometry};
     bothRequest.target.supportedCapabilities = geometry;
     const auto both = ShaderRecompiler::Recompile(bothRequest);
     require(both.barycentricEmulation.active && both.barycentricEmulation.smooth && both.barycentricEmulation.linear, "a parameter read through both pairs did not fall back to both barycentrics");
@@ -9926,7 +9926,7 @@ ShaderRecompiler::RecompileRequest slotRequest(std::initializer_list<std::uint32
     request.target.fragmentShaderBarycentricEnabled = true;
     request.target.fragmentBarycentricBuiltins = true;
     request.target.hostInterpolationFirst = hostInterpolationFirst;
-    static constexpr std::array<std::uint32_t, 1> capabilities{spv::CapabilityFloat64};
+    static constexpr std::array<std::uint32_t, 1> capabilities{ShaderRecompiler::DeviceFeature::Float64};
     request.target.supportedCapabilities = capabilities;
     request.layout.pushConstantSizeBytes = 128;
     request.useCache = false;
@@ -10109,8 +10109,8 @@ void verifyInt64AtomicCapabilities() {
     const std::vector<std::uint32_t> bufferOrAnd{0xe1685000u, 0x80010003u, 0xe1645000u, 0x80010203u, 0xbf810000u};
     const std::vector<std::uint32_t> globalSwap{0xdd418000u, 0x14080a03u, 0xbf810000u};
     const std::vector<std::uint32_t> globalSwapBufferInc{0xdd418000u, 0x14080a03u, 0xe1705000u, 0x80012803u, 0xbf810000u};
-    const auto compile = [&](std::span<const std::uint32_t> code, spv::Capability added) {
-        const std::array<std::uint32_t, 6> capabilities{spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess, spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot, static_cast<std::uint32_t>(added)};
+    const auto compile = [&](std::span<const std::uint32_t> code, std::uint32_t added) {
+        const std::array<std::uint32_t, 6> capabilities{ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess, ShaderRecompiler::DeviceFeature::GroupNonUniform, ShaderRecompiler::DeviceFeature::GroupNonUniformBallot, added};
         RecompileRequest request{};
         request.shader = {ShaderStage::Compute, 0x58000u, code, 0, {}};
         request.context.waveSize = 32;
@@ -10132,18 +10132,18 @@ void verifyInt64AtomicCapabilities() {
         return std::ranges::count_if(result.specialization, [](const PipelineSpecializationConstant& constant) { return PipelineSpecialization::IsAtomicLockTable(constant.id); }) == PipelineSpecialization::AtomicLockTableWords;
     };
     for (const auto* code : {&globalSwap, &globalSwapBufferInc}) {
-        const auto lockedGlobal = compile(*code, spv::CapabilityShader);
+        const auto lockedGlobal = compile(*code, ShaderRecompiler::DeviceFeature::Shader);
         require(asksForLockTable(lockedGlobal), "64-bit atomics: a global_atomic_swap_x2 compiled without shaderBufferInt64Atomics does not ask for the atomic lock table");
         const auto globalText = MetalMain(lockedGlobal, "64-bit atomics");
         RequireMslText(globalText, ReplaceText(globalText, "aps5_atomic_lock_take(", "aps5_atomic_lock_skip("), "64-bit atomics: the Metal text of a global_atomic_swap_x2 does not take its lock", [](const std::string& source) { return source.find("aps5_atomic_lock_take(") != std::string::npos; });
-        const auto nativeGlobal = compile(*code, spv::CapabilityInt64Atomics);
+        const auto nativeGlobal = compile(*code, ShaderRecompiler::DeviceFeature::Int64Atomics);
         require(!asksForLockTable(nativeGlobal), "64-bit atomics: a global_atomic_swap_x2 compiled with shaderBufferInt64Atomics asks for the atomic lock table");
     }
-    const auto lockedBuffer = compile(bufferAtomic, spv::CapabilityShader);
+    const auto lockedBuffer = compile(bufferAtomic, ShaderRecompiler::DeviceFeature::Shader);
     require(asksForLockTable(lockedBuffer), "64-bit atomics: a buffer_atomic_inc_x2 compiled without shaderBufferInt64Atomics does not ask for the atomic lock table");
     const std::array<std::pair<const std::vector<std::uint32_t>*, const char*>, 3> bitwise{{{&bufferOr, "or"}, {&bufferAnd, "and"}, {&bufferXor, "xor"}}};
     for (const auto& [code, atomic] : bitwise) {
-        const auto split = compile(*code, spv::CapabilityShader);
+        const auto split = compile(*code, ShaderRecompiler::DeviceFeature::Shader);
         require(!asksForLockTable(split), "64-bit atomics: an unused-result bitwise buffer atomic asks for the atomic lock table on a device without Int64Atomics");
         const auto text = MetalMain(split, "64-bit atomics");
         const auto operation = std::string("atomic_fetch_") + atomic + "_explicit(";
@@ -10157,22 +10157,22 @@ void verifyInt64AtomicCapabilities() {
         };
         RequireMslText(text, ReplaceText(text, "_hi, ", "_lo, "), "64-bit atomics: the Metal text of an unused-result bitwise buffer atomic is not two 32-bit atomics on the low and high dwords", splits);
     }
-    const auto lockedPair = compile(bufferOrAnd, spv::CapabilityShader);
+    const auto lockedPair = compile(bufferOrAnd, ShaderRecompiler::DeviceFeature::Shader);
     require(asksForLockTable(lockedPair), "64-bit atomics: a buffer_atomic_or_x2 and a buffer_atomic_and_x2 of one program compiled without shaderBufferInt64Atomics do not take the atomic lock table");
-    const auto locked = compile(imageAtomic, spv::CapabilityShader);
+    const auto locked = compile(imageAtomic, ShaderRecompiler::DeviceFeature::Shader);
     require(asksForLockTable(locked), "64-bit atomics: an image_atomic_swap on a 32_32 image compiled without shaderImageInt64Atomics does not ask for the atomic lock table");
     for (const auto* program : {&lockedBuffer, &lockedPair, &locked}) {
         const auto text = MetalMain(*program, "64-bit atomics");
         RequireMslText(text, ReplaceText(text, "aps5_atomic_lock_take(", "aps5_atomic_lock_skip("), "64-bit atomics: the Metal text of a 64-bit atomic does not take its lock", [](const std::string& source) { return source.find("aps5_atomic_lock_take(") != std::string::npos; });
     }
-    const auto native = compile(imageAtomic, spv::CapabilityInt64ImageEXT);
+    const auto native = compile(imageAtomic, ShaderRecompiler::DeviceFeature::Int64Image);
     require(!asksForLockTable(native), "64-bit atomics: an image_atomic_swap on a 32_32 image compiled with shaderImageInt64Atomics asks for the atomic lock table");
 }
 
 void verifySpecializedBufferAtomicBindings(bool finalAbiOnly = false) {
     using namespace ShaderRecompiler;
     const std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
-    const std::array<std::uint32_t, 4> capabilities{spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess, spv::CapabilityInt64Atomics};
+    const std::array<std::uint32_t, 4> capabilities{ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess, ShaderRecompiler::DeviceFeature::Int64Atomics};
     alignas(256) static std::array<std::uint32_t, 64> buffer{};
     const auto bufferAddress = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(buffer.data()));
     const std::array<std::uint32_t, 16> userData{
@@ -10231,7 +10231,7 @@ void verifySpecializedBufferAtomicBindings(bool finalAbiOnly = false) {
 void verifyCoherentGds() {
     using namespace ShaderRecompiler;
     const std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
-    const std::array<std::uint32_t, 3> capabilities{spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess};
+    const std::array<std::uint32_t, 3> capabilities{ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess};
     const std::vector<std::uint32_t> code{0x34000082u, 0xbefc03ffu, 0x0000ffffu, 0xd8da0000u, 0x01000000u, 0xbf8cc07fu, 0xd8360080u, 0x00000100u, 0xbf810000u};
     RecompileRequest request{};
     request.shader = {ShaderStage::Compute, 0x5c000u, code, 0, {}};
@@ -10265,7 +10265,7 @@ void verifyCoherentBufferAccesses() {
         static_cast<std::uint32_t>(inputAddress), static_cast<std::uint32_t>((inputAddress >> 32u) & 0xffffu), 256u, 0x31016facu,
         static_cast<std::uint32_t>(outputAddress), static_cast<std::uint32_t>((outputAddress >> 32u) & 0xffffu), 256u, 0x31016facu};
     const std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
-    const std::array<std::uint32_t, 3> capabilities{spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess};
+    const std::array<std::uint32_t, 3> capabilities{ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess};
     const auto compile = [&](bool atomics, bool invalidate, bool glcLoad, bool glcStore) {
         std::vector<std::uint32_t> code{0x34020082u};
         if (invalidate) code.insert(code.end(), {0xe1c40000u, 0u});
@@ -10340,7 +10340,7 @@ void verifyUnnormalizedSamplers() {
     const auto program = [](std::uint32_t mimg) {
         return std::vector<std::uint32_t>{0x7e020280u, 0x7e040280u, 0x7e060280u, 0x7e080280u, 0x7e0a0280u, 0x7e0c0280u, mimg, 0x00400801u, 0xe0700000u, 0x80030800u, 0xbf810000u};
     };
-    const std::array<std::uint32_t, 3> capabilities{1u, static_cast<std::uint32_t>(spv::CapabilityImageGatherExtended), static_cast<std::uint32_t>(spv::CapabilityMinLod)};
+    const std::array<std::uint32_t, 3> capabilities{1u, ShaderRecompiler::DeviceFeature::ImageGatherExtended, ShaderRecompiler::DeviceFeature::MinLod};
     std::uint64_t nextAddress = 0x40000u;
     const auto recompile = [&](std::span<const std::uint32_t> code, const std::array<std::uint32_t, 16>& data, std::uint64_t address = 0u, bool offsets = false) {
         RecompileRequest request{};
@@ -10677,7 +10677,7 @@ void verifyUnusedUnnormalizedSampler() {
 
 void verifyDsSwizzleFftMode() {
     using namespace ShaderRecompiler;
-    static constexpr std::array<std::uint32_t, 7> capabilities{spv::CapabilityShader, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess, spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformShuffle};
+    static constexpr std::array<std::uint32_t, 7> capabilities{ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess, ShaderRecompiler::DeviceFeature::GroupNonUniform, ShaderRecompiler::DeviceFeature::GroupNonUniformBallot, ShaderRecompiler::DeviceFeature::GroupNonUniformShuffle};
     static constexpr std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     static std::array<std::uint32_t, 32> output{};
     const auto address = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(output.data()));
@@ -10826,7 +10826,7 @@ void verifyTwoLaneUniformValues() {
 
 void verifyBdaReadFallbackFunctions() {
     using namespace ShaderRecompiler;
-    const std::array<std::uint32_t, 3> capabilities{spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess};
+    const std::array<std::uint32_t, 3> capabilities{ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess};
     const std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     alignas(256) static std::array<std::uint32_t, 32> output{};
     const auto outputAddress = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(output.data()));
@@ -11073,7 +11073,7 @@ void verifyFunctionLdsBound() {
 
 void verifyFunctionLdsUpdates() {
     using namespace ShaderRecompiler;
-    static constexpr std::array<std::uint32_t, 5> capabilities{spv::CapabilityShader, spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformShuffle, spv::CapabilityClipDistance};
+    static constexpr std::array<std::uint32_t, 5> capabilities{ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::GroupNonUniform, ShaderRecompiler::DeviceFeature::GroupNonUniformBallot, ShaderRecompiler::DeviceFeature::GroupNonUniformShuffle, ShaderRecompiler::DeviceFeature::ClipDistance};
     const auto compile = [](ShaderStage stage, std::uint32_t waveSize, std::span<const std::uint32_t> body) {
         std::vector<std::uint32_t> code{0x7e000280u, 0x7e020292u, 0xbefc03ffu, 0x0000ffffu};
         code.insert(code.end(), body.begin(), body.end());
@@ -11589,8 +11589,8 @@ void verifyGuardedNullPointers() {
 
 void verifyQuadMaskNeighbourReads() {
     using namespace ShaderRecompiler;
-    constexpr std::array<std::uint32_t, 6> capabilities{spv::CapabilityShader, spv::CapabilityInt64, spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformShuffle, spv::CapabilityGroupNonUniformArithmetic};
-    constexpr std::array<std::uint32_t, 7> demoteCapabilities{spv::CapabilityShader, spv::CapabilityInt64, spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformShuffle, spv::CapabilityGroupNonUniformArithmetic, spv::CapabilityDemoteToHelperInvocation};
+    constexpr std::array<std::uint32_t, 6> capabilities{ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::GroupNonUniform, ShaderRecompiler::DeviceFeature::GroupNonUniformBallot, ShaderRecompiler::DeviceFeature::GroupNonUniformShuffle, ShaderRecompiler::DeviceFeature::GroupNonUniformArithmetic};
+    constexpr std::array<std::uint32_t, 7> demoteCapabilities{ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::GroupNonUniform, ShaderRecompiler::DeviceFeature::GroupNonUniformBallot, ShaderRecompiler::DeviceFeature::GroupNonUniformShuffle, ShaderRecompiler::DeviceFeature::GroupNonUniformArithmetic, ShaderRecompiler::DeviceFeature::DemoteToHelperInvocation};
     constexpr std::array<std::string_view, 1> demoteExtensions{"SPV_EXT_demote_to_helper_invocation"};
     constexpr std::array<std::uint32_t, 4> constant{0x7e0202f2u, 0xf800180fu, 0x01010101u, 0xbf810000u};
     constexpr std::array<std::uint32_t, 6> explicitExec{0xbefe04c1u, 0x7e000500u, 0x7e020200u, 0xf800180fu, 0x01010101u, 0xbf810000u};
@@ -11857,7 +11857,7 @@ std::vector<std::uint32_t> gcnImageProgram(std::span<const std::uint32_t, 4> add
 
 ShaderRecompiler::RecompileRequest gcnImageRequest(std::span<const std::uint32_t> code, std::span<const std::uint32_t> userData, std::uint64_t address) {
     using namespace ShaderRecompiler;
-    static constexpr std::array<std::uint32_t, 8> capabilities{29u, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess, spv::CapabilitySampled1D, spv::CapabilityImage1D, spv::CapabilityImageQuery, spv::CapabilityStorageImageMultisample};
+    static constexpr std::array<std::uint32_t, 8> capabilities{29u, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess, ShaderRecompiler::DeviceFeature::Sampled1D, ShaderRecompiler::DeviceFeature::Image1D, ShaderRecompiler::DeviceFeature::ImageQuery, ShaderRecompiler::DeviceFeature::StorageImageMultisample};
     static constexpr std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     RecompileRequest request{};
     request.shader = {ShaderStage::Compute, address, code, 0, {}};
@@ -11972,10 +11972,10 @@ void verifyGcnTableImageConversion() {
 void verifyWave32ReadFirstLane() {
     using namespace ShaderRecompiler;
     constexpr std::array<std::uint32_t, 9> capabilities{
-        spv::CapabilityShader, spv::CapabilityImageGatherExtended, spv::CapabilityInt64,
-        spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess,
-        spv::CapabilityClipDistance, spv::CapabilityGroupNonUniform,
-        spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformShuffle};
+        ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::ImageGatherExtended, ShaderRecompiler::DeviceFeature::Int64,
+        ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess,
+        ShaderRecompiler::DeviceFeature::ClipDistance, ShaderRecompiler::DeviceFeature::GroupNonUniform,
+        ShaderRecompiler::DeviceFeature::GroupNonUniformBallot, ShaderRecompiler::DeviceFeature::GroupNonUniformShuffle};
     alignas(256) static std::array<std::uint32_t, 45u * 4u> output{};
     alignas(256) static constexpr std::array<std::uint32_t, 16> code{
         0x34020082u, 0x4a0400ffu, 0x00000100u, 0xbe94037eu, 0xbefe0380u, 0x7e100502u, 0xbefe03b0u, 0x7e120502u,
@@ -12016,8 +12016,8 @@ void verifyWave32ReadFirstLane() {
 
 void verifyPixelQuadPermReads() {
     using namespace ShaderRecompiler;
-    constexpr std::array<std::uint32_t, 6> shuffleCapabilities{spv::CapabilityShader, spv::CapabilityInt64, spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformShuffle, spv::CapabilityGroupNonUniformArithmetic};
-    constexpr std::array<std::uint32_t, 7> quadCapabilities{spv::CapabilityShader, spv::CapabilityInt64, spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformShuffle, spv::CapabilityGroupNonUniformArithmetic, spv::CapabilityGroupNonUniformQuad};
+    constexpr std::array<std::uint32_t, 6> shuffleCapabilities{ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::GroupNonUniform, ShaderRecompiler::DeviceFeature::GroupNonUniformBallot, ShaderRecompiler::DeviceFeature::GroupNonUniformShuffle, ShaderRecompiler::DeviceFeature::GroupNonUniformArithmetic};
+    constexpr std::array<std::uint32_t, 7> quadCapabilities{ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::GroupNonUniform, ShaderRecompiler::DeviceFeature::GroupNonUniformBallot, ShaderRecompiler::DeviceFeature::GroupNonUniformShuffle, ShaderRecompiler::DeviceFeature::GroupNonUniformArithmetic, ShaderRecompiler::DeviceFeature::GroupNonUniformQuad};
     constexpr std::array<std::uint32_t, 6> quadPerm{0xbefe0ac1u, 0x7e0202fau, 0xff00b100u, 0xf800180fu, 0x01010101u, 0xbf810000u};
     constexpr std::array<std::uint32_t, 6> quadPermRowMask{0xbefe0ac1u, 0x7e0202fau, 0x5f00b100u, 0xf800180fu, 0x01010101u, 0xbf810000u};
     constexpr std::array<std::uint32_t, 6> rowShift{0xbefe0ac1u, 0x7e0202fau, 0xff011100u, 0xf800180fu, 0x01010101u, 0xbf810000u};
@@ -12439,7 +12439,7 @@ void verifyTableKeep() {
     static const auto srtAddress = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(srt.data()));
     const std::array<std::uint32_t, 4> outputV{static_cast<std::uint32_t>(outputAddress), static_cast<std::uint32_t>((outputAddress >> 32u) & 0xffffu), 16u, 0xfacu};
     const std::array<std::uint32_t, 2> userData{static_cast<std::uint32_t>(srtAddress), static_cast<std::uint32_t>(srtAddress >> 32u)};
-    const std::array<std::uint32_t, 4> capabilities{29u, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess};
+    const std::array<std::uint32_t, 4> capabilities{29u, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess};
     const std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     RecompileRequest request{};
     request.shader = {ShaderStage::Compute, 0x23001u, code, 0, {}};

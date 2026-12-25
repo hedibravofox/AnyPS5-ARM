@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "ShaderDiskCache.hpp"
 #include "ImageTableAbi.hpp"
 #include "CacheKey.hpp"
@@ -12,7 +13,6 @@
 #include "Optimization/SrtWalker.hpp"
 #include "IntermediateRepresentation/IrBlock.hpp"
 #include "tests/CommandLineArgument.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -1565,7 +1565,7 @@ struct PlanFixture {
     std::vector<MemoryRegion> memory;
 
     RecompileRequest Request(bool useCache) {
-        static constexpr std::array<std::uint32_t, 7> capabilities{spv::CapabilityShader, spv::CapabilityImageGatherExtended, spv::CapabilitySampledImageArrayDynamicIndexing, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess, spv::CapabilityClipDistance};
+        static constexpr std::array<std::uint32_t, 7> capabilities{ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::ImageGatherExtended, ShaderRecompiler::DeviceFeature::SampledImageArrayDynamicIndexing, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess, ShaderRecompiler::DeviceFeature::ClipDistance};
         static constexpr std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
         memory.clear();
         for (const auto& [address, words] : regions) memory.push_back({address, std::as_bytes(std::span(words))});

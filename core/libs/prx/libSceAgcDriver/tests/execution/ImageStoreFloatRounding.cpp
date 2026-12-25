@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "BdaAbi.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
@@ -16,7 +17,6 @@
 #include <cstring>
 #include <iostream>
 #include <span>
-#include <spirv/unified1/spirv.hpp>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -203,8 +203,8 @@ std::span<const std::uint32_t> ShaderCode(bool d16, bool mixed) {
 
 ShaderRecompiler::SpirvTarget Target() {
     static constexpr std::array<std::uint32_t, 8> capabilities{
-        spv::CapabilityInt64, spv::CapabilityFloat64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess, spv::CapabilityClipDistance,
-        spv::CapabilityFloat16, spv::CapabilityRoundingModeRTE, spv::CapabilityDenormPreserve,
+        ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::Float64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess, ShaderRecompiler::DeviceFeature::ClipDistance,
+        ShaderRecompiler::DeviceFeature::Float16, ShaderRecompiler::DeviceFeature::RoundingModeRTE, ShaderRecompiler::DeviceFeature::DenormPreserve,
     };
     static constexpr std::array<std::string_view, 4> extensions{
         "SPV_EXT_descriptor_indexing", "SPV_KHR_8bit_storage", "SPV_KHR_float_controls", "SPV_KHR_physical_storage_buffer",

@@ -1,7 +1,7 @@
+#include "DeviceFeature.hpp"
 #include "EmitterSupport/ExecutionValues.hpp"
 #include "EmitterSupport/ProgramRequirements.hpp"
 #include "EmitterSupport/StageInputs.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <stdexcept>
 
@@ -82,7 +82,7 @@ ExecutionValues ComputeExecutionValues(const IrProgram& program, const ShaderSta
         if (program.Metadata().splitState) values.splitStateLanes = laneCount * invocations;
         if (requirements.functionScratch) values.scratchPoolSlotDwords = ScratchPoolLanes(invocations, laneCount) * program.Info().scratchDwords;
     }
-    const bool deviceFloat64 = std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityFloat64)) != target.supportedCapabilities.end();
+    const bool deviceFloat64 = std::ranges::find(target.supportedCapabilities, DeviceFeature::Float64) != target.supportedCapabilities.end();
     values.missingFloat64 = !deviceFloat64 && requirements.float64 && requirements.float64NeedsDevice;
     return values;
 }

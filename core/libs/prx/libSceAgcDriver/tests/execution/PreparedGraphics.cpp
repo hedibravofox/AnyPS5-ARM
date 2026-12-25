@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "VulkanTestDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ShaderPreparation.hpp"
 #include "SceShaders.hpp"
@@ -8,7 +9,6 @@
 #include "CompiledVariant.hpp"
 #include "Optimization/RequestMemoryView.hpp"
 #include "MslBackend/MslEmitter.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <array>
 #include <vector>
@@ -129,7 +129,7 @@ void Check(AgcDriver::VulkanDevice& device, AgcDriver::Graphics::ShaderPath path
     std::vector<std::uint32_t> capabilities(target.supportedCapabilities.begin(), target.supportedCapabilities.end());
     std::vector<std::string_view> extensions(target.supportedExtensions.begin(), target.supportedExtensions.end());
     if (mesh) {
-        capabilities.push_back(spv::CapabilityMeshShadingEXT);
+        capabilities.push_back(ShaderRecompiler::DeviceFeature::MeshShading);
         extensions.push_back("SPV_EXT_mesh_shader");
         target.supportedCapabilities = capabilities;
         target.supportedExtensions = extensions;

@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "ControlFlow/GraphBuilder.hpp"
 #include "ControlFlow/Structurizer.hpp"
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
@@ -6,7 +7,6 @@
 #include "CacheKey.hpp"
 #include "Recompiler.hpp"
 #include "Optimization/ResourceProgram.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <array>
 #include <cstdio>
 #include <initializer_list>
@@ -142,7 +142,7 @@ int main() {
         prepared.target.vulkanVersion = 0x00401000u;
         prepared.target.spirvVersion = 0x00010300u;
         prepared.target.subgroupSize = 32;
-        static constexpr std::array<std::uint32_t, 6> capabilities{spv::CapabilityShader, spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformVote, spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformShuffle, spv::CapabilityGroupNonUniformArithmetic};
+        static constexpr std::array<std::uint32_t, 6> capabilities{ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::GroupNonUniform, ShaderRecompiler::DeviceFeature::GroupNonUniformVote, ShaderRecompiler::DeviceFeature::GroupNonUniformBallot, ShaderRecompiler::DeviceFeature::GroupNonUniformShuffle, ShaderRecompiler::DeviceFeature::GroupNonUniformArithmetic};
         prepared.target.supportedCapabilities = capabilities;
         const auto before = PrepareShader(prepared);
         if (!PreparedShaderInvocation::TryCreate(prepared, before).has_value()) return fail("a prepared shader did not match its own request");

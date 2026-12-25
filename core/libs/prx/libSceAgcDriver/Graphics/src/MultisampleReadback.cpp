@@ -54,6 +54,7 @@ void TextureDetiler::DispatchMultisampleReadback(VkCommandBuffer commands, VkFor
     const auto groupsY = (groups + groupsX - 1u) / groupsX;
     Require(groupsY <= context.limits.maxComputeWorkGroupCount[1] && groupsX * groupsY * 64u <= std::numeric_limits<std::uint32_t>::max(), "multisample readback dispatch exceeds device limits");
     const auto& pass = multisampleReadbackPass(elementBytes, format == VK_FORMAT_D32_SFLOAT);
+    useActiveRecorder();
     pass.Bind(commands, std::array{InternalBinding::Storage(destination, offset, bytes), InternalBinding::Sampled(arrayView)});
     const std::array<std::uint32_t, 7> push{width, height, layers, fragments, firstElement, elements, static_cast<std::uint32_t>(groupsX * 64u)};
     pass.Dispatch(commands, std::as_bytes(std::span(push)), static_cast<std::uint32_t>(groupsX), static_cast<std::uint32_t>(groupsY), 1u);

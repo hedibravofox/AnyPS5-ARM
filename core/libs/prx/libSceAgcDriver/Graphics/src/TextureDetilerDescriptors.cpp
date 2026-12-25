@@ -82,9 +82,15 @@ VkDescriptorSet TextureDetiler::allocateFrom(DescriptorRing& ring, VkDescriptorS
     if (standalone) ring.standaloneUsers[ring.current] = true;
     if (recorder != nullptr) {
         ring.serials[ring.current] = std::max(ring.serials[ring.current], recorder->OpenSerial());
-        if (std::none_of(recorders.begin(), recorders.end(), [&](const auto& used) { return used.first == recorder && used.second == recorder->Id(); })) recorders.emplace_back(recorder, recorder->Id());
+        useActiveRecorder();
     }
     return set;
+}
+
+void TextureDetiler::useActiveRecorder() {
+    auto* recorder = Recorder::Active();
+    if (recorder == nullptr) return;
+    if (std::none_of(recorders.begin(), recorders.end(), [&](const auto& used) { return used.first == recorder && used.second == recorder->Id(); })) recorders.emplace_back(recorder, recorder->Id());
 }
 
 VkDescriptorSet TextureDetiler::allocateSet(bool image) {

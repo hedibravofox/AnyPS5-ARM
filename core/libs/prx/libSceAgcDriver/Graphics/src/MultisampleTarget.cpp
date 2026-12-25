@@ -875,7 +875,7 @@ public:
     std::shared_ptr<Texture> FirstSample(VkComponentMapping components) {
         const auto source = Sampled({});
         if (firstSampleCopy == nullptr) firstSampleCopy = std::make_unique<FirstSampleCopy>(context, target.format, target.extent);
-        firstSampleCopy->Record(*Recorder::Active(), source->View(), source->Layout());
+        firstSampleCopy->Record(*Recorder::Active(), source->View());
         const std::array<std::uint32_t, 4> key{static_cast<std::uint32_t>(components.r), static_cast<std::uint32_t>(components.g), static_cast<std::uint32_t>(components.b), static_cast<std::uint32_t>(components.a)};
         auto& texture = firstSampleTextures[key];
         if (texture == nullptr) {
@@ -2477,11 +2477,10 @@ void ResolveMultisampleTarget(const Context& context, const ColorTarget& source,
         const auto* staged = stage ? &target.ResolveCopy(source.format) : nullptr;
         const auto destinationView = staged != nullptr ? staged->view : destination.AttachmentView(format, mip);
         const auto sourceView = target.View(source.format);
-        std::shared_ptr<void> averaged;
         recordCommands(context, [&](VkCommandBuffer commands, Recorder* recorder) {
             RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT);
             if (averaging != nullptr) {
-                averaged = averaging->RecordInto(commands, recorder, sourceView, VK_IMAGE_LAYOUT_GENERAL, destinationView);
+                averaging->RecordInto(commands, recorder, sourceView, destinationView);
             } else {
                 const Metal::PassTarget color{.view = sourceView, .format = source.format, .resolve = destinationView};
                 RecordBeginPass(context, commands, {.width = source.extent.width, .height = source.extent.height, .samples = source.samples, .colors = std::span(&color, 1)});

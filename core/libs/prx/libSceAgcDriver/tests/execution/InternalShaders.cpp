@@ -1734,7 +1734,7 @@ void multisampleCopies(const Context& context) {
                 detiler.BeginBatch();
                 const auto upload = RecordMultisampleColorUpload(context, commands, image.Handle(), test.element, Extent, samples, test.bytes, input, 4096, nullptr);
                 detiler.DispatchMultisampleReadback(commands, test.element, output.Handle(), 0, words * 4u, all.Handle(), Extent.width, Extent.height, 1, samples, 0, elements);
-                const auto kept = copy.RecordInto(commands, nullptr, from.Handle(), VK_IMAGE_LAYOUT_GENERAL, to.Handle());
+                copy.RecordInto(commands, nullptr, from.Handle(), to.Handle());
                 transition(context, commands, single.Handle(), VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
                 copyImage(context, commands, resolved, single, Extent, false);
                 submit(context, batch);

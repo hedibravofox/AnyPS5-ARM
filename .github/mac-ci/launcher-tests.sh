@@ -13,7 +13,7 @@ tools=$(cd "$RUNNER_TOOL_CACHE" && pwd -P)
 job=$(cd "$RUNNER_TEMP" && pwd -P)
 free=$(df -g "$tools" | awk 'NR == 2 { print $4 }')
 [ "$free" -ge 50 ] || { echo "::error::Only $free GB free on this Mac; the tests need 50"; exit 1; }
-options=(--only-use-versions-from-resolved-file --scratch-path "$tools/launcher-build" --cache-path "$tools/launcher-packages")
+options=(--only-use-versions-from-resolved-file --disable-keychain --scratch-path "$tools/launcher-build" --cache-path "$tools/launcher-packages")
 nice -n 19 swift build --build-tests --jobs 4 "${options[@]}"
 home=$(mktemp -d "$job/launcher-home.XXXXXX")
 trap 'rm -rf "$home"' EXIT

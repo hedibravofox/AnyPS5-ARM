@@ -452,14 +452,14 @@ def shaders(root, changes=None, listed=None):
                 for name in (msl_operations([after]) - msl_operations([before]) - msl) & names:
                     pending.setdefault(name, []).append(change["label"])
     rows = [{"name": name, "state": "direct" if name in msl else "waiting" if name in pending else "original",
-             "detail": "written in MSL" if name in msl else "written in MSL by an open pull request" if name in pending else "SPIR-V only", "prs": sorted(set(pending.get(name, [])))} for name in sorted(names)]
+             "detail": "written in MSL" if name in msl else "written in MSL by an open pull request" if name in pending else "not written yet: a shader that needs it stops the program with an error", "prs": sorted(set(pending.get(name, [])))} for name in sorted(names)]
     later = sorted(msl - names)
     return {
         "title": "Shaders: operations with an MSL version",
-        "means": "Of the shader operations the SPIR-V route could write at commit " + str(commit) + ", the share the direct route to Metal's shading language (MSL) has a version of. The list stays as it was at that commit, also when the SPIR-V route is gone. It is not the share of game shaders: rare operations count as much as common ones, and a version can still refuse some inputs.",
+        "means": "Of the shader operations the SPIR-V route could write at commit " + str(commit) + ", the share the direct route to Metal's shading language (MSL) has a version of. The list stays as it was at that commit, although the SPIR-V route is gone. It is not the share of game shaders: rare operations count as much as common ones, and a version can still refuse some inputs.",
         "command": "operations (IrOpcode) handled in core/shader/recompiler/MslBackend, out of those listed in tools/fork_progress_operations.txt; operations SPIR-V only refused are not listed",
         "note": str(len(names & msl)) + " of " + str(len(names)) + " operations." + (" Added after that commit and not in this figure: " + str(len(later)) + "." if later else "")
-                + (" " + str(len(refusals)) + " kinds of refusal are left in the Metal writer, most of them rare; those that no passing test or game reaches become clear errors when SPIR-V goes." if refusals else ""),
+                + (" " + str(len(refusals)) + " kinds of refusal are left in the Metal writer, most of them rare; a shader that reaches one stops the program with an error that names it." if refusals else ""),
         "converted": len(names & msl), "total": len(names) or None, "unit": "operations", "rows": rows, "later": later, "refusals": refusals,
         "problem": "the list of operations was not found" if not names else None if sources_found else "the MSL route's source was not found", "uses_open_work": True,
         "waiting": len(pending), "waiting_from": labels_text([label for labels in pending.values() for label in labels]),
@@ -596,11 +596,11 @@ def open_work_text(changes, unread):
 
 
 STEPS = (
-    ("1. Remove SPIR-V", "Goal: no shader goes through SPIR-V, and its code and libraries are gone.", "Shaders"),
-    ("2. Direct Metal", "Goal: the graphics driver calls Metal itself, without the Vulkan calls in between.", "Graphics"),
-    ("3. The app on this engine", "Goal: the launcher takes a game from install to play as a native app, without Rosetta. There is no figure for this step.", None),
-    ("4. Remove Linux and Windows code", "Goal: only code the Mac uses is left.", "Platform"),
-    ("5. Performance", "Waits for the steps before it. There is no figure for this step.", None),
+    ("1. Remove SPIR-V", "Done: no shader takes that route any more. A few old names are still in the source. The figures below show how much of the direct route to Metal is written.", "Shaders"),
+    ("2. Direct Metal", "In progress: the driver still works in Vulkan's terms, on a small layer of our own over Metal. That layer is being taken out piece by piece.", "Graphics"),
+    ("3. The app on this engine", "In progress: the launcher can make native apps; its old Rosetta route still has to go. There is no figure for this step.", None),
+    ("4. Remove Linux and Windows code", "In progress: only the Mac version is built; some leftovers are still in the source, also outside what the figure counts.", "Platform"),
+    ("5. Performance", "After the steps before it. There is no figure for this step.", None),
 )
 
 
@@ -608,7 +608,7 @@ def render(areas, steps=None, changes=None, unread=()):
     out = ["<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
            "<title>Fork progress</title><style>" + STYLE + "</style></head><body>",
            "<h1>Fork progress</h1>",
-           "<p>PS5 games as native Mac programs, with as few layers as possible in between. The engine and the translated games run as arm64 code, without Rosetta or MoltenVK. Five steps are ahead, in this order; the <a href=\"" + REPOSITORY + "/blob/main/docs/ROADMAP.md\">roadmap</a> lists what each one contains.</p>"]
+           "<p>PS5 games as native Mac programs, with as few layers as possible in between. The engine and the translated games run as arm64 code, without Rosetta or MoltenVK. The way there has five steps, in this order: when two of them compete, the earlier one comes first. The <a href=\"" + REPOSITORY + "/blob/main/docs/ROADMAP.md\">roadmap</a> lists what each one contains.</p>"]
     out.append("<h2>The path</h2>")
     placed = []
     for heading, text, prefix in STEPS:

@@ -6,6 +6,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalLibraryStore.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalLoopGuard.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalPipelineArchive.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalSubmit.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanShaders.hpp"
 
@@ -22,6 +23,8 @@
 #include <memory>
 #include <map>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -173,6 +176,18 @@ struct HostOrder {
     ~HostOrder();
 };
 
+struct SubmitProgress {
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::uint64_t submitted = 0;
+    std::uint64_t reached = 0;
+    std::set<std::uint64_t> early;
+    std::optional<std::string> failure;
+    std::uint64_t Take();
+    void Land(std::uint64_t serial);
+    void Fail(const std::string& reason);
+};
+
 struct Queue {
     Device* device = nullptr;
     std::mutex mutex;
@@ -187,9 +202,11 @@ struct Queue {
         std::atomic<bool> lost{false};
     };
     std::shared_ptr<Flight> flight = std::make_shared<Flight>();
+    std::shared_ptr<SubmitProgress> progress = std::make_shared<SubmitProgress>();
     struct Job {
         std::function<void()> run;
         Fence* fence = nullptr;
+        std::uint64_t* serial = nullptr;
     };
     std::mutex resolveMutex;
     std::mutex jobsMutex;

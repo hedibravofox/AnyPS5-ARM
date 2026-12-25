@@ -318,6 +318,7 @@ set(agcMetalSources
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalLibraryStore.mm
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalArguments.mm
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalPipelineArchive.mm
+        ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalSubmit.mm
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanMemory.mm
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanPipelines.mm
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanCommands.mm

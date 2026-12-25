@@ -380,8 +380,6 @@ private:
         append(key, value.float64DenormPreserve);
         append(key, value.meshAsCompute);
         append(key, value.depthRangeRemap);
-        append(key, value.registrationModules);
-        append(key, value.registrationWordLimit);
         append(key, value.vertexSubgroups);
         append(key, value.tessellationEvaluationSubgroups);
         append(key, value.pixelWave32Subgroups);
@@ -413,8 +411,6 @@ private:
         append(key, value.spannedShuffleThroughMemory);
         append(key, value.spannedUnreachableStays);
         append(key, value.spannedUnreachableVerify);
-        append(key, value.mslModules);
-        append(key, value.omitSpirv);
     }
 };
 

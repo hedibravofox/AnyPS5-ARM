@@ -188,7 +188,7 @@ ShaderRecompiler::SpirvContentHash Run(AgcDriver::VulkanDevice& device, std::spa
         Require(invocation.has_value(), "compare rounding at run time: the prepared shader refused its own request");
         return *invocation->Materialize(*invocation->Capture(runtime));
     }();
-    const auto hash = result.spirv.ContentHash();
+    const auto hash = result.msl.ContentHash();
     device.Dispatch(result, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));
     device.WaitIdle();
     return hash;
@@ -221,7 +221,7 @@ int main() {
             for (const auto mode : {Mode::Uncached, Mode::Direct, Mode::Captured, Mode::Prepared}) {
                 std::optional<ShaderRecompiler::SpirvContentHash> shared;
                 const auto same = [&](const ShaderRecompiler::SpirvContentHash& hash, const std::string& what) {
-                    if (device->Target().registrationModules || pushBytes == PushBytesForConstants) return;
+                    if (pushBytes == PushBytesForConstants) return;
                     if (!shared.has_value()) shared = hash;
                     Require(*shared == hash, what + " built another module with " + std::to_string(pushBytes) + " push bytes");
                 };

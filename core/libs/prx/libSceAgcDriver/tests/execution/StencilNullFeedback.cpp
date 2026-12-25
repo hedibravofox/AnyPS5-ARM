@@ -98,12 +98,12 @@ ShaderRecompiler::ShaderPixelStageInfo PixelInfo(std::uint32_t shaderControl) {
 constexpr std::uint32_t ImageElements = 2u;
 constexpr std::uint32_t StorageFloat2DHeap = ShaderRecompiler::RuntimeAbi::FirstStorageImageBinding + 2u;
 
-void AttachNullImages(ShaderRecompiler::RecompileResult& result, const ShaderRecompiler::SpirvTarget& target) {
+void AttachNullImages(ShaderRecompiler::RecompileResult& result) {
     namespace Runtime = ShaderRecompiler::RuntimeAbi;
     const auto address = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(NullBindingTexture.data()));
     constexpr auto format = 56u;
     const std::array<std::uint32_t, 8> words{static_cast<std::uint32_t>(address >> 8u), static_cast<std::uint32_t>(address >> 40u) | (format << 20u) | (((Width - 1u) & 3u) << 30u), ((Width - 1u) >> 2u) | ((Height - 1u) << 14u), 0xfacu | (9u << 28u), 0u, 0u, 0u, 0u};
-    const auto set = target.registrationModules ? Runtime::FragmentDescriptorSet : Runtime::DescriptorSet;
+    const auto set = Runtime::DescriptorSet;
     const auto binding = Runtime::BindingNumber(Runtime::Stage::Fragment, static_cast<Runtime::Binding>(StorageFloat2DHeap));
     ShaderRecompiler::DescriptorBinding images{ShaderRecompiler::DescriptorKind::StorageImage, ShaderRecompiler::DescriptorRole::GuestImages, set, binding, ImageElements, std::vector<std::uint32_t>(ImageElements * words.size())};
     std::copy(words.begin(), words.end(), images.guestDescriptor.begin());
@@ -145,7 +145,7 @@ void Draw(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> pixelC
     fragment.useCache = false;
     auto pixelResult = ShaderRecompiler::Recompile(fragment);
     if (nullImages) {
-        AttachNullImages(pixelResult, target);
+        AttachNullImages(pixelResult);
     }
     const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{
         {ShaderStage::Vertex, &vertexResult, 0},

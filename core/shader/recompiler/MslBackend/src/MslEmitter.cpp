@@ -15,6 +15,7 @@
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
 #include "RuntimeAbi.hpp"
 #include "BdaAbi.hpp"
+#include "DeviceFeature.hpp"
 #include "ImageTableAbi.hpp"
 #include "SplitStateAbi.hpp"
 #include "PipelineSpecialization.hpp"
@@ -1926,7 +1927,6 @@ private:
         if (!program.Resources().srtPlanComplete || !program.Resources().resourceTrackingComplete || !program.Metadata().shaderInfoComplete || !program.Metadata().bindingLayoutComplete) throw std::runtime_error("MSL emitter requires a fully planned native shader program");
         ValidateProgram(program, true);
         requirements = AnalyzeProgramRequirements(program);
-        if (target.registrationModules) throw MslNotYet("registration modules");
         faults = program.Info().usesDma || program.Info().usesFaultBuffer;
         faultBuffer = HasDescriptor(RuntimeAbi::Binding::FaultBuffer);
         if (faultBuffer) UseBinding(RuntimeAbi::Binding::FaultBuffer, 0u);
@@ -8508,7 +8508,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (!pixel.merges.empty()) {
             if (pixel.mergeSamples > 1u) throw MslNotYet("multisampled color target merge");
             const auto exports = [&](StageOutputKind kind) { return std::ranges::any_of(program.Info().outputs, [&](const auto& output) { return output.kind == kind; }); };
-            CheckMslTargetMerges(pixel, exports(StageOutputKind::Depth), exports(StageOutputKind::StencilRef), WritesResources(false));
+            CheckMslTargetMerges(pixel, exports(StageOutputKind::Depth), exports(StageOutputKind::StencilRef), WritesResources(false), std::ranges::find(target.supportedCapabilities, DeviceFeature::FragmentShaderPixelInterlock) != target.supportedCapabilities.end());
             PrepareMerges();
         }
         if (pixel.psOrderedPixelShader) throw MslNotYet("ordered pixel shader");
@@ -9032,11 +9032,6 @@ MslProgram UnpackMslModuleWords(std::span<const std::uint32_t> words) {
     program.source.assign(reinterpret_cast<const char*>(words.data() + MslModuleHeaderWords + layout.entryWords), layout.sourceBytes);
     program.appends = ParseAppends(words.subspan(layout.Appends()));
     return program;
-}
-
-std::vector<MslAppendOutput> MslModuleAppends(std::span<const std::uint32_t> words) {
-    const auto layout = ModuleLayout(words);
-    return ParseAppends(words.subspan(layout.Appends()));
 }
 
 bool MslModuleStoresMemory(std::span<const std::uint32_t> words) {

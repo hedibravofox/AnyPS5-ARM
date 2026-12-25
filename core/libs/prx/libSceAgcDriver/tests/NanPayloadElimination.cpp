@@ -9,7 +9,6 @@
 #include <exception>
 #include <functional>
 #include <initializer_list>
-#include <set>
 #include <span>
 #include <spirv/unified1/spirv.hpp>
 #include <stdexcept>
@@ -134,28 +133,12 @@ RecompileResult Recompiled(std::span<const std::uint32_t> code) {
     request.target.maxWorkgroupSharedMemoryBytes = 49152;
     request.layout = {0, 0, 0, 128};
     request.useCache = false;
-    request.target.mslModules = true;
     return Recompile(request);
 }
 
 std::size_t MslNanTests(const RecompileResult& result) {
     const std::string name = "NaN payload elimination";
     return CountText(MslMain(MslSource(result, name), name), " > 0x7f800000u)");
-}
-
-std::size_t NanTests(std::span<const std::uint32_t> words) {
-    if (words.size() < 5 || words[0] != spv::MagicNumber) throw std::runtime_error("the recompiler returned no SPIR-V module");
-    std::set<std::uint32_t> infinities;
-    std::size_t tests = 0;
-    for (std::size_t offset = 5; offset < words.size();) {
-        const auto count = words[offset] >> spv::WordCountShift;
-        if (count == 0 || count > words.size() - offset) throw std::runtime_error("the recompiler returned a malformed SPIR-V instruction");
-        const auto opcode = words[offset] & spv::OpCodeMask;
-        if (opcode == spv::OpConstant && count == 4 && words[offset + 3] == 0x7f800000u) infinities.insert(words[offset + 2]);
-        if (opcode == spv::OpUGreaterThan && count == 5 && infinities.contains(words[offset + 4])) ++tests;
-        offset += count;
-    }
-    return tests;
 }
 
 }
@@ -317,16 +300,8 @@ int main() {
         for (const auto opcode : {0xd5030002u, 0xd5080002u}) {
             clamped[1] = opcode | 0x8000u;
             unclamped[1] = opcode;
-            const auto keptResult = Recompiled(unclamped);
-            const auto leftResult = Recompiled(clamped);
-            const auto kept = NanTests(keptResult.spirv.Words());
-            const auto left = NanTests(leftResult.spirv.Words());
-            if (left != 0u || kept == 0u) {
-                std::fprintf(stderr, "  opcode %08x: %zu NaN tests with clamp, %zu without; expected none with clamp and some without\n", opcode, left, kept);
-                return false;
-            }
-            const auto mslKept = MslNanTests(keptResult);
-            const auto mslLeft = MslNanTests(leftResult);
+            const auto mslKept = MslNanTests(Recompiled(unclamped));
+            const auto mslLeft = MslNanTests(Recompiled(clamped));
             if (mslLeft != 0u || mslKept == 0u) {
                 std::fprintf(stderr, "  opcode %08x: the Metal text has %zu NaN tests with clamp, %zu without; expected none with clamp and some without\n", opcode, mslLeft, mslKept);
                 return false;

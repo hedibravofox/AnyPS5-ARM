@@ -178,7 +178,7 @@ std::vector<std::uint32_t> OperationCode(std::uint32_t active, bool overlap) {
     return code;
 }
 
-auto Compile(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> code, std::uint32_t wave, std::uint32_t threads = Threads, bool groupId = false, bool atomics = true) {
+auto Compile(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> code, std::uint32_t wave, std::uint32_t threads = Threads, bool groupId = false) {
     Output.fill(Sentinel);
     std::vector<std::uint32_t> userData(8);
     const auto input = Descriptor(Input.data(), sizeof(Input));
@@ -195,8 +195,7 @@ auto Compile(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> cod
     request.useCache = false;
     const auto available = device.Target().supportedCapabilities;
     std::vector<std::uint32_t> capabilities(available.begin(), available.end());
-    if (!atomics) std::erase(capabilities, static_cast<std::uint32_t>(spv::CapabilityInt64Atomics));
-    else if (!TargetHasCapability(device.Target(), spv::CapabilityInt64Atomics)) capabilities.push_back(spv::CapabilityInt64Atomics);
+    if (!TargetHasCapability(device.Target(), spv::CapabilityInt64Atomics)) capabilities.push_back(spv::CapabilityInt64Atomics);
     request.target.supportedCapabilities = capabilities;
     return ShaderRecompiler::Recompile(request);
 }
@@ -458,120 +457,11 @@ void CheckExchangeBounds(AgcDriver::VulkanDevice& device, AgcDriver::QueueState&
     std::puts(stride ? "GDS wrxchg2st64 bounds apply independently to both qwords" : "GDS wrxchg2 bounds apply independently to both qwords");
 }
 
-void CheckAliasedView(std::span<const std::uint32_t> words) {
-    struct Declaration {
-        std::uint32_t width = 0;
-        std::uint32_t element = 0;
-        std::uint32_t member = 0;
-        std::uint32_t pointee = 0;
-        std::uint32_t variableType = 0;
-        std::uint32_t stride = 0;
-        std::uint32_t binding = 0xffffffffu;
-        std::uint32_t set = 0xffffffffu;
-        bool coherent = false;
-        bool aliased = false;
-        bool storageBuffer = false;
-    };
-    std::vector<Declaration> declarations(words[3]);
-    for (std::size_t index = 5; index < words.size();) {
-        const auto size = words[index] >> 16u;
-        Require(size != 0 && size <= words.size() - index, "invalid SPIR-V declaration length");
-        const auto instruction = words.subspan(index, size);
-        const auto opcode = static_cast<spv::Op>(instruction[0] & 0xffffu);
-        switch (opcode) {
-        case spv::OpTypeInt:
-            declarations.at(instruction[1]).width = instruction[2];
-            break;
-        case spv::OpTypeRuntimeArray:
-            declarations.at(instruction[1]).element = instruction[2];
-            break;
-        case spv::OpTypeStruct:
-            if (size == 3) declarations.at(instruction[1]).member = instruction[2];
-            break;
-        case spv::OpTypePointer:
-            if (instruction[2] == spv::StorageClassStorageBuffer) declarations.at(instruction[1]).pointee = instruction[3];
-            break;
-        case spv::OpVariable:
-            declarations.at(instruction[2]).variableType = instruction[1];
-            declarations.at(instruction[2]).storageBuffer = instruction[3] == spv::StorageClassStorageBuffer;
-            break;
-        case spv::OpDecorate: {
-            auto& declaration = declarations.at(instruction[1]);
-            switch (instruction[2]) {
-            case spv::DecorationCoherent: declaration.coherent = true; break;
-            case spv::DecorationAliased: declaration.aliased = true; break;
-            case spv::DecorationBinding: declaration.binding = instruction[3]; break;
-            case spv::DecorationDescriptorSet: declaration.set = instruction[3]; break;
-            case spv::DecorationArrayStride: declaration.stride = instruction[3]; break;
-            default: break;
-            }
-            break;
-        }
-        default: break;
-        }
-        index += size;
-    }
-    const auto arrayOf = [&](const Declaration& variable) -> const Declaration& {
-        const auto& pointer = declarations.at(variable.variableType);
-        const auto& block = declarations.at(pointer.pointee);
-        return declarations.at(block.member);
-    };
-    bool found = false;
-    for (const auto& wide : declarations) {
-        if (!wide.storageBuffer) continue;
-        const auto& array = arrayOf(wide);
-        if (declarations.at(array.element).width != 64) continue;
-        Require(array.stride == 8, "GDS qword view has an incorrect byte stride");
-        Require(wide.coherent && wide.aliased, "GDS qword view omitted coherent alias decorations");
-        for (const auto& narrow : declarations) {
-            if (!narrow.storageBuffer || narrow.binding != wide.binding || narrow.set != wide.set) continue;
-            const auto& narrowArray = arrayOf(narrow);
-            if (declarations.at(narrowArray.element).width != 32) continue;
-            Require(narrowArray.stride == 4 && narrow.coherent && narrow.aliased, "GDS dword view is not a compatible coherent alias");
-            found = true;
-        }
-    }
-    Require(found, "GDS qword view does not share the dword view's descriptor binding");
-}
-
 void CheckRequirements(AgcDriver::VulkanDevice& device) {
     auto code = OperationCode(Threads, false);
     const auto result = Compile(device, code, 32);
-    const std::span<const std::uint32_t> words(result.spirv.Words());
-    CheckAliasedView(words);
-    std::vector<std::uint32_t> widths(words[3]);
-    std::vector<std::uint32_t> constants(words[3]);
-    std::array<bool, 11> seen{};
-    constexpr std::array<spv::Op, 11> expected{
-        spv::OpAtomicIAdd, spv::OpAtomicISub, spv::OpAtomicSMin, spv::OpAtomicSMax,
-        spv::OpAtomicUMin, spv::OpAtomicUMax, spv::OpAtomicAnd, spv::OpAtomicOr,
-        spv::OpAtomicXor, spv::OpAtomicExchange, spv::OpAtomicCompareExchange,
-    };
-    bool capability = false;
-    for (std::size_t index = 5; index < words.size();) {
-        const auto count = words[index] >> 16u;
-        const auto opcode = static_cast<spv::Op>(words[index] & 0xffffu);
-        Require(count != 0 && count <= words.size() - index, "invalid SPIR-V instruction size");
-        const auto inst = words.subspan(index, count);
-        if (opcode == spv::OpCapability && inst[1] == spv::CapabilityInt64Atomics) capability = true;
-        if (opcode == spv::OpTypeInt) widths.at(inst[1]) = inst[2];
-        if (opcode == spv::OpConstant && widths.at(inst[1]) == 32) constants.at(inst[2]) = inst[3];
-        for (std::size_t i = 0; i < expected.size(); ++i) {
-            if (opcode != expected[i] || widths.at(inst[1]) != 64) continue;
-            seen[i] = true;
-            Require(constants.at(inst[4]) == spv::ScopeDevice, "GDS qword atomic does not use device scope");
-        }
-        index += count;
-    }
-    Require(capability, "GDS qword atomics omitted Int64Atomics");
-    Require(std::ranges::all_of(seen, [](bool value) { return value; }), "GDS qword atomics omitted a native opcode or CAS loop");
+    Require(result.msl.empty() && result.mslRefusal.find("GDS access") != std::string::npos, "GDS qword atomics were not refused as GDS access: " + result.mslRefusal);
     bool refused = false;
-    try {
-        static_cast<void>(Compile(device, code, 32, Threads, false, false));
-    } catch (const std::exception& error) {
-        refused = std::string(error.what()).find("64-bit GDS atomics need shaderBufferInt64Atomics") != std::string::npos;
-    }
-    Require(refused, "GDS qword atomics did not reject a target without shaderBufferInt64Atomics");
     for (const auto opcode : {0x51u, 0x52u, 0x53u, 0x71u, 0x72u, 0x73u}) {
         std::vector<std::uint32_t> floating{0x7e040280, 0x7e0c0280, 0x7e0e0280, 0x7e100280, 0x7e120280};
         Ds(floating, opcode, 0);
@@ -584,7 +474,7 @@ void CheckRequirements(AgcDriver::VulkanDevice& device) {
         }
         Require(refused, "out-of-scope GDS float atomic was accepted");
     }
-    std::puts("GDS qword capabilities, native opcodes, scope and unsupported forms verified");
+    std::puts("GDS qword refusal, scope and unsupported forms verified");
 }
 
 class StderrCapture {

@@ -261,7 +261,7 @@ void Draw(AgcDriver::VulkanDevice& device, const AgcDriver::Graphics::ColorTarge
     };
     const auto pixelResult = materialize(fragment);
     Require(pixelResult->variantId == ShaderRecompiler::GetPreparedArtifact(*handle).variantId, "the draw did not use the registered pixel shader");
-    Require(!target.mslModules || !pixelResult->msl.empty(), "the pixel program with alpha-to-coverage has no Metal text: " + pixelResult->mslRefusal);
+    Require(!pixelResult->msl.empty(), "the pixel program with alpha-to-coverage has no Metal text: " + pixelResult->mslRefusal);
     const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{
         {ShaderStage::Vertex, &vertexResult, 0},
         {ShaderStage::Fragment, pixelResult.get(), PixelPushOffset(vertexPush, target)}
@@ -295,7 +295,7 @@ void DepthOnlyCoverage(AgcDriver::VulkanDevice& device, const DepthFastClearHarn
     };
     fragment.useCache = false;
     const auto pixelResult = ShaderRecompiler::Recompile(fragment);
-    Require(!device.Target().mslModules || !pixelResult.msl.empty(), "the depth-only pixel program with alpha-to-coverage has no Metal text: " + pixelResult.mslRefusal);
+    Require(!pixelResult.msl.empty(), "the depth-only pixel program with alpha-to-coverage has no Metal text: " + pixelResult.mslRefusal);
     const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{
         {ShaderStage::Vertex, &harness.vertex, 0},
         {ShaderStage::Fragment, &pixelResult, PixelPushOffset(harness.vertexPush, device.Target())}

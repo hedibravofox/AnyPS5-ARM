@@ -91,10 +91,9 @@ void Draw(const std::shared_ptr<AgcDriver::VulkanDevice>& device, const Case& va
     vertexRequest.useCache = false;
     auto vertexResult = ShaderRecompiler::Recompile(vertexRequest);
     vertexResult.variantId = 14695981039346656037ull;
-    for (const auto word : vertexResult.spirv) vertexResult.variantId = (vertexResult.variantId ^ word) * 1099511628211ull;
+    for (const auto word : vertexResult.msl) vertexResult.variantId = (vertexResult.variantId ^ word) * 1099511628211ull;
     for (const auto shape : {value.format, value.stride, value.select, value.selectors, value.fetchIndex}) vertexResult.variantId = (vertexResult.variantId ^ shape) * 1099511628211ull;
     Require(vertexResult.vertexAttributes.size() == 1u, std::string(value.what) + ": the fetch did not become a vertex attribute");
-    if (device->Target().registrationModules) Require(!vertexResult.registrationModule, std::string(value.what) + ": registration modules: the vertex module was emitted in registration form");
     const auto vertexPush = static_cast<std::uint32_t>(vertexResult.pushConstants.size());
 
     ShaderRecompiler::ShaderPixelStageInfo pixel{};

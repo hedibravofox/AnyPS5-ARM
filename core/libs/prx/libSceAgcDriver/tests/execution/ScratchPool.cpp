@@ -4,7 +4,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -13,7 +12,6 @@
 #include <exception>
 #include <iostream>
 #include <optional>
-#include <set>
 #include <span>
 #include <string>
 #include <vector>
@@ -239,28 +237,6 @@ Words PlainKernel() {
     return code;
 }
 
-struct Facts {
-    bool poolBinding = false;
-    bool functionArrayAccess = false;
-};
-
-Facts Inspect(std::span<const std::uint32_t> words) {
-    Facts facts;
-    std::set<std::uint32_t> arrays, pointers, variables;
-    for (std::size_t cursor = 5; cursor < words.size();) {
-        const auto count = words[cursor] >> 16u;
-        const auto op = words[cursor] & 0xffffu;
-        Require(count != 0u, "scratch pool: malformed SPIR-V");
-        if (op == spv::OpDecorate && words[cursor + 2u] == spv::DecorationDescriptorSet && words[cursor + 3u] == ShaderRecompiler::ScratchPoolDescriptorSet) facts.poolBinding = true;
-        if (op == spv::OpTypeArray) arrays.insert(words[cursor + 1u]);
-        if (op == spv::OpTypePointer && words[cursor + 2u] == spv::StorageClassFunction && arrays.contains(words[cursor + 3u])) pointers.insert(words[cursor + 1u]);
-        if (op == spv::OpVariable && pointers.contains(words[cursor + 1u])) variables.insert(words[cursor + 2u]);
-        if ((op == spv::OpAccessChain || op == spv::OpInBoundsAccessChain) && variables.contains(words[cursor + 3u])) facts.functionArrayAccess = true;
-        cursor += count;
-    }
-    return facts;
-}
-
 ShaderRecompiler::RecompileResult Compile(AgcDriver::VulkanDevice& device, const Words& code, std::vector<std::uint32_t>& userData, std::uint32_t waveSize, std::uint32_t threads, bool groupId, std::uint32_t scratchDwords) {
     const std::span<const std::uint32_t> codeSpan(code);
     const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(codeSpan.data()), std::as_bytes(codeSpan)}}};
@@ -294,9 +270,7 @@ void RunAlias(AgcDriver::VulkanDevice& device, Form form, bool atomic, std::uint
     std::copy(tableDescriptor.begin(), tableDescriptor.end(), userData.begin() + 4);
     const auto code = AliasKernel(form, atomic);
     const auto result = Compile(device, code, userData, waveSize, waveSize, false, AliasScratchDwords);
-    const auto facts = Inspect(std::span<const std::uint32_t>(result.spirv.data(), result.spirv.size()));
-    Require(facts.poolBinding && result.scratchPoolSlotDwords != 0u, name + ": the scratch program has no scratch pool binding");
-    Require(!facts.functionArrayAccess, name + ": the scratch program indexes a Function array");
+    Require(result.scratchPoolSlotDwords != 0u, name + ": the scratch program has no scratch pool binding");
     device.Dispatch(result, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));
     device.WaitIdle();
     for (std::uint32_t lane = 0; lane < waveSize; ++lane) {
@@ -343,8 +317,7 @@ void RunPlain(AgcDriver::VulkanDevice& device) {
     std::copy(tableDescriptor.begin(), tableDescriptor.end(), userData.begin() + 4);
     const auto code = PlainKernel();
     const auto result = Compile(device, code, userData, 32u, 32u, false, 0u);
-    const auto facts = Inspect(std::span<const std::uint32_t>(result.spirv.data(), result.spirv.size()));
-    Require(!facts.poolBinding && result.scratchPoolSlotDwords == 0u, "scratch pool: a program without scratch got a scratch pool binding");
+    Require(result.scratchPoolSlotDwords == 0u, "scratch pool: a program without scratch got a scratch pool binding");
 }
 
 void RunContention(AgcDriver::VulkanDevice& device, const char* label, const Words& code, std::uint32_t waveSize, bool exitsEarly) {

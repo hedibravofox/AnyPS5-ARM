@@ -797,6 +797,7 @@ void Driver::dispatch(QueueState& queue, std::span<const std::uint32_t> packet, 
                 const auto total = totalMs.fetch_add(elapsed, std::memory_order_relaxed) + elapsed;
                 if (elapsed > 200) AgcDriver::ProfilePrint_nid_no_patch("[gpu] compute shader 0x%llx recompile took %.0f ms (%zu module words, %zu captured regions, total %.1f s)\n", static_cast<unsigned long long>(address), elapsed, compiledResult->ModuleWords().size(), captured.size(), total / 1000);
             }
+            if (SkipRefusedDispatches() && compiledResult->msl.empty() && !compiledResult->mslRefusal.empty()) throw std::runtime_error("cannot run on Metal: " + compiledResult->mslRefusal);
             if (const auto limit = MaxComputeWords(); limit != 0 && compiledResult->ModuleWords().size() > limit)
                 throw std::runtime_error(std::to_string(compiledResult->ModuleWords().size()) + " module words, above APS5_MAX_COMPUTE_WORDS (" + std::to_string(limit) + ")");
         } catch (const DrawCompilePending&) {

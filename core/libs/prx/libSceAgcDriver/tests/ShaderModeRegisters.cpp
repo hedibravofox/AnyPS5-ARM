@@ -463,7 +463,6 @@ void verifyRecompilePropagation() {
     request.target.vulkanVersion = 0x00403000;
     request.target.spirvVersion = 0x00010600;
     request.target.subgroupSize = 32;
-    request.target.mslModules = true;
     request.target.bdaAbiVersion = BdaAbi::Version;
     request.target.supportedCapabilities = capabilities;
     request.target.maxWorkgroupSize = {1024, 1024, 64};

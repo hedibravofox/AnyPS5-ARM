@@ -47,7 +47,7 @@ constexpr std::array<std::uint32_t, 4> ZeroNull{0u, 0u, 0u, 0u};
 
 struct Outcome {
     std::uint64_t pipeline = 0;
-    std::vector<std::uint32_t> spirv;
+    std::vector<std::uint32_t> msl;
 };
 
 Outcome Run(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> code, std::uint32_t marker, const std::array<std::uint32_t, 4>& optional, const std::string& name, std::uint32_t mask, Mode mode) {
@@ -87,8 +87,8 @@ Outcome Run(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> code
     }
     Outcome outcome;
     outcome.pipeline = result.PipelineVariantId();
-    outcome.spirv = result.spirv.Copy();
-    Require(outcome.pipeline != 0u && !outcome.spirv.empty(), name + ": no specialized module");
+    outcome.msl = result.msl.Copy();
+    Require(outcome.pipeline != 0u && !outcome.msl.empty(), name + ": no specialized module");
     return outcome;
 }
 
@@ -97,7 +97,7 @@ void BoundThenNull(AgcDriver::VulkanDevice& device, Mode mode) {
     const auto& code = Codes[marker];
     const auto bound = Run(device, code, marker, Descriptor(Input.data(), InputBytes, Format32UInt), "bound", 0xffffffffu, mode);
     const auto absent = Run(device, code, marker, GameNull, "null V#", 0xffffffffu, mode);
-    Require(absent.pipeline == bound.pipeline && absent.spirv == bound.spirv, "a null V# in an optional slot made another module than the bound slot");
+    Require(absent.pipeline == bound.pipeline && absent.msl == bound.msl, "a null V# in an optional slot made another module than the bound slot");
     const auto zero = Run(device, code, marker, ZeroNull, "zero V#", 0xffffffffu, mode);
     Require(zero.pipeline == bound.pipeline, "a zero V# made another module than the bound slot");
     auto zeroAddress = Descriptor(nullptr, InputBytes, Format32UInt);
@@ -109,7 +109,7 @@ void BoundThenNull(AgcDriver::VulkanDevice& device, Mode mode) {
     const auto again = Run(device, code, marker, Descriptor(Input.data(), InputBytes, Format32UInt), "bound again", 0xffffffffu, mode);
     Require(again.pipeline == bound.pipeline, "the bound slot changed modules after a null V#");
     const auto reformatted = Run(device, code, marker, Descriptor(Input.data(), 1u, Format16UInt, InputBytes), "bound 16_UINT structured stride 128", 0xffffu, mode);
-    Require(reformatted.pipeline != bound.pipeline && reformatted.spirv != bound.spirv, "a bound slot with another format and stride shared the substitute's module");
+    Require(reformatted.pipeline != bound.pipeline && reformatted.msl != bound.msl, "a bound slot with another format and stride shared the substitute's module");
     const auto absentAfter = Run(device, code, marker, GameNull, "null V# after another format", 0xffffffffu, mode);
     Require(absentAfter.pipeline == bound.pipeline, "a null V# did not keep the first bound slot's substitute");
 }
@@ -121,9 +121,9 @@ void NullThenBound(AgcDriver::VulkanDevice& device, Mode mode) {
     const auto bound = Run(device, code, marker, Descriptor(Input.data(), InputBytes, Format32UInt), "bound after null", 0xffffffffu, mode);
     Require(first.pipeline != bound.pipeline, "a slot never seen bound did not specialize as absent");
     const auto repeated = Run(device, code, marker, GameNull, "same null V# after learning", 0xffffffffu, mode);
-    Require(repeated.pipeline == bound.pipeline && repeated.spirv == bound.spirv, "the full-result memo retained the null module from before learning");
+    Require(repeated.pipeline == bound.pipeline && repeated.msl == bound.msl, "the full-result memo retained the null module from before learning");
     const auto learned = Run(device, code, marker, ZeroNull, "zero V# after the slot was bound", 0xffffffffu, mode);
-    Require(learned.pipeline == bound.pipeline && learned.spirv == bound.spirv, "a null V# did not take the substitute learned from the bound slot");
+    Require(learned.pipeline == bound.pipeline && learned.msl == bound.msl, "a null V# did not take the substitute learned from the bound slot");
 }
 
 }
@@ -132,7 +132,6 @@ int main(int argc, char** argv) {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        std::printf("null buffer substitutes registrationModules=%d\n", device->Target().registrationModules);
         for (const auto mode : {Mode::Direct, Mode::Captured, Mode::Prepared}) {
             if (argc > 1 && ((std::string(argv[1]) == "--captured" && mode != Mode::Captured) || (std::string(argv[1]) == "--prepared" && mode != Mode::Prepared))) continue;
             BoundThenNull(*device, mode);

@@ -16,12 +16,10 @@ DRAW = "core/libs/prx/libSceAgcDriver/Graphics/src/Draw.cpp"
 OTHER = "core/libs/prx/libSceAgcDriver/Graphics/src/Other.cpp"
 METAL = "core/libs/prx/libSceAgcDriver/Execution/src/MetalDraw.mm"
 MSL = "core/shader/recompiler/MslBackend/src/MslEmitter.cpp"
-DEVICE = "core/libs/prx/libSceAgcDriver/Execution/src/VulkanDevice.cpp"
 RECOMPILER = "core/shader/recompiler/Recompiler.cpp"
 WORKFLOW = ".github/workflows/mac-ci.yml"
 KNOWN = ".github/mac-ci/ctest-known-failures.txt"
-DEFAULT = 'target.mslModules = true;\n'
-GATE = 'if (request.target.mslModules) {\n const char* kind = request.shader.stage == ShaderStage::Compute ? "compute" : nullptr;\n}\n'
+GATE = 'const auto writeText = [&] {\n const char* kind = request.shader.stage == ShaderStage::Compute ? "compute" : nullptr;\n}\n'
 
 
 def call(name):
@@ -197,26 +195,20 @@ class ShaderTests(unittest.TestCase):
         self.assertNotIn("refusal", without["note"])
 
     def test_the_route_is_read_from_the_code(self):
-        directory, root = tree({DEVICE: DEFAULT, RECOMPILER: GATE})
+        directory, root = tree({RECOMPILER: GATE})
         with directory:
             area = fork_progress.shader_default(root)
         self.assertEqual((area["converted"], area["total"], area["problem"]), (1, 3, None))
         self.assertEqual([row["detail"] == "MSL" for row in area["rows"]], [True, False, False])
 
     def test_each_stage_with_an_msl_route_is_named(self):
-        directory, root = tree({DEVICE: DEFAULT, RECOMPILER: GATE.replace(": nullptr", ": stage == ShaderStage::Vertex ? \"vertex\" : stage == ShaderStage::Fragment ? \"pixel\" : nullptr")})
+        directory, root = tree({RECOMPILER: GATE.replace(": nullptr", ": stage == ShaderStage::Vertex ? \"vertex\" : stage == ShaderStage::Fragment ? \"pixel\" : nullptr")})
         with directory:
             area = fork_progress.shader_default(root)
         self.assertEqual((area["converted"], [row["detail"] == "MSL" for row in area["rows"]]), (3, [True, True, True]))
 
-    def test_a_driver_without_metal_text_counts_nothing_as_converted(self):
-        directory, root = tree({DEVICE: DEFAULT.replace("true", "false"), RECOMPILER: GATE})
-        with directory:
-            area = fork_progress.shader_default(root)
-        self.assertEqual((area["converted"], area["total"], area["problem"]), (0, 3, None))
-
     def test_a_changed_route_is_unavailable_instead_of_a_guess(self):
-        for files in ({DEVICE: DEFAULT.replace("true", "writesText()"), RECOMPILER: GATE}, {DEVICE: DEFAULT}, {}):
+        for files in ({RECOMPILER: GATE.replace("writeText", "write")}, {}):
             directory, root = tree(files)
             with directory:
                 area = fork_progress.shader_default(root)

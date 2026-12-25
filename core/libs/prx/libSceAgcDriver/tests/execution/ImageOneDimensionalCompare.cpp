@@ -291,12 +291,9 @@ void ExpectGatherReject(AgcDriver::VulkanDevice& device, std::span<const std::ui
         {0, 0, 0, 128}
     };
     request.useCache = false;
-    try {
-        (void)ShaderRecompiler::Recompile(request);
-        Require(false, "remapped 1D depth gather was accepted unexpectedly");
-    } catch (const std::exception& error) {
-        Require(std::string(error.what()).find("has an unsupported 1D gather variant") != std::string::npos, "unexpected error for 1D depth gather: " + std::string(error.what()));
-    }
+    const auto result = ShaderRecompiler::Recompile(request);
+    Require(result.msl.empty(), "remapped 1D depth gather was accepted unexpectedly");
+    Require(result.mslRefusal.find("an unsupported 1D gather variant") != std::string::npos, "unexpected refusal for 1D depth gather: " + result.mslRefusal);
 }
 
 }

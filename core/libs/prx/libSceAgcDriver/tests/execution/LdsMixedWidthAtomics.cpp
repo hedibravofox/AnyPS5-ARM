@@ -2,6 +2,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
+#include "prx/libSceAgcDriver/tests/MslText.hpp"
 #include "tests/TemporaryFile.hpp"
 #include <algorithm>
 #include <array>
@@ -13,7 +14,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 #include <unistd.h>
 
@@ -241,33 +241,6 @@ void Check(const char* name, std::uint64_t operations, std::uint32_t run) {
     }
 }
 
-std::uint64_t WorkgroupBytes(std::span<const std::uint32_t> words) {
-    std::unordered_map<std::uint32_t, std::span<const std::uint32_t>> types;
-    std::unordered_map<std::uint32_t, std::uint32_t> constants;
-    std::vector<std::uint32_t> pointers;
-    for (std::size_t at = 5; at < words.size();) {
-        const auto count = words[at] >> 16u;
-        Require(count != 0u && count <= words.size() - at, "lds lock budget: malformed SPIR-V");
-        const auto instruction = words.subspan(at, count);
-        const auto opcode = instruction[0] & 0xffffu;
-        if (opcode == spv::OpTypeInt || opcode == spv::OpTypeArray || opcode == spv::OpTypePointer) types[instruction[1]] = instruction;
-        if (opcode == spv::OpConstant) constants[instruction[2]] = instruction[3];
-        if (opcode == spv::OpVariable && instruction[3] == spv::StorageClassWorkgroup) pointers.push_back(instruction[1]);
-        at += count;
-    }
-    std::uint64_t total = 0;
-    for (const auto pointer : pointers) {
-        const auto definition = types.at(pointer);
-        Require((definition[0] & 0xffffu) == spv::OpTypePointer, "lds lock budget: Workgroup storage has no pointer type");
-        const auto array = types.at(definition[3]);
-        Require((array[0] & 0xffffu) == spv::OpTypeArray, "lds lock budget: unexpected Workgroup allocation shape");
-        const auto element = types.at(array[2]);
-        Require((element[0] & 0xffffu) == spv::OpTypeInt && element[2] == 32u, "lds lock budget: Workgroup array is not dwords");
-        total += static_cast<std::uint64_t>(constants.at(array[3])) * sizeof(std::uint32_t);
-    }
-    return total;
-}
-
 ShaderRecompiler::RecompileResult Compile(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> code, std::uint32_t ldsDwords) {
     std::vector<std::uint32_t> userData(8, 0u);
     const auto input = BufferDescriptor(Input.data(), static_cast<std::uint32_t>(Input.size() * 4u));
@@ -289,7 +262,7 @@ ShaderRecompiler::RecompileResult Compile(AgcDriver::VulkanDevice& device, std::
 void Run(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> code, const char* name, std::uint64_t operations, std::uint32_t repeats, std::uint32_t ldsDwords = LdsDwords, std::optional<std::uint32_t> expectedDeviceDwords = std::nullopt) {
     const auto result = Compile(device, code, ldsDwords);
     if (expectedDeviceDwords) {
-        const auto bytes = WorkgroupBytes(result.spirv.Words());
+        const auto bytes = MslThreadgroupBytes(MslSource(result, std::string("lds lock budget: ") + name));
         const auto limit = device.Target().maxWorkgroupSharedMemoryBytes;
         Require(bytes <= limit, "lds lock budget: guest LDS and lock exceed the device limit before dispatch");
         Require(result.workgroupMemoryDwords == *expectedDeviceDwords, "lds lock budget: unexpected device-backed LDS allocation before dispatch");

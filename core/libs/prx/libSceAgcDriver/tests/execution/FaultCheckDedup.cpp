@@ -10,11 +10,9 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <iostream>
-#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -60,7 +58,6 @@ struct Site {
 };
 
 struct Expectation {
-    std::uint32_t removed;
     std::vector<Site> executed;
     std::array<Slot, Slots> valid;
 };
@@ -180,39 +177,39 @@ struct Case {
 std::vector<Case> Cases() {
     return {
         {"straight line, same descriptor three times", [](Program& p) { p.VectorLoad(DescriptorA, 0); p.VectorLoad(DescriptorA, 1); p.VectorLoad(DescriptorA, 2); },
-            {2, {{false, 0}, {false, 1}, {false, 2}}, {Slot::A, Slot::A, Slot::A, Slot::Initial}}},
+            {{{false, 0}, {false, 1}, {false, 2}}, {Slot::A, Slot::A, Slot::A, Slot::Initial}}},
         {"vector load, divergent if, join", [](Program& p) { p.VectorLoad(DescriptorA, 0); p.DivergentIf(HalfLanes, true, [](Program& q) { q.VectorLoad(DescriptorA, 1); }); p.VectorLoad(DescriptorA, 2); },
-            {1, {{false, 0}, {false, 1}, {false, 2}}, {Slot::A, Slot::AInHalf, Slot::A, Slot::Initial}}},
+            {{{false, 0}, {false, 1}, {false, 2}}, {Slot::A, Slot::AInHalf, Slot::A, Slot::Initial}}},
         {"vector load, uniform if, join", [](Program& p) { p.VectorLoad(DescriptorA, 0); p.UniformIf([](Program& q) { q.VectorLoad(DescriptorA, 1); }); p.VectorLoad(DescriptorA, 2); },
-            {2, {{false, 0}, {false, 2}}, {Slot::A, Slot::Initial, Slot::A, Slot::Initial}}},
+            {{{false, 0}, {false, 2}}, {Slot::A, Slot::Initial, Slot::A, Slot::Initial}}},
         {"check in a skipped uniform if does not cover the join", [](Program& p) { p.UniformIf([](Program& q) { q.VectorLoad(DescriptorA, 0); }); p.VectorLoad(DescriptorA, 1); },
-            {0, {{false, 1}}, {Slot::Initial, Slot::A, Slot::Initial, Slot::Initial}}},
+            {{{false, 1}}, {Slot::Initial, Slot::A, Slot::Initial, Slot::Initial}}},
         {"check in a skipped uniform if covers only the join pair", [](Program& p) { p.UniformIf([](Program& q) { q.VectorLoad(DescriptorA, 0); }); p.VectorLoad(DescriptorA, 1); p.VectorLoad(DescriptorA, 2); },
-            {1, {{false, 1}, {false, 2}}, {Slot::Initial, Slot::A, Slot::A, Slot::Initial}}},
+            {{{false, 1}, {false, 2}}, {Slot::Initial, Slot::A, Slot::A, Slot::Initial}}},
         {"check under an empty divergent if does not cover the join", [](Program& p) { p.DivergentIf(0, true, [](Program& q) { q.VectorLoad(DescriptorA, 0); }); p.VectorLoad(DescriptorA, 1); },
-            {0, {{false, 1}}, {Slot::Initial, Slot::A, Slot::Initial, Slot::Initial}}},
+            {{{false, 1}}, {Slot::Initial, Slot::A, Slot::Initial, Slot::Initial}}},
         {"check under an empty exec mask does not cover a full-mask check in the same block", [](Program& p) { p.DivergentIf(0, false, [](Program& q) { q.VectorLoad(DescriptorA, 0); }); p.VectorLoad(DescriptorA, 1); },
-            {0, {{false, 1}}, {Slot::Initial, Slot::A, Slot::Initial, Slot::Initial}}},
+            {{{false, 1}}, {Slot::Initial, Slot::A, Slot::Initial, Slot::Initial}}},
         {"different descriptors", [](Program& p) { p.VectorLoad(DescriptorA, 0); p.VectorLoad(DescriptorB, 1); },
-            {0, {{false, 0}, {true, 1}}, {Slot::A, Slot::B, Slot::Initial, Slot::Initial}}},
+            {{{false, 0}, {true, 1}}, {Slot::A, Slot::B, Slot::Initial, Slot::Initial}}},
         {"different descriptors, second repeated", [](Program& p) { p.VectorLoad(DescriptorB, 0); p.VectorLoad(DescriptorA, 1); p.VectorLoad(DescriptorB, 2); },
-            {1, {{true, 0}, {false, 1}, {true, 2}}, {Slot::B, Slot::A, Slot::B, Slot::Initial}}},
+            {{{true, 0}, {false, 1}, {true, 2}}, {Slot::B, Slot::A, Slot::B, Slot::Initial}}},
         {"formatted load, same descriptor twice", [](Program& p) { p.FormatLoad(DescriptorA, 0); p.FormatLoad(DescriptorA, 1); },
-            {2, {{false, 0, true}, {false, 1, true}}, {Slot::A, Slot::A, Slot::Initial, Slot::Initial}}},
+            {{{false, 0, true}, {false, 1, true}}, {Slot::A, Slot::A, Slot::Initial, Slot::Initial}}},
         {"formatted load, then a raw load of the same descriptor", [](Program& p) { p.FormatLoad(DescriptorA, 0); p.VectorLoad(DescriptorA, 1); },
-            {1, {{false, 0, true}, {false, 1}}, {Slot::A, Slot::A, Slot::Initial, Slot::Initial}}},
+            {{{false, 0, true}, {false, 1}}, {Slot::A, Slot::A, Slot::Initial, Slot::Initial}}},
         {"raw load does not cover the selector check of a formatted load", [](Program& p) { p.VectorLoad(DescriptorA, 0); p.FormatLoad(DescriptorA, 1); },
-            {1, {{false, 0}, {false, 1, true}}, {Slot::A, Slot::A, Slot::Initial, Slot::Initial}}},
+            {{{false, 0}, {false, 1, true}}, {Slot::A, Slot::A, Slot::Initial, Slot::Initial}}},
         {"formatted load before a loop covers the formatted load in its body", [](Program& p) { p.FormatLoad(DescriptorA, 0); p.Loop([](Program& q) { q.FormatLoad(DescriptorA, 1); }); },
-            {2, {{false, 0, true}, {false, 1, true}}, {Slot::A, Slot::A, Slot::Initial, Slot::Initial}}},
+            {{{false, 0, true}, {false, 1, true}}, {Slot::A, Slot::A, Slot::Initial, Slot::Initial}}},
         {"raw load before a loop covers the raw load in its body", [](Program& p) { p.VectorLoad(DescriptorA, 0); p.Loop([](Program& q) { q.VectorLoad(DescriptorA, 1); }); },
-            {1, {{false, 0}, {false, 1}}, {Slot::A, Slot::A, Slot::Initial, Slot::Initial}}},
+            {{{false, 0}, {false, 1}}, {Slot::A, Slot::A, Slot::Initial, Slot::Initial}}},
         {"check in a loop body covers the loop exit", [](Program& p) { p.Loop([](Program& q) { q.VectorLoad(DescriptorA, 0); }); p.VectorLoad(DescriptorA, 1); },
-            {1, {{false, 0}, {false, 1}}, {Slot::A, Slot::A, Slot::Initial, Slot::Initial}}},
+            {{{false, 0}, {false, 1}}, {Slot::A, Slot::A, Slot::Initial, Slot::Initial}}},
         {"check in a skipped loop does not cover the join", [](Program& p) { p.UniformIf([](Program& q) { q.Loop([](Program& r) { r.VectorLoad(DescriptorA, 0); }); }); p.VectorLoad(DescriptorA, 1); },
-            {0, {{false, 1}}, {Slot::Initial, Slot::A, Slot::Initial, Slot::Initial}}},
+            {{{false, 1}}, {Slot::Initial, Slot::A, Slot::Initial, Slot::Initial}}},
         {"different descriptor in a loop", [](Program& p) { p.Loop([](Program& q) { q.VectorLoad(DescriptorB, 0); }); p.VectorLoad(DescriptorA, 1); p.VectorLoad(DescriptorB, 2); },
-            {1, {{true, 0}, {false, 1}, {true, 2}}, {Slot::B, Slot::A, Slot::B, Slot::Initial}}},
+            {{{true, 0}, {false, 1}, {true, 2}}, {Slot::B, Slot::A, Slot::B, Slot::Initial}}},
     };
 }
 
@@ -297,39 +294,14 @@ ShaderRecompiler::RecompileResult Recompile(std::span<const std::uint32_t> code,
     return ShaderRecompiler::Recompile(request);
 }
 
-void SetDedup(bool enabled) {
-    if (enabled) unsetenv("APS5_NO_FAULT_CHECK_DEDUP");
-    else setenv("APS5_NO_FAULT_CHECK_DEDUP", "1", 1);
-}
-
-std::uint32_t CountFaultCalls(std::span<const std::uint32_t> words) {
-    std::map<std::uint32_t, std::string> names;
-    std::uint32_t faultFunction = 0;
-    std::uint32_t calls = 0;
-    for (std::size_t cursor = 5; cursor < words.size();) {
-        const auto count = words[cursor] >> 16u;
-        const auto opcode = words[cursor] & 0xffffu;
-        Require(count != 0 && count <= words.size() - cursor, "fault check dedup: truncated SPIR-V instruction");
-        if (opcode == spv::OpName && std::string_view(reinterpret_cast<const char*>(&words[cursor + 2])) == "record_bda_fault") faultFunction = words[cursor + 1];
-        if (opcode == spv::OpFunctionCall && faultFunction != 0 && words[cursor + 3] == faultFunction) ++calls;
-        cursor += count;
-    }
-    Require(faultFunction != 0, "fault check dedup: the module has no record_bda_fault");
-    return calls;
-}
-
 struct Outcome {
     std::string fault;
     std::vector<std::uint32_t> output;
-    std::uint32_t calls = 0;
 };
 
-Outcome Run(AgcDriver::VulkanDevice& device, GuestBlock& guest, std::span<const std::uint32_t> code, std::uint32_t shift, bool dedup, FirstState first, bool invalidB) {
-    SetDedup(dedup);
+Outcome Run(AgcDriver::VulkanDevice& device, GuestBlock& guest, std::span<const std::uint32_t> code, std::uint32_t shift, FirstState first, bool invalidB) {
     const auto shader = Recompile(code, guest, shift, device.Target());
-    SetDedup(true);
     Outcome outcome;
-    outcome.calls = CountFaultCalls(shader.spirv.Words());
     Prepare(guest, shift, first, invalidB);
     StderrCapture log;
     try {
@@ -378,11 +350,7 @@ void RunCase(AgcDriver::VulkanDevice& device, GuestBlock& guest, const Case& tes
         for (const bool invalidB : {false, true}) {
             const std::string label = name + (first == FirstState::Valid ? ", A valid" : first == FirstState::Reserved ? ", A invalid" : ", A with a reserved selector") + (invalidB ? ", B invalid" : ", B valid");
             const auto shift = 4u * Runs++;
-            const auto off = Run(device, guest, code, shift, false, first, invalidB);
-            const auto on = Run(device, guest, code, shift, true, first, invalidB);
-            Require(off.calls >= on.calls && off.calls - on.calls == test.expect.removed, label + ": the default removed " + std::to_string(off.calls - on.calls) + " record_bda_fault calls (" + std::to_string(off.calls) + " opt-out, " + std::to_string(on.calls) + " default), expected " + std::to_string(test.expect.removed));
-            Require(off.fault == on.fault, label + ": the fault differs, opt-out '" + off.fault + "', default '" + on.fault + "'");
-            Require(off.output == on.output, label + ": the output differs between the default and APS5_NO_FAULT_CHECK_DEDUP");
+            const auto outcome = Run(device, guest, code, shift, first, invalidB);
             std::string expectedFault;
             bool faults = false;
             for (const auto& site : test.expect.executed) {
@@ -393,12 +361,12 @@ void RunCase(AgcDriver::VulkanDevice& device, GuestBlock& guest, const Case& tes
                 break;
             }
             if (faults) {
-                Require(off.fault == expectedFault, label + ": the fault is '" + off.fault + "', expected '" + expectedFault + "'");
+                Require(outcome.fault == expectedFault, label + ": the fault is '" + outcome.fault + "', expected '" + expectedFault + "'");
             } else {
-                Require(off.fault.empty(), label + ": unexpected fault '" + off.fault + "'");
+                Require(outcome.fault.empty(), label + ": unexpected fault '" + outcome.fault + "'");
                 for (std::uint32_t lane = 0; lane < Threads; ++lane) {
                     for (std::uint32_t slot = 0; slot < Slots; ++slot) {
-                        const auto actual = off.output[lane * OutputStride / 4u + slot];
+                        const auto actual = outcome.output[lane * OutputStride / 4u + slot];
                         const auto expected = ExpectedWord(test.expect.valid[slot], lane, shift);
                         Require(actual == expected, label + ": lane " + std::to_string(lane) + " slot " + std::to_string(slot) + " is " + std::to_string(actual) + ", expected " + std::to_string(expected));
                     }

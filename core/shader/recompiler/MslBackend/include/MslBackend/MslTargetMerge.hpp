@@ -15,7 +15,7 @@ struct MslMergeTexture {
 };
 
 std::string_view MslTargetMergePrelude();
-void CheckMslTargetMerges(const ShaderPixelInputInfo& pixel, bool writesDepth, bool writesStencil, bool writesGuestMemory);
+void CheckMslTargetMerges(const ShaderPixelInputInfo& pixel, bool writesDepth, bool writesStencil, bool writesGuestMemory, bool pixelInterlock);
 std::string MslMergeArguments(const std::vector<MslMergeTexture>& textures);
 std::string MslMergeDeclarations(const ShaderPixelInputInfo& pixel);
 std::string MslMergeExport(const TargetMerge& merge, std::size_t entry, const std::string& color, const std::string& packed);

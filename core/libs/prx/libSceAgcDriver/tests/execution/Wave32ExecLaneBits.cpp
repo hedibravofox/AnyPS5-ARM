@@ -47,14 +47,6 @@ std::uint32_t Expected(std::uint32_t lane) {
     return value;
 }
 
-std::size_t Ballots(std::span<const std::uint32_t> words) {
-    std::size_t count = 0;
-    for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-        if (static_cast<spv::Op>(words[at] & 0xffffu) == spv::OpGroupNonUniformBallot) ++count;
-    }
-    return count;
-}
-
 }
 
 int main() {
@@ -76,8 +68,6 @@ int main() {
         };
         request.useCache = false;
         const auto result = ShaderRecompiler::Recompile(request);
-        const auto ballots = Ballots(result.spirv.Words());
-        Require(ballots == 0u, "wave32 compares, saveexec and exec restores emitted " + std::to_string(ballots) + " subgroup ballots, expected none");
         const auto text = MslMain(MslSource(result, "wave32 exec lane bits"), "wave32 exec lane bits");
         RequireMslText(text, ReplaceText(text, "return;", "simd_ballot(true);"), "wave32 compares, saveexec and exec restores use a subgroup ballot or vote in the Metal text", [](const std::string& main) {
             return main.find("simd_ballot(") == std::string::npos && main.find("simd_vote") == std::string::npos && main.find("simd_any(") == std::string::npos && main.find("simd_all(") == std::string::npos;

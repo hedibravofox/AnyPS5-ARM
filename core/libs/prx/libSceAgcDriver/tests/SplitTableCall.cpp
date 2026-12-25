@@ -59,25 +59,13 @@ void CheckSplitText(const RecompileResult& result, const std::string& name, std:
 
 void CheckSplitModule(const RecompileResult& result, std::string_view name, bool usesState = true, std::uint32_t waveSize = 32u) {
     CheckSplitText(result, std::string(name), waveSize, usesState);
-    const auto& words = result.spirv.Words();
-    Check(words.size() >= 5 && words[0] == spv::MagicNumber, std::string(name) + ": missing SPIR-V module");
     Check(result.splitStateLanes == 64u, std::string(name) + ": does not report its split state buffer");
-    bool splitSet = false;
-    for (std::size_t offset = 5; offset < words.size();) {
-        const auto count = words[offset] >> spv::WordCountShift;
-        const auto opcode = words[offset] & spv::OpCodeMask;
-        Check(count != 0 && count <= words.size() - offset, std::string(name) + ": malformed SPIR-V instruction");
-        if (opcode == spv::OpDecorate && count == 4 && words[offset + 2] == spv::DecorationDescriptorSet && words[offset + 3] == SplitStateDescriptorSet) splitSet = true;
-        offset += count;
-    }
-    Check(splitSet, std::string(name) + ": has no split state descriptor set");
 }
 
 SpirvTarget SplitTarget() {
     static constexpr std::array<std::uint32_t, 4> capabilities{spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess, spv::CapabilityGroupNonUniformBallot};
     static constexpr std::array<std::string_view, 3> extensions{"SPV_KHR_8bit_storage", "SPV_KHR_float_controls", "SPV_KHR_physical_storage_buffer"};
     SpirvTarget target{0x00401000u, 0x00010300u, 32, BdaAbi::Version, capabilities, extensions, false, {1024, 1024, 64}, 1024, 32768, {}, {}};
-    target.mslModules = true;
     return target;
 }
 

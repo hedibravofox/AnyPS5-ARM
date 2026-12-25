@@ -59,14 +59,12 @@ ShaderRecompiler::RecompileRequest Request(std::span<const std::uint32_t> userDa
     };
 }
 
-void Run(AgcDriver::VulkanDevice& device, bool registrationModules, bool coherent = false) {
+void Run(AgcDriver::VulkanDevice& device, bool coherent = false) {
     alignas(256) auto code = Code;
     if (coherent) code[1] |= 0x4000u;
-    const std::string mode = registrationModules ? "registration modules" : "specialized modules";
     const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(std::span(code))}}};
     std::array<std::uint32_t, 8> userData{};
     auto target = device.ComputeTarget(Lanes);
-    target.registrationModules = registrationModules;
     auto request = Request(userData, target, memory);
     request.shader.code = code;
     request.shader.codeAddress = reinterpret_cast<std::uintptr_t>(code.data());
@@ -90,13 +88,12 @@ void Run(AgcDriver::VulkanDevice& device, bool registrationModules, bool coheren
         runtime.userData = userData;
         const auto capture = ShaderRecompiler::CaptureResources(request, runtime, *handle);
         const auto result = ShaderRecompiler::MaterializeShader(request, *capture, *handle);
-        Require(!result->registrationModule, "buffer descriptor runtime, " + mode + ", " + test.name + ": a compute shader was emitted in registration form");
         device.Dispatch(*result, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(Code.data()));
         device.WaitIdle();
         for (std::uint32_t lane = 0; lane < Lanes; ++lane) {
             std::uint32_t expected = 0;
             if (test.present && lane * 4u + 4u <= test.records) std::memcpy(&expected, Input.data() + test.baseOffset + lane * 4u, sizeof(expected));
-            Require(Output[lane] == expected, "buffer descriptor runtime, " + mode + ", " + test.name + ": lane " + std::to_string(lane) + " is " + Hex(Output[lane]) + ", expected " + Hex(expected));
+            Require(Output[lane] == expected, std::string("buffer descriptor runtime, ") + test.name + ": lane " + std::to_string(lane) + " is " + Hex(Output[lane]) + ", expected " + Hex(expected));
         }
     }
 }
@@ -341,10 +338,8 @@ int main() {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         for (std::uint32_t index = 0; index < InputBytes; ++index) Input[index] = static_cast<std::uint8_t>(index * 41u + 3u + (index >> 3u));
-        Run(*device, false);
+        Run(*device);
         Run(*device, true);
-        Run(*device, false, true);
-        Run(*device, true, true);
         ScalarReads(*device);
         DisabledDescriptors(*device);
         std::puts("buffer descriptor runtime tests passed");

@@ -1,7 +1,0 @@
-add_test_executable(agc_msl_text_first_tests EXCLUDE_FROM_ALL tests/MslTextFirst.cpp)
-target_link_libraries(agc_msl_text_first_tests PRIVATE shader_recompiler_agc_driver libc)
-set_target_properties(agc_msl_text_first_tests PROPERTIES CXX_EXTENSIONS OFF)
-
-if(BUILD_TESTING)
-    agc_add_default_test(agc_msl_text_first_tests)
-endif()

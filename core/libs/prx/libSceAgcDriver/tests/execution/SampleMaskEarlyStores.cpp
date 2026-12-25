@@ -152,7 +152,7 @@ std::unique_ptr<Built> Build(AgcDriver::VulkanDevice& device, const Pass& pass, 
     };
     fragment.useCache = false;
     built->pixel = ShaderRecompiler::Recompile(fragment);
-    Require(!fragment.target.mslModules || !built->pixel.msl.empty(), "a pixel program that writes memory was not written as MSL: " + std::string(built->pixel.mslRefusal));
+    Require(!built->pixel.msl.empty(), "a pixel program that writes memory was not written as MSL: " + std::string(built->pixel.mslRefusal));
     built->pixelPushOffset = PixelPushOffset(vertexPush, target);
     built->draw = {0, static_cast<std::uint32_t>(pass.vertices.size()), 0, 1, 0, false};
     return built;

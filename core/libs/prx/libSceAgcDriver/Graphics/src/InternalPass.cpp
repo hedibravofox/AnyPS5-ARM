@@ -92,14 +92,19 @@ void InternalPass::release() noexcept {
     setLayout = VK_NULL_HANDLE;
 }
 
-void InternalPass::bindResources(VkCommandBuffer commands, std::span<const InternalBinding> bindings) const {
+void InternalPass::checkResources(std::span<const InternalBinding> bindings) const {
     if (bindings.size() != kinds.size()) throw std::runtime_error("AGC graphics: internal pass " + name + " is bound with another number of resources");
+    for (std::size_t i = 0; i < bindings.size(); ++i) {
+        if (bindings[i].kind != kinds[i]) throw std::runtime_error("AGC graphics: internal pass " + name + " is bound with another kind of resource at " + std::to_string(i));
+    }
+}
+
+void InternalPass::bindResources(VkCommandBuffer commands, std::span<const InternalBinding> bindings) const {
     std::array<VkDescriptorBufferInfo, MaxBindings> buffers;
     std::array<VkDescriptorImageInfo, MaxBindings> images;
     std::array<VkWriteDescriptorSet, MaxBindings> writes;
     for (std::uint32_t i = 0; i < bindings.size(); ++i) {
         const auto& binding = bindings[i];
-        if (binding.kind != kinds[i]) throw std::runtime_error("AGC graphics: internal pass " + name + " is bound with another kind of resource at " + std::to_string(i));
         buffers[i] = {binding.buffer, binding.offset, binding.bytes};
         images[i] = {binding.sampler, binding.view, VK_IMAGE_LAYOUT_GENERAL};
         const bool buffer = binding.kind == InternalBindingKind::StorageBuffer;

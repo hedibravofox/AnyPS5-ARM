@@ -91,6 +91,7 @@ void InternalDraw::BindPipeline(const Context& context, CommandState& recording)
 }
 
 void InternalDraw::BindResources(VkCommandBuffer commands, std::span<const InternalBinding> bindings) const {
+    checkResources(bindings);
     bindResources(commands, bindings);
 }
 

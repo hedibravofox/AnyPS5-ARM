@@ -19,6 +19,7 @@ InternalCompute::InternalCompute(const Context& context, const InternalComputePr
 }
 
 void InternalCompute::Bind(VkCommandBuffer commands, std::span<const InternalBinding> bindings) const {
+    checkResources(bindings);
     Metal::BindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     bindResources(commands, bindings);
 }

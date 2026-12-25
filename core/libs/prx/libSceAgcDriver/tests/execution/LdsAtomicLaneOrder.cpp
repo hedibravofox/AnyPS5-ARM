@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
@@ -595,7 +596,7 @@ int main() {
         failures += RunSwapChains(*device, ordered64, ordered32, false, "lane-ordered target");
         failures += RunSwapChains(*device, ordered64, ordered32, true, "lane-ordered target");
         std::vector<std::uint32_t> capabilities(ordered64.supportedCapabilities.begin(), ordered64.supportedCapabilities.end());
-        std::erase(capabilities, static_cast<std::uint32_t>(spv::CapabilityGroupNonUniformArithmetic));
+        std::erase(capabilities, ShaderRecompiler::DeviceFeature::GroupNonUniformArithmetic);
         ordered64.supportedCapabilities = capabilities;
         ordered32.supportedCapabilities = capabilities;
         failures += RunAll(*device, ordered64, ordered32, "lane-ordered target without subgroup arithmetic");

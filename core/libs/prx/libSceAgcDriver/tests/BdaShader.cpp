@@ -1,9 +1,9 @@
+#include "DeviceFeature.hpp"
 #include "BdaShader.hpp"
 #include "MslText.hpp"
 #include "Recompiler.hpp"
 #include <algorithm>
 #include <array>
-#include <spirv/unified1/spirv.hpp>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -48,8 +48,8 @@ void StoreOutput(std::vector<std::uint32_t>& code, std::uint32_t word, std::uint
 
 RecompileResult Compile(std::span<const std::uint32_t> code, const UserData& data, std::uint32_t lanes) {
     static constexpr std::array<std::uint32_t, 7> capabilities{
-        spv::CapabilityShader, spv::CapabilityInt64, spv::CapabilityGroupNonUniform, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess,
-        spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformShuffle,
+        ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::GroupNonUniform, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess,
+        ShaderRecompiler::DeviceFeature::GroupNonUniformBallot, ShaderRecompiler::DeviceFeature::GroupNonUniformShuffle,
     };
     static constexpr std::array<std::string_view, 3> extensions{"SPV_KHR_storage_buffer_storage_class", "SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     const auto low = [](std::uint64_t value) { return static_cast<std::uint32_t>(value); };

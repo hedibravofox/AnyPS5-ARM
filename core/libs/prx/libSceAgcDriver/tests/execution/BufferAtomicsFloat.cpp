@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
@@ -187,7 +188,7 @@ int main() {
         if (!device) return VulkanTestSkipped;
         Run(*device, WordCode);
         CheckWords();
-        if (!TargetHasCapability(device->Target(), spv::CapabilityInt64Atomics)) {
+        if (!TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::Int64Atomics)) {
             std::puts("buffer atomics float tests passed without the 64-bit program, the device has no shaderBufferInt64Atomics");
             return 0;
         }

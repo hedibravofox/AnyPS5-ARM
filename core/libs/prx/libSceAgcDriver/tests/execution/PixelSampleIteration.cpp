@@ -1,10 +1,10 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderInputState.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/State.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#include <spirv/unified1/GLSL.std.450.h>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -301,7 +301,7 @@ int main() {
         ExpectSampleLocations();
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        Require(TargetHasCapability(device->Target(), spv::CapabilityInterpolationFunction), "the test device lacks sampleRateShading");
+        Require(TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::InterpolationFunction), "the test device lacks sampleRateShading");
         std::uint32_t ran = 0;
         for (const std::uint32_t samples : {4u, 2u}) {
             const auto name = std::to_string(samples) + "x ";

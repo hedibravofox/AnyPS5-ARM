@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
@@ -147,7 +148,7 @@ void Run(AgcDriver::VulkanDevice& device, std::uint32_t viewOffset, std::uint32_
 
 void RunPair(AgcDriver::VulkanDevice& device, std::uint32_t viewOffset) {
     auto code = PairCode;
-    const bool int64Atomics = TargetHasCapability(device.Target(), spv::CapabilityInt64Atomics);
+    const bool int64Atomics = TargetHasCapability(device.Target(), ShaderRecompiler::DeviceFeature::Int64Atomics);
     if (!int64Atomics) {
         code[5] = 0xbf800000u;
         code[6] = 0xbf800000u;

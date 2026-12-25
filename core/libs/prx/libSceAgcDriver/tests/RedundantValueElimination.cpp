@@ -12,7 +12,6 @@
 #include <initializer_list>
 #include <set>
 #include <span>
-#include <spirv/unified1/spirv.hpp>
 #include <stdexcept>
 #include <string_view>
 #include <utility>

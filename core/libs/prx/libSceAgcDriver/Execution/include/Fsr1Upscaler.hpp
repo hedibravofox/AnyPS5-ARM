@@ -4,9 +4,11 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
-#include <array>
+#include "prx/libSceAgcDriver/Graphics/include/InternalCompute.hpp"
 #include <cstddef>
 #include <cstdint>
+#include <span>
+#include <vector>
 
 namespace AgcDriver {
 
@@ -35,14 +37,14 @@ private:
         VkDeviceSize bytes = 0;
         std::uint32_t memoryType = 0;
     };
-    enum Pass : std::size_t { Easu, Rcas, PassCount };
+    enum Pass : std::size_t { Easu, Rcas };
 
     Image makeImage(VkExtent2D extent, VkImageUsageFlags usage);
     void destroy(Image& image) noexcept;
     void releaseImages() noexcept;
     void release() noexcept;
     void transition(VkCommandBuffer commands, VkImage image, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags fromStage, VkAccessFlags fromAccess, VkPipelineStageFlags toStage, VkAccessFlags toAccess) const;
-    void dispatch(VkCommandBuffer commands, Pass pass, const void* constants, std::uint32_t bytes) const;
+    void dispatch(VkCommandBuffer commands, Pass pass, const Image& from, const Image& to, std::span<const std::byte> constants) const;
 
     Graphics::Context context;
     VkFormat workFormat = VK_FORMAT_UNDEFINED;
@@ -51,12 +53,7 @@ private:
     Image easu;
     Image output;
     VkSampler sampler = VK_NULL_HANDLE;
-    VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
-    VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
-    VkDescriptorPool pool = VK_NULL_HANDLE;
-    std::array<VkDescriptorSet, PassCount> sets{};
-    std::array<VkShaderModule, PassCount> modules{};
-    std::array<VkPipeline, PassCount> pipelines{};
+    std::vector<Graphics::InternalCompute> passes;
 };
 
 }

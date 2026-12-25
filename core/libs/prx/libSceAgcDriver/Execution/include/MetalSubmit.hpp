@@ -5,8 +5,10 @@
 #include <vulkan/vulkan.h>
 #include <compare>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
+#include <type_traits>
 
 namespace AgcDriver::Metal {
 
@@ -24,6 +26,12 @@ enum class QueueWait { Reached, TimedOut, Lost };
 
 VkCommandBuffer MakeCommandList(VkDevice device);
 void DestroyCommandList(VkCommandBuffer commands);
+
+struct CommandListRelease {
+    void operator()(VkCommandBuffer commands) const { DestroyCommandList(commands); }
+};
+
+using CommandList = std::unique_ptr<std::remove_pointer_t<VkCommandBuffer>, CommandListRelease>;
 
 QueueSerial SubmitLists(VkQueue queue, std::span<const VkCommandBuffer> lists, std::span<const SubmitPoint> waits = {}, std::span<const SubmitPoint> signals = {});
 QueueSerial LastSubmitted(VkQueue queue);

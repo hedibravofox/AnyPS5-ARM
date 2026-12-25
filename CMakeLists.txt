@@ -626,6 +626,9 @@ if(BUILD_TESTING)
         add_test(NAME minimum_macos COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_minimum_macos.py)
         set_tests_properties(minimum_macos PROPERTIES TIMEOUT 30)
+        add_test(NAME native_calling_tables COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_host_abi.py)
+        set_tests_properties(native_calling_tables PROPERTIES TIMEOUT 60)
         add_test(NAME native_title_packaging COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_package_native_title.py)
         set_tests_properties(native_title_packaging PROPERTIES TIMEOUT 60)

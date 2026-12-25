@@ -251,22 +251,23 @@ jobs:
         if: always() && env.RUN_LOCK_HELD == '1'
         run: |
           if grep -q "run $GITHUB_RUN_ID " "$RUN_LOCK/owner" 2>/dev/null; then rm -f "$RUN_LOCK/owner" && rmdir "$RUN_LOCK"; fi
-      - name: Count the Metal results
-        if: ${{ !cancelled() && hashFiles('build/ctest-metal.xml') != '' }}
+      - name: Count the Metal and window results
+        if: ${{ !cancelled() && hashFiles('build/ctest-metal.xml', 'build/ctest-window.xml') != '' }}
         run: |
-          python3 - build/ctest-metal.xml <<'P'
-          import collections, re, sys, xml.etree.ElementTree as ET
-          states, reasons = collections.Counter(), collections.Counter()
-          for case in ET.parse(sys.argv[1]).getroot().iter("testcase"):
-              state = case.get("status") or "run"
-              states[state] += 1
-              if state != "run":
-                  text = (case.findtext("system-out") or "") + "".join(child.get("message") or "" for child in case)
-                  last = next((line.strip() for line in reversed(text.splitlines()) if line.strip()), "no output")
-                  reasons[state + ": " + re.sub(r"0x[0-9a-fA-F]+|[0-9]+", "N", last)[:160]] += 1
-          print(dict(states))
-          for reason, count in reasons.most_common(60):
-              print(f"{count:5d}  {reason}")
+          python3 - build/ctest-metal.xml build/ctest-window.xml <<'P'
+          import collections, os, re, sys, xml.etree.ElementTree as ET
+          for path in filter(os.path.exists, sys.argv[1:]):
+              states, reasons = collections.Counter(), collections.Counter()
+              for case in ET.parse(path).getroot().iter("testcase"):
+                  state = case.get("status") or "run"
+                  states[state] += 1
+                  if state != "run":
+                      text = (case.findtext("system-out") or "").strip() or "\n".join(child.get("message") or "" for child in case)
+                      last = next((line.strip() for line in reversed(text.splitlines()) if line.strip()), "no output")
+                      reasons[state + ": " + re.sub(r"0x[0-9a-fA-F]+|[0-9]+", "N", last)[:160]] += 1
+              print(path, dict(states))
+              for reason, count in reasons.most_common(60):
+                  print(f"{count:5d}  {reason}")
           P
       - name: List the failed tests
         if: ${{ failure() && github.event_name != 'push' }}

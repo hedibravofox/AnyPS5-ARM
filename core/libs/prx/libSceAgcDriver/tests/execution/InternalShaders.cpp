@@ -9,6 +9,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/ColorTargetLayout.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/FirstSampleCopy.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GpuColorTransfer.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/InternalCompute.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
@@ -1167,10 +1168,33 @@ void depthConvert(const Context& context) {
     }
 }
 
+void internalComputeRefusals(const Context& context) {
+    constexpr std::array kinds{InternalBindingKind::SampledImage, InternalBindingKind::StorageImage};
+    const auto refuses = [](const std::string& what, const std::string& reason, const std::function<void()>& call) {
+        std::string message;
+        try {
+            call();
+        } catch (const std::exception& error) {
+            message = error.what();
+        }
+        Require(message.find(reason) != std::string::npos, "an internal pass accepted " + what + ": " + message);
+    };
+    const InternalCompute pass(context, {"refusal", DEPTH_TO_STORAGE_MSL, {8, 8, 1}, kinds, 16, {}});
+    const auto sampled = InternalBinding::Sampled(VK_NULL_HANDLE);
+    const auto storage = InternalBinding::StorageTexture(VK_NULL_HANDLE);
+    refuses("too few resources", "another number of resources", [&] { pass.Bind(VK_NULL_HANDLE, std::array{sampled}); });
+    refuses("too many resources", "another number of resources", [&] { pass.Bind(VK_NULL_HANDLE, std::array{sampled, storage, storage}); });
+    refuses("resources in the wrong order", "another kind of resource at 0", [&] { pass.Bind(VK_NULL_HANDLE, std::array{storage, sampled}); });
+    refuses("too many push bytes", "pushes more bytes", [&] { pass.Dispatch(VK_NULL_HANDLE, std::array<std::byte, 20>{}, 1, 1, 1); });
+    refuses("no bindings", "has no bindings", [&] { const InternalCompute none(context, {"empty", DEPTH_TO_STORAGE_MSL, {8, 8, 1}, {}, 16, {}}); });
+    refuses("a push size of 18 bytes", "not whole words", [&] { const InternalCompute odd(context, {"odd", DEPTH_TO_STORAGE_MSL, {8, 8, 1}, kinds, 18, {}}); });
+}
+
 void depthToStorage(const Context& context) {
     constexpr VkExtent2D Extent{67, 45};
     constexpr std::size_t Texels = Extent.width * Extent.height;
     constexpr std::array<VkRect2D, 3> rects{{{{0, 0}, Extent}, {{5, 9}, {20, 17}}, {{63, 40}, {4, 5}}}};
+    constexpr std::array bindings{InternalBindingKind::SampledImage, InternalBindingKind::StorageImage};
     Random random(0x5be0cd19u);
     Words depths(Texels);
     for (auto& depth : depths) depth = std::bit_cast<std::uint32_t>(static_cast<float>(random.Next() >> 8u) / 16777215.0f);
@@ -1179,7 +1203,7 @@ void depthToStorage(const Context& context) {
     for (std::size_t index = 0; index < rects.size(); ++index) {
         const auto& rect = rects[index];
         const auto run = [&] {
-            const PushProgram program(context, DEPTH_TO_STORAGE_MSL, 16, {8, 8, 1}, {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}});
+            const InternalCompute program(context, {"depth to storage", DEPTH_TO_STORAGE_MSL, {8, 8, 1}, bindings, 16, {}});
             Target source(context, VK_FORMAT_D32_SFLOAT, Extent, CopyUsage | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
             Target target(context, VK_FORMAT_R32_UINT, Extent, CopyUsage | VK_IMAGE_USAGE_STORAGE_BIT);
             const View from(context, source.Handle(), VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT);
@@ -1188,8 +1212,6 @@ void depthToStorage(const Context& context) {
             Buffer output(context, Texels * 4u, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
             std::memcpy(input.Bytes().data(), depths.data(), Texels * 4u);
             std::memset(output.Bytes().data(), 0xcd, Texels * 4u);
-            program.Bind(0, 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, from.Handle());
-            program.Bind(0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, to.Handle());
             CommandBatch batch(context);
             const auto commands = batch.Handle();
             transition(context, commands, source.Handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_DEPTH_BIT);
@@ -1198,7 +1220,9 @@ void depthToStorage(const Context& context) {
             copyImage(context, commands, output, target, Extent, true, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
             transition(context, commands, source.Handle(), VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_DEPTH_BIT);
             transition(context, commands, target.Handle(), VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
-            program.Record(commands, {static_cast<std::uint32_t>(rect.offset.x), static_cast<std::uint32_t>(rect.offset.y), rect.extent.width, rect.extent.height}, {(rect.extent.width + 7u) / 8u, (rect.extent.height + 7u) / 8u, 1u});
+            const std::array push{static_cast<std::uint32_t>(rect.offset.x), static_cast<std::uint32_t>(rect.offset.y), rect.extent.width, rect.extent.height};
+            program.Bind(commands, std::array{InternalBinding::Sampled(from.Handle()), InternalBinding::StorageTexture(to.Handle())});
+            program.Dispatch(commands, std::as_bytes(std::span(push)), (rect.extent.width + 7u) / 8u, (rect.extent.height + 7u) / 8u, 1u);
             transition(context, commands, target.Handle(), VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
             copyImage(context, commands, output, target, Extent, false, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
             submit(context, batch);
@@ -1870,6 +1894,7 @@ int main(int argc, char** argv) {
                 frameGeneration(context);
                 colorTransfer(context);
                 depthConvert(context);
+                internalComputeRefusals(context);
                 depthToStorage(context);
                 htileClear(context);
                 cmaskClear(context);

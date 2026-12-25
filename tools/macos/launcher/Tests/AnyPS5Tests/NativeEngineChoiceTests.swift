@@ -145,6 +145,8 @@ final class NativeEngineChoiceTests: XCTestCase {
         let game = try XCTUnwrap(model.games.first)
         try installOlderCopy(of: game, in: model, toolkit: "0.2.42-cccccccccccc")
         model.rosettaInstalled = { true }
+        XCTAssertFalse(model.needsRebuild(game))
+        model.update(game) { $0.engine = "custom" }
         XCTAssertTrue(model.needsRebuild(game))
         model.play(game)
         XCTAssertFalse(model.rosettaMissing)

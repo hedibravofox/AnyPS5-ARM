@@ -442,6 +442,30 @@ const AgcDriver::Metal::TestHooks* MockBufferHooks() {
             CachedMockFunction<PFN_vkFreeMemory>(mock.proc, device, "vkFreeMemory")(device, memory, nullptr);
             return true;
         },
+        .makeImage = +[](VkDevice device, const VkImageCreateInfo& info, VkImage& image, VkResult& result) {
+            return RouteDeviceCall<PFN_vkCreateImage, Proc, HostVisibleTypes>(device, "vkCreateImage", &result, device, &info, static_cast<const VkAllocationCallbacks*>(nullptr), &image);
+        },
+        .imageRequirements = +[](VkDevice device, VkImage image, VkMemoryRequirements& requirements) {
+            return RouteDeviceCall<PFN_vkGetImageMemoryRequirements, Proc, HostVisibleTypes>(device, "vkGetImageMemoryRequirements", nullptr, device, image, &requirements);
+        },
+        .bindImage = +[](VkDevice device, VkImage image, VkDeviceMemory memory, std::uint64_t offset, VkResult& result) {
+            return RouteDeviceCall<PFN_vkBindImageMemory, Proc, HostVisibleTypes>(device, "vkBindImageMemory", &result, device, image, memory, static_cast<VkDeviceSize>(offset));
+        },
+        .makeImageView = +[](VkDevice device, const VkImageViewCreateInfo& info, VkImageView& view, VkResult& result) {
+            return RouteDeviceCall<PFN_vkCreateImageView, Proc, HostVisibleTypes>(device, "vkCreateImageView", &result, device, &info, static_cast<const VkAllocationCallbacks*>(nullptr), &view);
+        },
+        .makeSampler = +[](VkDevice device, const VkSamplerCreateInfo& info, VkSampler& sampler, VkResult& result) {
+            return RouteDeviceCall<PFN_vkCreateSampler, Proc, HostVisibleTypes>(device, "vkCreateSampler", &result, device, &info, static_cast<const VkAllocationCallbacks*>(nullptr), &sampler);
+        },
+        .destroyImage = +[](VkDevice device, VkImage image) {
+            return RouteDeviceCall<PFN_vkDestroyImage, Proc, HostVisibleTypes>(device, "vkDestroyImage", nullptr, device, image, static_cast<const VkAllocationCallbacks*>(nullptr));
+        },
+        .destroyImageView = +[](VkDevice device, VkImageView view) {
+            return RouteDeviceCall<PFN_vkDestroyImageView, Proc, HostVisibleTypes>(device, "vkDestroyImageView", nullptr, device, view, static_cast<const VkAllocationCallbacks*>(nullptr));
+        },
+        .destroySampler = +[](VkDevice device, VkSampler sampler) {
+            return RouteDeviceCall<PFN_vkDestroySampler, Proc, HostVisibleTypes>(device, "vkDestroySampler", nullptr, device, sampler, static_cast<const VkAllocationCallbacks*>(nullptr));
+        },
         .memoryBarrier = +[](VkCommandBuffer commands, VkPipelineStageFlags sourceStages, VkPipelineStageFlags destinationStages, VkAccessFlags sourceAccess, VkAccessFlags destinationAccess) {
             if (!RoutedCommands(commands) || InRoutedCommand()) return false;
             const RoutedCommandGuard routing;

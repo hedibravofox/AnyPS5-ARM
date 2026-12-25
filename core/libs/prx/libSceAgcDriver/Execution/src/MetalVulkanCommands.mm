@@ -2787,7 +2787,7 @@ static void Attach(MTLRenderPassAttachmentDescriptor* attachment, const PassTarg
     attachment.texture = view->attachment != nil ? view->attachment : view->texture;
     attachment.level = 0;
     attachment.slice = 0;
-    if (view->image->type == VK_IMAGE_TYPE_3D) attachment.depthPlane = view->range.baseArrayLayer;
+    if (view->type == VK_IMAGE_TYPE_3D) attachment.depthPlane = view->range.baseArrayLayer;
     attachment.loadAction = LoadOf(load);
     attachment.storeAction = StoreOf(store);
 }

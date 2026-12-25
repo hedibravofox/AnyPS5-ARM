@@ -1,7 +1,11 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalImages.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalTestHooks.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
 
 #include <algorithm>
+#include <array>
+#include <string>
 
 namespace AgcDriver::Metal {
 
@@ -151,6 +155,9 @@ VkResult VKAPI_CALL CreateImageView(VkDevice, const VkImageViewCreateInfo* info,
     view->image = image;
     view->format = info->format;
     view->range = info->subresourceRange;
+    view->type = image->type;
+    view->extent = image->extent;
+    view->samples = static_cast<std::uint32_t>(image->texture.sampleCount);
     const auto levels = info->subresourceRange.levelCount == VK_REMAINING_MIP_LEVELS ? image->levels - info->subresourceRange.baseMipLevel : info->subresourceRange.levelCount;
     const auto layers = info->subresourceRange.layerCount == VK_REMAINING_ARRAY_LAYERS ? image->layers - info->subresourceRange.baseArrayLayer : info->subresourceRange.layerCount;
     view->range.levelCount = levels;
@@ -290,6 +297,78 @@ VkResult VKAPI_CALL GetPhysicalDeviceImageFormatProperties(VkPhysicalDevice phys
     return VK_SUCCESS;
 }
 
+struct UsageRule {
+    VkImageUsageFlags usage;
+    VkFormatFeatureFlags feature;
+    const char* name;
+};
+
+constexpr std::array UsageRules{
+    UsageRule{VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_FORMAT_FEATURE_TRANSFER_SRC_BIT, "copy source"},
+    UsageRule{VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_FORMAT_FEATURE_TRANSFER_DST_BIT, "copy destination"},
+    UsageRule{VK_IMAGE_USAGE_SAMPLED_BIT, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT, "sampled"},
+    UsageRule{VK_IMAGE_USAGE_STORAGE_BIT, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT, "storage"},
+    UsageRule{VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT, "color attachment"},
+    UsageRule{VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT, "depth stencil attachment"},
+};
+
+[[noreturn]] void Refuse(const std::string& what, const std::string& reason) {
+    throw MetalUnsupported("Metal backend: " + what + ": " + reason);
+}
+
+std::string FormatText(VkFormat format) {
+    return "VkFormat " + std::to_string(static_cast<int>(format));
+}
+
+VkFormatFeatureFlags RequireFormat(const PhysicalDevice& physical, const std::string& what, VkFormat format) {
+    const auto features = ImageFeaturesOf(physical, format);
+    if (PixelFormatOf(format) == MTLPixelFormatInvalid || features == 0) Refuse(what, "no Metal texture format for " + FormatText(format));
+    return features;
+}
+
+void RequireKnownUsage(const std::string& what, VkImageUsageFlags usage) {
+    auto unknown = usage;
+    for (const auto& rule : UsageRules) unknown &= ~rule.usage;
+    if (unknown != 0) Refuse(what, "usage bits " + std::to_string(unknown) + " are not implemented");
+}
+
+void RequireUsage(const std::string& what, VkFormat format, VkFormatFeatureFlags features, VkImageUsageFlags usage) {
+    for (const auto& rule : UsageRules) {
+        if ((usage & rule.usage) != 0 && (features & rule.feature) == 0) Refuse(what, FormatText(format) + " has no " + rule.name + " usage");
+    }
+}
+
+void RequireImage(const PhysicalDevice& physical, const VkImageCreateInfo& info) {
+    const std::string what = "image";
+    constexpr VkImageCreateFlags supported = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT | VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT | VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT | VK_IMAGE_CREATE_SAMPLE_LOCATIONS_COMPATIBLE_DEPTH_BIT_EXT;
+    if ((info.flags & ~supported) != 0) Refuse(what, "create flags " + std::to_string(info.flags & ~supported) + " are not implemented");
+    const auto features = RequireFormat(physical, what, info.format);
+    if (info.tiling != VK_IMAGE_TILING_OPTIMAL) Refuse(what, FormatText(info.format) + " is asked for with linear or modifier tiling");
+    if (info.imageType == VK_IMAGE_TYPE_3D && DepthOrStencil(PixelFormatOf(info.format))) Refuse(what, FormatText(info.format) + " is a depth or stencil format, which has no 3D texture");
+    if ((physical.sampleCounts & info.samples) == 0) Refuse(what, std::to_string(static_cast<int>(info.samples)) + " samples are not supported");
+    if (info.samples != VK_SAMPLE_COUNT_1_BIT && (info.imageType != VK_IMAGE_TYPE_2D || info.mipLevels != 1)) Refuse(what, "several samples need a 2D image with one level");
+    RequireKnownUsage(what, info.usage);
+    if ((info.flags & VK_IMAGE_CREATE_EXTENDED_USAGE_BIT) == 0) RequireUsage(what, info.format, features, info.usage);
+}
+
+void RequireImageView(const PhysicalDevice& physical, const VkImageViewCreateInfo& info) {
+    const std::string what = "image view";
+    const auto features = RequireFormat(physical, what, info.format);
+    if (const auto* clamp = FindIn<VkImageViewMinLodCreateInfoEXT>(info.pNext, VK_STRUCTURE_TYPE_IMAGE_VIEW_MIN_LOD_CREATE_INFO_EXT); clamp != nullptr && clamp->minLod != 0.0f) Refuse(what, "a minimum LOD of the view is not implemented");
+    if (const auto* usage = FindIn<VkImageViewUsageCreateInfo>(info.pNext, VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO)) {
+        RequireKnownUsage(what, usage->usage);
+        RequireUsage(what, info.format, features, usage->usage);
+    }
+}
+
+void RequireSampler(const VkSamplerCreateInfo& info) {
+    const std::string what = "sampler";
+    if (info.flags != 0) Refuse(what, "create flags " + std::to_string(info.flags) + " are not implemented");
+    for (const auto filter : {info.minFilter, info.magFilter}) {
+        if (filter != VK_FILTER_NEAREST && filter != VK_FILTER_LINEAR) Refuse(what, "VkFilter " + std::to_string(static_cast<int>(filter)) + " is not implemented");
+    }
+}
+
 }
 
 std::uint64_t TextureDescriptor(VkImageView view) {
@@ -303,8 +382,8 @@ bool VulkanOnMetalViewImage(VkImageView view, ViewImage& found) {
     found.image = To<VkImage>(object->image);
     found.format = object->format;
     found.range = object->range;
-    found.extent = object->image->extent;
-    found.samples = object->image->texture != nil ? static_cast<std::uint32_t>(object->image->texture.sampleCount) : 1u;
+    found.extent = object->extent;
+    found.samples = object->samples;
     return true;
 }
 
@@ -312,16 +391,63 @@ std::uint64_t SamplerDescriptor(VkSampler sampler) {
     return sampler == VK_NULL_HANDLE ? 0 : As<Sampler>(sampler)->state.gpuResourceID._impl;
 }
 
+VkResult MakeImage(VkDevice device, const VkImageCreateInfo& info, VkImage& image) {
+    if (VkResult result = VK_SUCCESS; Hooked<&TestHooks::makeImage>(device, info, image, result)) return result;
+    RequireImage(*As<Device>(device)->physical, info);
+    return CreateImage(device, &info, nullptr, &image);
+}
+
+VkMemoryRequirements ImageRequirements(VkDevice device, VkImage image) {
+    VkMemoryRequirements requirements{};
+    if (Hooked<&TestHooks::imageRequirements>(device, image, requirements)) return requirements;
+    Requirements(*As<Device>(device), *As<Image>(image), requirements);
+    return requirements;
+}
+
+VkResult BindImage(VkDevice device, VkImage image, VkDeviceMemory memory, std::uint64_t offset) {
+    if (VkResult result = VK_SUCCESS; Hooked<&TestHooks::bindImage>(device, image, memory, offset, result)) return result;
+    return BindImageMemory(device, image, memory, offset);
+}
+
+VkResult MakeImageView(VkDevice device, const VkImageViewCreateInfo& info, VkImageView& view) {
+    if (VkResult result = VK_SUCCESS; Hooked<&TestHooks::makeImageView>(device, info, view, result)) return result;
+    RequireImageView(*As<Device>(device)->physical, info);
+    const auto result = CreateImageView(device, &info, nullptr, &view);
+    if (result != VK_SUCCESS) Refuse("image view", "Metal gave no view of " + FormatText(info.format) + " from an image of " + FormatText(As<Image>(info.image)->format));
+    return result;
+}
+
+VkResult MakeSampler(VkDevice device, const VkSamplerCreateInfo& info, VkSampler& sampler) {
+    if (VkResult result = VK_SUCCESS; Hooked<&TestHooks::makeSampler>(device, info, sampler, result)) return result;
+    RequireSampler(info);
+    return CreateSampler(device, &info, nullptr, &sampler);
+}
+
+void DestroyImage(VkDevice device, VkImage image) {
+    if (Hooked<&TestHooks::destroyImage>(device, image)) return;
+    DestroyImage(device, image, nullptr);
+}
+
+void DestroyImageView(VkDevice device, VkImageView view) {
+    if (Hooked<&TestHooks::destroyImageView>(device, view)) return;
+    DestroyImageView(device, view, nullptr);
+}
+
+void DestroySampler(VkDevice device, VkSampler sampler) {
+    if (Hooked<&TestHooks::destroySampler>(device, sampler)) return;
+    DestroySampler(device, sampler, nullptr);
+}
+
 void RegisterImageFunctions(const Register& use) {
     use("vkCreateImage", reinterpret_cast<PFN_vkVoidFunction>(&CreateImage));
-    use("vkDestroyImage", reinterpret_cast<PFN_vkVoidFunction>(&DestroyImage));
+    use("vkDestroyImage", reinterpret_cast<PFN_vkVoidFunction>(static_cast<PFN_vkDestroyImage>(&DestroyImage)));
     use("vkGetImageMemoryRequirements", reinterpret_cast<PFN_vkVoidFunction>(&GetImageMemoryRequirements));
     use("vkGetImageMemoryRequirements2", reinterpret_cast<PFN_vkVoidFunction>(&GetImageMemoryRequirements2));
     use("vkBindImageMemory", reinterpret_cast<PFN_vkVoidFunction>(&BindImageMemory));
     use("vkCreateImageView", reinterpret_cast<PFN_vkVoidFunction>(&CreateImageView));
-    use("vkDestroyImageView", reinterpret_cast<PFN_vkVoidFunction>(&DestroyImageView));
+    use("vkDestroyImageView", reinterpret_cast<PFN_vkVoidFunction>(static_cast<PFN_vkDestroyImageView>(&DestroyImageView)));
     use("vkCreateSampler", reinterpret_cast<PFN_vkVoidFunction>(&CreateSampler));
-    use("vkDestroySampler", reinterpret_cast<PFN_vkVoidFunction>(&DestroySampler));
+    use("vkDestroySampler", reinterpret_cast<PFN_vkVoidFunction>(static_cast<PFN_vkDestroySampler>(&DestroySampler)));
     use("vkGetPhysicalDeviceImageFormatProperties", reinterpret_cast<PFN_vkVoidFunction>(&GetPhysicalDeviceImageFormatProperties));
 }
 

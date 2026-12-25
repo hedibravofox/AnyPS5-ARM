@@ -398,6 +398,7 @@ void HeldModuleTests() {
     Block compute(BlockBytes);
     const auto words = AddressWords(compute);
     const auto codes = ReplayedCodes();
+    std::uint64_t encoded = 0;
     {
         const auto device = OpenVulkanTestDevice();
         Require(device != nullptr, "no device to record the compute programs");
@@ -407,7 +408,6 @@ void HeldModuleTests() {
         for (std::size_t index = 0; index < results.size(); ++index) device->Dispatch(results[index], 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(codes[index].data()));
         device->WaitIdle();
         AgcDriver::Graphics::FlushPipelineJournal();
-        std::uint64_t encoded = 0;
         for (const auto& result : results) {
             std::vector<std::byte> bytes;
             ShaderRecompiler::ShaderDiskCache::EncodeResult(result, bytes);
@@ -426,7 +426,7 @@ void HeldModuleTests() {
     Require(replayed.journal.loadedRecipes == programs + 2 && replayed.journal.loadedModules == programs + 3 && replayed.journal.droppedRecords == 0, "the journal does not hold the 16 compute programs beside the first two pipelines");
     Require(replayed.journal.replayedCompute - before.journal.replayedCompute == programs + 1 && replayed.journal.replayedGraphics - before.journal.replayedGraphics == 1 && replayed.journal.replayRejected == before.journal.replayRejected && replayed.journal.replayFailed == before.journal.replayFailed, "the one-thread replay did not build every recorded pipeline");
     const auto held = replayed.journal.replayHeldPeakBytes;
-    Require(held > 0 && held * 4 < replayed.journal.loadedBytes, "the one-thread replay held " + std::to_string(held) + " bytes of modules at once from a " + std::to_string(replayed.journal.loadedBytes) + "-byte journal");
+    Require(held > 0 && held * 4 < encoded && held < replayed.journal.loadedBytes, "the one-thread replay held " + std::to_string(held) + " bytes of modules at once from a " + std::to_string(replayed.journal.loadedBytes) + "-byte journal whose 16 compute modules alone unpack to " + std::to_string(encoded) + " bytes");
 }
 
 // --benchmark [count]: `count` distinct compute programs, dispatched for the first time on three

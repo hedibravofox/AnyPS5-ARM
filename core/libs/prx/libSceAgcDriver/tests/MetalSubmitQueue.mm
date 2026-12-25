@@ -351,20 +351,28 @@ void OldFencesStillWork() {
     DestroyFence(rig.handle, fence);
 }
 
-void AListCanBeSubmittedTwice() {
+void AListIsSubmittedOnce() {
     Rig rig;
-    const auto list = rig.lists.emplace_back(MakeCommandList(rig.handle));
+    const auto list = MakeCommandList(rig.handle);
     DeviceMemory memory;
     Buffer buffer;
     buffer.size = 64;
     buffer.memory = &memory;
     FillBuffer(list, reinterpret_cast<VkBuffer>(&buffer), 0, 64, 0);
-    for (int i = 0; i < 2; ++i) SubmitLists(rig.queue, std::span(&list, 1));
+    const auto serial = SubmitLists(rig.queue, std::span(&list, 1));
+    bool refused = false;
+    try {
+        SubmitLists(rig.queue, std::span(&list, 1));
+    } catch (const std::invalid_argument&) {
+        refused = true;
+    }
+    DestroyCommandList(list);
     rig.Encoded();
-    Expect([rig.metal count] == 2 && [rig.metal at:0].fills == 1 && [rig.metal at:1].fills == 1, "the second submission of a list does not hold its commands");
+    Expect(refused, "a command list is accepted a second time");
+    Expect(LastSubmitted(rig.queue) == serial, "a refused submission used a serial");
+    Expect([rig.metal count] == 1 && [rig.metal at:0].fills == 1, "a submission does not hold the commands of its list");
     rig.Finish(0);
-    rig.Finish(1);
-    Expect(WaitForSerial(rig.queue, LastSubmitted(rig.queue), WaitForever) == QueueWait::Reached, "the last serial is not the one submitted last");
+    Expect(WaitForSerial(rig.queue, serial, WaitForever) == QueueWait::Reached, "the submission is not reached");
 }
 
 void ThreadsKeepOneCount() {
@@ -405,7 +413,7 @@ int main() {
             HeldSubmissionsEndWithALostQueue();
             UnknownSerialsAreRefused();
             OldFencesStillWork();
-            AListCanBeSubmittedTwice();
+            AListIsSubmittedOnce();
             ThreadsKeepOneCount();
         } catch (const std::exception& error) {
             std::fprintf(stderr, "%s\n", error.what());

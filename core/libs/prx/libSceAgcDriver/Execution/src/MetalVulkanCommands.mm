@@ -1069,6 +1069,7 @@ struct CommandBuffer {
     std::size_t chunk = 0;
     NSUInteger chunkUsed = 0;
     bool oneTime = false;
+    bool spent = false;
     MTLRenderPassDescriptor* openPass = nil;
     bool openPassBare = false;
     std::uint32_t barePassSamples = 0;
@@ -2710,6 +2711,7 @@ VkCommandBuffer MakeCommandList(VkDevice device) {
     if (VkCommandBuffer commands = VK_NULL_HANDLE; Hooked<&TestHooks::makeCommandList>(device, commands)) return commands;
     auto list = std::make_unique<CommandBuffer>();
     list->device = As<Device>(device);
+    list->oneTime = true;
     return To<VkCommandBuffer>(list.release());
 }
 
@@ -2724,6 +2726,10 @@ QueueSerial SubmitLists(VkQueue queue, std::span<const VkCommandBuffer> lists, s
     const AutoreleaseScope released;
     auto& owner = *As<Queue>(queue);
     if (QueueLost(queue)) throw std::runtime_error("Metal submit queue: the device is lost: " + QueueLossReason(queue));
+    for (const VkCommandBuffer list : lists) {
+        auto& buffer = *As<CommandBuffer>(list);
+        if (buffer.pool == nullptr && std::exchange(buffer.spent, true)) throw std::invalid_argument("Metal submit queue: a command list is submitted a second time");
+    }
     auto job = std::make_shared<SubmitJob>();
     auto& part = job->parts.emplace_back();
     {

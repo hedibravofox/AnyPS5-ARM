@@ -5,6 +5,12 @@
 #include <atomic>
 #include <algorithm>
 #include <array>
+#include <cerrno>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
 
 namespace AgcDriver::Metal {
 
@@ -158,6 +164,69 @@ VkResult VKAPI_CALL AcquireNextImage(VkDevice device, VkSwapchainKHR swapchain, 
     return VK_SUCCESS;
 }
 
+std::int64_t LayerPictureInterval() {
+    static const std::int64_t milliseconds = [] {
+        const char* text = std::getenv("APS5_METAL_LAYER_PICTURES_EVERY_MS");
+        if (text == nullptr) return 30000ll;
+        char* end = nullptr;
+        errno = 0;
+        const long long value = std::strtoll(text, &end, 10);
+        if (errno != 0 || end == text || *end != 0 || value < 1) throw std::runtime_error("APS5_METAL_LAYER_PICTURES_EVERY_MS must be a whole number of milliseconds, at least 1");
+        return value;
+    }();
+    return milliseconds;
+}
+
+void WriteLayerPicture(const std::string& path, std::uint32_t width, std::uint32_t height, const void* pixels) {
+    const auto bytes = static_cast<std::size_t>(width) * height * 4u;
+    std::array<std::uint8_t, 54> header{};
+    const auto put = [&](std::size_t at, std::uint32_t value) { std::memcpy(header.data() + at, &value, sizeof(value)); };
+    header[0] = 'B';
+    header[1] = 'M';
+    put(2, static_cast<std::uint32_t>(header.size() + bytes));
+    put(10, static_cast<std::uint32_t>(header.size()));
+    put(14, 40);
+    put(18, width);
+    put(22, 0u - height);
+    header[26] = 1;
+    header[28] = 32;
+    put(34, static_cast<std::uint32_t>(bytes));
+    std::FILE* file = std::fopen(path.c_str(), "wb");
+    bool written = file != nullptr;
+    if (file != nullptr) {
+        written = std::fwrite(header.data(), 1, header.size(), file) == header.size() && std::fwrite(pixels, 1, bytes, file) == bytes;
+        written = std::fclose(file) == 0 && written;
+    }
+    std::fprintf(stderr, written ? "[metal] layer picture saved: %s\n" : "[metal] the layer picture %s could not be written\n", path.c_str());
+}
+
+void SaveLayerPicture(Device& device, id<MTLCommandBuffer> commands, id<MTLBlitCommandEncoder> blit, id<MTLTexture> texture) {
+    static const char* directory = std::getenv("APS5_METAL_LAYER_PICTURES");
+    if (directory == nullptr || directory[0] == 0) return;
+    static std::int64_t savedAt = 0;
+    static unsigned serial = 0;
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (savedAt != 0 && now - savedAt < LayerPictureInterval()) return;
+    savedAt = now;
+    if (texture.pixelFormat != MTLPixelFormatBGRA8Unorm && texture.pixelFormat != MTLPixelFormatBGRA8Unorm_sRGB) {
+        std::fprintf(stderr, "[metal] no layer picture: the window's pixel format is %lu, not 8-bit BGRA\n", static_cast<unsigned long>(texture.pixelFormat));
+        return;
+    }
+    const auto width = static_cast<std::uint32_t>(texture.width);
+    const auto height = static_cast<std::uint32_t>(texture.height);
+    const NSUInteger rowBytes = static_cast<NSUInteger>(width) * 4u;
+    id<MTLBuffer> pixels = [device.metal newBufferWithLength:rowBytes * height options:MTLResourceStorageModeShared];
+    if (pixels == nil) {
+        std::fprintf(stderr, "[metal] no layer picture: no memory for %ux%u pixels\n", width, height);
+        return;
+    }
+    [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(width, height, 1) toBuffer:pixels destinationOffset:0 destinationBytesPerRow:rowBytes destinationBytesPerImage:rowBytes * height];
+    const std::string path = std::string(directory) + "/layer-" + std::to_string(serial++) + ".bmp";
+    [commands addCompletedHandler:^(id<MTLCommandBuffer>) {
+        WriteLayerPicture(path, width, height, pixels.contents);
+    }];
+}
+
 VkResult VKAPI_CALL QueuePresent(VkQueue queue, const VkPresentInfoKHR* info) {
     const AutoreleaseScope released;
     auto& owner = *As<Queue>(queue);
@@ -192,6 +261,7 @@ VkResult VKAPI_CALL QueuePresent(VkQueue queue, const VkPresentInfoKHR* info) {
                 const auto width = std::min<NSUInteger>(source.width, drawable.texture.width);
                 const auto height = std::min<NSUInteger>(source.height, drawable.texture.height);
                 [blit copyFromTexture:source sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(width, height, 1) toTexture:drawable.texture destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+                SaveLayerPicture(device, commands, blit, drawable.texture);
                 [blit updateFence:device.order];
                 [blit endEncoding];
                 [commands presentDrawable:drawable];

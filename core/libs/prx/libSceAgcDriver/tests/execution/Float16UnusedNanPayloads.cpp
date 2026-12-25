@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
@@ -130,15 +131,15 @@ int main() {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         const auto target = device->Target();
-        const auto supports = [&](spv::Capability capability) {
-            return std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(capability)) != target.supportedCapabilities.end();
+        const auto supports = [&](std::uint32_t capability) {
+            return std::ranges::find(target.supportedCapabilities, capability) != target.supportedCapabilities.end();
         };
-        if (!supports(spv::CapabilityFloat16) || !supports(spv::CapabilityRoundingModeRTE) || !supports(spv::CapabilityDenormPreserve) || !target.float16DenormPreserve) {
+        if (!supports(ShaderRecompiler::DeviceFeature::Float16) || !supports(ShaderRecompiler::DeviceFeature::RoundingModeRTE) || !supports(ShaderRecompiler::DeviceFeature::DenormPreserve) || !target.float16DenormPreserve) {
             std::puts("f16 unused NaN payloads: skipped, the device has no native f16 conversions with RTE rounding and kept f16 denormals");
             return VulkanTestSkipped;
         }
         std::vector<std::uint32_t> withoutFloat16;
-        std::ranges::copy_if(target.supportedCapabilities, std::back_inserter(withoutFloat16), [](std::uint32_t capability) { return capability != spv::CapabilityFloat16; });
+        std::ranges::copy_if(target.supportedCapabilities, std::back_inserter(withoutFloat16), [](std::uint32_t capability) { return capability != ShaderRecompiler::DeviceFeature::Float16; });
         auto softwareTarget = target;
         softwareTarget.supportedCapabilities = withoutFloat16;
         softwareTarget.float16DenormPreserve = false;

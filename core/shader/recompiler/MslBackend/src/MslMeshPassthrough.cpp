@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "Recompiler.hpp"
 #include "MslBackend/MslEmitter.hpp"
 #include "MslBackend/MslMesh.hpp"
@@ -5,7 +6,6 @@
 #include <map>
 #include <mutex>
 #include <set>
-#include <spirv/unified1/spirv.hpp>
 #include <stdexcept>
 #include <string>
 
@@ -24,8 +24,8 @@ MeshEmulationSlots EmulatedMeshSlots(const MeshConfiguration& mesh) {
 
 RecompileResult BuildMeshPassthroughVertexShader(const RecompileResult& mesh, const RecompileResult& fragment, const SpirvTarget& target, bool layered) {
     require(mesh.meshEmulation == MeshEmulationRole::Compute, "the mesh program was not compiled as a compute shader");
-    const auto supports = [&](spv::Capability capability) { return std::find(target.supportedCapabilities.begin(), target.supportedCapabilities.end(), static_cast<std::uint32_t>(capability)) != target.supportedCapabilities.end(); };
-    require(!layered || supports(spv::CapabilityShaderViewportIndexLayerEXT), "a layered draw needs VK_EXT_shader_viewport_index_layer");
+    const auto supports = [&](std::uint32_t capability) { return std::find(target.supportedCapabilities.begin(), target.supportedCapabilities.end(), capability) != target.supportedCapabilities.end(); };
+    require(!layered || supports(DeviceFeature::ShaderViewportIndexLayer), "a layered draw needs VK_EXT_shader_viewport_index_layer");
     std::vector<MslMeshParameter> parameters;
     std::set<std::uint32_t> locations;
     for (const auto& input : fragment.fragmentParameters) {

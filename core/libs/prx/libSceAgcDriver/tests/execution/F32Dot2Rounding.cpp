@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
@@ -221,7 +222,7 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!TargetHasCapability(device->Target(), spv::CapabilityFloat64)) {
+        if (!TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::Float64)) {
             std::puts("skipped, v_dot2_f32_f16 takes an f64 branch and the device has no shaderFloat64");
             return VulkanTestSkipped;
         }

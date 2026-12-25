@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
@@ -13,7 +14,6 @@
 #include <optional>
 #include <string>
 #include <vector>
-#include <spirv/unified1/spirv.hpp>
 
 namespace {
 
@@ -494,7 +494,7 @@ int main() {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         const auto capabilities = device->Target().supportedCapabilities;
-        const bool declared = std::find(capabilities.begin(), capabilities.end(), static_cast<std::uint32_t>(spv::CapabilityDenormFlushToZero)) != capabilities.end();
+        const bool declared = std::find(capabilities.begin(), capabilities.end(), ShaderRecompiler::DeviceFeature::DenormFlushToZero) != capabilities.end();
         const bool native = !declared && device->Target().float32FlushToZero;
         const bool hardware = declared || native;
         for (const std::uint32_t variant : {0u, 1u, 2u, 3u}) {

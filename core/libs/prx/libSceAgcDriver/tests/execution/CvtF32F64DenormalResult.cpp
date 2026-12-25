@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
@@ -536,7 +537,7 @@ void Run(AgcDriver::VulkanDevice& device, const Mode& mode, bool hardwareFlush, 
     request.target.float32FlushToZero = hardwareFlush;
     std::vector<std::uint32_t> capabilities(request.target.supportedCapabilities.begin(), request.target.supportedCapabilities.end());
     if (integerFloat64) {
-        std::erase(capabilities, static_cast<std::uint32_t>(spv::CapabilityFloat64));
+        std::erase(capabilities, ShaderRecompiler::DeviceFeature::Float64);
         request.target.supportedCapabilities = capabilities;
     }
     const auto result = ShaderRecompiler::Recompile(request);
@@ -570,8 +571,8 @@ int main() {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         const bool keepsDenormals = device->Target().float32DenormPreserve;
-        const bool nativeFloat64 = TargetHasCapability(device->Target(), spv::CapabilityFloat64);
-        const bool integerFloat64Available = TargetHasCapability(device->Target(), spv::CapabilityInt64);
+        const bool nativeFloat64 = TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::Float64);
+        const bool integerFloat64Available = TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::Int64);
         std::uint32_t passes = 0u;
         std::uint32_t skipped = 0u;
         for (const bool integerFloat64 : {false, true}) {

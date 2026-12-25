@@ -1,10 +1,9 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
 #include "prx/libSceAgcDriver/tests/MslText.hpp"
-#include <spirv/unified1/GLSL.std.450.h>
-#include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -104,9 +103,9 @@ void CheckMslDecode(const ShaderRecompiler::RecompileResult& result, bool preser
 
 void VerifyText() {
     constexpr std::array<std::uint32_t, 8> capabilities{
-        spv::CapabilityShader, spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot,
-        spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess,
-        spv::CapabilityDenormPreserve, spv::CapabilitySignedZeroInfNanPreserve,
+        ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::GroupNonUniform, ShaderRecompiler::DeviceFeature::GroupNonUniformBallot,
+        ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess,
+        ShaderRecompiler::DeviceFeature::DenormPreserve, ShaderRecompiler::DeviceFeature::SignedZeroInfNanPreserve,
     };
     constexpr std::array<std::string_view, 4> extensions{
         "SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage", "SPV_KHR_float_controls",

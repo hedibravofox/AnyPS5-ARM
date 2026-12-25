@@ -1,6 +1,6 @@
 # Translating the Mac launcher
 
-The Mac launcher (AnyPS5.app) reads every text it shows from one file per language in this
+The Mac launcher (AnyPS5 for Mac.app) reads every text it shows from one file per language in this
 folder: `en.json` is English, the source, and `tr.json` is Turkish.
 
 | Language | File | Translated by |

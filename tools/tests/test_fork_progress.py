@@ -455,67 +455,129 @@ class OpenWorkTests(unittest.TestCase):
 
 
 class PageTests(unittest.TestCase):
-    AREA = {"title": "Graphics", "means": "m", "note": "n", "command": "c", "unit": "calls removed", "problem": None,
-            "converted": 25, "total": 100, "waiting": 90, "waiting_from": "#7", "uses_open_work": True, "rows": []}
+    VULKAN = "Graphics: Vulkan calls removed"
+    MSL = "Shaders: operations with an MSL version"
+    TITLES = ("Libraries built for arm64", "Native tests: ordinary", "Native tests: GPU", "Native tests: on-screen windows", "Translator: FEX instruction tests",
+              "Translator: native programs", VULKAN, MSL, "Shaders: compute, vertex and pixel on Metal", "Platform: Linux and x86-64 code removed")
+    MERGED = [{"number": 5, "title": "feat(agc)!: draw a <b>", "mergedAt": "2026-12-20T10:00:00Z"}]
 
-    def test_mains_share_and_open_work_are_drawn_apart(self):
-        html = fork_progress.render([self.AREA], [], [])
-        self.assertIn('<strong>Graphics</strong> 25.0% <span class="muted">(25 of 100 calls removed on main)</span>', html)
-        self.assertIn(fork_progress.state_cell("waiting") + " +75.0%", html)
-        self.assertIn('class="b-direct" style="width:25.00%"', html)
-        self.assertIn('class="b-waiting" style="width:75.00%"', html)
-        self.assertNotIn('class="b-original"', html)
+    def areas(self, **changed):
+        named = {"vulkan": self.VULKAN, "msl": self.MSL, "programs": "Translator: native programs", "ordinary": "Native tests: ordinary", "gpu": "Native tests: GPU", "window": "Native tests: on-screen windows"}
+        areas = [{"title": title, "means": "m", "note": "n", "command": "c", "unit": "things", "problem": None, "converted": 1250, "total": 5000, "rows": []} for title in self.TITLES]
+        for key, values in changed.items():
+            next(area for area in areas if area["title"] == named[key]).update(values)
+        return areas
 
-    def test_unreadable_figures_say_so_and_are_never_zero(self):
-        html = fork_progress.render([dict(self.AREA, converted=0, total=None, problem="the runs could not be read")], None, None)
-        self.assertIn("<strong>Graphics</strong> not available: the runs could not be read.", html)
-        self.assertNotIn("0.0%", html)
-        self.assertNotIn('class="bar"', html)
-        self.assertIn("The open pull requests could not be read", html)
-        self.assertIn("the merged pull requests could not be read", html)
+    def test_the_measured_figures_are_the_ones_the_pages_ask_for(self):
+        directory, root = tree({DRAW: call("A")})
+        with directory:
+            areas = fork_progress.measure(root)
+        self.assertEqual([area["title"] for area in areas], list(self.TITLES))
+        self.assertEqual(next(area for area in areas if area["title"] == self.VULKAN)["native_form"], 0)
+        self.assertIn(fork_progress.HEADLINE, fork_progress.render(areas, [], []))
+
+    def test_removed_and_open_work_and_the_rest_are_drawn_apart(self):
+        html = fork_progress.render(self.areas(vulkan={"waiting": 1000, "waiting_from": "#7", "native_form": 1400}), [], [])
+        self.assertIn('<div class="big">25.0%</div>', html)
+        self.assertIn('<i style="width:25.00%"></i><u style="width:20.00%"></u>', html)
+        self.assertIn("<span>1,250 removed</span><span>1,000 in open pull requests</span><span>2,750 still to do</span>", html)
+        self.assertIn("1,400 of those left already go straight to our Metal code", html)
+
+    def test_open_work_never_exceeds_what_is_left(self):
+        areas = self.areas(vulkan={"waiting": 9000, "waiting_from": "#7"})
+        self.assertIn("<span>3,750 in open pull requests</span><span>0 still to do</span>", fork_progress.render(areas, [], []))
+        self.assertIn("+75.0% (3,750) in open pull requests #7", fork_progress.render_details(areas, [], []))
+
+    def test_unreadable_figures_say_so_and_are_never_a_number(self):
+        unknown = {"converted": 0, "total": None, "problem": "the runs could not be read"}
+        areas = [dict(area, **unknown) for area in self.areas()]
+        for render in (fork_progress.render, fork_progress.render_details):
+            html = render(areas, None, None)
+            text = html[html.index("</style>"):]
+            self.assertIn("Not known right now", text)
+            self.assertIn("The runs could not be read.", text)
+            self.assertIn("The merged pull requests could not be read.", text)
+            self.assertNotIn('class="bar"', text)
+            self.assertNotIn("%</", text)
+            self.assertNotRegex(text, r"\d of (?:\d|None)")
+        self.assertIn("The open pull requests could not be read", fork_progress.render(self.areas(), [], None))
 
     def test_pull_requests_that_were_not_read_are_named(self):
-        html = fork_progress.render([self.AREA], [], [{"label": 1}], [8])
-        self.assertIn("Could not be read, so missing here: #8.", html)
+        for render in (fork_progress.render, fork_progress.render_details):
+            self.assertIn("Could not be read, so missing here: #8.", render(self.areas(), [], [{"label": 1}], [8]))
+
+    def test_tests_wait_for_the_next_full_run_in_one_row_or_have_a_row_each(self):
+        waiting = {"converted": 0, "total": None, "problem": fork_progress.NO_FULL_RUN}
+        html = fork_progress.render(self.areas(ordinary=waiting, gpu=waiting, window=waiting), [], [])
+        self.assertEqual(html.count("Known after the next full daily run"), 1)
+        html = fork_progress.render(self.areas(window=dict(waiting, problem="main's last full run did not run these tests")), [], [])
+        self.assertIn("<span>Tests that pass: ordinary</span><b>1,250 of 5,000</b>", html)
+        self.assertIn("<span>Tests that pass: windows</span><b>Not known right now. Main&#x27;s last full run did not run these tests.</b>", html)
+
+    def test_finished_parts_drop_what_no_longer_holds(self):
+        done = {"converted": 5000}
+        html = fork_progress.render(self.areas(msl=done, programs=done), [], [])
+        self.assertNotIn("A shader that needs a missing one", html)
+        self.assertIn("All 5,000 small test programs run natively.", html)
+        html = fork_progress.render(self.areas(), [], [])
+        self.assertIn("A shader that needs a missing one", html)
+        self.assertIn("1,250 of 5,000 small test programs run natively.", html)
 
     def test_only_a_finished_goal_reads_100_percent(self):
         self.assertEqual([fork_progress.percent(value) for value in (0, 0.0004, 0.15586, 0.9999, 1)], ["0.0%", "under 0.1%", "15.6%", "99.9%", "100.0%"])
 
-    def test_every_figure_says_what_it_means_and_there_is_no_total(self):
+    def test_the_four_steps_are_on_both_pages_in_order(self):
+        self.assertEqual([step[0] for step in fork_progress.STEPS], ["Remove SPIR-V", "Direct Metal", "Remove Linux and Windows code", "Performance improvements"])
+        for render in (fork_progress.render, fork_progress.render_details):
+            html = render(self.areas(), [], [])
+            places = [html.index("<h3>" + step[0] + "</h3>") for step in fork_progress.STEPS]
+            self.assertEqual(places, sorted(places))
+
+    def test_the_second_page_explains_every_figure_once_and_under_its_step(self):
         directory, root = tree({DRAW: call("A")})
         with directory:
             areas = fork_progress.measure(root)
-        html = fork_progress.render(areas, [{"number": 5, "title": "feat: a <b>", "mergedAt": "2026-12-20T10:00:00Z"}], [])
-        self.assertEqual(len(areas), 10)
+        html = fork_progress.render_details(areas, self.MERGED, [])
         for area in areas:
-            self.assertTrue(area["means"])
-            self.assertIn(fork_progress.escape(area["means"]), html)
-        self.assertIn("so there is no total", html)
-        self.assertIn("without Rosetta or MoltenVK", html)
-        self.assertIn('2026-12-20 &nbsp; <a href="https://github.com/hedibravofox/AnyPS5-ARM-native/pull/5">#5</a> feat: a &lt;b&gt;', html)
-        self.assertIn("https://github.com/FEX-Emu/FEX", html)
-        self.assertEqual([html.count("<strong>" + fork_progress.escape(area["title"]) + "</strong>") for area in areas], [1] * len(areas))
-
-    def test_the_path_lists_every_step_in_order_with_its_own_figures(self):
-        directory, root = tree({DRAW: call("A")})
-        with directory:
-            areas = fork_progress.measure(root)
-        html = fork_progress.render(areas, [], [])
-        headings = [html.index("<h3>" + fork_progress.escape(heading) + "</h3>") for heading, _, _ in fork_progress.STEPS]
-        self.assertEqual(headings, sorted(headings))
-        edges = headings + [html.index("<h2>The base: native arm64</h2>")]
-        base = html[edges[-1]:html.index("<details>")]
-        for (_, _, prefix), start, end in zip(fork_progress.STEPS, edges, edges[1:]):
+            self.assertEqual(html.count("<h4>" + fork_progress.escape(area["title"]) + "</h4>"), 1)
+            for text in (area["means"], area["note"], area["command"]):
+                self.assertIn(fork_progress.escape(text), html)
+        edges = [html.index("<h3>" + step[0] + "</h3>") for step in fork_progress.STEPS] + [html.index("<h2>The base: native arm64</h2>")]
+        for (_, _, _, prefix), start, end in zip(fork_progress.STEPS, edges, edges[1:]):
             own = [area["title"] for area in areas if prefix and area["title"].startswith(prefix)]
-            self.assertEqual([area["title"] for area in areas if "<strong>" + fork_progress.escape(area["title"]) + "</strong>" in html[start:end]], own)
+            self.assertEqual([area["title"] for area in areas if "<h4>" + fork_progress.escape(area["title"]) + "</h4>" in html[start:end]], own)
             self.assertEqual("There is no figure for this step." in html[start:end], not own)
-            for title in own:
-                self.assertNotIn(fork_progress.escape(title), base)
-
-    def test_the_page_names_no_single_item_and_links_the_full_list(self):
-        html = fork_progress.render([dict(self.AREA, rows=[{"name": "libSceOne", "state": "direct", "detail": "d", "prs": []}])], [], [])
-        self.assertNotIn("libSceOne", html)
+        self.assertIn("2026-12-20  feat(agc)!: draw a &lt;b&gt;", html)
         self.assertIn('href="fork-progress.json"', html)
+
+    def test_the_latest_changes_are_titles_without_their_type(self):
+        html = fork_progress.render(self.areas(), self.MERGED, [])
+        self.assertIn('<li><span>Draw a &lt;b&gt;</span><a href="https://github.com/hedibravofox/AnyPS5-ARM-native/pull/5">#5</a></li>', html)
+        self.assertEqual([fork_progress.plain_title(title) for title in ("fix: a", "docs(x/y): b", "Keep: this", "libc: c", "no type")], ["A", "B", "Keep: this", "C", "No type"])
+
+    def test_the_pages_link_each_other_and_load_nothing_from_elsewhere(self):
+        first, second = (render(self.areas(), self.MERGED, [], date="1 May 2027") for render in (fork_progress.render, fork_progress.render_details))
+        self.assertIn('href="fork-progress-details.html"', first)
+        self.assertIn('href="fork-progress.html"', second)
+        self.assertNotIn("COMPATIBILITY.md", first)
+        self.assertIn("COMPATIBILITY.md", second)
+        for html in (first, second):
+            self.assertIn("As of 1 May 2027.", html)
+            self.assertIn("so there is no total", html)
+            self.assertIn("no connection to Sony or Apple", html)
+            self.assertIn("https://github.com/FEX-Emu/FEX", html)
+            self.assertNotRegex(html, r"<script|<link|<img|@import|@font-face|url\(|src=")
+
+    def test_the_page_names_no_single_item(self):
+        areas = self.areas(vulkan={"rows": [{"name": "libSceOne", "state": "direct", "detail": "d", "prs": []}]})
+        self.assertNotIn("libSceOne", fork_progress.render(areas, [], []) + fork_progress.render_details(areas, [], []))
+
+    def test_a_run_writes_both_pages_and_the_data(self):
+        directory, root = tree({DRAW: call("A")})
+        with directory, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(fork_progress.main([str(root / "site"), "--root", str(root)]), 0)
+            self.assertEqual(sorted(path.name for path in (root / "site").iterdir()), ["fork-progress-details.html", "fork-progress.html", "fork-progress.json"])
+            self.assertEqual(set(json.loads((root / "site/fork-progress.json").read_text(encoding="utf-8"))), {"areas", "latest_steps", "open_pull_requests_read", "unread_pull_requests"})
 
 
 if __name__ == "__main__":

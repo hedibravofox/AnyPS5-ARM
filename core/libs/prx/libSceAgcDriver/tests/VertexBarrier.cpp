@@ -1,6 +1,6 @@
+#include "DeviceFeature.hpp"
 #include "MslText.hpp"
 #include "Recompiler.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <array>
 #include <cstdint>
 #include <iostream>
@@ -15,7 +15,7 @@ constexpr std::array<std::uint32_t, 6> StoreBarrierExport{0xe0700000u, 0x8000000
 constexpr std::array<std::uint32_t, 6> LeadingBarrierLds{0xbf8a0000u, 0xd8340000u, 0u, 0xf80008cfu, 0u, 0xbf810000u};
 constexpr std::array<std::uint32_t, 7> ScalarBarrierLds{0xbe8003c1u, 0xbf8a0000u, 0xd8340000u, 0u, 0xf80008cfu, 0u, 0xbf810000u};
 
-constexpr std::array<std::uint32_t, 1> VertexCapabilities{spv::CapabilityClipDistance};
+constexpr std::array<std::uint32_t, 1> VertexCapabilities{ShaderRecompiler::DeviceFeature::ClipDistance};
 
 ShaderRecompiler::RecompileRequest vertexRequest(std::span<const std::uint32_t> code) {
     static constexpr std::array<std::uint32_t, 4> buffer{0x10000000u, 0u, 0x1000u, 0x31016facu};

@@ -3,6 +3,7 @@
 
 #include "prx/libSceAgcDriver/Graphics/include/BarrierBatch.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/InternalCompute.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PassHazards.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/SyncObjects.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
@@ -1022,27 +1023,22 @@ private:
     std::vector<SampleSegment> pendingSamples;
     std::uint64_t sampleBatches = 0;
     bool countingSamples = false;
-    int meshArgumentState = 0;
-    VkPipelineLayout meshArgumentLayout = VK_NULL_HANDLE;
-    VkPipeline meshArgumentPipeline = VK_NULL_HANDLE;
-    int changedCopyState = 0;
-    VkPipelineLayout changedCopyLayout = VK_NULL_HANDLE;
-    VkPipeline changedCopyPipeline = VK_NULL_HANDLE;
-    int boundChangedCopyState = 0;
-    VkDescriptorSetLayout boundChangedCopySetLayout = VK_NULL_HANDLE;
-    VkPipelineLayout boundChangedCopyLayout = VK_NULL_HANDLE;
-    VkPipeline boundChangedCopyPipeline = VK_NULL_HANDLE;
+    struct OptionalPass {
+        const InternalCompute* For(const Context& context, const InternalComputeProgram& program, const char* fallback);
+
+        bool tried = false;
+        std::optional<InternalCompute> pass;
+    };
+    OptionalPass meshArgument;
+    OptionalPass changedCopy;
+    OptionalPass boundChangedCopy;
     int sampleCounterState = 0;
     std::unique_ptr<Buffer> sampleCounter;
-    VkPipelineLayout sampleLayout = VK_NULL_HANDLE;
-    VkPipeline samplePipeline = VK_NULL_HANDLE;
+    std::optional<InternalCompute> sampleFold;
     std::shared_ptr<void> samplePools;
-    VkPipelineLayout dumpLayout = VK_NULL_HANDLE;
-    VkPipeline dumpPipeline = VK_NULL_HANDLE;
+    std::optional<InternalCompute> sampleDumps;
     std::shared_ptr<void> segmentPools;
-    int dispatchArgumentState = 0;
-    VkPipelineLayout dispatchArgumentLayout = VK_NULL_HANDLE;
-    VkPipeline dispatchArgumentPipeline = VK_NULL_HANDLE;
+    OptionalPass dispatchArgument;
     AgcDriver::Mutex storePagePoolsMutex;
     std::vector<std::unique_ptr<Buffer>> storePagePools;
     // BeginGpuTiming on the open batch without Commands() (RecordStore times its own run, which

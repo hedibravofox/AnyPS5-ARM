@@ -2,6 +2,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureTiling.hpp"
 #include "VulkanTestDevice.hpp"
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdint>
@@ -19,7 +20,7 @@ struct VulkanDeviceTestAccess {
 namespace Graphics {
 
 struct TextureDetilerTestAccess {
-    static bool WordGroupModules(const TextureDetiler& detiler) { return detiler.wordModule != VK_NULL_HANDLE || detiler.imageWordModule != VK_NULL_HANDLE; }
+    static bool WordGroupModules(const TextureDetiler& detiler) { return std::ranges::any_of(detiler.passes->detile, [](const auto& entry) { return entry.words; }); }
 };
 
 }

@@ -1,4 +1,3 @@
-#include "prx/libSceAgcDriver/Graphics/include/PipelineLibrary.hpp"
 #include "VulkanTestDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ShaderPreparation.hpp"
 #include "SceShaders.hpp"
@@ -139,27 +138,6 @@ void Check(AgcDriver::VulkanDevice& device, AgcDriver::Graphics::ShaderPath path
     }
     const auto stages = PrepareGraphicsStages(prepared, target);
     Require(stages.size() == (tessellation ? 4u : 2u), "graphics preparation compiled the wrong stages");
-    if (!mesh && !tessellation && target.registrationModules) {
-        const auto prebuild = [&](const std::vector<PreparedGraphicsStage>& group, std::initializer_list<std::size_t> picked) {
-            std::vector<AgcDriver::Graphics::CompiledShader> shaders;
-            for (const auto index : picked) {
-                Require(group.at(index).registration != nullptr, "registration modules: a prepared stage has no registration result");
-                shaders.push_back({group[index].stage, group[index].registration.get(), group[index].pushOffset});
-            }
-            const auto before = AgcDriver::Graphics::PipelineLibraryCountersOf(device.Device());
-            Require(device.PrebuildGraphicsLibraries(prepared.state.stages, shaders), "registration modules: the shader libraries were not prebuilt");
-            const auto after = AgcDriver::Graphics::PipelineLibraryCountersOf(device.Device());
-            Require(after.linked == before.linked, "registration modules: a prebuild linked a pipeline");
-            return std::pair{after.built[1] - before.built[1], after.built[2] - before.built[2]};
-        };
-        Require(stages.front().registration == nullptr && !GetPreparedArtifact(*stages.front().entry.handle).registrationModule, "registration modules: the vertex stage was prepared in registration form");
-        const auto pixelOnly = prebuild(stages, {1u});
-        Require(pixelOnly.second == 1u, "registration modules: the pixel stage alone did not build its fragment library");
-        const auto again = PrepareGraphicsStages(prepared, target);
-        Require(again.back().registration != stages.back().registration, "registration modules: the second preparation reused the first result object");
-        const auto repeated = prebuild(again, {1u});
-        Require(repeated.first == 0u && repeated.second == 0u, "registration modules: another materialization of the same stage did not find the prebuilt library");
-    }
     for (const auto& stage : stages) stage.snapshot->prepared->entries.push_back(stage.entry);
     const auto& pixelArtifact = GetPreparedArtifact(*stages.back().entry.handle);
     Require(!pixelArtifact.fragmentParameters.empty() && pixelArtifact.fragmentParameters.front().sourceLocation == 3u, "prepared fragment lost interpolant mapping");
@@ -259,7 +237,7 @@ void Check(AgcDriver::VulkanDevice& device, AgcDriver::Graphics::ShaderPath path
 void PushBudgetBoundaries(AgcDriver::VulkanDevice& device) {
     using namespace AgcDriver::DriverDetail;
     using namespace ShaderRecompiler;
-    const auto prepare = [&](std::uint32_t vertexWords, std::uint32_t pixelWords, bool fixedSlots) {
+    const auto prepare = [&](std::uint32_t vertexWords, std::uint32_t pixelWords) {
         DrawDecode decoded{};
         decoded.state.stages = {AgcDriver::Graphics::ShaderPath::Vertex, 0u, 32u, 32u, {}, {}};
         decoded.pixel.wave32 = true;
@@ -282,8 +260,6 @@ void PushBudgetBoundaries(AgcDriver::VulkanDevice& device) {
         append(ShaderStage::Vertex, vertexWords);
         if (pixelWords != 0u) append(ShaderStage::Fragment, pixelWords);
         auto target = device.Target();
-        target.fixedPushSlots = fixedSlots;
-        target.registrationModules = false;
         auto stages = PrepareGraphicsStages(decoded, target);
         Require(stages.size() == decoded.programs.size(), "push budget preparation lost a graphics stage");
         for (std::size_t index = 0u; index < stages.size(); ++index) {
@@ -295,100 +271,16 @@ void PushBudgetBoundaries(AgcDriver::VulkanDevice& device) {
         }
         return stages;
     };
-    const auto crowded = prepare(32u, 1u, false);
+    const auto crowded = prepare(32u, 1u);
     const auto& crowdedVertex = crowded.front().entry.handle->artifact->bindings;
     const auto& crowdedPixel = crowded.back().entry.handle->artifact->bindings;
-    Require(!crowdedVertex.layout.UsesPushData() && crowdedVertex.pushConstantSizeBytes == 0u, "a legacy vertex stage consumed the fragment stage's last push dword");
-    Require(crowded.back().pushOffset == 0u && crowdedPixel.layout.UsesPushData() && crowdedPixel.pushConstantSizeBytes == 4u, "a legacy fragment stage did not retain its push budget after vertex data spilled");
-    const auto vertexOnly = prepare(32u, 0u, false);
-    Require(vertexOnly.front().entry.handle->artifact->bindings.layout.UsesPushData() && vertexOnly.front().entry.handle->artifact->bindings.pushConstantSizeBytes == 128u, "a legacy vertex-only pipeline lost its complete push block");
-    const auto adjacent = prepare(31u, 1u, false);
-    Require(adjacent.front().entry.handle->artifact->bindings.layout.UsesPushData() && adjacent.front().entry.handle->artifact->bindings.pushConstantSizeBytes == 124u, "a legacy vertex stage lost a fitting 124-byte push payload");
-    Require(adjacent.back().pushOffset == 124u && adjacent.back().entry.handle->artifact->bindings.layout.UsesPushData() && adjacent.back().entry.handle->artifact->bindings.pushConstantSizeBytes == 4u, "a legacy fragment stage did not use the final push dword");
-    const auto separate = prepare(32u, 32u, true);
-    Require(separate.front().pushOffset == 0u && separate.back().pushOffset == 128u, "fixed graphics push slots did not use separate stage offsets");
-    for (const auto& stage : separate) Require(stage.entry.handle->artifact->bindings.layout.UsesPushData() && stage.entry.handle->artifact->bindings.pushConstantSizeBytes == 128u, "fixed graphics push slots lost a complete stage payload");
-}
-
-void PrebuildPolicyReadback(AgcDriver::VulkanDevice& device, bool disabled) {
-    using namespace AgcDriver::DriverDetail;
-    using namespace ShaderRecompiler;
-    constexpr std::uint32_t extent = 64u;
-    alignas(256) static std::array<std::uint32_t, extent * extent> pixels{};
-    alignas(256) static constexpr std::array<std::array<float, 4>, 3> positions{{{-1, -1, 0, 1}, {3, -1, 0, 1}, {-1, 3, 0, 1}}};
-    constexpr std::array<std::uint32_t, 6> vertexCode{0xe0382000u, 0x80000005u, 0xbf8c3f70u, 0xf80008cfu, 0x03020100u, 0xbf810000u};
-    constexpr std::array<std::uint32_t, 4> pixelCode{0x7e0e02f2u, 0xf800180fu, 0x07070707u, 0xbf810000u};
-    DrawDecode decoded{};
-    decoded.state.stages = {AgcDriver::Graphics::ShaderPath::Vertex, 0u, 32u, 32u, {}, {}};
-    decoded.pixel.wave32 = true;
-    decoded.pixel.targetOutputMode[0] = 9u;
-    decoded.pixel.targetExportMapping.fill(0xe4u);
-    const auto append = [&](ShaderStage stage, std::span<const std::uint32_t> code, std::vector<std::uint32_t> users) {
-        auto snapshot = std::make_shared<ShaderSnapshot>();
-        snapshot->codeAddress = reinterpret_cast<std::uintptr_t>(code.data());
-        snapshot->headerAddress = 0u;
-        snapshot->type = stage == ShaderStage::Vertex ? 2u : 1u;
-        snapshot->code.assign(code.begin(), code.end());
-        DrawProgram program{{stage, snapshot->codeAddress, snapshot->code, 0u, {}}, 0u, 0u, std::move(users), {{{snapshot->codeAddress, std::as_bytes(std::span(snapshot->code))}, {0u, {}}}}, snapshot, 0u};
-        decoded.programs.push_back(std::move(program));
-        decoded.roles.push_back(stage == ShaderStage::Vertex ? ProgramRole::Main : ProgramRole::Fragment);
-    };
-    const auto address = reinterpret_cast<std::uintptr_t>(positions.data());
-    append(ShaderStage::Vertex, vertexCode, {static_cast<std::uint32_t>(address), static_cast<std::uint32_t>(address >> 32u) | (16u << 16u), 3u, 0x01016facu});
-    append(ShaderStage::Fragment, pixelCode, {});
-    const auto target = device.Target();
-    const auto stages = PrepareGraphicsStages(decoded, target);
-    Require(stages.size() == 2u, "prebuild policy lost a required graphics stage");
-    for (const auto& stage : stages) {
-        Require(stage.entry.handle != nullptr && stage.snapshot != nullptr, "prebuild policy lost a required source handle");
-        Require(disabled || stage.stage == ShaderStage::Vertex ? stage.registration == nullptr : stage.registration != nullptr, "prebuild policy retained or skipped registration-default materialization");
-        stage.snapshot->prepared->entries.push_back(stage.entry);
-    }
-    std::vector<LinkedProgram> linked;
-    std::vector<MemoryRegion> memory;
-    for (std::size_t index = 0u; index < decoded.programs.size(); ++index) {
-        const auto& program = decoded.programs[index];
-        linked.push_back({decoded.roles[index], program.binary, program.userDataBase, program.firstUserSgpr, program.userData});
-        memory.insert(memory.end(), program.memory.begin(), program.memory.end());
-    }
-    std::vector<std::shared_ptr<const RecompileResult>> owners;
-    std::vector<AgcDriver::Graphics::CompiledShader> shaders;
-    for (std::size_t index = 0u; index < decoded.programs.size(); ++index) {
-        const auto& program = decoded.programs[index];
-        const auto& stage = stages[index];
-        const bool pixel = stage.stage == ShaderStage::Fragment;
-        std::optional<ShaderVertexStageInfo> vertex;
-        if (!pixel) {
-            vertex = AgcDriver::Graphics::DecodeVertexStageInfo({}, 0u, program.userData, nullptr, true, 8u);
-            vertex->paClVsOutCntl = PositionExportLayout(program.snapshot.get(), 0u, program.binary.code, 0u);
-        }
-        const auto room = AgcDriver::Graphics::PipelinePushSlotBytes - stage.pushOffset % AgcDriver::Graphics::PipelinePushSlotBytes;
-        Require(stage.pushOffset % sizeof(std::uint32_t) == 0u && stage.entry.handle->artifact->bindings.pushConstantSizeBytes <= room, "prebuild policy changed the prepared push constant range");
-        RecompileRequest request{program.binary, {32u, 0u, program.userData, {}, pixel ? std::optional(decoded.pixel) : std::nullopt, vertex, memory}, target, {0u, 0u, stage.pushOffset, room}, GraphicsCompileContext{0u, linked, {}, {}, {0u, 3u, 4u, 1u}}};
-        const auto invocation = InvocationFor(*program.snapshot, 0u, request);
-        const auto capture = invocation.Capture(SrtRuntime{program.userData, program.binary.codeAddress});
-        Require(capture->source == stage.entry.handle->source && program.snapshot->prepared->entries.front().handle == stage.entry.handle, "prebuild policy replaced required prepared source ownership");
-        owners.push_back(invocation.Materialize(*capture));
-        Require(owners.back()->variantId == GetPreparedArtifact(*stage.entry.handle).variantId && program.snapshot->prepared->entries.size() == 1u && owners.back()->pushConstants.size() <= room, "prebuild policy changed the prepared shader ABI or ownership");
-        shaders.push_back({stage.stage, owners.back().get(), stage.pushOffset});
-    }
-    auto state = decoded.state;
-    pixels.fill(0x40404040u);
-    state.color = {reinterpret_cast<std::uintptr_t>(pixels.data()), {extent, extent}, VK_FORMAT_R8G8B8A8_UNORM, sizeof(pixels), 0xe4u};
-    state.colors = {state.color};
-    state.hasColorTarget = true;
-    state.renderExtent = {extent, extent};
-    state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    state.viewport = {0, static_cast<float>(extent), static_cast<float>(extent), -static_cast<float>(extent), 0, 1};
-    state.scissor = {{0u, 0u}, {extent, extent}};
-    state.cullMode = VK_CULL_MODE_NONE;
-    state.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-    state.negativeOneToOne = false;
-    state.blend.colorWriteMask = 15u;
-    state.blends = {state.blend};
-    device.Draw(state, {0u, 3u, 0u, 1u, 0u, false}, shaders);
-    device.WaitIdle();
-    Require(std::ranges::all_of(pixels, [](const auto value) { return value == 0xffffffffu; }), "prebuild policy changed native prepared-shader readback");
+    Require(!crowdedVertex.layout.UsesPushData() && crowdedVertex.pushConstantSizeBytes == 0u, "a vertex stage consumed the fragment stage's last push dword");
+    Require(crowded.back().pushOffset == 0u && crowdedPixel.layout.UsesPushData() && crowdedPixel.pushConstantSizeBytes == 4u, "a fragment stage did not retain its push budget after vertex data spilled");
+    const auto vertexOnly = prepare(32u, 0u);
+    Require(vertexOnly.front().entry.handle->artifact->bindings.layout.UsesPushData() && vertexOnly.front().entry.handle->artifact->bindings.pushConstantSizeBytes == 128u, "a vertex-only pipeline lost its complete push block");
+    const auto adjacent = prepare(31u, 1u);
+    Require(adjacent.front().entry.handle->artifact->bindings.layout.UsesPushData() && adjacent.front().entry.handle->artifact->bindings.pushConstantSizeBytes == 124u, "a vertex stage lost a fitting 124-byte push payload");
+    Require(adjacent.back().pushOffset == 124u && adjacent.back().entry.handle->artifact->bindings.layout.UsesPushData() && adjacent.back().entry.handle->artifact->bindings.pushConstantSizeBytes == 4u, "a fragment stage did not use the final push dword");
 }
 
 void RetainedPixelMatchesNullProgram(AgcDriver::VulkanDevice& device) {
@@ -711,15 +603,6 @@ int main(int argc, char** argv) {
         auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         Require(argc <= 2, "invalid test arguments");
-        if (argc == 2 && std::string_view(argv[1]).starts_with("--prebuild-")) {
-            const auto mode = std::string_view(argv[1]).substr(11u);
-            const auto* value = std::getenv("APS5_LIBRARY_PREBUILD");
-            Require(mode == "unset" ? value == nullptr : (mode == "0" || mode == "1") && value != nullptr && mode == value, "prebuild policy test has the wrong startup environment");
-            if (!device->Target().registrationModules) return VulkanTestSkipped;
-            PrebuildPolicyReadback(*device, mode != "1");
-            std::cout << "prebuild policy native readback passed\n";
-            return 0;
-        }
         const auto dump = argc == 2 ? std::filesystem::path(argv[1]) : std::filesystem::path{};
         PushBudgetBoundaries(*device);
         RetainedPixelMatchesNullProgram(*device);

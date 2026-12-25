@@ -122,7 +122,7 @@ public:
             "vkCmdSetDepthWriteEnable", "vkCmdSetDepthWriteEnableEXT", "vkCmdSetDepthCompareOp", "vkCmdSetDepthCompareOpEXT",
             "vkCmdSetDepthBoundsTestEnable", "vkCmdSetDepthBoundsTestEnableEXT", "vkCmdSetStencilTestEnable", "vkCmdSetStencilTestEnableEXT",
             "vkCmdSetStencilOp", "vkCmdSetStencilOpEXT", "vkCmdSetStencilCompareMask", "vkCmdSetStencilWriteMask",
-            "vkCmdSetStencilReference", "vkCmdBindShadersEXT", "vkCmdExecuteCommands", "vkCmdSetDepthBiasEnableEXT"};
+            "vkCmdSetStencilReference", "vkCmdBindShadersEXT", "vkCmdSetDepthBiasEnableEXT"};
         for (const auto entry : tracked) {
             if (entry == name) TrackedCommandOutsideCommandState();
         }
@@ -157,7 +157,6 @@ struct DeviceFunctions {
     PFN_vkCmdUpdateBuffer cmdUpdateBuffer = nullptr;
     PFN_vkCmdFillBuffer cmdFillBuffer = nullptr;
     TrackedFunction<PFN_vkCmdBindPipeline> cmdBindPipeline;
-    TrackedFunction<PFN_vkCmdExecuteCommands> cmdExecuteCommands;
     PFN_vkCmdBindDescriptorSets cmdBindDescriptorSets = nullptr;
     PFN_vkCmdPushConstants cmdPushConstants = nullptr;
     PFN_vkCmdPushDescriptorSetKHR cmdPushDescriptorSet = nullptr;
@@ -333,10 +332,7 @@ struct Context {
     bool maintenance8 = false;
     bool pushDescriptors = false;
     bool depthUploadImage = false;
-    bool graphicsPipelineLibrary = false;
-    bool pipelineLinkTimeOptimization = true;
     bool dynamicColorWriteMask = false;
-    bool dynamicDepthBiasEnable = false;
     std::uint32_t srgbDecodeFormats = 0;
     std::uint32_t srgbCopyFormats = 0;
     std::uint32_t scaledSampledFormats = 0;
@@ -534,7 +530,6 @@ std::uint32_t SamplerTableCapacity(const Context& context);
 bool ImageTableUpdateAfterBind(const Context& context);
 bool SamplerTableUpdateAfterBind(const Context& context);
 
-void DestroyRecordingPools(const Context& context);
 
 }
 

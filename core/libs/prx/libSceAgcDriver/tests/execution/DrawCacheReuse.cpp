@@ -1,6 +1,5 @@
 #include "prx/libSceAgcDriver/Execution/include/Driver/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/PipelineLibrary.hpp"
 #include "prx/libSceAgcDriver/Submit/include/Dcb.hpp"
 #include "VulkanTestDevice.hpp"
 #include "ControlFlow/RequestSerializer.hpp"
@@ -153,36 +152,33 @@ unsigned BrightestColorByte() {
     return brightest;
 }
 
-void ThirdDrawHitsTheCache(bool libraries) {
+void ThirdDrawHitsTheCache() {
     Registered(VertexHeader, VertexCode.data(), sizeof(VertexCode), 2);
     Registered(PixelHeader, PixelCode.data(), sizeof(PixelCode), 1);
     const auto counters = Submit(32.0f, {1.0f, 1.0f, 1.0f});
-    const auto mode = std::string(libraries ? "with" : "without") + " graphics pipeline libraries";
     const auto layout = counters.misses[static_cast<std::size_t>(DrawMiss::Layout)];
-    Require(counters.lookups == 3 && counters.absent == 2, mode + ": the three draws made " + std::to_string(counters.lookups) + " draw-cache lookups (" + std::to_string(counters.absent) + " without an entry), expected 3 lookups with 2 absent");
-    Require(counters.inserts == 1, mode + ": the three draws inserted " + std::to_string(counters.inserts) + " draw entries, expected 1: a key is cached the second time it is seen");
-    Require(layout == 0, mode + ": the repeated draw missed the draw cache on its push offset (" + std::to_string(layout) + " layout misses)");
-    Require(counters.hits == 1, mode + ": the repeated draw did not reuse the cached draw (" + std::to_string(counters.hits) + " hits)");
+    Require(counters.lookups == 3 && counters.absent == 2, std::string("the three draws made ") + std::to_string(counters.lookups) + " draw-cache lookups (" + std::to_string(counters.absent) + " without an entry), expected 3 lookups with 2 absent");
+    Require(counters.inserts == 1, std::string("the three draws inserted ") + std::to_string(counters.inserts) + " draw entries, expected 1: a key is cached the second time it is seen");
+    Require(layout == 0, std::string("the repeated draw missed the draw cache on its push offset (") + std::to_string(layout) + " layout misses)");
+    Require(counters.hits == 1, std::string("the repeated draw did not reuse the cached draw (") + std::to_string(counters.hits) + " hits)");
 }
 
-void UserDataDrawsReuseTheirShape(bool libraries) {
-    const auto mode = std::string(libraries ? "with" : "without") + " graphics pipeline libraries";
+void UserDataDrawsReuseTheirShape() {
     const bool verify = std::getenv("APS5_VERIFY_DRAW_DATA_HITS") != nullptr;
     const auto before = AgcDriver::DriverDetail::Driver::Get().DrawCacheCounters();
     const auto known = Submit(32.0f, {2.0f, 3.0f, 4.0f});
-    Require(known.lookups - before.lookups == 3 && known.absent - before.absent == 3, mode + ": three draws with new user words did not miss the draw key three times");
-    Require(known.dataHits - before.dataHits == 3, mode + ": " + std::to_string(known.dataHits - before.dataHits) + " of three draws that differ from a cached draw only in user words reused its decode, expected 3");
-    Require(known.inserts == before.inserts, mode + ": a new key of a shape that has an entry was cached at its first sight");
+    Require(known.lookups - before.lookups == 3 && known.absent - before.absent == 3, std::string("three draws with new user words did not miss the draw key three times"));
+    Require(known.dataHits - before.dataHits == 3, std::string("") + std::to_string(known.dataHits - before.dataHits) + " of three draws that differ from a cached draw only in user words reused its decode, expected 3");
+    Require(known.inserts == before.inserts, std::string("a new key of a shape that has an entry was cached at its first sight"));
     const auto stages = known.dataStagesReused + known.dataStagesCompiled - before.dataStagesReused - before.dataStagesCompiled;
-    Require(stages == 6, mode + ": the three data-only hits accounted " + std::to_string(stages) + " stages, expected 6");
-    Require(verify ? known.dataVerified - before.dataVerified == 3 : known.dataStagesReused - before.dataStagesReused == 3, mode + ": the data-only hits reused " + std::to_string(known.dataStagesReused - before.dataStagesReused) + " stages and verified " + std::to_string(known.dataVerified - before.dataVerified) + ", expected the 3 vertex stages, whose user words did not change");
+    Require(stages == 6, std::string("the three data-only hits accounted ") + std::to_string(stages) + " stages, expected 6");
+    Require(verify ? known.dataVerified - before.dataVerified == 3 : known.dataStagesReused - before.dataStagesReused == 3, std::string("the data-only hits reused ") + std::to_string(known.dataStagesReused - before.dataStagesReused) + " stages and verified " + std::to_string(known.dataVerified - before.dataVerified) + ", expected the 3 vertex stages, whose user words did not change");
     const auto fresh = Submit(16.0f, {5.0f, 6.0f, 7.0f});
-    Require(fresh.inserts - known.inserts == 1, mode + ": three keys of a new shape inserted " + std::to_string(fresh.inserts - known.inserts) + " draw entries, expected 1: the shape's second key");
-    Require(fresh.dataHits - known.dataHits == 1, mode + ": the third key of a new shape made " + std::to_string(fresh.dataHits - known.dataHits) + " data-only hits, expected 1");
+    Require(fresh.inserts - known.inserts == 1, std::string("three keys of a new shape inserted ") + std::to_string(fresh.inserts - known.inserts) + " draw entries, expected 1: the shape's second key");
+    Require(fresh.dataHits - known.dataHits == 1, std::string("the third key of a new shape made ") + std::to_string(fresh.dataHits - known.dataHits) + " data-only hits, expected 1");
 }
 
-void StageDataHitsRefreshTheirWords(bool libraries) {
-    const auto mode = std::string(libraries ? "with" : "without") + " graphics pipeline libraries";
+void StageDataHitsRefreshTheirWords() {
     const bool verify = std::getenv("APS5_VERIFY_DRAW_DATA_HITS") != nullptr;
     const bool enabled = std::getenv("APS5_NO_DRAW_STAGE_DATA_HITS") == nullptr;
     Registered(TriangleVertexHeader, TriangleVertexCode.data(), sizeof(TriangleVertexCode), 2);
@@ -191,22 +187,22 @@ void StageDataHitsRefreshTheirWords(bool libraries) {
     PixelConstant[0] = 0.25f;
     const auto before = AgcDriver::DriverDetail::Driver::Get().DrawCacheCounters();
     const auto cached = SubmitConstantDraws(3);
-    Require(cached.inserts - before.inserts == 1 && cached.hits - before.hits == 1, mode + ": three draws of a pixel shader reading a constant through its user words did not insert once and hit once");
-    Require(!enabled || cached.stageDataInserts - before.stageDataInserts == 1, mode + ": the inserted draw recorded " + std::to_string(cached.stageDataInserts - before.stageDataInserts) + " stages with data positions, expected the fragment stage");
-    Require(BrightestColorByte() == 64, mode + ": the draws of constant 0.25 wrote " + std::to_string(BrightestColorByte()) + ", expected 64");
+    Require(cached.inserts - before.inserts == 1 && cached.hits - before.hits == 1, std::string("three draws of a pixel shader reading a constant through its user words did not insert once and hit once"));
+    Require(!enabled || cached.stageDataInserts - before.stageDataInserts == 1, std::string("the inserted draw recorded ") + std::to_string(cached.stageDataInserts - before.stageDataInserts) + " stages with data positions, expected the fragment stage");
+    Require(BrightestColorByte() == 64, std::string("the draws of constant 0.25 wrote ") + std::to_string(BrightestColorByte()) + ", expected 64");
     PixelConstant[0] = 1.0f;
     const auto refreshed = SubmitConstantDraws(1);
     const auto fragmentMisses = refreshed.misses[static_cast<std::size_t>(DrawMiss::FragmentDiffering)] - cached.misses[static_cast<std::size_t>(DrawMiss::FragmentDiffering)];
     if (!enabled) {
-        Require(fragmentMisses == 1, mode + ": with stage data hits off, a changed constant did not miss on the fragment stage");
+        Require(fragmentMisses == 1, std::string("with stage data hits off, a changed constant did not miss on the fragment stage"));
     } else if (verify) {
-        Require(refreshed.stageDataVerified - cached.stageDataVerified == 1, mode + ": the stage data hit was verified " + std::to_string(refreshed.stageDataVerified - cached.stageDataVerified) + " times, expected once");
+        Require(refreshed.stageDataVerified - cached.stageDataVerified == 1, std::string("the stage data hit was verified ") + std::to_string(refreshed.stageDataVerified - cached.stageDataVerified) + " times, expected once");
     } else {
-        Require(refreshed.hits - cached.hits == 1 && fragmentMisses == 0, mode + ": a draw whose constant changed missed the cached draw");
-        Require(refreshed.stageDataHits - cached.stageDataHits == 1 && refreshed.stageDataWords - cached.stageDataWords == 1, mode + ": the hit refreshed " + std::to_string(refreshed.stageDataWords - cached.stageDataWords) + " words in " + std::to_string(refreshed.stageDataHits - cached.stageDataHits) + " stages, expected 1 word in the fragment stage");
-        Require(refreshed.inserts == cached.inserts, mode + ": a stage data hit inserted a draw entry");
+        Require(refreshed.hits - cached.hits == 1 && fragmentMisses == 0, std::string("a draw whose constant changed missed the cached draw"));
+        Require(refreshed.stageDataHits - cached.stageDataHits == 1 && refreshed.stageDataWords - cached.stageDataWords == 1, std::string("the hit refreshed ") + std::to_string(refreshed.stageDataWords - cached.stageDataWords) + " words in " + std::to_string(refreshed.stageDataHits - cached.stageDataHits) + " stages, expected 1 word in the fragment stage");
+        Require(refreshed.inserts == cached.inserts, std::string("a stage data hit inserted a draw entry"));
     }
-    Require(BrightestColorByte() == 255, mode + ": the draw of constant 1.0 wrote " + std::to_string(BrightestColorByte()) + ", expected 255");
+    Require(BrightestColorByte() == 255, std::string("the draw of constant 1.0 wrote ") + std::to_string(BrightestColorByte()) + ", expected 255");
 }
 
 void RefreshedStageDataVerifies() {
@@ -257,8 +253,7 @@ void RetainedPixelCacheTransitions() {
     Require(after.verifyDecodeMismatches == before.verifyDecodeMismatches && after.facadeMismatches == before.facadeMismatches, "cached pixel transitions disagreed with fresh decoding");
 }
 
-void CpuPathIndirectDrawsAreCachedWhenAsked(bool libraries) {
-    const auto mode = std::string(libraries ? "with" : "without") + " graphics pipeline libraries";
+void CpuPathIndirectDrawsAreCachedWhenAsked() {
     const bool cached = std::getenv("APS5_DRAW_CACHE_INDIRECT") != nullptr;
     auto commands = Draws(8.0f, VertexCode.data(), 1, PixelCode.data(), 1, {});
     Append(commands, 0x76, {0x00c, std::bit_cast<std::uint32_t>(1.0f)});
@@ -271,18 +266,17 @@ void CpuPathIndirectDrawsAreCachedWhenAsked(bool libraries) {
     const auto before = AgcDriver::DriverDetail::Driver::Get().DrawCacheCounters();
     const auto after = Submit(commands);
     const auto pathsAfter = AgcDriver::Graphics::IndirectDrawCounts();
-    if (std::getenv("APS5_PROFILE_DRAW") != nullptr) Require(pathsAfter[notFolded] - pathsBefore[notFolded] == 3, mode + ": " + std::to_string(pathsAfter[notFolded] - pathsBefore[notFolded]) + " of three indirect draws whose packet patches a user word the vertex program reads as a value took the CPU path for an unfolded SGPR, expected 3");
-    Require(after.lookups - before.lookups == 3, mode + ": three CPU-path indirect draws made " + std::to_string(after.lookups - before.lookups) + " draw-cache lookups, expected 3");
+    if (std::getenv("APS5_PROFILE_DRAW") != nullptr) Require(pathsAfter[notFolded] - pathsBefore[notFolded] == 3, std::string("") + std::to_string(pathsAfter[notFolded] - pathsBefore[notFolded]) + " of three indirect draws whose packet patches a user word the vertex program reads as a value took the CPU path for an unfolded SGPR, expected 3");
+    Require(after.lookups - before.lookups == 3, std::string("three CPU-path indirect draws made ") + std::to_string(after.lookups - before.lookups) + " draw-cache lookups, expected 3");
     if (cached) {
-        Require(after.inserts - before.inserts == 1 && after.absent - before.absent == 2, mode + ": with APS5_DRAW_CACHE_INDIRECT, three CPU-path indirect draws inserted " + std::to_string(after.inserts - before.inserts) + " draw entries with " + std::to_string(after.absent - before.absent) + " lookups absent, expected 1 and 2");
-        Require(after.hits - before.hits == 1, mode + ": with APS5_DRAW_CACHE_INDIRECT, the third CPU-path indirect draw did not reuse the cached draw (" + std::to_string(after.hits - before.hits) + " hits)");
+        Require(after.inserts - before.inserts == 1 && after.absent - before.absent == 2, std::string("with APS5_DRAW_CACHE_INDIRECT, three CPU-path indirect draws inserted ") + std::to_string(after.inserts - before.inserts) + " draw entries with " + std::to_string(after.absent - before.absent) + " lookups absent, expected 1 and 2");
+        Require(after.hits - before.hits == 1, std::string("with APS5_DRAW_CACHE_INDIRECT, the third CPU-path indirect draw did not reuse the cached draw (") + std::to_string(after.hits - before.hits) + " hits)");
     } else {
-        Require(after.inserts == before.inserts && after.hits == before.hits && after.absent - before.absent == 3, mode + ": without APS5_DRAW_CACHE_INDIRECT, CPU-path indirect draws inserted " + std::to_string(after.inserts - before.inserts) + " draw entries and hit " + std::to_string(after.hits - before.hits) + " times, expected none");
+        Require(after.inserts == before.inserts && after.hits == before.hits && after.absent - before.absent == 3, std::string("without APS5_DRAW_CACHE_INDIRECT, CPU-path indirect draws inserted ") + std::to_string(after.inserts - before.inserts) + " draw entries and hit " + std::to_string(after.hits - before.hits) + " times, expected none");
     }
 }
 
-void RecordsKeepThePacketsFragmentWord(bool libraries) {
-    const auto mode = std::string(libraries ? "with" : "without") + " graphics pipeline libraries";
+void RecordsKeepThePacketsFragmentWord() {
     const bool cached = std::getenv("APS5_DRAW_CACHE_INDIRECT") != nullptr;
     Registered(OffsetTriangleVertexHeader, OffsetTriangleVertexCode.data(), sizeof(OffsetTriangleVertexCode), 2);
     const auto submitRecords = [&](float fragmentWord) {
@@ -297,7 +291,7 @@ void RecordsKeepThePacketsFragmentWord(bool libraries) {
     };
     const auto wrote = [&](unsigned expected, const std::string& what) {
         const auto brightest = BrightestColorByte();
-        Require(brightest == expected, mode + ": " + what + " wrote " + std::to_string(brightest) + ", expected " + std::to_string(expected));
+        Require(brightest == expected, std::string("") + what + " wrote " + std::to_string(brightest) + ", expected " + std::to_string(expected));
     };
     const auto before = AgcDriver::DriverDetail::Driver::Get().DrawCacheCounters();
     submitRecords(0.75f);
@@ -312,14 +306,14 @@ void RecordsKeepThePacketsFragmentWord(bool libraries) {
     wrote(64, "the same two records on the cached draw with the fragment word 0.25");
     const auto after = submitRecords(0.75f);
     wrote(191, "the same two records back on the cached draw with the fragment word 0.75");
-    Require(after.lookups - before.lookups == 7, mode + ": seven CPU-path indirect draws made " + std::to_string(after.lookups - before.lookups) + " draw-cache lookups, expected 7");
+    Require(after.lookups - before.lookups == 7, std::string("seven CPU-path indirect draws made ") + std::to_string(after.lookups - before.lookups) + " draw-cache lookups, expected 7");
     if (cached) {
-        Require(seen.inserts - before.inserts == 1 && seen.hits - before.hits == 1, mode + ": with APS5_DRAW_CACHE_INDIRECT, three CPU-path indirect draws inserted " + std::to_string(seen.inserts - before.inserts) + " entries and hit " + std::to_string(seen.hits - before.hits) + " times, expected 1 and 1");
-        Require(changed.hits == seen.hits, mode + ": a CPU-path indirect draw whose fragment word changed reused the cached draw (" + std::to_string(changed.hits - seen.hits) + " hits)");
-        Require(second.inserts - seen.inserts == 1 && second.hits - changed.hits == 1, mode + ": with APS5_DRAW_CACHE_INDIRECT, the draws with the fragment word 0.25 inserted " + std::to_string(second.inserts - seen.inserts) + " entries and hit " + std::to_string(second.hits - changed.hits) + " times, expected 1 and 1");
-        Require(after.hits - second.hits == 1 && after.inserts == second.inserts, mode + ": with APS5_DRAW_CACHE_INDIRECT, the draw back with the fragment word 0.75 hit " + std::to_string(after.hits - second.hits) + " times and inserted " + std::to_string(after.inserts - second.inserts) + " entries, expected 1 and 0");
+        Require(seen.inserts - before.inserts == 1 && seen.hits - before.hits == 1, std::string("with APS5_DRAW_CACHE_INDIRECT, three CPU-path indirect draws inserted ") + std::to_string(seen.inserts - before.inserts) + " entries and hit " + std::to_string(seen.hits - before.hits) + " times, expected 1 and 1");
+        Require(changed.hits == seen.hits, std::string("a CPU-path indirect draw whose fragment word changed reused the cached draw (") + std::to_string(changed.hits - seen.hits) + " hits)");
+        Require(second.inserts - seen.inserts == 1 && second.hits - changed.hits == 1, std::string("with APS5_DRAW_CACHE_INDIRECT, the draws with the fragment word 0.25 inserted ") + std::to_string(second.inserts - seen.inserts) + " entries and hit " + std::to_string(second.hits - changed.hits) + " times, expected 1 and 1");
+        Require(after.hits - second.hits == 1 && after.inserts == second.inserts, std::string("with APS5_DRAW_CACHE_INDIRECT, the draw back with the fragment word 0.75 hit ") + std::to_string(after.hits - second.hits) + " times and inserted " + std::to_string(after.inserts - second.inserts) + " entries, expected 1 and 0");
     } else {
-        Require(after.inserts == before.inserts && after.hits == before.hits, mode + ": without APS5_DRAW_CACHE_INDIRECT, CPU-path indirect draws inserted " + std::to_string(after.inserts - before.inserts) + " draw entries and hit " + std::to_string(after.hits - before.hits) + " times, expected none");
+        Require(after.inserts == before.inserts && after.hits == before.hits, std::string("without APS5_DRAW_CACHE_INDIRECT, CPU-path indirect draws inserted ") + std::to_string(after.inserts - before.inserts) + " draw entries and hit " + std::to_string(after.hits - before.hits) + " times, expected none");
     }
 }
 
@@ -437,8 +431,7 @@ void CheckUniformIndirectRecords(bool bufferBackedPixelLds) {
     if (bufferBackedPixelLds) CheckIndirectPixelLds();
 }
 
-void RecordWordsReachTheShader(bool libraries) {
-    const auto mode = std::string(libraries ? "with" : "without") + " graphics pipeline libraries";
+void RecordWordsReachTheShader() {
     const bool cached = std::getenv("APS5_DRAW_CACHE_INDIRECT") != nullptr;
     const bool forwarded = std::getenv("APS5_DRAW_CACHE_PUSH_WORD") != nullptr;
     const bool verify = forwarded && std::getenv("APS5_VERIFY_DRAW_PUSH_WORD") != nullptr;
@@ -456,26 +449,25 @@ void RecordWordsReachTheShader(bool libraries) {
     };
     const auto before = AgcDriver::DriverDetail::Driver::Get().DrawCacheCounters();
     submitRecord(4);
-    Require(BrightestColorByte() == 0, mode + ": a CPU-path indirect draw whose record moves the triangle off screen through the patched user word wrote " + std::to_string(BrightestColorByte()) + ", expected nothing");
+    Require(BrightestColorByte() == 0, std::string("a CPU-path indirect draw whose record moves the triangle off screen through the patched user word wrote ") + std::to_string(BrightestColorByte()) + ", expected nothing");
     submitRecord(4);
     const auto seen = submitRecord(4);
-    Require(BrightestColorByte() == 0, mode + ": a repeated CPU-path indirect draw whose record moves the triangle off screen wrote " + std::to_string(BrightestColorByte()) + ", expected nothing: the record's word must reach the shader, not the packet's");
+    Require(BrightestColorByte() == 0, std::string("a repeated CPU-path indirect draw whose record moves the triangle off screen wrote ") + std::to_string(BrightestColorByte()) + ", expected nothing: the record's word must reach the shader, not the packet's");
     const auto after = submitRecord(0);
-    Require(BrightestColorByte() == 255, mode + ": a CPU-path indirect draw whose record puts the triangle on screen wrote " + std::to_string(BrightestColorByte()) + ", expected 255");
-    Require(after.lookups - before.lookups == 4, mode + ": four CPU-path indirect draws made " + std::to_string(after.lookups - before.lookups) + " draw-cache lookups, expected 4");
-    if (cached) Require(after.inserts - before.inserts == 1 && seen.hits - before.hits == 1 && after.hits - before.hits == 2, mode + ": with APS5_DRAW_CACHE_INDIRECT, four CPU-path indirect draws inserted " + std::to_string(after.inserts - before.inserts) + " entries and hit " + std::to_string(after.hits - before.hits) + " times, expected 1 and 2");
-    else Require(after.inserts == before.inserts && after.hits == before.hits, mode + ": without APS5_DRAW_CACHE_INDIRECT, CPU-path indirect draws were cached");
+    Require(BrightestColorByte() == 255, std::string("a CPU-path indirect draw whose record puts the triangle on screen wrote ") + std::to_string(BrightestColorByte()) + ", expected 255");
+    Require(after.lookups - before.lookups == 4, std::string("four CPU-path indirect draws made ") + std::to_string(after.lookups - before.lookups) + " draw-cache lookups, expected 4");
+    if (cached) Require(after.inserts - before.inserts == 1 && seen.hits - before.hits == 1 && after.hits - before.hits == 2, std::string("with APS5_DRAW_CACHE_INDIRECT, four CPU-path indirect draws inserted ") + std::to_string(after.inserts - before.inserts) + " entries and hit " + std::to_string(after.hits - before.hits) + " times, expected 1 and 2");
+    else Require(after.inserts == before.inserts && after.hits == before.hits, std::string("without APS5_DRAW_CACHE_INDIRECT, CPU-path indirect draws were cached"));
     const auto wordsForwarded = after.recordWordsForwarded - before.recordWordsForwarded;
     const auto stagesRecompiled = after.recordStagesRecompiled - before.recordStagesRecompiled;
     const auto refused = after.recordWordsRefused - before.recordWordsRefused;
     const auto verified = after.recordWordsVerified - before.recordWordsVerified;
-    if (forwarded) Require(wordsForwarded == 4 && stagesRecompiled == 0 && refused == 0, mode + ": with APS5_DRAW_CACHE_PUSH_WORD, four records forwarded " + std::to_string(wordsForwarded) + " patched words as push data, re-materialized " + std::to_string(stagesRecompiled) + " stages and refused " + std::to_string(refused) + " words, expected 4, 0 and 0");
-    else Require(wordsForwarded == 0 && stagesRecompiled == 4, mode + ": without APS5_DRAW_CACHE_PUSH_WORD, four records forwarded " + std::to_string(wordsForwarded) + " words and re-materialized " + std::to_string(stagesRecompiled) + " stages, expected 0 and 4");
-    Require(verified == (verify ? 4u : 0u), mode + ": " + std::to_string(verified) + " forwarded words were verified against a full build, expected " + std::to_string(verify ? 4 : 0));
+    if (forwarded) Require(wordsForwarded == 4 && stagesRecompiled == 0 && refused == 0, std::string("with APS5_DRAW_CACHE_PUSH_WORD, four records forwarded ") + std::to_string(wordsForwarded) + " patched words as push data, re-materialized " + std::to_string(stagesRecompiled) + " stages and refused " + std::to_string(refused) + " words, expected 4, 0 and 0");
+    else Require(wordsForwarded == 0 && stagesRecompiled == 4, std::string("without APS5_DRAW_CACHE_PUSH_WORD, four records forwarded ") + std::to_string(wordsForwarded) + " words and re-materialized " + std::to_string(stagesRecompiled) + " stages, expected 0 and 4");
+    Require(verified == (verify ? 4u : 0u), std::string("") + std::to_string(verified) + " forwarded words were verified against a full build, expected " + std::to_string(verify ? 4 : 0));
 }
 
-void IndirectPointsKeepTheirPointSize(bool libraries) {
-    const auto mode = std::string(libraries ? "with" : "without") + " graphics pipeline libraries";
+void IndirectPointsKeepTheirPointSize() {
     Registered(OffsetTriangleVertexHeader, OffsetTriangleVertexCode.data(), sizeof(OffsetTriangleVertexCode), 2);
     Registered(PixelHeader, PixelCode.data(), sizeof(PixelCode), 1);
     const auto points = [&](bool indirect) {
@@ -506,8 +498,8 @@ void IndirectPointsKeepTheirPointSize(bool libraries) {
     const auto direct = points(false);
     const auto indirect = points(true);
     const auto directPixels = covered(direct);
-    Require(directPixels > 3, mode + ": a direct draw of three 8-pixel points covered " + std::to_string(directPixels) + " pixels, expected more than one per point");
-    Require(indirect == direct, mode + ": a CPU-path indirect draw of the same three 8-pixel points covered " + std::to_string(covered(indirect)) + " pixels, the direct draw " + std::to_string(directPixels));
+    Require(directPixels > 3, std::string("a direct draw of three 8-pixel points covered ") + std::to_string(directPixels) + " pixels, expected more than one per point");
+    Require(indirect == direct, std::string("a CPU-path indirect draw of the same three 8-pixel points covered ") + std::to_string(covered(indirect)) + " pixels, the direct draw " + std::to_string(directPixels));
 }
 
 void GraphicsRequestDumps(std::string_view mode) {
@@ -569,8 +561,7 @@ void SightingsKeepCollidingKeys() {
     Require(sightings.SeenBefore(12) && sightings.SeenBefore(13) && sightings.SeenBefore(14), "a full bucket lost a key newer than the one it replaced");
 }
 
-void FullVertexPushDataLeavesRoomForTheFragment(bool libraries) {
-    const auto mode = std::string(libraries ? "with" : "without") + " graphics pipeline libraries";
+void FullVertexPushDataLeavesRoomForTheFragment() {
     const bool verify = std::getenv("APS5_VERIFY_DRAW_DATA_HITS") != nullptr;
     Registered(FullPushTriangleVertexHeader, FullPushTriangleVertexCode.data(), sizeof(FullPushTriangleVertexCode), 2);
     const auto submit = [](std::size_t count, float fragmentWord) {
@@ -585,13 +576,13 @@ void FullVertexPushDataLeavesRoomForTheFragment(bool libraries) {
     ColorMemory.fill(std::byte{0});
     const auto before = AgcDriver::DriverDetail::Driver::Get().DrawCacheCounters();
     const auto cached = submit(3, 0.25f);
-    Require(cached.inserts - before.inserts == 1 && cached.hits - before.hits == 1, mode + ": three draws with 32 vertex user words and one fragment word did not insert once and hit once");
-    Require(cached.misses[static_cast<std::size_t>(DrawMiss::Layout)] == before.misses[static_cast<std::size_t>(DrawMiss::Layout)], mode + ": a repeated draw at the push block boundary missed its layout");
-    Require(BrightestColorByte() == 64, mode + ": the fragment word after 32 vertex user words did not draw 0.25");
+    Require(cached.inserts - before.inserts == 1 && cached.hits - before.hits == 1, std::string("three draws with 32 vertex user words and one fragment word did not insert once and hit once"));
+    Require(cached.misses[static_cast<std::size_t>(DrawMiss::Layout)] == before.misses[static_cast<std::size_t>(DrawMiss::Layout)], std::string("a repeated draw at the push block boundary missed its layout"));
+    Require(BrightestColorByte() == 64, std::string("the fragment word after 32 vertex user words did not draw 0.25"));
     const auto changed = submit(1, 0.75f);
-    Require(changed.dataHits - cached.dataHits == 1, mode + ": changing only the fragment word at the push block boundary did not reuse the draw shape");
-    Require(verify ? changed.dataVerified - cached.dataVerified == 1 : changed.dataStagesReused - cached.dataStagesReused == 1, mode + ": changing the fragment word did not reuse or verify the vertex stage at the push block boundary");
-    Require(BrightestColorByte() == 191, mode + ": the changed fragment word after 32 vertex user words did not draw 0.75");
+    Require(changed.dataHits - cached.dataHits == 1, std::string("changing only the fragment word at the push block boundary did not reuse the draw shape"));
+    Require(verify ? changed.dataVerified - cached.dataVerified == 1 : changed.dataStagesReused - cached.dataStagesReused == 1, std::string("changing the fragment word did not reuse or verify the vertex stage at the push block boundary"));
+    Require(BrightestColorByte() == 191, std::string("the changed fragment word after 32 vertex user words did not draw 0.75"));
 }
 
 }
@@ -600,12 +591,10 @@ int main(int argc, char** argv) {
     setenv("APS5_NO_GPU_UNFOLDED_INDIRECT", "1", 1);
     try {
         SightingsKeepCollidingKeys();
-        bool libraries = false;
         bool bufferBackedPixelLds = false;
         {
             const auto device = OpenVulkanTestDevice();
             if (!device) return VulkanTestSkipped;
-            libraries = device->GraphicsPipelineLibraries();
             bufferBackedPixelLds = device->Target().largePixelFunctionLdsBuffer;
         }
         if (argc == 2 && std::string_view(argv[1]) == "uniform-records") {
@@ -619,23 +608,21 @@ int main(int argc, char** argv) {
             std::cout << "graphics shader request dumps passed\n";
             return 0;
         }
-        if (!libraries && std::getenv("APS5_NO_GPL") == nullptr) return VulkanTestSkipped;
         if (std::getenv("APS5_VERIFY_DRAW_ENTRIES") != nullptr) {
             RefreshedStageDataVerifies();
         } else {
-            ThirdDrawHitsTheCache(libraries);
-            UserDataDrawsReuseTheirShape(libraries);
-            StageDataHitsRefreshTheirWords(libraries);
+            ThirdDrawHitsTheCache();
+            UserDataDrawsReuseTheirShape();
+            StageDataHitsRefreshTheirWords();
             RetainedPixelCacheTransitions();
-            CpuPathIndirectDrawsAreCachedWhenAsked(libraries);
-            RecordsKeepThePacketsFragmentWord(libraries);
-            FullVertexPushDataLeavesRoomForTheFragment(libraries);
-            RecordWordsReachTheShader(libraries);
-            IndirectPointsKeepTheirPointSize(libraries);
+            CpuPathIndirectDrawsAreCachedWhenAsked();
+            RecordsKeepThePacketsFragmentWord();
+            FullVertexPushDataLeavesRoomForTheFragment();
+            RecordWordsReachTheShader();
+            IndirectPointsKeepTheirPointSize();
         }
         AgcDriverShutdown_nid_postfix();
-        Require(AgcDriver::Graphics::PipelineLibraryWorkers() == 0, "the driver's shutdown left the pipeline library worker running");
-        std::cout << "A repeated draw reused the cached draw " << (libraries ? "with" : "without") << " graphics pipeline libraries\n";
+        std::cout << "A repeated draw reused the cached draw\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

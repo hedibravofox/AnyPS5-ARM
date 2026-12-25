@@ -1279,7 +1279,7 @@ Words clearedDepth(const Context& context, VkExtent2D extent, VkRect2D rect, flo
         targets.depth.clear.depthStencil.depth = background;
         targets.stencilLoad = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         targets.stencilStore = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        AgcDriver::Metal::BeginPass(commands, targets, VK_SUBPASS_CONTENTS_INLINE);
+        AgcDriver::Metal::BeginPass(commands, targets);
         CommandState recording;
         recording.Begin(commands);
         recording.BindPipeline(context, pipeline, 0);

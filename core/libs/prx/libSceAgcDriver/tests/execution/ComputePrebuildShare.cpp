@@ -27,7 +27,7 @@ struct Gate {
     std::mutex mutex;
     std::condition_variable changed;
     bool open = false;
-    bool libraryBuilt = false;
+    bool built = false;
     unsigned running = 0;
     unsigned most = 0;
     unsigned finished = 0;
@@ -41,11 +41,11 @@ struct OpenOnExit {
             gate->open = true;
         }
         gate->changed.notify_all();
-        AgcDriver::DriverDetail::AwaitLibraryPrebuilds();
+        AgcDriver::DriverDetail::AwaitPrebuilds();
     }
 };
 
-void CheckLibraryPrebuildRunsBesideBlockedComputePrebuilds() {
+void CheckPrebuildRunsBesideBlockedComputePrebuilds() {
     const unsigned threads = PrebuildThreads();
     const unsigned limit = std::max(1u, threads / 2u);
     const auto gate = std::make_shared<Gate>();
@@ -65,15 +65,15 @@ void CheckLibraryPrebuildRunsBesideBlockedComputePrebuilds() {
     std::unique_lock lock(gate->mutex);
     Require(gate->changed.wait_for(lock, std::chrono::seconds(10), [&] { return gate->running == limit; }), std::to_string(gate->running) + " of " + std::to_string(threads) + " blocked compute prebuilds started, not " + std::to_string(limit));
     lock.unlock();
-    AgcDriver::DriverDetail::SubmitLibraryPrebuild([gate] {
+    AgcDriver::DriverDetail::SubmitPrebuild([gate] {
         std::lock_guard built(gate->mutex);
-        gate->libraryBuilt = true;
+        gate->built = true;
         gate->changed.notify_all();
     });
     lock.lock();
-    const bool built = gate->changed.wait_for(lock, std::chrono::seconds(10), [&] { return gate->libraryBuilt; });
-    Require(built, "a library prebuild queued behind " + std::to_string(threads) + " blocked compute prebuilds did not run while they waited");
-    Require(gate->running == limit, std::to_string(gate->running) + " compute prebuilds ran beside the library prebuild, not " + std::to_string(limit));
+    const bool ran = gate->changed.wait_for(lock, std::chrono::seconds(10), [&] { return gate->built; });
+    Require(ran, "a prebuild queued behind " + std::to_string(threads) + " blocked compute prebuilds did not run while they waited");
+    Require(gate->running == limit, std::to_string(gate->running) + " compute prebuilds ran beside the other prebuild, not " + std::to_string(limit));
     gate->open = true;
     gate->changed.notify_all();
     Require(gate->changed.wait_for(lock, std::chrono::seconds(10), [&] { return gate->finished == threads; }), "only " + std::to_string(gate->finished) + " of " + std::to_string(threads) + " compute prebuilds finished after they were released");
@@ -85,7 +85,7 @@ void CheckLibraryPrebuildRunsBesideBlockedComputePrebuilds() {
 int main() {
     try {
         AgcDriver::DriverDetail::Driver::Get();
-        CheckLibraryPrebuildRunsBesideBlockedComputePrebuilds();
+        CheckPrebuildRunsBesideBlockedComputePrebuilds();
         AgcDriver::DriverDetail::CloseRegistrationPreparation();
         std::puts("compute prebuild share tests passed");
         return 0;

@@ -127,10 +127,9 @@ std::vector<std::uint32_t> DrawFrom(std::initializer_list<const void*> sources, 
     return commands;
 }
 
-void MovedDataHitsTheCache(bool libraries) {
+void MovedDataHitsTheCache() {
     Registered(VertexHeader, VertexCode.data(), sizeof(VertexCode), 2);
     Registered(PixelHeader, PixelCode.data(), sizeof(PixelCode), 1);
-    const auto mode = std::string(libraries ? "with" : "without") + " graphics pipeline libraries";
     const auto draw = [&](std::initializer_list<const void*> sources) {
         auto commands = DrawFrom(sources);
         Packet packet{commands.data(), static_cast<std::uint32_t>(commands.size()), 0, {}};
@@ -142,20 +141,19 @@ void MovedDataHitsTheCache(bool libraries) {
     for (auto& entry : same) entry = {1.0f, 0.0f, 0.0f, 0.0f};
     AgcDriver::DriverDetail::DrawEntryCounters counters{};
     for (std::size_t i = 0; i < 4; ++i) counters = draw({same[i].data()});
-    Require(counters.lookups == 4 && counters.hits == 0 && counters.inserts == 2, mode + ": the draws that teach the moved pointer and its contents made " + std::to_string(counters.hits) + " hits and " + std::to_string(counters.inserts) + " inserts, expected 0 and 2");
+    Require(counters.lookups == 4 && counters.hits == 0 && counters.inserts == 2, std::string("the draws that teach the moved pointer and its contents made ") + std::to_string(counters.hits) + " hits and " + std::to_string(counters.inserts) + " inserts, expected 0 and 2");
     for (std::size_t i = 4; i < same.size(); ++i) counters = draw({same[i].data()});
-    Require(counters.lookups == 8 && counters.hits == 4 && counters.inserts == 2, mode + ": draws whose data moved again did not reuse the cached draw (" + std::to_string(counters.hits) + " hits in " + std::to_string(counters.lookups) + " lookups)");
+    Require(counters.lookups == 8 && counters.hits == 4 && counters.inserts == 2, std::string("draws whose data moved again did not reuse the cached draw (") + std::to_string(counters.hits) + " hits in " + std::to_string(counters.lookups) + " lookups)");
     const auto other = draw({Other.data()});
-    Require(other.lookups == 9 && other.hits == 4, mode + ": a draw whose moved data holds another value reused the cached draw");
+    Require(other.lookups == 9 && other.hits == 4, std::string("a draw whose moved data holds another value reused the cached draw"));
     const auto again = draw({same[0].data()});
-    Require(again.lookups == 10 && again.hits == 5, mode + ": a draw at an address seen before did not reuse the cached draw (" + std::to_string(again.hits) + " hits)");
+    Require(again.lookups == 10 && again.hits == 5, std::string("a draw at an address seen before did not reuse the cached draw (") + std::to_string(again.hits) + " hits)");
 }
 
-void EvictedEntriesServeNoRelocation(bool libraries) {
+void EvictedEntriesServeNoRelocation() {
     Registered(VertexHeader, VertexCode.data(), sizeof(VertexCode), 2);
     Registered(PixelHeader, PixelCode.data(), sizeof(PixelCode), 1);
     Registered(SecondVertexHeader, SecondVertexCode.data(), sizeof(SecondVertexCode), 2);
-    const auto mode = std::string(libraries ? "with" : "without") + " graphics pipeline libraries";
     const auto draw = [&](const float* source, const std::uint32_t* vertexCode) {
         auto commands = DrawFrom({source}, vertexCode);
         Packet packet{commands.data(), static_cast<std::uint32_t>(commands.size()), 0, {}};
@@ -169,24 +167,23 @@ void EvictedEntriesServeNoRelocation(bool libraries) {
     for (std::size_t i = 0; i < others.size(); ++i) others[i] = {0.25f + 0.03125f * static_cast<float>(i), 0.0f, 0.0f, 0.0f};
     AgcDriver::DriverDetail::DrawEntryCounters counters{};
     for (std::size_t i = 0; i < 4; ++i) counters = draw(same[i].data(), VertexCode.data());
-    Require(counters.lookups == 4 && counters.hits == 0 && counters.inserts == 2, mode + ": the draws that teach the moved pointer and its contents made " + std::to_string(counters.hits) + " hits and " + std::to_string(counters.inserts) + " inserts, expected 0 and 2");
+    Require(counters.lookups == 4 && counters.hits == 0 && counters.inserts == 2, std::string("the draws that teach the moved pointer and its contents made ") + std::to_string(counters.hits) + " hits and " + std::to_string(counters.inserts) + " inserts, expected 0 and 2");
     const auto relocated = draw(same[4].data(), VertexCode.data());
-    Require(relocated.hits == 1, mode + ": a draw whose data moved after the teaching draws did not reuse the cached draw (" + std::to_string(relocated.hits) + " hits)");
+    Require(relocated.hits == 1, std::string("a draw whose data moved after the teaching draws did not reuse the cached draw (") + std::to_string(relocated.hits) + " hits)");
     auto evicted = relocated;
     for (const auto& entry : others) {
         draw(entry.data(), SecondVertexCode.data());
         evicted = draw(entry.data(), SecondVertexCode.data());
     }
-    Require(evicted.evictions - relocated.evictions >= 2 && evicted.inserts - relocated.inserts >= 2, mode + ": draws of another vertex shader did not evict the two taught entries from the draw cache (" + std::to_string(evicted.inserts - relocated.inserts) + " inserts, " + std::to_string(evicted.evictions - relocated.evictions) + " evictions; run with APS5_DRAW_CACHE_ENTRIES=2)");
+    Require(evicted.evictions - relocated.evictions >= 2 && evicted.inserts - relocated.inserts >= 2, std::string("draws of another vertex shader did not evict the two taught entries from the draw cache (") + std::to_string(evicted.inserts - relocated.inserts) + " inserts, " + std::to_string(evicted.evictions - relocated.evictions) + " evictions; run with APS5_DRAW_CACHE_ENTRIES=2)");
     const auto after = draw(same[5].data(), VertexCode.data());
-    Require(after.lookups == evicted.lookups + 1 && after.hits == evicted.hits, mode + ": a draw whose data moved reused a draw the cache had evicted, through its relocation alias (" + std::to_string(after.hits - evicted.hits) + " hits)");
+    Require(after.lookups == evicted.lookups + 1 && after.hits == evicted.hits, std::string("a draw whose data moved reused a draw the cache had evicted, through its relocation alias (") + std::to_string(after.hits - evicted.hits) + " hits)");
 }
 
-void RelocatingDrawsKeepTheirDonor(bool libraries) {
+void RelocatingDrawsKeepTheirDonor() {
     Registered(VertexHeader, VertexCode.data(), sizeof(VertexCode), 2);
     Registered(PixelHeader, PixelCode.data(), sizeof(PixelCode), 1);
     Registered(SecondVertexHeader, SecondVertexCode.data(), sizeof(SecondVertexCode), 2);
-    const auto mode = std::string(libraries ? "with" : "without") + " graphics pipeline libraries";
     const auto draw = [&](const float* source, const std::uint32_t* vertexCode) {
         auto commands = DrawFrom({source}, vertexCode);
         Packet packet{commands.data(), static_cast<std::uint32_t>(commands.size()), 0, {}};
@@ -201,17 +198,17 @@ void RelocatingDrawsKeepTheirDonor(bool libraries) {
     for (auto& entry : same) entry = {1.0f, 0.0f, 0.0f, 0.0f};
     AgcDriver::DriverDetail::DrawEntryCounters counters{};
     for (std::size_t i = 0; i < 4; ++i) counters = draw(same[i].data(), VertexCode.data());
-    Require(counters.lookups == 4 && counters.hits == 0 && counters.inserts == 2, mode + ": the draws that teach the moved pointer and its contents made " + std::to_string(counters.hits) + " hits and " + std::to_string(counters.inserts) + " inserts, expected 0 and 2");
+    Require(counters.lookups == 4 && counters.hits == 0 && counters.inserts == 2, std::string("the draws that teach the moved pointer and its contents made ") + std::to_string(counters.hits) + " hits and " + std::to_string(counters.inserts) + " inserts, expected 0 and 2");
     const auto start = draw(same[4].data(), VertexCode.data());
-    Require(start.hits == 1, mode + ": a draw whose data moved after the teaching draws did not reuse the cached draw (" + std::to_string(start.hits) + " hits)");
+    Require(start.hits == 1, std::string("a draw whose data moved after the teaching draws did not reuse the cached draw (") + std::to_string(start.hits) + " hits)");
     auto relocated = start;
     for (std::size_t i = 0; i < others.size(); ++i) {
         draw(others[i].data(), SecondVertexCode.data());
         const auto inserted = draw(others[i].data(), SecondVertexCode.data());
         relocated = draw(same[5 + i].data(), VertexCode.data());
-        Require(relocated.hits == inserted.hits + 1, mode + ": a draw whose data moved again lost the cached draw it reused before each of " + std::to_string(i + 1) + " rounds of another vertex shader's draws (" + std::to_string(inserted.inserts - start.inserts) + " inserts, " + std::to_string(inserted.evictions - start.evictions) + " evictions)");
+        Require(relocated.hits == inserted.hits + 1, std::string("a draw whose data moved again lost the cached draw it reused before each of ") + std::to_string(i + 1) + " rounds of another vertex shader's draws (" + std::to_string(inserted.inserts - start.inserts) + " inserts, " + std::to_string(inserted.evictions - start.evictions) + " evictions)");
     }
-    Require(relocated.evictions - start.evictions >= 2, mode + ": draws of another vertex shader evicted " + std::to_string(relocated.evictions - start.evictions) + " entries, expected at least 2 (run with APS5_DRAW_CACHE_ENTRIES=2)");
+    Require(relocated.evictions - start.evictions >= 2, std::string("draws of another vertex shader evicted ") + std::to_string(relocated.evictions - start.evictions) + " entries, expected at least 2 (run with APS5_DRAW_CACHE_ENTRIES=2)");
 }
 
 void SplitRunsNameTheirSharedWords() {
@@ -261,10 +258,9 @@ private:
     std::uint8_t* block = nullptr;
 };
 
-void RelocatedDrawsReuseTheirRecipe(bool libraries) {
+void RelocatedDrawsReuseTheirRecipe() {
     Registered(RecipeVertexHeader, RecipeVertexCode.data(), sizeof(RecipeVertexCode), 2);
     Registered(PixelHeader, PixelCode.data(), sizeof(PixelCode), 1);
-    const auto mode = std::string(libraries ? "with" : "without") + " graphics pipeline libraries";
     static const TiledTarget target;
     const auto draw = [&](const float* source) {
         auto commands = DrawFrom({source}, RecipeVertexCode.data(), PixelCode.data(), target.Data(), RenderTargetAttrib3);
@@ -282,14 +278,13 @@ void RelocatedDrawsReuseTheirRecipe(bool libraries) {
     for (std::size_t i = 4; i < moved.size(); ++i) counters = draw(moved[i].data());
     const auto recipeHits = AgcDriver::VulkanDevice::DrawRecipeHits() - recipesBefore;
     const auto hits = counters.hits - start.hits;
-    Require(hits == moved.size() - 4, mode + ": draws whose data moved again made " + std::to_string(hits) + " draw-cache hits, expected " + std::to_string(moved.size() - 4));
-    Require(recipeHits == hits, mode + ": " + std::to_string(recipeHits) + " of " + std::to_string(hits) + " draws served by a relocated entry were recorded from the cached draw's recipe, expected all");
+    Require(hits == moved.size() - 4, std::string("draws whose data moved again made ") + std::to_string(hits) + " draw-cache hits, expected " + std::to_string(moved.size() - 4));
+    Require(recipeHits == hits, std::string("") + std::to_string(recipeHits) + " of " + std::to_string(hits) + " draws served by a relocated entry were recorded from the cached draw's recipe, expected all");
 }
 
-void UnrelocatedAliasesStayOut(bool libraries) {
+void UnrelocatedAliasesStayOut() {
     Registered(SecondVertexHeader, SecondVertexCode.data(), sizeof(SecondVertexCode), 2);
     Registered(PixelHeader, PixelCode.data(), sizeof(PixelCode), 1);
-    const auto mode = std::string(libraries ? "with" : "without") + " graphics pipeline libraries";
     const auto draw = [&](const float* source) {
         auto commands = DrawFrom({source}, SecondVertexCode.data());
         Packet packet{commands.data(), static_cast<std::uint32_t>(commands.size()), 0, {}};
@@ -310,8 +305,8 @@ void UnrelocatedAliasesStayOut(bool libraries) {
         counters = draw(repeated.data());
     }
     const auto inserts = counters.inserts - start.inserts;
-    Require(inserts <= AgcDriver::DriverDetail::DrawRelocationTrial::ProbationAdmissions, mode + ": draws whose alias repeats but never relocates were cached (" + std::to_string(inserts) + " inserts for " + std::to_string(twice.size()) + " aliases)");
-    Require(counters.hits - start.hits == twice.size(), mode + ": the exact key of a repeated draw lost its hits next to draws whose alias never relocates (" + std::to_string(counters.hits - start.hits) + " hits in " + std::to_string(twice.size()) + " draws)");
+    Require(inserts <= AgcDriver::DriverDetail::DrawRelocationTrial::ProbationAdmissions, std::string("draws whose alias repeats but never relocates were cached (") + std::to_string(inserts) + " inserts for " + std::to_string(twice.size()) + " aliases)");
+    Require(counters.hits - start.hits == twice.size(), std::string("the exact key of a repeated draw lost its hits next to draws whose alias never relocates (") + std::to_string(counters.hits - start.hits) + " hits in " + std::to_string(twice.size()) + " draws)");
 }
 
 std::atomic<bool> RestartArmed{false};
@@ -323,10 +318,9 @@ void ChangeForwardedDataBeforeCheck() {
     ForwardedData[0] = 0.25f;
 }
 
-void MovedForwardedWordReachesStageDataHit(bool libraries) {
+void MovedForwardedWordReachesStageDataHit() {
     Registered(TriangleVertexHeader, TriangleVertexCode.data(), sizeof(TriangleVertexCode), 2);
     Registered(ForwardedPixelHeader, ForwardedPixelCode.data(), sizeof(ForwardedPixelCode), 1);
-    const auto mode = std::string(libraries ? "with" : "without") + " graphics pipeline libraries";
     constexpr std::byte Kept{0x40};
     const auto draw = [&](const void* table) {
         ColorMemory.fill(Kept);
@@ -354,15 +348,15 @@ void MovedForwardedWordReachesStageDataHit(bool libraries) {
     const auto start = AgcDriver::DriverDetail::Driver::Get().DrawCacheCounters();
     AgcDriver::DriverDetail::DrawEntryCounters counters{};
     for (const auto& table : AlignedTables) counters = draw(table.data());
-    Require(counters.hits != start.hits, mode + ": draws whose pointer table moved to identical contents never reused the cached draw (" + std::to_string(counters.lookups - start.lookups) + " lookups, " + std::to_string(counters.inserts - start.inserts) + " inserts)");
+    Require(counters.hits != start.hits, std::string("draws whose pointer table moved to identical contents never reused the cached draw (") + std::to_string(counters.lookups - start.lookups) + " lookups, " + std::to_string(counters.inserts - start.inserts) + " inserts)");
     const auto taught = pixels({255, 0, 0, 255});
-    Require(taught.empty(), mode + ": a draw through a pointer table with bit 4 of its address clear: " + taught);
+    Require(taught.empty(), std::string("a draw through a pointer table with bit 4 of its address clear: ") + taught);
     ForwardedData[0] = 0.25f;
     const auto before = counters;
     counters = draw(&OffsetTable[2]);
-    Require(counters.lookups == before.lookups + 1 && counters.hits == before.hits + 1 && counters.stageDataHits == before.stageDataHits + 1, mode + ": a draw whose pointer table moved and whose data changed in place was not a relocated stage data hit (" + std::to_string(counters.hits - before.hits) + " hits, " + std::to_string(counters.stageDataHits - before.stageDataHits) + " stage data hits)");
+    Require(counters.lookups == before.lookups + 1 && counters.hits == before.hits + 1 && counters.stageDataHits == before.stageDataHits + 1, std::string("a draw whose pointer table moved and whose data changed in place was not a relocated stage data hit (") + std::to_string(counters.hits - before.hits) + " hits, " + std::to_string(counters.stageDataHits - before.stageDataHits) + " stage data hits)");
     const auto moved = pixels({64, 255, 255, 64});
-    Require(moved.empty(), mode + ": a relocated stage data hit did not draw with the moved user word: " + moved);
+    Require(moved.empty(), std::string("a relocated stage data hit did not draw with the moved user word: ") + moved);
 
     ForwardedData[0] = 1.0f;
     RestartChecked.store(false);
@@ -370,29 +364,29 @@ void MovedForwardedWordReachesStageDataHit(bool libraries) {
     AgcDriver::DriverDetail::Driver::SetCaptureCheckHook(&ChangeForwardedDataBeforeCheck);
     const auto restartedCounters = draw(&OffsetTable[2]);
     AgcDriver::DriverDetail::Driver::SetCaptureCheckHook(nullptr);
-    Require(!RestartArmed.load(), mode + ": the capture check did not run for the relocated draw");
+    Require(!RestartArmed.load(), std::string("the capture check did not run for the relocated draw"));
     const bool pipelined = DrawFinisher::Enabled() && DrawPipeline::Depth() != 0;
-    Require(!pipelined || RestartChecked.load(), mode + ": the pipelined relocated draw was checked on the queue worker, not the draw finisher, so its restart patch and skip count were not exercised");
+    Require(!pipelined || RestartChecked.load(), std::string("the pipelined relocated draw was checked on the queue worker, not the draw finisher, so its restart patch and skip count were not exercised"));
     if (RestartChecked.load()) {
         const auto skipped = restartedCounters.restartPatchSkipped - counters.restartPatchSkipped;
         const auto expected = std::getenv("APS5_VERIFY_DRAW_RECIPE") != nullptr ? 1u : 0u;
-        Require(skipped == expected, mode + ": the finisher restart re-patched a decode that the recipe verification had already replaced, or skipped a patch it needed (" + std::to_string(skipped) + " skips, expected " + std::to_string(expected) + ")");
+        Require(skipped == expected, std::string("the finisher restart re-patched a decode that the recipe verification had already replaced, or skipped a patch it needed (") + std::to_string(skipped) + " skips, expected " + std::to_string(expected) + ")");
     }
-    std::printf("%s: relocated hit whose data changed before its capture check (checked on the %s): %llu hits, %llu inserts\n", mode.c_str(), RestartChecked.load() ? "draw finisher" : "queue worker", static_cast<unsigned long long>(restartedCounters.hits - counters.hits), static_cast<unsigned long long>(restartedCounters.inserts - counters.inserts));
+    std::printf("relocated hit whose data changed before its capture check (checked on the %s): %llu hits, %llu inserts\n", RestartChecked.load() ? "draw finisher" : "queue worker", static_cast<unsigned long long>(restartedCounters.hits - counters.hits), static_cast<unsigned long long>(restartedCounters.inserts - counters.inserts));
     const auto restarted = pixels({64, 255, 255, 64});
-    Require(restarted.empty(), mode + ": a relocated hit recaptured after its data changed did not draw with its own user word: " + restarted);
+    Require(restarted.empty(), std::string("a relocated hit recaptured after its data changed did not draw with its own user word: ") + restarted);
     const auto other = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(Other.data()));
     for (auto& table : AlignedTables) table[0] = other;
     const auto again = draw(&OffsetTable[2]);
-    std::printf("%s: the same draw again after the donor tables moved to other data: %llu hits, %llu inserts\n", mode.c_str(), static_cast<unsigned long long>(again.hits - restartedCounters.hits), static_cast<unsigned long long>(again.inserts - restartedCounters.inserts));
+    std::printf("the same draw again after the donor tables moved to other data: %llu hits, %llu inserts\n", static_cast<unsigned long long>(again.hits - restartedCounters.hits), static_cast<unsigned long long>(again.inserts - restartedCounters.inserts));
     const auto repeated = pixels({64, 255, 255, 64});
-    Require(repeated.empty(), mode + ": a draw cached after its relocated hit was recaptured drew through the donor's user word: " + repeated);
+    Require(repeated.empty(), std::string("a draw cached after its relocated hit was recaptured drew through the donor's user word: ") + repeated);
     SecondOffsetTable[2] = data;
     const auto moved2 = draw(&SecondOffsetTable[2]);
-    std::printf("%s: a draw through a second moved table at the same alignment: %llu lookups, %llu hits, %llu stage data hits, %llu inserts\n", mode.c_str(), static_cast<unsigned long long>(moved2.lookups - again.lookups), static_cast<unsigned long long>(moved2.hits - again.hits), static_cast<unsigned long long>(moved2.stageDataHits - again.stageDataHits), static_cast<unsigned long long>(moved2.inserts - again.inserts));
-    Require(moved2.hits == again.hits + 1 && moved2.inserts == again.inserts, mode + ": a draw through a second moved table was not a relocated hit after its alias's entry was recaptured (" + std::to_string(moved2.hits - again.hits) + " hits, " + std::to_string(moved2.inserts - again.inserts) + " inserts)");
+    std::printf("a draw through a second moved table at the same alignment: %llu lookups, %llu hits, %llu stage data hits, %llu inserts\n", static_cast<unsigned long long>(moved2.lookups - again.lookups), static_cast<unsigned long long>(moved2.hits - again.hits), static_cast<unsigned long long>(moved2.stageDataHits - again.stageDataHits), static_cast<unsigned long long>(moved2.inserts - again.inserts));
+    Require(moved2.hits == again.hits + 1 && moved2.inserts == again.inserts, std::string("a draw through a second moved table was not a relocated hit after its alias's entry was recaptured (") + std::to_string(moved2.hits - again.hits) + " hits, " + std::to_string(moved2.inserts - again.inserts) + " inserts)");
     const auto second = pixels({64, 255, 255, 64});
-    Require(second.empty(), mode + ": a draw through a second moved table drew wrong pixels: " + second);
+    Require(second.empty(), std::string("a draw through a second moved table drew wrong pixels: ") + second);
 }
 
 }
@@ -402,35 +396,32 @@ int main(int argc, char** argv) {
         const bool evicted = argc == 2 && std::string(argv[1]) == "--evicted";
         const bool kept = argc == 2 && std::string(argv[1]) == "--kept";
         if (!evicted && !kept) SplitRunsNameTheirSharedWords();
-        bool libraries = false;
         {
             const auto device = OpenVulkanTestDevice();
             if (!device) return VulkanTestSkipped;
-            libraries = device->GraphicsPipelineLibraries();
         }
-        if (!libraries && std::getenv("APS5_NO_GPL") == nullptr) return VulkanTestSkipped;
         if (evicted) {
-            EvictedEntriesServeNoRelocation(libraries);
+            EvictedEntriesServeNoRelocation();
             AgcDriverShutdown_nid_postfix();
-            std::cout << "An evicted draw served no relocation " << (libraries ? "with" : "without") << " graphics pipeline libraries\n";
+            std::cout << "An evicted draw served no relocation\n";
             return 0;
         }
         if (kept) {
-            RelocatingDrawsKeepTheirDonor(libraries);
+            RelocatingDrawsKeepTheirDonor();
             AgcDriverShutdown_nid_postfix();
-            std::cout << "A draw relocated from a cached draw kept it cached " << (libraries ? "with" : "without") << " graphics pipeline libraries\n";
+            std::cout << "A draw relocated from a cached draw kept it cached\n";
             return 0;
         }
-        MovedDataHitsTheCache(libraries);
-        RelocatedDrawsReuseTheirRecipe(libraries);
-        UnrelocatedAliasesStayOut(libraries);
-        MovedForwardedWordReachesStageDataHit(libraries);
+        MovedDataHitsTheCache();
+        RelocatedDrawsReuseTheirRecipe();
+        UnrelocatedAliasesStayOut();
+        MovedForwardedWordReachesStageDataHit();
         if (std::getenv("APS5_VERIFY_DRAW_RECIPE") != nullptr) {
             const auto counters = AgcDriver::DriverDetail::Driver::Get().DrawCacheCounters();
             Require(counters.verifyDecodeMismatches == 0, "the effective relocated draw decode differed from its full decode");
         }
         AgcDriverShutdown_nid_postfix();
-        std::cout << "A draw whose data moved reused the cached draw " << (libraries ? "with" : "without") << " graphics pipeline libraries\n";
+        std::cout << "A draw whose data moved reused the cached draw\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

@@ -185,7 +185,7 @@ void Staged(std::span<std::uint32_t> output, const Launch& launch, const std::ve
     AgcDriver::Graphics::RuntimeSwitches::Assign(RuntimeSwitch::WindowSelects, true);
     Same(Run(output, launch), expected, name + " at the first dispatch with the switch set");
     Require(AgcDriver::VulkanDevice::WindowSelectDispatches() == before, name + ": the first dispatch with the switch set ran the select form before its pipeline was built in the background");
-    AgcDriver::DriverDetail::AwaitLibraryPrebuilds();
+    AgcDriver::DriverDetail::AwaitPrebuilds();
     Same(Run(output, launch), expected, name + " after the background build with the switch set");
     Require(AgcDriver::VulkanDevice::WindowSelectDispatches() == before + (selects ? 1u : 0u), name + (selects ? ": the dispatch after the background build did not run the select form" : ": a program without a register window ran the select form"));
     AgcDriver::Graphics::RuntimeSwitches::Assign(RuntimeSwitch::WindowSelects, false);
@@ -206,12 +206,12 @@ void Oversized() {
     auto output = GuestOutput();
     AgcDriver::Graphics::RuntimeSwitches::Assign(RuntimeSwitch::WindowSelects, false);
     Same(Run(output, {LineCode, 256, 4}), std::vector<std::uint32_t>(OutputWords, Untouched), "a refused dispatch above APS5_MAX_COMPUTE_WORDS");
-    AgcDriver::DriverDetail::AwaitLibraryPrebuilds();
+    AgcDriver::DriverDetail::AwaitPrebuilds();
     const auto ahead = AgcDriver::VulkanDevice::ComputePipelineCounts().ahead;
     const auto selects = AgcDriver::VulkanDevice::WindowSelectDispatches();
     AgcDriver::Graphics::RuntimeSwitches::Assign(RuntimeSwitch::WindowSelects, true);
     Same(Run(output, {WindowCode, 128, 4}), std::vector<std::uint32_t>(OutputWords, Untouched), "a refused register-window dispatch above APS5_MAX_COMPUTE_WORDS");
-    AgcDriver::DriverDetail::AwaitLibraryPrebuilds();
+    AgcDriver::DriverDetail::AwaitPrebuilds();
     AgcDriver::Graphics::RuntimeSwitches::Assign(RuntimeSwitch::WindowSelects, false);
     Require(AgcDriver::VulkanDevice::ComputePipelineCounts().ahead == ahead, "a window-select form above APS5_MAX_COMPUTE_WORDS was built in the background");
     Require(AgcDriver::VulkanDevice::WindowSelectDispatches() == selects, "a window-select form above APS5_MAX_COMPUTE_WORDS was dispatched");

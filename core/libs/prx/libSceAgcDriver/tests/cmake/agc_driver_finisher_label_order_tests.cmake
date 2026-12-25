@@ -5,9 +5,9 @@ if(BUILD_TESTING)
             ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_DRAW_PIPELINE=1;APS5_PIPELINED_DRAWS=32;APS5_PIPELINE_DISPATCH=1;APS5_PROFILE_DRAW=1"
             PASS_REGULAR_EXPRESSION "queued through the finisher, draw phases reported once per draw"
             TIMEOUT 30 SKIP_RETURN_CODE 77 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
-    agc_test_without_pipeline_libraries(
+    set_tests_properties(
         agc_driver_finisher_label_order
         agc_driver_finisher_label_order_draw_pipeline
         agc_driver_finisher_label_order_plan_verify
-        agc_driver_finisher_label_order_profiled)
+        agc_driver_finisher_label_order_profiled PROPERTIES TIMEOUT 60)
 endif()

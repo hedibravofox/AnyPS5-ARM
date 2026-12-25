@@ -2,7 +2,6 @@
 #define CORE_LIBS_PRX_LIBSCEAGCDRIVER_GRAPHICS_INCLUDE_PIPELINE_HPP
 
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/PipelineLibrary.hpp"
 #include <memory>
 #include <optional>
 #include <set>
@@ -25,25 +24,22 @@ public:
     Pipeline(const Context& context, const State& state, const VertexInputLayout& vertexInput, const ShaderResources& resources, std::span<const CompiledShader> shaders);
     Pipeline(const Context& context, const State& state, const VertexInputLayout& vertexInput, const PipelineSetLayouts& resources, std::span<const CompiledShader> shaders);
     ~Pipeline();
-    static bool Prebuild(const Context& context, const State& state, const VertexInputLayout& vertexInput, const PipelineSetLayouts& resources, std::span<const CompiledShader> shaders);
     Pipeline(const Pipeline&) = delete;
     Pipeline& operator=(const Pipeline&) = delete;
     VkPipelineLayout Layout() const;
     void CheckTargets(std::span<const VkImageView> targets, VkExtent2D extent, std::uint32_t layers) const;
     std::vector<VkImageView> BoundViews(std::span<const VkImageView> targets) const;
-    void Begin(CommandState& recording, std::span<const VkImageView> targets, VkExtent2D extent, const State& state, const State* masked = nullptr, bool secondaryContents = false) const;
+    void Begin(CommandState& recording, std::span<const VkImageView> targets, VkExtent2D extent, const State& state, const State* masked = nullptr) const;
     // The same inside a render pass another pipeline of the same attachments began (compatible by
     // construction: the attachment formats alone decide).
     void Continue(CommandState& recording, const State& state, const State* masked = nullptr) const;
     bool SplitsFaces() const { return backFaces != VK_NULL_HANDLE; }
-    bool Optimized() const { return optimized != nullptr && optimized->handle.load() != VK_NULL_HANDLE; }
     void ContinueBackFaces(CommandState& recording, const State& state, const State* masked = nullptr) const;
     bool SplitsSecondChannel() const { return secondChannel != VK_NULL_HANDLE; }
     void ContinueSecondChannel(CommandState& recording, const State& state, const State* masked = nullptr) const;
     const SampleOrder& HostSampleOrder() const { return sampleOrder; }
     bool ReordersSamples() const { return Graphics::ReordersSamples(sampleOrder); }
     bool SampleLocationsEnabled() const { return sampleLocationsEnabled; }
-    bool NarrowLibraryKeys() const { return narrowLibraryKeys; }
     VkFormat DepthFormat() const { return depthFormat; }
     std::uint32_t ColorSlotCount() const { return static_cast<std::uint32_t>(colorSlots.size()); }
     bool BindsColor() const {
@@ -61,7 +57,6 @@ public:
 
 private:
     void release() noexcept;
-    void setLibraryState(CommandState& recording, const State& state) const;
     void setColorWriteMasks(CommandState& recording, const State& state, const State* masked, bool secondChannel) const;
     void setViewports(CommandState& recording, const State& state) const;
     Context context;
@@ -76,14 +71,9 @@ private:
     std::size_t attachments = 0;
     bool depthBounds = false;
     bool depthBias = false;
-    bool libraries = false;
-    bool narrowLibraryKeys = false;
-    bool dynamicDepthBiasEnable = false;
     bool dynamicColorWriteMask = false;
     bool staticDiscard = false;
     std::uint32_t dynamicSlots = 0;
-    std::shared_ptr<OptimizedPipeline> optimized;
-    bool fixedPushSlots = false;
     std::uint32_t passSamples = 1;
     VkFormat depthFormat = VK_FORMAT_UNDEFINED;
     std::vector<std::uint32_t> colorSlots;
@@ -131,7 +121,7 @@ struct DescribedSetLayouts {
 };
 DescribedSetLayouts DescribeSetLayouts(const Context& context, std::span<const CompiledShader> shaders);
 ShaderRecompiler::PipelineIdentity DescribedPipelineIdentity(const ShaderRecompiler::RecompileResult& shader);
-bool SplitsSets(const Context& context, std::span<const CompiledShader> shaders);
+bool SplitsSets(std::span<const CompiledShader> shaders);
 // Destroys the cached pipelines of a device; to be called before the device goes away. Without it,
 // entries of a gone device are recognised by their buffer pool (made and reset with the device, so
 // it tells device instances apart when the loader reuses a VkDevice handle) and forgotten unused.

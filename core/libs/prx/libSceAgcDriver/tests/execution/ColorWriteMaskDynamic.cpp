@@ -1,7 +1,6 @@
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/PipelineLibrary.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
@@ -177,10 +176,6 @@ void Check(VkColorComponentFlags mask, std::string_view what) {
     }
 }
 
-bool SameCounters(const AgcDriver::Graphics::PipelineLibraryCounters& a, const AgcDriver::Graphics::PipelineLibraryCounters& b) {
-    return a.built == b.built && a.linked == b.linked;
-}
-
 PFN_vkCmdSetColorWriteMaskEXT NativeSetMasks = nullptr;
 std::atomic<std::uint64_t> MaskSets{0u};
 std::mutex LastMasksMutex;
@@ -293,18 +288,15 @@ int main() {
         const auto compiled = Compile(*device);
         Draw(*device, compiled, all);
         Check(all, "all channels");
-        const auto counters = AgcDriver::Graphics::PipelineLibraryCountersOf(vkDevice);
         Draw(*device, compiled, redBlue);
         Check(redBlue, "red and blue only");
         Draw(*device, compiled, greenAlpha);
         Check(greenAlpha, "green and alpha only");
         Draw(*device, compiled, all);
         Check(all, "all channels again");
-        const auto after = AgcDriver::Graphics::PipelineLibraryCountersOf(vkDevice);
-        if (dynamic) Require(SameCounters(counters, after), "draws that differ only in their color write mask built or linked another pipeline: linked " + std::to_string(counters.linked) + " -> " + std::to_string(after.linked) + ", fragment output libraries " + std::to_string(counters.built[3]) + " -> " + std::to_string(after.built[3]));
         const bool multisampled = (device->graphicsContext().limits.framebufferColorSampleCounts & Samples) != 0;
         if (dynamic && multisampled) RecordedMasks(*device, compiled, all, redBlue);
-        std::printf("color write mask tests passed (%s, %s, %s)\n", dynamic ? "dynamic write mask" : "write mask in the pipeline", counters.linked != 0 ? "pipeline libraries" : "whole pipelines", !dynamic ? "no recorded draws" : multisampled ? "recorded draws" : "recorded draws skipped: no four-sample color");
+        std::printf("color write mask tests passed (%s, %s)\n", dynamic ? "dynamic write mask" : "write mask in the pipeline", !dynamic ? "no recorded draws" : multisampled ? "recorded draws" : "recorded draws skipped: no four-sample color");
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

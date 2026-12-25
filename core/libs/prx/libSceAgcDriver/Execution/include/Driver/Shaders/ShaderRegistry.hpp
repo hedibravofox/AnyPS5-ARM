@@ -329,11 +329,9 @@ void SubmitRegistrationPreparation(std::function<void()> task, const PreparedSha
 void PrioritizeRegistrationPreparation(PreparedShaders& prepared);
 void AwaitRegistrationPreparation();
 void AwaitReferencedPreparations(const ShaderRegistry& registry, std::span<const std::uint64_t> addresses);
-void SubmitLibraryPrebuild(std::function<void()> task, std::uint64_t program = 0);
-bool LibraryPrebuildsWaiting();
-void PrioritizeLibraryPrebuilds(std::span<const std::uint64_t> programs);
+void SubmitPrebuild(std::function<void()> task);
 void SubmitComputePrebuild(std::function<void()> task);
-void AwaitLibraryPrebuilds();
+void AwaitPrebuilds();
 void CloseRegistrationPreparation();
 unsigned RegistrationPreparationThreads();
 std::optional<std::size_t> RegistrationPreparationsPending();

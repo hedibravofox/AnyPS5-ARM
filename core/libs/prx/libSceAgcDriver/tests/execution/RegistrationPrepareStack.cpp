@@ -64,7 +64,7 @@ int main() {
     try {
         AgcDriver::DriverDetail::Driver::Get();
         CheckPool("registration preparation", [](std::function<void()> task) { AgcDriver::DriverDetail::SubmitRegistrationPreparation(std::move(task)); });
-        CheckPool("library prebuild", [](std::function<void()> task) { AgcDriver::DriverDetail::SubmitLibraryPrebuild(std::move(task)); });
+        CheckPool("prebuild", [](std::function<void()> task) { AgcDriver::DriverDetail::SubmitPrebuild(std::move(task)); });
         const char* prebuildThreads = std::getenv("APS5_PREBUILD_THREADS");
         const auto started = std::max(2u, std::thread::hardware_concurrency() / 2u) + (prebuildThreads != nullptr ? std::max(1u, static_cast<unsigned>(std::strtoul(prebuildThreads, nullptr, 10))) : std::max(2u, std::thread::hardware_concurrency() / 2u));
         const auto live = AgcDriver::DriverDetail::RegistrationPreparationThreads();

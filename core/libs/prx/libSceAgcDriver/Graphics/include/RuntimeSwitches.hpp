@@ -29,7 +29,6 @@ enum class RuntimeSwitch : std::size_t {
     NoTargetMemoOverlapCache,
     NoStagePoolReuse,
     IndexInPlaceBehindWriter,
-    WideLibraryKeys,
     NoWideTableCopyHle,
     NoSampledLookupMemo,
     NoDccMipFastClear,

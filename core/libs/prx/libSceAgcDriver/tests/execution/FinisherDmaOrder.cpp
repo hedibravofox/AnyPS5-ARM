@@ -114,13 +114,10 @@ unsigned Brightest() {
 
 int main() {
     try {
-        bool libraries = false;
         {
             const auto device = OpenVulkanTestDevice();
             if (!device) return VulkanTestSkipped;
-            libraries = device->GraphicsPipelineLibraries();
         }
-        if (!libraries && std::getenv("APS5_NO_GPL") == nullptr) return VulkanTestSkipped;
         using AgcDriver::DriverDetail::DrawFinisher;
         const bool finisher = DrawFinisher::Enabled() && DrawFinisher::Overlap();
         Registered(VertexHeader, VertexCode.data(), sizeof(VertexCode), 2);

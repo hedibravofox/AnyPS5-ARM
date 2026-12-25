@@ -217,7 +217,7 @@ auto ObservedFunction(const TMember& member) {
     else return member;
 }
 
-using PassObserver = void (*)(const AgcDriver::Metal::PassTargets& targets, VkSubpassContents contents);
+using PassObserver = void (*)(const AgcDriver::Metal::PassTargets& targets);
 
 inline PassObserver& BegunPassObserver() {
     static thread_local PassObserver observer = nullptr;
@@ -527,12 +527,12 @@ const AgcDriver::Metal::TestHooks* MockBufferHooks() {
             MockCommand<PFN_vkCmdDispatchIndirect>(Proc, "vkCmdDispatchIndirect")(commands, arguments, offset);
             return true;
         },
-        .beginPass = +[](VkCommandBuffer commands, const AgcDriver::Metal::PassTargets& targets, VkSubpassContents contents) {
-            if (BegunPassObserver() != nullptr) BegunPassObserver()(targets, contents);
+        .beginPass = +[](VkCommandBuffer commands, const AgcDriver::Metal::PassTargets& targets) {
+            if (BegunPassObserver() != nullptr) BegunPassObserver()(targets);
             if (!IsMockHandle(commands)) return false;
             VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
             begin.renderArea.extent = {targets.width, targets.height};
-            return RouteUnobservedCommand<PFN_vkCmdBeginRenderPass>(Proc, "vkCmdBeginRenderPass", commands, &begin, contents);
+            return RouteUnobservedCommand<PFN_vkCmdBeginRenderPass>(Proc, "vkCmdBeginRenderPass", commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
         },
         .endRenderPass = +[](VkCommandBuffer commands) {
             return RouteUnobservedCommand<PFN_vkCmdEndRenderPass>(Proc, "vkCmdEndRenderPass", commands);
@@ -588,9 +588,6 @@ const AgcDriver::Metal::TestHooks* MockBufferHooks() {
             const RoutedCommandGuard routing;
             found(commands, static_cast<std::uint32_t>(attachments.size()), attachments.data(), static_cast<std::uint32_t>(rects.size()), rects.data());
             return true;
-        },
-        .executeCommands = +[](VkCommandBuffer commands, std::span<const VkCommandBuffer> secondaries) {
-            return RouteCommand<PFN_vkCmdExecuteCommands>(Proc, "vkCmdExecuteCommands", &AgcDriver::Graphics::DeviceFunctions::cmdExecuteCommands, commands, static_cast<std::uint32_t>(secondaries.size()), secondaries.data());
         },
         .drawMeshTasks = +[](VkCommandBuffer commands, std::uint32_t x, std::uint32_t y, std::uint32_t z) {
             return RouteUnobservedCommand<PFN_vkCmdDrawMeshTasksEXT>(Proc, "vkCmdDrawMeshTasksEXT", commands, x, y, z);

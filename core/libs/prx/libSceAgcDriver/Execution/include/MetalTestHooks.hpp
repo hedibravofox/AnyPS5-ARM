@@ -38,7 +38,7 @@ struct TestHooks {
     bool (*pushConstants)(VkCommandBuffer commands, std::uint32_t offset, std::span<const std::byte> bytes) = nullptr;
     bool (*dispatch)(VkCommandBuffer commands, std::uint32_t baseX, std::uint32_t baseY, std::uint32_t baseZ, std::uint32_t x, std::uint32_t y, std::uint32_t z) = nullptr;
     bool (*dispatchIndirect)(VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset) = nullptr;
-    bool (*beginPass)(VkCommandBuffer commands, const PassTargets& targets, VkSubpassContents contents) = nullptr;
+    bool (*beginPass)(VkCommandBuffer commands, const PassTargets& targets) = nullptr;
     bool (*endRenderPass)(VkCommandBuffer commands) = nullptr;
     bool (*bindVertexBuffers)(VkCommandBuffer commands, std::uint32_t first, std::span<const VkBuffer> buffers, std::span<const VkDeviceSize> offsets) = nullptr;
     bool (*bindIndexBuffer)(VkCommandBuffer commands, VkBuffer indices, std::uint64_t offset, VkIndexType type) = nullptr;
@@ -54,7 +54,6 @@ struct TestHooks {
     bool (*setDepthBias)(VkCommandBuffer commands, float constant, float clamp, float slope) = nullptr;
     bool (*setDepthBounds)(VkCommandBuffer commands, float minimum, float maximum) = nullptr;
     bool (*clearAttachments)(VkCommandBuffer commands, std::span<const VkClearAttachment> attachments, std::span<const VkClearRect> rects) = nullptr;
-    bool (*executeCommands)(VkCommandBuffer commands, std::span<const VkCommandBuffer> secondaries) = nullptr;
     bool (*drawMeshTasks)(VkCommandBuffer commands, std::uint32_t x, std::uint32_t y, std::uint32_t z) = nullptr;
     bool (*drawMeshTasksIndirect)(VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset, std::uint32_t count, std::uint32_t stride) = nullptr;
     bool (*drawIndirectCount)(VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset, VkBuffer counts, std::uint64_t countOffset, std::uint32_t maximum, std::uint32_t stride) = nullptr;

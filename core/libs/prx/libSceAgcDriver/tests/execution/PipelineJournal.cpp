@@ -787,7 +787,6 @@ void EvictionWatermarkTests() {
         device->WaitForPipelineJournalReplay();
         for (std::uint32_t salt = 8; salt <= 10; ++salt) {
             auto result = CompileCompute(*device, ComputeCode(salt), words, 32);
-            result.msl = ShaderRecompiler::SharedSpirv{};
             result.shaderDataUserWords.clear();
             std::vector<std::byte> module;
             ShaderRecompiler::ShaderDiskCache::EncodeResult(result, module);

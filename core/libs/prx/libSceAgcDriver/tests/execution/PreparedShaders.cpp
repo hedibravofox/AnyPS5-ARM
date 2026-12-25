@@ -947,12 +947,22 @@ void RegisteredVertexWorkgroup(const ShaderRecompiler::SpirvTarget& target, bool
         header.shader.user_data = nullptr;
         AgcDriverRegisterShader_nid_postfix(&header.shader);
         header.specials.vgt_shader_stages_en.value = 0;
-        const bool narrowSync = target.subgroupSize < 64u && std::getenv("APS5_SYNC_SHADER_PREPARE") != nullptr && std::getenv("APS5_LAZY_SHADER_PREPARE") == nullptr;
-        if (narrowSync) ExpectFailure([&] { AgcDriverRegisterShader_nid_postfix(&header.shader); }, "v_readlane_b32 of lane 63 is outside");
-        else AgcDriverRegisterShader_nid_postfix(&header.shader);
+        AgcDriverRegisterShader_nid_postfix(&header.shader);
         header.shader.user_data = &header.userData;
+        const bool narrowSync = target.subgroupSize < 64u && std::getenv("APS5_SYNC_SHADER_PREPARE") != nullptr && std::getenv("APS5_LAZY_SHADER_PREPARE") == nullptr;
         if (narrowSync) {
-            ExpectFailure([&] { AgcDriverRegisterShader_nid_postfix(&header.shader); }, "v_readlane_b32 of lane 63 is outside");
+            AgcDriverRegisterShader_nid_postfix(&header.shader);
+            const auto registry = AgcDriver::DriverDetail::Driver::Get().RegisteredShaders();
+            Require(registry != nullptr, "the narrow program published no shader registry");
+            const auto snapshot = AgcDriver::DriverDetail::RegisteredHeader(*registry, &header.shader);
+            Require(snapshot != nullptr, "the narrow program published no snapshot");
+            std::lock_guard lock(snapshot->prepared->mutex);
+            Require(!snapshot->prepared->entries.empty(), "the narrow program was not prepared at registration");
+            for (const auto& entry : snapshot->prepared->entries) {
+                Require(entry.handle != nullptr, "the narrow program's preparation failed at registration");
+                const auto& artifact = ShaderRecompiler::GetPreparedArtifact(*entry.handle);
+                Require(artifact.msl.empty() && artifact.mslRefusal.find("v_readlane_b32 of lane 63 is outside") != std::string::npos, "the narrow program was not refused for its lane read");
+            }
         }
         std::cout << "registered NGG preparation deferral passed; subgroup=" << target.subgroupSize << '\n';
         return;

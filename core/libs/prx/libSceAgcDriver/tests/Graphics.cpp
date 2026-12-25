@@ -133,6 +133,12 @@ void expectFailure(TAction action, std::string_view reason) {
     throw std::runtime_error("expected graphics rejection: " + std::string(reason));
 }
 
+void expectMetalRefusal(const ShaderRecompiler::RecompileRequest& request, std::string_view reason) {
+    const auto result = ShaderRecompiler::Recompile(request);
+    Require(result.msl.empty(), "a program was written as Metal text instead of refused: " + std::string(reason));
+    Require(result.mslRefusal.find(reason) != std::string::npos, "unexpected Metal refusal: " + result.mslRefusal);
+}
+
 void inactiveVertexPointSizeTests() {
     const auto pointSizeState = [] {
         auto queue = makeState();
@@ -11954,7 +11960,7 @@ void metalMergeRefusalTests() {
         ShaderPixelInputInfo pixel{};
         pixel.merges.emplace_back();
         change(pixel);
-        const auto check = [&] { ShaderRecompiler::CheckMslTargetMerges(pixel, (program & ExportsDepth) != 0u, (program & ExportsStencil) != 0u, (program & WritesMemory) != 0u); };
+        const auto check = [&] { ShaderRecompiler::CheckMslTargetMerges(pixel, (program & ExportsDepth) != 0u, (program & ExportsStencil) != 0u, (program & WritesMemory) != 0u, true); };
         try {
             if (refusal != nullptr) expectFailure(check, refusal);
             else check();
@@ -11962,6 +11968,9 @@ void metalMergeRefusalTests() {
             throw std::runtime_error(std::string("a Metal color target merge beside ") + what + ": " + error.what());
         }
     }
+    ShaderPixelInputInfo merging{};
+    merging.merges.emplace_back();
+    expectFailure([&] { ShaderRecompiler::CheckMslTargetMerges(merging, false, false, false, false); }, "needs the fragmentShaderPixelInterlock feature, which the device lacks");
 }
 
 void uintTargetTests() {
@@ -12256,13 +12265,13 @@ void unorm4_4_4_4TargetTests() {
         killing.context.pixel->earlyZ = false;
         static_cast<void>(requireMetalMerge(killing, "a killing 4_4_4_4 merge program under late tests of a draw without depth or stencil writes"));
         killing.context.pixel->targetMerges.at(0).depthStencilWrites = true;
-        expectFailure([&] { static_cast<void>(ShaderRecompiler::Recompile(killing)); }, "kills pixels under late tests of a draw writing depth or stencil");
+        expectMetalRefusal(killing, "kills pixels under late tests of a draw writing depth or stencil");
         auto earlyKilling = killing;
         earlyKilling.context.pixel->earlyZ = true;
         static_cast<void>(requireMetalMerge(earlyKilling, "a killing 4_4_4_4 merge program under early tests"));
         auto exporting = merging;
         exporting.context.pixel->depthExportEnable = true;
-        expectFailure([&] { static_cast<void>(ShaderRecompiler::Recompile(exporting)); }, "exports depth");
+        expectMetalRefusal(exporting, "exports depth");
         alignas(16) static std::array<std::uint32_t, 4> counted{};
         static const std::array<std::uint32_t, 4> counter{static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(counted.data())), static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(counted.data()) >> 32u) & 0xffffu, 16u, 0x31016facu};
         constexpr std::array<std::uint32_t, 6> countingCode{0x7e000281u, 0xe0c80000u, 0x80000000u, 0xf800180fu, 0x07060504u, 0xbf810000u};
@@ -12276,7 +12285,7 @@ void unorm4_4_4_4TargetTests() {
         counting.context.pixel->earlyZ = false;
         static_cast<void>(requireMetalMerge(counting, "a counting 4_4_4_4 merge program of a draw without depth or stencil tests"));
         counting.context.pixel->targetMerges.at(0).depthStencilTests = true;
-        expectFailure([&] { static_cast<void>(ShaderRecompiler::Recompile(counting)); }, "writes guest memory (stores, atomics or GDS) under late tests");
+        expectMetalRefusal(counting, "writes guest memory (stores, atomics or GDS) under late tests");
         counting.context.pixel->earlyZ = true;
         Require(CountText(requireMetalMerge(counting, "a counting 4_4_4_4 merge program under early tests"), "atomic_fetch_add_explicit(") == 1u, "a 4_4_4_4 merge whose shader adds to a counter under early tests did not keep its one atomic add beside the merge");
         constexpr std::array<std::uint32_t, 9> gdsReadCode{0xbefc03ffu, 0x00000100u, 0x7e000280u, 0xd8da0000u, 0x04000000u, 0xbf8c0000u, 0xf800180fu, 0x07060504u, 0xbf810000u};
@@ -12288,7 +12297,7 @@ void unorm4_4_4_4TargetTests() {
         constexpr std::array<std::uint32_t, 9> gdsAddCode{0xbefc03ffu, 0x00000100u, 0x7e000280u, 0xd8020000u, 0x00000000u, 0xbf8c0000u, 0xf800180fu, 0x07060504u, 0xbf810000u};
         auto gdsAdding = gdsReading;
         gdsAdding.shader.code = gdsAddCode;
-        expectFailure([&] { static_cast<void>(ShaderRecompiler::Recompile(gdsAdding)); }, "writes guest memory (stores, atomics or GDS) under late tests");
+        expectMetalRefusal(gdsAdding, "writes guest memory (stores, atomics or GDS) under late tests");
         auto lateMerge = counting;
         lateMerge.context.pixel->earlyZ = false;
         lateMerge.context.pixel->targetMerges = {};

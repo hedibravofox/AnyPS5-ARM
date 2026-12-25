@@ -15,6 +15,7 @@
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
 #include "RuntimeAbi.hpp"
 #include "BdaAbi.hpp"
+#include "DeviceFeature.hpp"
 #include "ImageTableAbi.hpp"
 #include "SplitStateAbi.hpp"
 #include "PipelineSpecialization.hpp"
@@ -8508,7 +8509,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (!pixel.merges.empty()) {
             if (pixel.mergeSamples > 1u) throw MslNotYet("multisampled color target merge");
             const auto exports = [&](StageOutputKind kind) { return std::ranges::any_of(program.Info().outputs, [&](const auto& output) { return output.kind == kind; }); };
-            CheckMslTargetMerges(pixel, exports(StageOutputKind::Depth), exports(StageOutputKind::StencilRef), WritesResources(false));
+            CheckMslTargetMerges(pixel, exports(StageOutputKind::Depth), exports(StageOutputKind::StencilRef), WritesResources(false), std::ranges::find(target.supportedCapabilities, DeviceFeature::FragmentShaderPixelInterlock) != target.supportedCapabilities.end());
             PrepareMerges();
         }
         if (pixel.psOrderedPixelShader) throw MslNotYet("ordered pixel shader");

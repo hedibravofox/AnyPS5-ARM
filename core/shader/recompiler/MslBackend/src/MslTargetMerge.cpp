@@ -161,7 +161,7 @@ std::string_view MslTargetMergePrelude() {
     return Prelude;
 }
 
-void CheckMslTargetMerges(const ShaderPixelInputInfo& pixel, bool writesDepth, bool writesStencil, bool writesGuestMemory) {
+void CheckMslTargetMerges(const ShaderPixelInputInfo& pixel, bool writesDepth, bool writesStencil, bool writesGuestMemory, bool pixelInterlock) {
     const auto& first = pixel.merges.front();
     const std::string name = first.blend.enabled ? "blending into an unclamped normalized color target" : first.blendControl != 0u ? "blending into an 11_11_10 float color target" : "a partial write of a packed color target";
     if (writesDepth || writesStencil || pixel.psDepthExportEnable || pixel.psSampleMaskExportEnable || pixel.psStencilRefExportEnable || pixel.psAlphaToCoverage || pixel.QuadMasked() || (pixel.psPixelKillEnable && !pixel.psEarlyZ && pixel.mergeDepthStencilWrites)) {
@@ -170,6 +170,7 @@ void CheckMslTargetMerges(const ShaderPixelInputInfo& pixel, bool writesDepth, b
     if (!pixel.psEarlyZ && pixel.mergeDepthStencilTests && writesGuestMemory) {
         throw std::runtime_error(name + " merges inside the pixel shader after early depth and stencil tests, which a shader that writes guest memory (stores, atomics or GDS) under late tests cannot use: the pixels the tests reject would still write it");
     }
+    if (!pixelInterlock) throw std::runtime_error(name + " needs the fragmentShaderPixelInterlock feature, which the device lacks");
 }
 
 std::string MslMergeArguments(const std::vector<MslMergeTexture>& textures) {

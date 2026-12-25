@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <stdexcept>
-#include <string_view>
+#include <string>
 
 int main() {
     using namespace ShaderRecompiler;
@@ -24,10 +24,10 @@ int main() {
     request.layout.pushConstantSizeBytes = 128;
     request.useCache = false;
     try {
-        static_cast<void>(Recompile(request));
-        std::fprintf(stderr, "a pixel shader exporting a position recompiled\n");
+        const auto result = Recompile(request);
+        if (result.msl.empty() && result.mslRefusal == "pixel output 0") return 0;
+        std::fprintf(stderr, "a pixel shader exporting a position was not refused as one: %s\n", result.msl.empty() ? result.mslRefusal.c_str() : "it has a Metal text");
     } catch (const std::runtime_error& error) {
-        if (std::string_view(error.what()).find("vertex input info is missing for a position export") != std::string_view::npos) return 0;
         std::fprintf(stderr, "unexpected error: %s\n", error.what());
     }
     return 1;

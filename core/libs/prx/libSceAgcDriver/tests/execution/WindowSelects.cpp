@@ -93,7 +93,8 @@ void Forms(AgcDriver::VulkanDevice& device) {
     const auto plain = Compile(device, window, false, &selects);
     Require(!selects, "the register-window program compiled the select form without the request");
     const auto selected = Compile(device, window, true, &selects);
-    Require(selects && selected != plain, "the register-window program did not compile the select form when requested");
+    Require(selects, "the register-window program did not compile the select form when requested");
+    Require(selected == plain, "the select form of the register-window program has another Metal text than the plain form");
     std::printf("form window array %016llx selects %016llx\n", static_cast<unsigned long long>(plain), static_cast<unsigned long long>(selected));
 }
 

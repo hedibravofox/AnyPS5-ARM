@@ -29,7 +29,7 @@ ShaderPixelInputInfo PartialWrite() {
 
 bool Refused(const ShaderPixelInputInfo& pixel, bool depth = false, bool stencil = false, bool memory = false) {
     try {
-        CheckMslTargetMerges(pixel, depth, stencil, memory);
+        CheckMslTargetMerges(pixel, depth, stencil, memory, true);
         return false;
     } catch (const std::runtime_error&) {
         return true;

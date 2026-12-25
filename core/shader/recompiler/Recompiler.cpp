@@ -1227,6 +1227,27 @@ std::shared_ptr<PreparedBindingPlan> preparedBindingPlan(const CompiledVariant& 
     return plan;
 }
 
+void requireColorOutputs(const ShaderInfo& info, const ShaderPixelStageInfo& pixel, std::span<const PipelineSpecializationConstant> constants) {
+    const auto value = [&](std::uint32_t id) {
+        const auto found = std::ranges::find(constants, id, &PipelineSpecializationConstant::id);
+        return found == constants.end() ? 0u : found->value;
+    };
+    const bool dualSource = value(PipelineSpecialization::DualSourceBlend) != 0u;
+    const bool reversed = value(PipelineSpecialization::ReversedBlend) != 0u;
+    const auto colors = std::ranges::count(info.outputs, StageOutputKind::Mrt, &StageOutput::kind);
+    for (const auto& output : info.outputs) {
+        if (output.kind != StageOutputKind::Mrt || output.index >= pixel.targetOutputMode.size()) continue;
+        const bool uintOutput = pixel.targetOutputMode[output.index] == 7u;
+        const bool packed = value(PipelineSpecialization::ExportPackingBase + output.index) != 0u;
+        if (uintOutput && packed) throw std::runtime_error("fragment output " + std::to_string(output.location) + " has no color export packing path");
+        if (output.location == 1u && dualSource && packed) throw std::runtime_error("the second dual-source blend color cannot be packed");
+        if (output.location != 0u || !reversed) continue;
+        if (uintOutput || packed) throw std::runtime_error("reversed-order blending needs a float4 MRT0 output");
+        if (dualSource) throw std::runtime_error("reversed-order blending cannot be combined with dual-source blending");
+        if (colors != 1) throw std::runtime_error("reversed-order blending needs MRT0 to be the only color output");
+    }
+}
+
 std::uint64_t specializationIdOf(std::uint64_t variantId, std::span<const PipelineSpecializationConstant> constants) {
     if (constants.empty()) return 0u;
     std::vector<std::uint64_t> key{variantId};
@@ -1423,6 +1444,7 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
                 entry->bindings = plan->bindings;
                 return;
             }
+            if (request.context.pixel) requireColorOutputs(variant.info.info, *request.context.pixel, constants);
             verifyMslText(artifact, request);
             const auto reached = slotsFromText(artifact, constants);
             if (variant.bindings.layout.UsesPushData() && !reached.readsPushData && variant.bindings.layout.ImageKindDword() != 0u) throw std::runtime_error("specialization removed the prepared push constant interface");

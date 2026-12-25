@@ -6396,6 +6396,7 @@ VulkanDevice::IndirectOutcome VulkanDevice::dispatch(const ShaderRecompiler::Rec
     else std::snprintf(groupsText, sizeof(groupsText), "%ux%ux%u", x, y, z);
     APS5_LOG_OUT_DEBUG("Dispatch groups=%s moduleWords=%zu bindings=%zu pushConstants=%zu", groupsText, shader.ModuleWords().size(), shader.bindings.size(), shader.pushConstants.size());
     if (!shader.HasModule()) {
+        ShaderRecompiler::RequireMetalText(ShaderRecompiler::IrShaderStage::Compute, shader.ModuleHash().low, programAddress, shader.mslRefusal);
         throw std::runtime_error("Vulkan dispatch: the compute shader has no module");
     }
     const std::array<Graphics::CompiledShader, 1> shaders{{{ShaderRecompiler::ShaderStage::Compute, &shader, 0, registeredImageViews}}};

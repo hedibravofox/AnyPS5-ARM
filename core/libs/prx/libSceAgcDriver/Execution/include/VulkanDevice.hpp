@@ -428,7 +428,7 @@ private:
     static constexpr std::uint32_t SplitSelectCountWords = SplitSelectTargetWords + 2u * SplitSelectMaxTargets;
     static constexpr std::uint32_t SplitSelectArgumentWords = SplitSelectCountWords + SplitSelectMaxTargets + 4u;
     static constexpr std::uint32_t SplitSelectWords = SplitSelectArgumentWords + 4u * (SplitSelectMaxTargets + 1u);
-    void recordSplitSelect(const Graphics::Context& context, VkCommandBuffer commands, VkDescriptorSet stateSet, const SplitSlice& slice, std::uint64_t listBase);
+    void recordSplitSelect(const Graphics::Context& context, VkCommandBuffer commands, const Graphics::DeviceBuffer& stateWords, const SplitSlice& slice, std::uint64_t listBase);
     std::optional<SplitSlice> splitSlice;
     friend struct VulkanDeviceTestAccess;
     std::pair<VkBuffer, std::uint64_t> scratchPoolHeader(const ShaderRecompiler::RecompileResult& shader) const;

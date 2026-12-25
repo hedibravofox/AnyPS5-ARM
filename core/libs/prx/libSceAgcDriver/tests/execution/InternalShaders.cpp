@@ -1569,7 +1569,7 @@ void splitSelect(const Context& context) {
         bool unknown;
     };
     constexpr std::array<Case, 6> cases{{{64, 5, 200, 0, 12800, false}, {32, 40, 150, 10, 4800, false}, {64, 64, 130, 100, 8000, false}, {64, 5, 200, 0, 12800, true}, {8, 1, 64, 0, 512, false}, {1, 33, 300, 7, 300, false}}};
-    const std::vector<std::vector<VkDescriptorType>> bindings{{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}};
+    const std::vector<std::vector<VkDescriptorType>> bindings{{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}};
     const PushProgram program(context, SPLIT_SELECT_MSL, 32, {64, 1, 1}, bindings);
     Random random(0x5be0cd19u);
     for (std::size_t index = 0; index < cases.size(); ++index) {
@@ -1622,7 +1622,7 @@ void splitSelect(const Context& context) {
         Buffer state(context, stateWords * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
         Buffer selected(context, SelectWords * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
         program.Bind(0, 0, state);
-        program.Bind(1, 0, selected);
+        program.Bind(0, 1, selected);
         const auto run = [&](const Words& from, std::uint32_t mode, std::uint32_t groups) {
             std::memcpy(state.Bytes().data(), from.data(), stateWords * 4u);
             std::memcpy(selected.Bytes().data(), from.data() + stateWords, SelectWords * 4u);

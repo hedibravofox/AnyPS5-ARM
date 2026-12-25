@@ -16,15 +16,17 @@ A game's x86-64 code is translated once, when its app is made. Design: [NATIVE_A
 | 🔧 | The instructions and system functions that further games need. |
 | 🔧 | The tests that fail only in the arm64 build, listed in [ctest-known-failures.txt](../.github/mac-ci/ctest-known-failures.txt). |
 
-## 1. Remove SPIR-V 🔧
+## 1. Remove SPIR-V ✅
 
 | | Step |
 |---|---|
 | ✅ | The recompiler writes Metal's shading language itself, by default. |
-| 🔧 | The operations that programs and tests use and that still go through SPIR-V, tessellation among them. |
-| 🔧 | What the driver still reads from the SPIR-V version of a shader, such as its list of resources. |
-| 🔧 | The tests that check SPIR-V text check Metal text instead. |
-| ⏭️ | SPIR-V, its writer and its libraries go. An operation still missing then stops the program with an error that names it. |
+| ✅ | No shader takes the route through SPIR-V any more, tessellation included. |
+| ✅ | The driver reads what it needs, such as the list of resources, from the Metal version of a shader. |
+| ✅ | The tests check Metal text. |
+| ✅ | The SPIR-V writer and the libraries it needed are gone. An operation without a Metal version stops the program with an error that names it. |
+
+Old names such as `SpirvTarget` are still in the source. They go with the Vulkan layer in step 2.
 
 ## 2. Direct Metal 🔧
 
@@ -32,7 +34,8 @@ A game's x86-64 code is translated once, when its app is made. Design: [NATIVE_A
 |---|---|
 | ✅ | Graphics run on an in-tree Vulkan subset written on Metal, without MoltenVK. |
 | 🔧 | The window and the leftovers of MoltenVK. |
-| ⏭️ | Render passes, pipelines, images and memory, command recording and presentation, one group at a time. |
+| ✅ | Vulkan's render passes, framebuffers and pipeline libraries. The driver begins each Metal pass from the images it draws to. |
+| 🔧 | The rest of the pipelines, images and memory, command recording and presentation, one group at a time. |
 | ⏭️ | The Vulkan layer, its headers and names go. |
 
 ## 3. The app on this engine 🔧

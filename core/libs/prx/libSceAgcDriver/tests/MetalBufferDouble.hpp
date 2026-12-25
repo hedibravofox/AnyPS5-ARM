@@ -81,6 +81,13 @@ inline bool IsMockHandle(const void* handle) {
     return reinterpret_cast<std::uintptr_t>(handle) < (std::uintptr_t{1} << 32u);
 }
 
+inline bool IsMockDevice(VkDevice device) {
+    if (IsMockHandle(device)) return true;
+    auto& devices = RegisteredMockBufferDevices();
+    std::lock_guard lock(devices.mutex);
+    return devices.procs.contains(device);
+}
+
 inline std::atomic<PFN_vkGetDeviceProcAddr>& MockCommandProc() {
     static std::atomic<PFN_vkGetDeviceProcAddr> proc{nullptr};
     return proc;
@@ -466,7 +473,7 @@ struct RoutedSubmitCalls {
     }
 
     static bool Make(VkDevice device, VkCommandBuffer& commands) {
-        if (!IsMockHandle(device)) return false;
+        if (!IsMockDevice(device)) return false;
         VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
         allocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         allocation.commandBufferCount = 1;

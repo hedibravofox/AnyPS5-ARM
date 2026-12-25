@@ -961,7 +961,7 @@ void RegisteredVertexWorkgroup(const ShaderRecompiler::SpirvTarget& target, bool
             for (const auto& entry : snapshot->prepared->entries) {
                 Require(entry.handle != nullptr, "the narrow program's preparation failed at registration");
                 const auto& artifact = ShaderRecompiler::GetPreparedArtifact(*entry.handle);
-                Require(artifact.msl.empty() && artifact.mslRefusal.find("v_readlane_b32 of lane 63 is outside") != std::string::npos, "the narrow program was not refused for its lane read");
+                Require(artifact.msl.empty() && artifact.mslRefusal == "LDS in a vertex function", "the narrow program was not refused for its LDS access");
             }
         }
         std::cout << "registered NGG preparation deferral passed; subgroup=" << target.subgroupSize << '\n';

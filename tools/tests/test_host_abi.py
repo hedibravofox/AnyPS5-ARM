@@ -1,13 +1,18 @@
 from pathlib import Path
+import contextlib
+import io
 import shlex
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/translator"))
 import host_abi as tool
+
+APPLE_CLANG = unittest.skipUnless(sys.platform == "darwin", "needs Apple's clang, which compiles for arm64 and x86-64 macOS")
 
 LONG_DOUBLE = """#include "prx/libc/include/X87LongDouble.hpp"
 #include <mach/mach.h>
@@ -42,6 +47,7 @@ class HostAbiTests(unittest.TestCase):
         text = 'int f(void) __asm__("_g");\nint h() { asm volatile("a:)" : "=r"(x)\n : "r"(y)); char c = \':\'; return 1\'000; }\nasm(".text");\n'
         self.assertEqual(tool.without_assembly(text), 'int f(void) __asm__("_g");\nint h() { \n; char c = \':\'; return 1\'000; }\nasm(".text");\n')
 
+    @APPLE_CLANG
     def test_libc_long_double_is_the_compilers_own_for_the_guest(self):
         source = self.root / "scaled.cpp"
         source.write_text(LONG_DOUBLE)
@@ -53,12 +59,31 @@ class HostAbiTests(unittest.TestCase):
         self.assertEqual(guest[1]["Scaled_nid_postfix"]["result"], "x86_fp80")
         self.assertNotIn("x86_fp80", host[1]["Scaled_nid_postfix"]["result"])
 
+    @APPLE_CLANG
     def test_a_source_that_does_not_compile_ends_the_run_without_a_table(self):
         (self.root / "tables.c").write_text("old")
         result, output = self.tables("broken.c", "int Broken(void) { return missing; }\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("broken.c: arm64:", result.stderr)
         self.assertFalse(output.exists())
+
+    def test_one_source_that_fails_on_either_side_leaves_no_table(self):
+        output, report = self.root / "tables.c", self.root / "tables.txt"
+        lowered = tool.definitions_of("define void @Good_nid_postfix() {\n")
+        for side in ("arm64", "x86-64"):
+            with self.subTest(side=side):
+                output.write_text("old")
+                outcomes = {"good.c": (lowered, lowered, None), "bad.c": (None, None, f"{side}: error: broken")}
+                compare = lambda entry, macros: (entry["file"], *outcomes[Path(entry["file"]).name])
+                errors = io.StringIO()
+                with mock.patch.object(tool, "guest_macros", list), mock.patch.object(tool, "compare", compare), contextlib.redirect_stderr(errors), \
+                     mock.patch.object(sys, "argv", ["host_abi.py", str(output), "--report", str(report), "--jobs", "1", "--sources", str(self.root / "good.c"), str(self.root / "bad.c")]):
+                    with self.assertRaises(SystemExit) as stopped:
+                        tool.main()
+                self.assertIn("1 of 2 sources do not compile", str(stopped.exception.code))
+                self.assertIn(f"bad.c: {side}: error: broken", errors.getvalue())
+                self.assertIn(f"bad.c: {side}: error: broken", report.read_text())
+                self.assertFalse(output.exists())
 
 
 if __name__ == "__main__":

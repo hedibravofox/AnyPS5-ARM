@@ -296,6 +296,10 @@ def main():
     checked = subprocess.run([str(build / "state-addresses-test")], capture_output=True, text=True)
     failures = int(checked.returncode != 0)
     print("FAIL state-addresses: " + checked.stderr.strip() if failures else "PASS state-addresses")
+    checked = subprocess.run([sys.executable, str(HERE.parents[1] / "tests/test_host_abi.py")], capture_output=True, text=True)
+    complete = checked.returncode == 0 and "skipped=" not in checked.stderr
+    print("PASS calling-tables" if complete else "FAIL calling-tables: " + checked.stderr.strip())
+    failures += not complete
     for name, build_fixture, expected_exit, expected_output, *host in cases:
         host = host[0] if host else None
         directory = work / name
@@ -307,7 +311,7 @@ def main():
             error = switch_error(build, directory, name)
         print(f"{'PASS' if error is None else 'FAIL'} {name}" + ("" if error is None else f": {error}"))
         failures += error is not None
-    print(f"Native fixtures: {len(cases) + 1 - failures}/{len(cases) + 1}")
+    print(f"Native fixtures: {len(cases) + 2 - failures}/{len(cases) + 2}")
     if failures:
         raise SystemExit(f"{failures} native fixture(s) failed; their files are in {work}")
     if temporary:

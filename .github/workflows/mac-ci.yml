@@ -9,7 +9,8 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: '41 3 * * *'
+    - cron: '47 1 * * *'
+      timezone: Europe/Paris
   workflow_dispatch:
 
 permissions:
@@ -40,9 +41,12 @@ jobs:
     name: Changed parts
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
     outputs:
-      engine: ${{ steps.filter.outputs.engine }}
-      launcher: ${{ steps.filter.outputs.launcher }}
+      engine: ${{ steps.already.outputs.passed == 'true' && 'false' || steps.filter.outputs.engine }}
+      launcher: ${{ steps.launcher.outputs.passed == 'true' && 'false' || steps.filter.outputs.launcher }}
       own: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       # The pull request's merge commit (or the pushed commit) and its first parent are enough to list
@@ -70,12 +74,29 @@ jobs:
             echo "launcher=$(match '^tools/macos/|^tools/release/')"
           } | tee -a "$GITHUB_OUTPUT"
 
+      - id: already
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/mac-ci/already-passed.sh mac-ci.yml 'Engine (macOS arm64, native)' schedule workflow_dispatch >> "$GITHUB_OUTPUT"
+
+      - id: launcher
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/mac-ci/already-passed.sh mac-ci.yml 'Mac launcher (swift test)' schedule workflow_dispatch push >> "$GITHUB_OUTPUT"
+
   # ---------------------------------------------------------------- engine
 
   engine-macos:
     name: Engine (macOS arm64, native)
     needs: eligibility
     if: needs.eligibility.outputs.engine == 'true'
+    concurrency:
+      group: ${{ github.event_name == 'schedule' && 'scheduled-mac-runs' || format('mac-ci-run-{0}', github.run_id) }}
+      cancel-in-progress: false
     runs-on: ${{ needs.eligibility.outputs.own == 'true' && fromJSON('["self-hosted","macOS","ARM64","anyps5"]') || 'macos-latest' }}
     timeout-minutes: 150
     env:

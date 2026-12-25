@@ -14,11 +14,11 @@ The [compatibility list](COMPATIBILITY.md) has the games tested on this fork's n
 
 The tests that fail on macOS are in [ctest-known-failures.txt](../../.github/mac-ci/ctest-known-failures.txt).
 
-## The AnyPS5 app
+## The AnyPS5 for Mac app
 
 This section describes AnyTogether's launcher and its downloads. They bring AnyTogether's own engine, which runs games as x86-64 programs under Rosetta 2, not this fork's native engine. The launcher in this repository makes native arm64 games when its engine folder contains the translator; this fork publishes no download of it yet. To use this fork, see [Building from source](#building-from-source).
 
-**AnyPS5.app** is a launcher laid out like the PS5 home screen. It finds the game dumps in a folder, unlocks (converts) them for the Mac and starts them: no Terminal, no build, no Vulkan SDK.
+**AnyPS5 for Mac** is a launcher laid out like the PS5 home screen. It finds the game dumps in a folder, unlocks (converts) them for the Mac and starts them: no Terminal, no build, no Vulkan SDK.
 
 <p><a href="https://github.com/AnyTogether/AnyPS5-ARM/releases/latest/download/AnyPS5-macOS.zip"><b>⬇ Download AnyPS5 for macOS</b></a> · Apple silicon · macOS 14+</p>
 

@@ -355,7 +355,7 @@ public struct ToolkitStore: Sendable {
         guard ToolkitStore.isSafeName(manifest.version) else { throw InstallError("the toolkit's version \(manifest.version) cannot be used") }
         if let release, Toolkit.release(of: manifest.version) != release { throw InstallError("the download holds \(manifest.version), not \(release)") }
         if let minimum = manifest.minimumLauncher, Updates.isNewer(minimum, than: launcherVersion) {
-            throw InstallError("this engine needs AnyPS5 \(minimum) or newer")
+            throw InstallError("this engine needs AnyPS5 for Mac \(minimum) or newer")
         }
         try ToolkitVerifier.verify(root, manifest: manifest)
         guard Toolkit(root: root).version == manifest.version else { throw InstallError("version.txt does not match the toolkit's manifest") }

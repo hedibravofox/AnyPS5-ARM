@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "BdaAbi.hpp"
 #include "MslText.hpp"
 #include "Recompiler.hpp"
@@ -5,7 +6,6 @@
 #include <cstdio>
 #include <exception>
 #include <span>
-#include <spirv/unified1/spirv.hpp>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -21,9 +21,9 @@ void Check(bool condition, const std::string& message) {
 
 SpirvTarget Target(bool byteAccess) {
     static constexpr std::array<std::uint32_t, 3> withBytes{
-        spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess,
+        ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess,
     };
-    static constexpr std::array<std::uint32_t, 2> withoutBytes{spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses};
+    static constexpr std::array<std::uint32_t, 2> withoutBytes{ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses};
     static constexpr std::array<std::string_view, 4> extensions{
         "SPV_EXT_descriptor_indexing", "SPV_KHR_8bit_storage", "SPV_KHR_float_controls", "SPV_KHR_physical_storage_buffer",
     };

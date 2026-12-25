@@ -6,7 +6,7 @@
 
 ## change [guest GS base]
 
-- The initial macOS [guest GS base](../../../core/libs/prx/libkernel/System/src/Process.cpp) (libkernel) is zero; the console's initial base is unmeasured. Native host-created macOS threads start with zero and their inheritance is not implemented. In a PS5 firmware 12.70 payload, one thread's GS changes left the main thread unchanged and pthread_create/scePthreadCreate children inherited their creator's base. Both guest thread APIs inherit on macOS; Linux [copy_thread](https://github.com/torvalds/linux/blob/v6.6/arch/x86/kernel/process.c#L182-L186) copies the creator's GS base. I386_GET_FSBASE (7) and I386_GET_GSBASE (9) wrote four low-base bytes on the console and failed with EFAULT for null; Linux implements both and macOS implements 9.
+- The initial macOS [guest GS base](../../../core/libs/prx/libkernel/System/src/Process.cpp) (libkernel) is zero; the console's initial base is unmeasured. Native host-created macOS threads start with zero and their inheritance is not implemented. In a PS5 firmware 12.70 payload, one thread's GS changes left the main thread unchanged and pthread_create/scePthreadCreate children inherited their creator's base. Both guest thread APIs inherit on macOS. I386_GET_FSBASE (7) and I386_GET_GSBASE (9) wrote four low-base bytes on the console and failed with EFAULT for null; here only 9 is implemented.
 
 # relinker
 

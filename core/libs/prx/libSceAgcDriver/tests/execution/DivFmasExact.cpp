@@ -1,8 +1,8 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
 #include "prx/libSceAgcDriver/tests/MslText.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -209,7 +209,7 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!TargetHasCapability(device->Target(), spv::CapabilityFloat64)) {
+        if (!TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::Float64)) {
             std::puts("skipped, the device has no Float64");
             return VulkanTestSkipped;
         }

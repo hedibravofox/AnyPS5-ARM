@@ -3,7 +3,6 @@ target_include_directories(agc_locks_tests PRIVATE
         ${LIBS_INCLUDE_DIR}
         ${CMAKE_SOURCE_DIR}/core/shader/recompiler
         ${ANYPS5_VULKAN_HEADERS_INCLUDE_DIR}
-        ${ANYPS5_SPIRV_HEADERS_INCLUDE_DIR}
 )
 target_link_libraries(agc_locks_tests PRIVATE libSceAgcDriver libc)
 set_target_properties(agc_locks_tests PROPERTIES CXX_EXTENSIONS OFF)

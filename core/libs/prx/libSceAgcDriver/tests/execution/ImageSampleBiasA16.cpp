@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureTiling.hpp"
@@ -170,7 +171,7 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        const bool clamped = TargetHasCapability(device->Target(), spv::CapabilityMinLod);
+        const bool clamped = TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::MinLod);
         FillInput();
         FillTexture();
         Run(*device, BiasCode);

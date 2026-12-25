@@ -142,7 +142,6 @@ function(add_shader_recompiler target runtimeTarget)
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Optimization/include
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/EmitterSupport/include
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/include
-            ${ANYPS5_SPIRV_HEADERS_INCLUDE_DIR}
     )
 
     target_compile_features(${target} PUBLIC cxx_std_20)
@@ -176,25 +175,6 @@ function(add_shader_recompiler target runtimeTarget)
         list(APPEND shaderCacheGuardSources "${source}")
     endforeach()
     list(REMOVE_ITEM shaderCacheGuardSources ${shaderCacheRecompilerSources})
-
-    find_package(Git QUIET)
-    set(shaderCacheSubmoduleStamps)
-    if(NOT ANYPS5_USE_SYSTEM_DEPS)
-        set(shaderCacheSubmodules "${ANYPS5_SPIRV_HEADERS_SOURCE_DIR}")
-        foreach(submodule IN LISTS shaderCacheSubmodules)
-            list(APPEND shaderCacheSubmoduleStamps "${submodule}/CMakeLists.txt")
-            if(NOT GIT_FOUND)
-                continue()
-            endif()
-            foreach(ref IN ITEMS HEAD refs/heads)
-                execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${submodule}" rev-parse --path-format=absolute --git-path ${ref}
-                        OUTPUT_VARIABLE stamp OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE status ERROR_QUIET)
-                if(status EQUAL 0 AND EXISTS "${stamp}" AND NOT IS_DIRECTORY "${stamp}")
-                    list(APPEND shaderCacheSubmoduleStamps "${stamp}")
-                endif()
-            endforeach()
-        endforeach()
-    endif()
 
     get_target_property(shaderCacheIncludeDirectories ${target} INCLUDE_DIRECTORIES)
     string(TOUPPER "${CMAKE_BUILD_TYPE}" shaderCacheBuildType)
@@ -321,13 +301,11 @@ function(add_shader_recompiler target runtimeTarget)
             WriteFileAtomically
     )
     set(shaderCacheManifest)
-    foreach(section IN ITEMS sources guard submodules includes reviewed)
+    foreach(section IN ITEMS sources guard includes reviewed)
         if(section STREQUAL "sources")
             set(entries ${shaderCacheRecompilerSources})
         elseif(section STREQUAL "guard")
             set(entries ${shaderCacheGuardSources})
-        elseif(section STREQUAL "submodules")
-            set(entries ${shaderCacheSubmodules})
         elseif(section STREQUAL "includes")
             set(entries ${shaderCacheIncludeDirectories})
         else()
@@ -345,11 +323,10 @@ function(add_shader_recompiler target runtimeTarget)
             "-DROOT=${PROJECT_SOURCE_DIR}"
             "-DLIST_FILE=${shaderCacheListFile}"
             "-DRECOMPILER_DIR=${CMAKE_CURRENT_FUNCTION_LIST_DIR}"
-            "-DGIT=${GIT_EXECUTABLE}"
             "-DEXTRA=${shaderCacheExtra}"
             "-DOUTPUT=${shaderCacheVersionSource}"
             -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/ShaderCacheVersion.cmake"
-            DEPENDS ${shaderCacheRecompilerSources} ${shaderCacheGuardSources} ${shaderCacheSubmoduleStamps} "${shaderCacheListFile}" "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/ShaderCacheVersion.cmake"
+            DEPENDS ${shaderCacheRecompilerSources} ${shaderCacheGuardSources} "${shaderCacheListFile}" "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/ShaderCacheVersion.cmake"
             COMMENT "Hashing the shader recompiler sources for the shader disk cache"
             VERBATIM
     )

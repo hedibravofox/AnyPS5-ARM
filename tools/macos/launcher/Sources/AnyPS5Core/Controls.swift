@@ -131,7 +131,7 @@ public enum Controls {
 
     /// anyps5-input.ini text for the changes and the tuning.
     public static func file(_ changes: [String: [String]], tuning: InputTuning = InputTuning()) -> String {
-        var lines = ["# Written by AnyPS5.app at each start; change the keys in the game's settings there."]
+        var lines = ["# Written by AnyPS5 for Mac at each start; change the keys in the game's settings there."]
         for action in PadAction.allCases {
             let current = sources(action, changes)
             for source in current.isEmpty ? [unbound] : current { lines.append("\(action.rawValue) = \(source)") }

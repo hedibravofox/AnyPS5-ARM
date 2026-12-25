@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
@@ -126,7 +127,7 @@ void Run(AgcDriver::VulkanDevice& device, const Case& test) {
 }
 
 bool StorageReadable(const ShaderRecompiler::SpirvTarget& target, std::uint32_t format) {
-    return TargetHasCapability(target, spv::CapabilityStorageImageReadWithoutFormat) && ((target.storageReadFormats[format / 64u] >> (format % 64u)) & 1u) != 0u;
+    return TargetHasCapability(target, ShaderRecompiler::DeviceFeature::StorageImageReadWithoutFormat) && ((target.storageReadFormats[format / 64u] >> (format % 64u)) & 1u) != 0u;
 }
 
 }

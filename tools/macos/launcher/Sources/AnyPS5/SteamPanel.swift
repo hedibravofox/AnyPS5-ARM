@@ -24,7 +24,7 @@ struct SteamState {
 /// launcher's (lib/ui/steam_model.dart).
 extension AppModel {
     /// The program the shortcuts start: this app's executable.
-    var steamProgram: String { Bundle.main.executablePath ?? "/Applications/AnyPS5.app/Contents/MacOS/AnyPS5" }
+    var steamProgram: String { Bundle.main.executablePath ?? "/Applications/AnyPS5 for Mac.app/Contents/MacOS/AnyPS5" }
 
     func scanSteam() {
         let installs = SteamLocator.find()

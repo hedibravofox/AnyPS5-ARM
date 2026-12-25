@@ -336,7 +336,7 @@ void After(VerifiedDraw& draw, VerifiedRecording& recording) {
     ToBuffer(draw, recording, *copies, *copies->msl);
     if (!copies->restore.copies.empty()) {
         const auto patched = RecordReferenceRestore(draw.context, recording.Commands(), copies->restore, *copies->pre, [&](std::shared_ptr<Buffer> buffer) { recording.Keep(std::move(buffer)); });
-        Barrier(draw.context, recording.Commands());
+        Barrier(recording.Commands());
         FromBuffer(draw, recording, *copies, *patched);
         copies->restore = {};
     }

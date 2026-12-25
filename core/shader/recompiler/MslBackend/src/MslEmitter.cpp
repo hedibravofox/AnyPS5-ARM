@@ -9034,11 +9034,6 @@ MslProgram UnpackMslModuleWords(std::span<const std::uint32_t> words) {
     return program;
 }
 
-std::vector<MslAppendOutput> MslModuleAppends(std::span<const std::uint32_t> words) {
-    const auto layout = ModuleLayout(words);
-    return ParseAppends(words.subspan(layout.Appends()));
-}
-
 bool MslModuleStoresMemory(std::span<const std::uint32_t> words) {
     ModuleLayout(words);
     return (words[8] & MslModuleStoresMemoryFlag) != 0u;

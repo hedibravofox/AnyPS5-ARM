@@ -156,18 +156,6 @@ private:
     std::byte* block = nullptr;
 };
 
-bool DeclaresLayer(std::span<const std::uint32_t> words) {
-    for (std::size_t at = 5; at < words.size();) {
-        const auto length = words[at] >> 16u;
-        const auto opcode = words[at] & 0xffffu;
-        if (length == 0 || at + length > words.size()) break;
-        if (opcode == 71u && length == 4 && words[at + 2] == 11u && words[at + 3] == 9u) return true;
-        if (opcode == 72u && length == 5 && words[at + 3] == 11u && words[at + 4] == 9u) return true;
-        at += length;
-    }
-    return false;
-}
-
 void Run(AgcDriver::VulkanDevice& device, const AgcDriver::Graphics::ColorTarget& color, bool mesh, std::span<const std::uint32_t> pixelCode, bool layerField, std::span<const Vertex> vertices = Vertices, bool executeMesh = true, std::uint32_t windowLimit = 0u) {
     const auto target = device.Target();
     const auto vertexBuffer = BufferDescriptor(vertices.data(), sizeof(Vertex), static_cast<std::uint32_t>(vertices.size()));
@@ -193,17 +181,6 @@ void Run(AgcDriver::VulkanDevice& device, const AgcDriver::Graphics::ColorTarget
     if (mesh) geometry.graphics = ShaderRecompiler::GraphicsCompileContext{0, {}, Subgroup, std::nullopt, {draw.indexAddress, draw.indexCount, draw.indexSize, draw.instanceCount}};
     geometry.useCache = false;
     auto geometryResult = ShaderRecompiler::Recompile(geometry);
-    if (mesh && !emulated) {
-        for (const auto required : {ShaderRecompiler::PipelineSpecialization::MeshLayerBase, ShaderRecompiler::PipelineSpecialization::MeshLayerCount}) {
-            bool found = false;
-            for (std::size_t at = 5; at < geometryResult.spirv.size();) {
-                const auto length = geometryResult.spirv[at] >> 16u;
-                if ((geometryResult.spirv[at] & 0xffffu) == 71u && length == 4u && geometryResult.spirv[at + 2u] == 1u && geometryResult.spirv[at + 3u] == required) found = true;
-                at += length;
-            }
-            Require(found, "mesh layer specialization was frozen: " + std::to_string(required));
-        }
-    }
     const auto geometryPush = static_cast<std::uint32_t>(geometryResult.pushConstants.size());
 
     ShaderRecompiler::ShaderPixelStageInfo pixel{};
@@ -237,12 +214,12 @@ void Run(AgcDriver::VulkanDevice& device, const AgcDriver::Graphics::ColorTarget
     };
     fragment.useCache = false;
     const auto pixelResult = ShaderRecompiler::Recompile(fragment);
-    Require(color.partialWriteMask == 0u || !target.mslModules || !pixelResult.msl.empty(), "the merging pixel program has no Metal text: " + pixelResult.mslRefusal);
+    Require(color.partialWriteMask == 0u || !pixelResult.msl.empty(), "the merging pixel program has no Metal text: " + pixelResult.mslRefusal);
     std::vector<AgcDriver::Graphics::CompiledShader> shaders{{stage, &geometryResult, 0}};
     ShaderRecompiler::RecompileResult passthrough;
     if (emulated) {
         Require(geometryResult.meshEmulation == ShaderRecompiler::MeshEmulationRole::Compute, "the mesh program was not compiled for emulation");
-        Require(!target.mslModules || !geometryResult.msl.empty(), "the emulated mesh program has no Metal text: " + geometryResult.mslRefusal);
+        Require(!geometryResult.msl.empty(), "the emulated mesh program has no Metal text: " + geometryResult.mslRefusal);
         passthrough = ShaderRecompiler::BuildMeshPassthroughVertexShader(geometryResult, pixelResult, target, true);
         shaders.push_back({ShaderStage::Vertex, &passthrough, 0});
     }
@@ -266,10 +243,7 @@ void Run(AgcDriver::VulkanDevice& device, const AgcDriver::Graphics::ColorTarget
     state.blend.colorWriteMask = color.partialWriteMask != 0u ? 0u : 15u;
     state.blends = {state.blend};
     state.blendConstants = {};
-    if (mesh && !emulated) {
-        Require(DeclaresLayer(geometryResult.spirv), "the mesh program declares no Layer output");
-        if (!executeMesh) return;
-    }
+    if (mesh && !emulated && !executeMesh) return;
     if (mesh && !emulated) {
         const auto replaySafe = geometryResult.layerReplaySafe;
         geometryResult.layerReplaySafe = false;

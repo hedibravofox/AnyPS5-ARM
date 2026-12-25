@@ -19,12 +19,10 @@
 #include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <array>
-#include <map>
 #include <cstddef>
 #include <cstring>
 #include <chrono>
 #include <iostream>
-#include <map>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -86,7 +84,7 @@ void RunUnregistered(AgcDriver::VulkanDevice& device, ShaderRecompiler::Recompil
             runtime.userData = request.context.userData;
             const auto capture = repeated.Capture(runtime);
             const auto result = repeated.Materialize(*capture);
-            Require(snapshot.prepared->entries.size() == 1 && result->variantId == artifact.variantId && result->spirv.data() == artifact.spirv.data(), "unregistered compute invocation replaced its cached artifact");
+            Require(snapshot.prepared->entries.size() == 1 && result->variantId == artifact.variantId && result->msl.data() == artifact.msl.data(), "unregistered compute invocation replaced its cached artifact");
             device.Dispatch(*result, 1, 1, 1);
         }
         device.WaitIdle();
@@ -137,7 +135,7 @@ void Run(AgcDriver::VulkanDevice& device) {
         runtime.userData = users;
         const auto capture = ShaderRecompiler::CaptureResources(request, runtime, *ready);
         const auto result = ShaderRecompiler::MaterializeShader(request, *capture, *ready);
-        Require(result->variantId == artifact.variantId && result->spirv.data() == artifact.spirv.data(), "invocation replaced the prepared artifact");
+        Require(result->variantId == artifact.variantId && result->msl.data() == artifact.msl.data(), "invocation replaced the prepared artifact");
         device.Dispatch(*result, 1, 1, 1);
     }
     device.WaitIdle();
@@ -161,7 +159,7 @@ void Run(AgcDriver::VulkanDevice& device) {
     users[0] += 1;
     const auto changedCapture = invocation.Capture(preparedRuntime);
     const auto changedResult = invocation.Materialize(*changedCapture);
-    Require(changedResult != firstResult && changedResult->spirv.data() == firstResult->spirv.data(), "prepared invocation did not distinguish changed runtime data");
+    Require(changedResult != firstResult && changedResult->msl.data() == firstResult->msl.data(), "prepared invocation did not distinguish changed runtime data");
     users[0] -= 1;
     Require(invocation.Materialize(*preparedCapture) == firstResult, "prepared invocation evicted the previous runtime data");
     auto replacement = OpenVulkanTestDevice();
@@ -173,7 +171,7 @@ void Run(AgcDriver::VulkanDevice& device) {
     const auto replacementInvocation = AgcDriver::DriverDetail::InvocationFor(snapshot, 0, replacementRequest);
     const auto replacementCapture = replacementInvocation.Capture(preparedRuntime);
     const auto replacementResult = replacementInvocation.Materialize(*replacementCapture);
-    Require(replacementResult->spirv.data() == artifact.spirv.data(), "device replacement recompiled the prepared shader");
+    Require(replacementResult->msl.data() == artifact.msl.data(), "device replacement recompiled the prepared shader");
     replacement->Dispatch(*replacementResult, 1, 1, 1);
     replacement->WaitIdle();
     replacementRequest.target.nonConstantImageOffsets = !replacementRequest.target.nonConstantImageOffsets;
@@ -335,68 +333,6 @@ void FailureCapture(AgcDriver::VulkanDevice& device) {
     Require(text.str().size() > 1024 && text.str() == serializer.Serialize(request), "shader failure capture was incomplete");
     const auto replay = serializer.Deserialize(text.str());
     Require(serializer.Serialize(replay.request) == text.str(), "shader failure capture changed on replay");
-}
-
-void PrepareMultisampledStorage(AgcDriver::VulkanDevice& device) {
-    using namespace ShaderRecompiler;
-    std::array<std::uint32_t, 13> code{0xd7460000u, 0x0401060cu, 0xd7460001u, 0x0405060du, 0x7e04020eu, 0x7e060280u, 0x7e080208u, 0x7e0a0209u, 0x7e0c020au, 0x7e0e020bu, 0xf0200f38u, 0x00000400u, 0xbf810000u};
-    RecompileRequest request{};
-    request.shader = {ShaderStage::Compute, 0x30000u, code, 0, {}};
-    const std::array<std::uint32_t, 16> users{};
-    request.context.userData = users;
-    request.context.waveSize = 32;
-    request.context.compute = ShaderComputeStageInfo{{8, 8, 1}, 0, {true, true, false}, false, 2, {}};
-    request.target = device.ComputeTarget(32);
-    std::vector<std::uint32_t> multisampleCapabilities(request.target.supportedCapabilities.begin(), request.target.supportedCapabilities.end());
-    if (std::ranges::find(multisampleCapabilities, spv::CapabilityStorageImageMultisample) == multisampleCapabilities.end()) multisampleCapabilities.push_back(spv::CapabilityStorageImageMultisample);
-    request.target.supportedCapabilities = multisampleCapabilities;
-    request.layout.pushConstantSizeBytes = 128;
-    request.useCache = false;
-    const auto check = [&](bool multisampled) {
-        for (std::uint32_t variant = 0; variant < 5; ++variant) {
-            code[10] = variant == 0u ? 0xf0200f38u : variant % 2u != 0u ? 0xf0200f38u : 0xf0200f30u;
-            if (variant >= 3u) code[10] = variant == 3u ? 0xf03c0138u : 0xf03c0130u;
-            code[5] = variant == 0u ? 0x7e060280u : 0x7e060283u;
-            code[4] = variant == 0u ? 0x7e04020eu : 0x7e040282u;
-            const auto handle = PrepareShader(request);
-            const auto& artifact = GetPreparedArtifact(*handle);
-            std::vector<std::uint32_t> samples;
-            bool written = false;
-            for (std::size_t offset = 5; offset < artifact.spirv.size(); offset += artifact.spirv[offset] >> 16u) {
-                const auto instruction = artifact.spirv[offset];
-                if ((instruction & 0xffffu) == spv::OpImageWrite) {
-                    Require(variant < 3u, "MSAA atomic shader wrote the image");
-                    written = true;
-                    if (multisampled) {
-                        Require((instruction >> 16u) == 6u && artifact.spirv[offset + 4] == spv::ImageOperandsSampleMask, "MSAA storage write lost its sample operand");
-                        samples.push_back(artifact.spirv[offset + 5]);
-                    } else {
-                        Require((instruction >> 16u) == 4u, "single-sample storage write kept a sample operand");
-                    }
-                }
-                if ((instruction & 0xffffu) == spv::OpImageTexelPointer) {
-                    Require(variant >= 3u && (instruction >> 16u) == 6u, "MSAA atomic lost its sample operand");
-                    samples.push_back(artifact.spirv[offset + 5]);
-                }
-            }
-            Require(written || !samples.empty(), "MSAA storage shader has no image writes or atomics");
-            const auto expectedSample = !multisampled || variant == 0u ? 0u : variant % 2u != 0u ? 3u : 2u;
-            for (const auto sample : samples) {
-                bool found = false;
-                for (std::size_t offset = 5; offset < artifact.spirv.size(); offset += artifact.spirv[offset] >> 16u) {
-                    if ((artifact.spirv[offset] & 0xffffu) != spv::OpConstant || artifact.spirv[offset + 2] != sample) continue;
-                    Require(artifact.spirv[offset + 3] == expectedSample, "MSAA storage operation addresses the wrong sample");
-                    found = true;
-                }
-                Require(found, "MSAA sample constant is missing");
-            }
-        }
-    };
-    std::vector<std::uint32_t> capabilities(request.target.supportedCapabilities.begin(), request.target.supportedCapabilities.end());
-    if (std::ranges::find(capabilities, spv::CapabilityStorageImageMultisample) != capabilities.end()) check(true);
-    std::erase(capabilities, spv::CapabilityStorageImageMultisample);
-    request.target.supportedCapabilities = capabilities;
-    check(false);
 }
 
 void SettleLater(AgcDriver::DriverDetail::PreparedShaders& prepared, std::vector<AgcDriver::DriverDetail::PreparedShaders::Entry> entries, std::exception_ptr failure) {
@@ -2102,7 +2038,6 @@ int main(int argc, char** argv) {
         AwaitedRegistrationPreparation();
         ReferencedRegistrationPreparation();
         Require(argc != 2 || std::string_view(argv[1]) != "--fail-before-registration", "injected failure before registration");
-        PrepareMultisampledStorage(*device);
         device.reset();
         SharedCodeHeaders();
         RelocatedHeaders();

@@ -33,7 +33,6 @@ std::string Text(std::span<const std::uint32_t> code, std::uint32_t paClVsOutCnt
     request.target.maxWorkgroupInvocations = 1024u;
     request.target.maxWorkgroupSharedMemoryBytes = 32768u;
     request.target.meshAsCompute = true;
-    request.target.mslModules = true;
     request.layout.pushConstantSizeBytes = MeshDrawPushOffsetBytes;
     request.graphics = GraphicsCompileContext{0u, {}, MeshConfiguration{4u, 1u, 3u, 3u, 1u, 64u, 128u, 0u, 4u}, std::nullopt, {}};
     request.useCache = false;

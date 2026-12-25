@@ -52,7 +52,6 @@ RecompileResult CompileScratch(std::uint32_t waveSize, std::uint32_t scratchDwor
     request.target.maxWorkgroupSize = {1024u, 1024u, 64u};
     request.target.maxWorkgroupInvocations = 1024u;
     request.target.maxWorkgroupSharedMemoryBytes = 32768u;
-    request.target.mslModules = true;
     request.layout = {0, 0, 0, 128};
     request.useCache = false;
     return Recompile(request);

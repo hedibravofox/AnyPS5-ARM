@@ -166,10 +166,6 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!TargetRunsFloat64(device->Target())) {
-            std::puts("skipped, the device has no shaderFloat64");
-            return VulkanTestSkipped;
-        }
         Run(*device, std::nullopt);
         Check(ExpectedIgnore, "no float mode");
         Run(*device, ShaderRecompiler::ShaderFloatMode{0xc0u, true, false, false});

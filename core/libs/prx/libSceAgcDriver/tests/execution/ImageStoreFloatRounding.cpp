@@ -13,14 +13,12 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <span>
 #include <spirv/unified1/spirv.hpp>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -168,72 +166,6 @@ void ValidateModuleBindings(const ShaderRecompiler::RecompileResult& result) {
     }
     Require(hasSampledBinding, "mixed shader: missing sampled image binding metadata");
     Require(hasStorageBinding, "mixed shader: missing storage image binding metadata");
-
-    enum class ScalarKind { Unknown, Float, Uint, Sint };
-    struct ImageInfo {
-        std::uint32_t sampledType = 0;
-        std::uint32_t sampled = 0;
-    };
-
-    std::unordered_map<std::uint32_t, ScalarKind> scalarTypes;
-    std::unordered_map<std::uint32_t, ImageInfo> imageTypes;
-    std::unordered_map<std::uint32_t, std::uint32_t> arrayTypes;
-    std::unordered_map<std::uint32_t, std::uint32_t> pointerTypes;
-    std::unordered_map<std::uint32_t, std::uint32_t> variableTypes;
-    std::unordered_map<std::uint32_t, std::uint32_t> variableBindings;
-
-    const auto& words = result.spirv.Words();
-    Require(words.size() >= 5u && words[0] == spv::MagicNumber, "mixed shader: invalid SPIR-V magic");
-    for (std::size_t at = 5u; at < words.size(); ) {
-        const auto word = words[at];
-        const auto count = word >> 16u;
-        if (count == 0u || at + count > words.size()) break;
-        const auto opcode = static_cast<spv::Op>(word & 0xffffu);
-        if (opcode == spv::OpTypeFloat && count >= 3u) {
-            scalarTypes[words[at + 1u]] = ScalarKind::Float;
-        } else if (opcode == spv::OpTypeInt && count >= 4u) {
-            scalarTypes[words[at + 1u]] = words[at + 3u] == 0u ? ScalarKind::Uint : ScalarKind::Sint;
-        } else if (opcode == spv::OpTypeImage && count >= 8u) {
-            imageTypes[words[at + 1u]] = {words[at + 2u], words[at + 7u]};
-        } else if ((opcode == spv::OpTypeArray || opcode == spv::OpTypeRuntimeArray) && count >= 3u) {
-            arrayTypes[words[at + 1u]] = words[at + 2u];
-        } else if (opcode == spv::OpTypePointer && count >= 4u) {
-            pointerTypes[words[at + 1u]] = words[at + 3u];
-        } else if (opcode == spv::OpVariable && count >= 3u) {
-            variableTypes[words[at + 2u]] = words[at + 1u];
-        } else if (opcode == spv::OpDecorate && count >= 4u) {
-            if (words[at + 2u] == spv::DecorationBinding) {
-                variableBindings[words[at + 1u]] = words[at + 3u];
-            }
-        }
-        at += count;
-    }
-
-    bool foundStorageUint = false;
-    bool foundSampledFloat = false;
-    for (const auto& [varId, bindingNum] : variableBindings) {
-        auto varIt = variableTypes.find(varId);
-        if (varIt == variableTypes.end()) continue;
-        auto ptrIt = pointerTypes.find(varIt->second);
-        if (ptrIt == pointerTypes.end()) continue;
-        auto targetType = ptrIt->second;
-        auto arrIt = arrayTypes.find(targetType);
-        if (arrIt != arrayTypes.end()) targetType = arrIt->second;
-        auto imgIt = imageTypes.find(targetType);
-        if (imgIt == imageTypes.end()) continue;
-        const auto& img = imgIt->second;
-        auto scalarIt = scalarTypes.find(img.sampledType);
-        if (scalarIt == scalarTypes.end()) continue;
-        if (img.sampled == 2u) {
-            Require(scalarIt->second == ScalarKind::Uint, "mixed shader: storage view must be Uint");
-            foundStorageUint = true;
-        } else if (img.sampled == 1u) {
-            Require(scalarIt->second == ScalarKind::Float, "mixed shader: sampled view must be Float");
-            foundSampledFloat = true;
-        }
-    }
-    Require(foundStorageUint, "mixed shader: no storage view with Uint scalar found in SPIR-V");
-    Require(foundSampledFloat, "mixed shader: no sampled view with Float scalar found in SPIR-V");
 }
 
 std::vector<std::string> MslTextureTypes(const std::string& source, const std::string& access) {
@@ -285,7 +217,6 @@ ShaderRecompiler::SpirvTarget Target() {
     target.supportedCapabilities = capabilities;
     target.supportedExtensions = extensions;
     target.fragmentShaderBarycentricEnabled = false;
-    target.mslModules = true;
     target.maxWorkgroupSize = {1024, 1024, 64};
     target.maxWorkgroupInvocations = 1024;
     target.maxWorkgroupSharedMemoryBytes = 32768;

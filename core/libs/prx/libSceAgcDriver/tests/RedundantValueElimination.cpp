@@ -103,73 +103,6 @@ bool AllUsed(const std::vector<IrValue*>& values) {
     return true;
 }
 
-bool PureSpirv(std::uint32_t opcode) {
-    switch (opcode) {
-        case spv::OpBitcast:
-        case spv::OpUConvert:
-        case spv::OpSConvert:
-        case spv::OpFConvert:
-        case spv::OpConvertFToU:
-        case spv::OpConvertFToS:
-        case spv::OpConvertUToF:
-        case spv::OpConvertSToF:
-        case spv::OpCompositeConstruct:
-        case spv::OpCompositeExtract:
-        case spv::OpSNegate:
-        case spv::OpFNegate:
-        case spv::OpIAdd:
-        case spv::OpISub:
-        case spv::OpIMul:
-        case spv::OpFAdd:
-        case spv::OpFSub:
-        case spv::OpFMul:
-        case spv::OpShiftLeftLogical:
-        case spv::OpShiftRightLogical:
-        case spv::OpShiftRightArithmetic:
-        case spv::OpBitwiseAnd:
-        case spv::OpBitwiseOr:
-        case spv::OpBitwiseXor:
-        case spv::OpNot:
-        case spv::OpBitFieldInsert:
-        case spv::OpBitFieldUExtract:
-        case spv::OpBitFieldSExtract:
-        case spv::OpBitReverse:
-        case spv::OpBitCount:
-        case spv::OpSelect:
-        case spv::OpIEqual:
-        case spv::OpINotEqual:
-        case spv::OpULessThan:
-        case spv::OpULessThanEqual:
-        case spv::OpUGreaterThan:
-        case spv::OpUGreaterThanEqual:
-        case spv::OpSLessThan:
-        case spv::OpSLessThanEqual:
-        case spv::OpSGreaterThan:
-        case spv::OpSGreaterThanEqual:
-        case spv::OpFOrdEqual:
-        case spv::OpFOrdNotEqual:
-        case spv::OpFOrdLessThan:
-        case spv::OpFOrdGreaterThan:
-        case spv::OpFOrdLessThanEqual:
-        case spv::OpFOrdGreaterThanEqual:
-        case spv::OpFUnordEqual:
-        case spv::OpFUnordNotEqual:
-        case spv::OpFUnordLessThan:
-        case spv::OpFUnordGreaterThan:
-        case spv::OpFUnordLessThanEqual:
-        case spv::OpFUnordGreaterThanEqual:
-        case spv::OpIsNan:
-        case spv::OpLogicalAnd:
-        case spv::OpLogicalOr:
-        case spv::OpLogicalNot:
-        case spv::OpLogicalEqual:
-        case spv::OpLogicalNotEqual:
-            return true;
-        default:
-            return false;
-    }
-}
-
 std::size_t MslRepeatedInBlock(const std::string& text) {
     std::size_t repeated = 0;
     std::set<std::string> seen;
@@ -181,25 +114,6 @@ std::size_t MslRepeatedInBlock(const std::string& text) {
         for (const auto& [name, value] : MslAssignments(line)) {
             if ((value.starts_with('(') || value.starts_with("spv") || value.starts_with("as_type<")) && !seen.insert(value).second) ++repeated;
         }
-    }
-    return repeated;
-}
-
-std::size_t RepeatedInBlock(std::span<const std::uint32_t> words) {
-    if (words.size() < 5 || words[0] != spv::MagicNumber) throw std::runtime_error("the recompiler returned no SPIR-V module");
-    std::size_t repeated = 0;
-    std::set<std::vector<std::uint32_t>> seen;
-    for (std::size_t offset = 5; offset < words.size();) {
-        const auto count = words[offset] >> spv::WordCountShift;
-        if (count == 0 || count > words.size() - offset) throw std::runtime_error("the recompiler returned a malformed SPIR-V instruction");
-        const auto opcode = words[offset] & spv::OpCodeMask;
-        if (opcode == spv::OpLabel) seen.clear();
-        if (PureSpirv(opcode) && count >= 3) {
-            std::vector<std::uint32_t> key{opcode, words[offset + 1]};
-            key.insert(key.end(), words.begin() + static_cast<std::ptrdiff_t>(offset + 3), words.begin() + static_cast<std::ptrdiff_t>(offset + count));
-            if (!seen.insert(std::move(key)).second) ++repeated;
-        }
-        offset += count;
     }
     return repeated;
 }
@@ -225,7 +139,6 @@ RecompileResult Recompiled(std::span<const std::uint32_t> code) {
     request.target.maxWorkgroupSharedMemoryBytes = 49152;
     request.layout = {0, 0, 0, 128};
     request.useCache = false;
-    request.target.mslModules = true;
     return Recompile(request);
 }
 
@@ -697,9 +610,6 @@ int main() {
             0xbf810000u,
         };
         const auto result = Recompiled(code);
-        const auto module = result.spirv.Words();
-        const auto repeated = RepeatedInBlock(module);
-        if (repeated != 0u) std::fprintf(stderr, "  %zu pure instructions repeat an earlier one in their block of the %zu-word module\n", repeated, module.size());
         const std::string name = "redundant value elimination";
         const auto text = MslMain(MslSource(result, name), name);
         const auto at = text.find(" = spvFMul(");
@@ -707,7 +617,7 @@ int main() {
         const auto product = text.substr(at, text.find('\n', at) + 1u - at);
         const auto accepts = [](const std::string& candidate) { return MslRepeatedInBlock(candidate) == 0u; };
         RequireMslText(text, ReplaceText(text, product, product + "    v999" + product), "the Metal text repeats " + std::to_string(MslRepeatedInBlock(text)) + " pure instructions in their block", accepts);
-        return repeated == 0u;
+        return true;
     });
 
     passed &= run("normal-factor result NaN queries reuse their input predicate without replacing payloads", [] {

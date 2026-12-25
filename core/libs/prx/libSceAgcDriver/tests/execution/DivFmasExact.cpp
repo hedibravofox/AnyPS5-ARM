@@ -1,6 +1,7 @@
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
+#include "prx/libSceAgcDriver/tests/MslText.hpp"
 #include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <array>
@@ -215,7 +216,7 @@ int main() {
         const auto single = Program(1u);
         const auto chained = Program(9u);
         const auto result = Compile(*device, single);
-        const auto singleWords = result.spirv.Words().size();
+        const auto singleBytes = MslMain(MslSource(result, "div fmas exact"), "div fmas exact").size();
         const auto vectors = Vectors();
         std::uint32_t failures = 0;
         std::string report;
@@ -237,9 +238,9 @@ int main() {
             }
         }
         Require(failures == 0u, report + std::to_string(failures) + " of " + std::to_string(vectors.size()) + " results differ");
-        const auto chainedWords = Compile(*device, chained).spirv.Words().size();
-        Require(chainedWords > singleWords && (chainedWords - singleWords) / 8u < 400u, "div fmas exact: each further v_div_fmas_f32 adds " + std::to_string((chainedWords - singleWords) / 8u) + " SPIR-V words");
-        std::printf("div fmas exact tests passed (%zu vectors, %zu SPIR-V words for one v_div_fmas_f32, %zu for nine)\n", vectors.size(), singleWords, chainedWords);
+        const auto chainedBytes = MslMain(MslSource(Compile(*device, chained), "div fmas exact"), "div fmas exact").size();
+        Require(chainedBytes > singleBytes && (chainedBytes - singleBytes) / 8u < 400u, "div fmas exact: each further v_div_fmas_f32 adds " + std::to_string((chainedBytes - singleBytes) / 8u) + " bytes of Metal text");
+        std::printf("div fmas exact tests passed (%zu vectors, %zu bytes of Metal text for one v_div_fmas_f32, %zu for nine)\n", vectors.size(), singleBytes, chainedBytes);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

@@ -2,9 +2,7 @@
 #include "ImageTableAbi.hpp"
 #include "CacheKey.hpp"
 #include "ShaderCachePack.hpp"
-#include "VertexInputSpecialization.hpp"
 #include "MslBackend/MslEmitter.hpp"
-#include "SpirvBackend/SpirvSpecialization.hpp"
 #include "Optimization/ResourceMaterializer.hpp"
 #include "Optimization/ResourceProgram.hpp"
 #include "Optimization/DescriptorBindingBuilder.hpp"
@@ -14,6 +12,7 @@
 #include "Optimization/SrtWalker.hpp"
 #include "IntermediateRepresentation/IrBlock.hpp"
 #include "tests/CommandLineArgument.hpp"
+#include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -78,10 +77,8 @@ bool sameBindings(const std::vector<DescriptorBinding>& left, const std::vector<
 
 void requireSameArtifact(const CompiledShaderArtifact& left, const CompiledShaderArtifact& right, const char* what) {
     const std::string prefix = std::string(what) + ": ";
-    require(left.spirv == right.spirv, prefix + "SPIR-V differs");
     require(left.msl == right.msl, prefix + "MSL differs");
     require(left.mslSlots == right.mslSlots, prefix + "MSL slot uses differ");
-    require(left.emittedSpirvWords == right.emittedSpirvWords, prefix + "SPIR-V word counts differ");
     require(left.atomicLockTable == right.atomicLockTable, prefix + "atomic lock table flags differ");
     require(left.meshWindowBuffer == right.meshWindowBuffer, prefix + "mesh window buffer flags differ");
     require(left.bdaAbiVersion == right.bdaAbiVersion, prefix + "BDA ABI version differs");
@@ -94,7 +91,6 @@ void requireSameArtifact(const CompiledShaderArtifact& left, const CompiledShade
     require(left.windowSelects == right.windowSelects, prefix + "window-select form flag differs");
     require(left.vertexInputs == right.vertexInputs, prefix + "vertex inputs differ");
     require(left.preparedVertexInputs == right.preparedVertexInputs, prefix + "prepared vertex input flags differ");
-    require(left.vertexInputPatches == right.vertexInputPatches, prefix + "vertex type patches differ");
     require(left.registrationModule == right.registrationModule, prefix + "registration module flags differ");
     require(left.vertexOffsetSgpr == right.vertexOffsetSgpr && left.instanceOffsetSgpr == right.instanceOffsetSgpr, prefix + "offset SGPRs differ");
     require(left.vertexOffsetShared == right.vertexOffsetShared && left.instanceOffsetShared == right.instanceOffsetShared && left.vertexOffsetConflict == right.vertexOffsetConflict && left.instanceOffsetConflict == right.instanceOffsetConflict, prefix + "offset flags differ");
@@ -183,11 +179,8 @@ RecompileResult sampleResult() {
     result.meshWindowBuffer = true;
     std::vector<std::uint32_t> words(1000);
     for (std::size_t i = 0; i < words.size(); ++i) words[i] = static_cast<std::uint32_t>(i * 2654435761u);
-    words[0] = 0x07230203u;
-    result.spirv = std::move(words);
-    result.msl = std::vector<std::uint32_t>(600u, 0x20202020u);
+    result.msl = std::move(words);
     result.mslSlots = {true, {{3u, false, {{7u, MslFixedTest::Below, 2u}, {9u, MslFixedTest::NotEqual, 0u}}}, {MslPushDataUse, true, {}}}, {{7u, 1u}, {9u, 0xffffffffu}}};
-    result.emittedSpirvWords = 1234u;
     result.atomicLockTable = true;
     result.bindings = {sampleBinding(1), sampleBinding(2)};
     result.bindings[1].kind = DescriptorKind::StorageBuffer;
@@ -205,7 +198,6 @@ RecompileResult sampleResult() {
     result.workgroupMemoryDwords = 32769u;
     result.vertexInputs = {{1, 4, 2}, {5, 2, 0}};
     result.preparedVertexInputs = true;
-    result.vertexInputPatches = {{1, 20, {7, 8, 9}}, {5, 40, {10, 11, 12}}};
     result.registrationModule = true;
     result.specialization = {{512, 4}, {516, 0x3f800000u}, {517, 0}};
     result.vertexAttributes = {{1, 4, {{0x1000u, 0x20000u, 0x30u, 0x4u}}, 2}, {5, 2, {{9u, 8u, 7u, 6u}}, 0}};
@@ -526,7 +518,6 @@ void verifyPrebuiltPackOwnership(const std::filesystem::path& directory) {
         require(pack.Valid(), "the ownership test pack is invalid");
         require(pack.Load(key, first, timings) == LoadStatus::Loaded, "cannot load the first packed variant");
         require(pack.Load(key, second, timings) == LoadStatus::Loaded, "cannot load the second packed variant");
-        require(!first.artifact.spirv.empty() && first.artifact.spirv.Mapped() && first.artifact.spirv.StoredBytes().data() == second.artifact.spirv.StoredBytes().data(), "packed SPIR-V was copied instead of sharing its mapping");
         require(!first.artifact.msl.empty() && first.artifact.msl.Mapped() && first.artifact.msl.StoredBytes().data() == second.artifact.msl.StoredBytes().data(), "packed MSL was copied instead of sharing its mapping");
     }
     requireSameVariant(variant, first, "packed variant outlives its pack");
@@ -1115,63 +1106,6 @@ void verifyStore() {
     require(ShaderDiskCache::Load(key, loaded), "a rewritten entry does not load");
 }
 
-void verifySpecializedStore() {
-    require(ShaderDiskCache::Enabled(), "the disk cache is not enabled");
-    const std::vector<std::byte> key{std::byte{0x73}, std::byte{0x70}, std::byte{0x65}, std::byte{0x63}, std::byte{0x01}};
-    auto other = key;
-    other.back() = std::byte{0x02};
-    const std::vector<std::uint32_t> words{0x07230203u, 0x00010600u, 0u, 16u, 0u, 0x00020011u, 1u};
-    const auto before = ShaderDiskCache::Totals();
-    std::vector<std::uint32_t> loaded;
-    require(!ShaderDiskCache::LoadSpecialized(key, loaded), "a specialized module loads before it was stored");
-    ShaderDiskCache::StoreSpecialized(key, words);
-    ShaderDiskCache::Flush();
-    require(ShaderDiskCache::Totals().specializedWrites == before.specializedWrites + 1, "the store did not write the specialized module");
-    require(ShaderDiskCache::LoadSpecialized(key, loaded) && loaded == words, "a stored specialized module does not load back unchanged");
-    require(!ShaderDiskCache::LoadSpecialized(other, loaded), "another key loads the stored specialized module");
-    const auto after = ShaderDiskCache::Totals();
-    require(after.specializedHits == before.specializedHits + 1 && after.specializedMisses == before.specializedMisses + 2, "the specialized loads were not counted");
-    require(after.writes == before.writes && after.planWrites == before.planWrites, "a specialized module was counted as another entry kind");
-
-    const auto path = ShaderDiskCache::EntryDirectory() / ShaderDiskCache::EntryName(key);
-    std::vector<std::byte> file;
-    require(ReadWholeFile(path, file), "cannot read the specialized entry back");
-    require(WriteFileAtomically(path, std::span(file).first(file.size() - 2)), "cannot truncate the specialized entry");
-    require(!ShaderDiskCache::LoadSpecialized(key, loaded), "a truncated specialized entry loads");
-    auto corrupt = file;
-    corrupt[corrupt.size() - 3] ^= std::byte{0x40};
-    require(WriteFileAtomically(path, corrupt), "cannot damage the specialized entry");
-    require(!ShaderDiskCache::LoadSpecialized(key, loaded), "a corrupt specialized entry loads");
-    require(ShaderDiskCache::Totals().specializedLoadFailures == after.specializedLoadFailures + 2, "the rejected specialized entries were not counted");
-}
-
-const std::vector<std::byte> SwitchedSpecializedKey{std::byte{0x73}, std::byte{0x70}, std::byte{0x65}, std::byte{0x63}, std::byte{0x03}};
-const std::vector<std::uint32_t> SwitchedSpecializedWords{0x07230203u, 0x00010600u, 0u, 16u, 0u, 0x00020011u, 2u};
-
-int runSwitchedSpecialized() {
-    const auto before = ShaderDiskCache::Totals();
-    std::vector<std::uint32_t> loaded;
-    require(!ShaderDiskCache::LoadSpecialized(SwitchedSpecializedKey, loaded), "a specialized module stored without APS5_NO_NAN_PAYLOAD_ELIMINATION loads with it");
-    const auto after = ShaderDiskCache::Totals();
-    require(after.specializedMisses == before.specializedMisses + 1 && after.specializedLoadFailures == before.specializedLoadFailures, "the switched lookup was not a miss");
-    ShaderDiskCache::StoreSpecialized(SwitchedSpecializedKey, std::vector<std::uint32_t>(SwitchedSpecializedWords.begin(), SwitchedSpecializedWords.end() - 1));
-    ShaderDiskCache::Flush();
-    std::cout << "APS5_NO_NAN_PAYLOAD_ELIMINATION=1 keeps its own specialized modules\n";
-    return 0;
-}
-
-void verifySpecializedSwitch(const char* self) {
-    ShaderDiskCache::StoreSpecialized(SwitchedSpecializedKey, SwitchedSpecializedWords);
-    ShaderDiskCache::Flush();
-    setEnvironment("APS5_NO_NAN_PAYLOAD_ELIMINATION", "1");
-    const std::string command = "\"" + std::string(self) + "\" --specialized-switch";
-    const auto status = std::system(command.c_str());
-    clearEnvironment("APS5_NO_NAN_PAYLOAD_ELIMINATION");
-    require(status == 0, "the process with APS5_NO_NAN_PAYLOAD_ELIMINATION=1 failed");
-    std::vector<std::uint32_t> loaded;
-    require(ShaderDiskCache::LoadSpecialized(SwitchedSpecializedKey, loaded) && loaded == SwitchedSpecializedWords, "a run with APS5_NO_NAN_PAYLOAD_ELIMINATION=1 replaced the default specialized module");
-}
-
 void verifyPersist() {
     SampleRequest sample;
     const auto key = sample.Key();
@@ -1196,8 +1130,6 @@ void verifyPackedModules() {
     auto variant = sampleVariant();
     std::vector<std::uint32_t> words(20000u);
     for (std::size_t index = 0; index < words.size(); ++index) words[index] = static_cast<std::uint32_t>(index % 97u) * 0x01010101u;
-    const auto other = std::vector<std::uint32_t>(words.rbegin(), words.rend());
-    variant.artifact.spirv = other;
     variant.artifact.msl = words;
     const auto file = ShaderDiskCache::EncodeEntry(key, variant);
     require(!file.empty() && file.size() < words.size() * sizeof(std::uint32_t) / 2u, "an entry with repetitive modules is not packed");
@@ -1209,7 +1141,7 @@ void verifyPackedModules() {
     CompiledVariant loaded;
     require(load(loaded), "a packed entry does not load");
     const auto& msl = loaded.artifact.msl;
-    require(msl.Mapped() && loaded.artifact.spirv.Mapped(), "a loaded entry does not keep its modules in the file");
+    require(msl.Mapped(), "a loaded entry does not keep its module in the file");
     require(msl.size() == words.size() && !msl.empty() && msl.ContentHash() == SharedSpirv(words).ContentHash() && loaded.artifact.ModuleHash() == SharedSpirv(words).ContentHash(), "a packed module's size or hash differs");
     require(ShaderDiskCache::Totals().unpacks == before.unpacks, "loading an entry or reading its hashes unpacked a module");
     {
@@ -1228,7 +1160,6 @@ void verifyPackedModules() {
         require(sole[0] != words[0] && msl.Unpacked()[0] == words[0] && msl[0] == words[0], "a write by the only user of an unpacked module changed its source");
     }
     ShaderDiskCache::ReleaseMapped(msl);
-    ShaderDiskCache::ReleaseMapped(loaded.artifact.spirv);
     requireSameArtifact(variant.artifact, loaded.artifact, "a packed entry whose pages were released");
 
     CompiledVariant unmapped;
@@ -1248,13 +1179,6 @@ void verifyPackedModules() {
         require(ShaderDiskCache::Persist(key, variant) != nullptr && load(rejected), "a broken entry was not replaced");
         requireSameArtifact(variant.artifact, rejected.artifact, "an entry written over a broken one");
     }
-    variant.artifact.spirv = SharedSpirv{};
-    CompiledVariant textAlone;
-    require(ShaderDiskCache::Persist(key, variant) != nullptr && load(textAlone), "an entry without SPIR-V does not load");
-    require(textAlone.artifact.spirv.empty() && textAlone.artifact.msl.Mapped(), "an entry without SPIR-V does not keep its MSL module in the file");
-    ShaderDiskCache::ReleaseMapped(textAlone.artifact.spirv);
-    ShaderDiskCache::ReleaseMapped(textAlone.artifact.msl);
-    requireSameArtifact(variant.artifact, textAlone.artifact, "an entry without SPIR-V whose pages were released");
     std::error_code error;
     std::filesystem::remove(path, error);
 }
@@ -1294,7 +1218,6 @@ struct ComputeRequest {
         request.target.supportedCapabilities = capabilities;
         request.target.supportedExtensions = extensions;
         request.target.bdaAbiVersion = 1u;
-        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = useCache;
     }
@@ -1337,7 +1260,6 @@ struct ImageAtomicRequest {
         base.request.shader = {ShaderStage::Compute, 0x30000u, code, 0, {}};
         base.request.context.userData = texture;
         base.request.target.supportedCapabilities = capabilities;
-        base.request.target.mslModules = true;
     }
 };
 
@@ -1362,27 +1284,21 @@ void verifyImageAtomicModules(const std::filesystem::path& self) {
     require(RunSelf(self, "--load-image-atomics") == 0, "the image atomics changed when it was loaded from the disk cache");
 }
 
-void verifyKeepSpecializedSwitchNeutral(const std::filesystem::path& self) {
-    setEnvironment("APS5_KEEP_SPECIALIZED_MIB", "64");
-    const auto status = RunSelf(self, "--load");
-    clearEnvironment("APS5_KEEP_SPECIALIZED_MIB");
-    require(status == 0, "changing APS5_KEEP_SPECIALIZED_MIB invalidated the disk cache");
-}
-
-struct ClockRequest {
-    std::vector<std::uint32_t> code{0xf4900100u, 0x00000000u, 0xbf8cc07fu, 0x7e020204u, 0xe0700000u, 0x80000100u, 0xf800180fu, 0x01010101u, 0xbf810000u};
+struct StencilRequest {
+    std::vector<std::uint32_t> code{0x7e020280u, 0xe0700000u, 0x80000100u, 0xf8000082u, 0x00000100u, 0xf800180fu, 0x01010101u, 0xbf810000u};
     std::array<std::uint32_t, 4> userData{0x10000000u, 0x00000000u, 0x40u, 0x00027facu};
     std::array<std::uint32_t, 4> capabilities{1u, 11u, 5347u, 4448u};
     std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     RecompileRequest request{};
 
-    explicit ClockRequest(std::uint32_t stride = 0) {
+    explicit StencilRequest(std::uint32_t stride = 0) {
         userData[1] = stride << 16u;
         ShaderPixelStageInfo pixel{};
         pixel.inputAddr = PixelInputBit(PixelInput::PerspectiveCenter);
         pixel.hasPerspectiveCenterVgpr = true;
         pixel.targetOutputMode[0] = 9u;
         pixel.targetExportMapping.fill(0xe4u);
+        pixel.stencilRefExportEnable = true;
         request.shader = {ShaderStage::Fragment, 0x30000u, code, 0, {}};
         request.context.waveSize = 64;
         request.context.userDataBaseRegister = 0;
@@ -1403,10 +1319,10 @@ std::string emissionFailure(const RecompileRequest& request) {
         static_cast<void>(PrepareShader(request));
     } catch (const std::runtime_error& error) {
         const std::string message = error.what();
-        require(message.find("reads the shader clock, which needs the device's VK_KHR_shader_clock") != std::string::npos, "unexpected failure: " + message.substr(0, message.find("RecompileRequest:")));
+        require(message.find("needs VK_EXT_shader_stencil_export, which the device lacks") != std::string::npos, "unexpected failure: " + message.substr(0, message.find("RecompileRequest:")));
         return message;
     }
-    throw std::runtime_error("a shader clock read compiled without VK_KHR_shader_clock");
+    throw std::runtime_error("a stencil export compiled without VK_EXT_shader_stencil_export");
 }
 
 std::uint64_t diskMisses() {
@@ -1415,26 +1331,26 @@ std::uint64_t diskMisses() {
 
 void verifyEmissionFailureMemo() {
     const auto before = ShaderDiskCache::Totals();
-    ClockRequest clock;
-    const auto first = emissionFailure(clock.request);
+    StencilRequest stencil;
+    const auto first = emissionFailure(stencil.request);
     require(diskMisses() == before.misses + 1, "the first compile was not looked up");
-    require(emissionFailure(clock.request) == first, "the second compile failed with another message");
+    require(emissionFailure(stencil.request) == first, "the second compile failed with another message");
     require(diskMisses() == before.misses + 1, "the second compile looked up and emitted the program again");
 
-    ClockRequest layout;
+    StencilRequest layout;
     layout.request.layout = {0, 0, 16, 112};
     static_cast<void>(emissionFailure(layout.request));
     require(diskMisses() == before.misses + 2, "another binding layout reused the failure");
-    ClockRequest stride(16);
+    StencilRequest stride(16);
     static_cast<void>(emissionFailure(stride.request));
     require(diskMisses() == before.misses + 2, "a runtime buffer stride change repeated static preparation");
-    ClockRequest relocated;
+    StencilRequest relocated;
     relocated.request.shader.codeAddress += 0x1000u;
     static_cast<void>(emissionFailure(relocated.request));
     require(diskMisses() == before.misses + 3, "a relocated copy reused the failure");
-    require(emissionFailure(clock.request) == first && diskMisses() == before.misses + 3, "the other requests replaced the failure");
+    require(emissionFailure(stencil.request) == first && diskMisses() == before.misses + 3, "the other requests replaced the failure");
 
-    ClockRequest concurrent;
+    StencilRequest concurrent;
     concurrent.request.layout.pushConstantSizeBytes = 64;
     std::array<std::future<std::string>, 4> failures;
     for (auto& future : failures) future = std::async(std::launch::async, [&concurrent] { return emissionFailure(concurrent.request); });
@@ -1448,9 +1364,9 @@ void verifyEmissionFailureMemo() {
 }
 
 int runWithoutFailureMemo() {
-    ClockRequest clock;
-    const auto first = emissionFailure(clock.request);
-    require(emissionFailure(clock.request) == first, "the second compile failed with another message");
+    StencilRequest stencil;
+    const auto first = emissionFailure(stencil.request);
+    require(emissionFailure(stencil.request) == first, "the second compile failed with another message");
     require(diskMisses() == 2, "APS5_NO_FAILURE_MEMO=1 did not emit the program again (" + std::to_string(diskMisses()) + " lookups)");
     std::cout << "APS5_NO_FAILURE_MEMO=1 emitted the failing program twice\n";
     return 0;
@@ -1629,206 +1545,6 @@ void verifyBindingPlanSelection() {
     rejectsAlignment("base is not aligned to its element");
 }
 
-void verifyVertexTypeSpecialization() {
-    CompiledShaderArtifact artifact;
-    artifact.vertexInputs = {{0, 4, 0, 1}, {1, 4, 0, 1}};
-    artifact.spirv = std::vector<std::uint32_t>{
-        spv::MagicNumber, 0x00010000u, 0, 28, 0,
-        (2u << 16u) | spv::OpCapability, spv::CapabilityShader,
-        (3u << 16u) | spv::OpMemoryModel, spv::AddressingModelLogical, spv::MemoryModelGLSL450,
-        (7u << 16u) | spv::OpEntryPoint, spv::ExecutionModelVertex, 20, 0x6e69616du, 0, 10, 11,
-        (4u << 16u) | spv::OpDecorate, 10, spv::DecorationLocation, 0,
-        (4u << 16u) | spv::OpDecorate, 11, spv::DecorationLocation, 1,
-        (2u << 16u) | spv::OpTypeVoid, 1,
-        (3u << 16u) | spv::OpTypeFloat, 2, 32,
-        (4u << 16u) | spv::OpTypeInt, 3, 32, 0,
-        (4u << 16u) | spv::OpTypeVector, 4, 2, 4,
-        (4u << 16u) | spv::OpTypePointer, 5, spv::StorageClassInput, 4,
-        (4u << 16u) | spv::OpTypePointer, 6, spv::StorageClassInput, 2,
-        (3u << 16u) | spv::OpTypeFunction, 7, 1,
-        (4u << 16u) | spv::OpConstant, 3, 8, 0,
-        (4u << 16u) | spv::OpVariable, 5, 10, spv::StorageClassInput,
-        (4u << 16u) | spv::OpVariable, 5, 11, spv::StorageClassInput,
-        (5u << 16u) | spv::OpFunction, 1, 20, spv::FunctionControlMaskNone, 7,
-        (2u << 16u) | spv::OpLabel, 21,
-        (5u << 16u) | spv::OpAccessChain, 6, 22, 10, 8,
-        (4u << 16u) | spv::OpLoad, 2, 23, 22,
-        (4u << 16u) | spv::OpBitcast, 3, 24, 23,
-        (5u << 16u) | spv::OpAccessChain, 6, 25, 11, 8,
-        (4u << 16u) | spv::OpLoad, 2, 26, 25,
-        (4u << 16u) | spv::OpBitcast, 3, 27, 26,
-        (1u << 16u) | spv::OpReturn,
-        (1u << 16u) | spv::OpFunctionEnd
-    };
-    PrepareVertexInputSpecialization(artifact);
-    const auto original = artifact.spirv.Words();
-    for (std::uint32_t first = 0; first < 3u; ++first) {
-        for (std::uint32_t second = 0; second < 3u; ++second) {
-            const std::array classes{first, second};
-            const auto specialized = SpecializeVertexInputTypes(artifact, classes);
-            const auto& words = specialized.Words();
-            std::map<std::uint32_t, std::uint32_t> scalarKinds;
-            std::uint32_t checked = 0;
-            for (std::size_t cursor = 5; cursor < words.size(); cursor += words[cursor] >> 16u) {
-                const auto op = static_cast<spv::Op>(words[cursor] & 0xffffu);
-                if (op == spv::OpTypeFloat) scalarKinds.emplace(words[cursor + 1u], 0u);
-                if (op == spv::OpTypeInt) scalarKinds.emplace(words[cursor + 1u], words[cursor + 3u] != 0u ? 1u : 2u);
-                if (op == spv::OpLoad) {
-                    const auto attribute = words[cursor + 2u] == 23u ? 0u : 1u;
-                    require(scalarKinds.at(words[cursor + 1u]) == classes[attribute], "vertex input loaded the wrong numeric type");
-                    ++checked;
-                }
-                if (op == spv::OpBitcast || op == spv::OpCopyObject) {
-                    const auto attribute = words[cursor + 2u] == 24u ? 0u : 1u;
-                    require(op == (classes[attribute] == 2u ? spv::OpCopyObject : spv::OpBitcast), "vertex input did not preserve raw component bits");
-                    ++checked;
-                }
-            }
-            require(checked == 4u, "vertex specialization lost attribute loads");
-            require(std::ranges::equal(artifact.spirv.Words(), original), "vertex specialization mutated the shared template");
-        }
-    }
-    auto invalid = artifact;
-    invalid.vertexInputPatches.front().word = static_cast<std::uint32_t>(original.size());
-    bool rejected = false;
-    try { static_cast<void>(SpecializeVertexInputTypes(invalid, std::array{0u, 0u})); }
-    catch (const std::runtime_error&) { rejected = true; }
-    require(rejected, "out-of-range vertex type patch was accepted");
-}
-
-void verifyBuiltinSpecialization() {
-    std::vector<std::uint32_t> words{spv::MagicNumber, 0x00010300u, 0u, 40u, 0u};
-    const auto emit = [&](spv::Op op, std::initializer_list<std::uint32_t> operands) {
-        words.push_back((static_cast<std::uint32_t>(operands.size() + 1u) << 16u) | op);
-        words.insert(words.end(), operands);
-    };
-    emit(spv::OpCapability, {spv::CapabilityShader});
-    emit(spv::OpMemoryModel, {spv::AddressingModelLogical, spv::MemoryModelGLSL450});
-    emit(spv::OpEntryPoint, {spv::ExecutionModelGLCompute, 10u, 0x6e69616du, 0u});
-    emit(spv::OpExecutionMode, {10u, spv::ExecutionModeLocalSize, 1u, 1u, 1u});
-    emit(spv::OpTypeVoid, {1u});
-    emit(spv::OpTypeBool, {2u});
-    emit(spv::OpTypeInt, {3u, 32u, 0u});
-    emit(spv::OpTypeVector, {4u, 3u, 4u});
-    emit(spv::OpTypeFunction, {5u, 1u});
-    emit(spv::OpConstant, {3u, 6u, 0u});
-    emit(spv::OpConstant, {3u, 7u, 1u});
-    emit(spv::OpConstant, {3u, 8u, 2u});
-    emit(spv::OpConstant, {3u, 9u, 3u});
-    emit(spv::OpConstantComposite, {4u, 30u, 6u, 7u, 8u, 9u});
-    emit(spv::OpTypePointer, {32u, spv::StorageClassPrivate, 4u});
-    emit(spv::OpVariable, {32u, 31u, spv::StorageClassPrivate});
-    emit(spv::OpTypePointer, {33u, spv::StorageClassPrivate, 3u});
-    emit(spv::OpVariable, {33u, 34u, spv::StorageClassPrivate});
-    emit(spv::OpFunction, {1u, 10u, spv::FunctionControlMaskNone, 5u});
-    emit(spv::OpLabel, {11u});
-    emit(spv::OpBitFieldUExtract, {3u, 12u, 9u, 7u, 7u});
-    emit(spv::OpSelectionMerge, {16u, spv::SelectionControlMaskNone});
-    emit(spv::OpSwitch, {12u, 15u, 1u, 14u});
-    emit(spv::OpLabel, {14u});
-    emit(spv::OpBranch, {16u});
-    emit(spv::OpLabel, {15u});
-    emit(spv::OpIAdd, {3u, 17u, 8u, 9u});
-    emit(spv::OpBranch, {16u});
-    emit(spv::OpLabel, {16u});
-    emit(spv::OpPhi, {3u, 18u, 7u, 14u, 17u, 15u});
-    emit(spv::OpStore, {34u, 18u});
-    emit(spv::OpIEqual, {2u, 19u, 18u, 7u});
-    emit(spv::OpSelectionMerge, {22u, spv::SelectionControlMaskNone});
-    emit(spv::OpBranchConditional, {19u, 20u, 21u});
-    emit(spv::OpLabel, {20u});
-    emit(spv::OpVectorExtractDynamic, {3u, 23u, 30u, 6u});
-    emit(spv::OpVectorExtractDynamic, {3u, 24u, 30u, 7u});
-    emit(spv::OpVectorExtractDynamic, {3u, 25u, 30u, 8u});
-    emit(spv::OpVectorExtractDynamic, {3u, 26u, 30u, 9u});
-    emit(spv::OpCompositeConstruct, {4u, 27u, 23u, 24u, 25u, 26u});
-    emit(spv::OpStore, {31u, 27u});
-    emit(spv::OpBranch, {22u});
-    emit(spv::OpLabel, {21u});
-    emit(spv::OpUnreachable, {});
-    emit(spv::OpLabel, {22u});
-    emit(spv::OpReturn, {});
-    emit(spv::OpFunctionEnd, {});
-    const auto specialized = SpecializeSpirv(words);
-    bool identity = false;
-    std::uint32_t phiValue = 0u;
-    for (std::size_t cursor = 5; cursor < specialized.size();) {
-        const auto count = specialized[cursor] >> 16u;
-        require(count != 0u && count <= specialized.size() - cursor, "builtin specialization produced a truncated instruction");
-        const auto op = static_cast<spv::Op>(specialized[cursor] & 0xffffu);
-        require(op != spv::OpSwitch && op != spv::OpBranchConditional && op != spv::OpPhi && op != spv::OpVectorExtractDynamic, "builtin specialization retained constant control flow or dynamic exports");
-        if (op == spv::OpStore && specialized[cursor + 1u] == 31u) identity = specialized[cursor + 2u] == 30u;
-        if (op == spv::OpStore && specialized[cursor + 1u] == 34u) phiValue = specialized[cursor + 2u];
-        cursor += count;
-    }
-    bool correctPhi = false;
-    for (std::size_t cursor = 5; cursor < specialized.size(); cursor += specialized[cursor] >> 16u) {
-        if ((specialized[cursor] & 0xffffu) == spv::OpConstant && specialized[cursor + 2u] == phiValue) correctPhi = specialized[cursor + 3u] == 1u;
-    }
-    require(identity && correctPhi, "builtin specialization selected the wrong export or phi value");
-    require(SpecializeSpirv(specialized) == specialized, "builtin specialization is not stable");
-}
-
-void verifySpecializationLiveness() {
-    std::vector<std::uint32_t> words{spv::MagicNumber, 0x00010300u, 0u, 64u, 0u};
-    const auto emit = [&](spv::Op op, std::initializer_list<std::uint32_t> operands) {
-        words.push_back((static_cast<std::uint32_t>(operands.size() + 1u) << 16u) | op);
-        words.insert(words.end(), operands);
-    };
-    emit(spv::OpCapability, {spv::CapabilityShader});
-    emit(spv::OpMemoryModel, {spv::AddressingModelLogical, spv::MemoryModelGLSL450});
-    emit(spv::OpEntryPoint, {spv::ExecutionModelGLCompute, 10u, 0x6e69616du, 0u});
-    emit(spv::OpExecutionMode, {10u, spv::ExecutionModeLocalSize, 1u, 1u, 1u});
-    emit(spv::OpDecorate, {27u, spv::DecorationRelaxedPrecision});
-    emit(spv::OpTypeVoid, {1u});
-    emit(spv::OpTypeInt, {3u, 32u, 0u});
-    emit(spv::OpTypePointer, {4u, spv::StorageClassPrivate, 3u});
-    emit(spv::OpTypeFunction, {5u, 1u});
-    emit(spv::OpConstant, {3u, 6u, 0u});
-    emit(spv::OpConstant, {3u, 7u, 1u});
-    emit(spv::OpTypeStruct, {24u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u, 3u});
-    emit(spv::OpConstantComposite, {24u, 25u, 7u, 7u, 7u, 7u, 7u, 7u, 7u, 7u, 7u, 7u, 7u, 7u, 7u, 7u, 7u, 7u});
-    emit(spv::OpVariable, {4u, 8u, spv::StorageClassPrivate, 6u});
-    emit(spv::OpFunction, {1u, 10u, spv::FunctionControlMaskNone, 5u});
-    emit(spv::OpLabel, {11u});
-    emit(spv::OpLoad, {3u, 12u, 8u});
-    emit(spv::OpIMul, {3u, 13u, 12u, 7u});
-    emit(spv::OpIAdd, {3u, 14u, 13u, 7u});
-    emit(spv::OpCopyObject, {3u, 15u, 12u});
-    emit(spv::OpCopyObject, {3u, 16u, 15u});
-    emit(spv::OpIAdd, {3u, 17u, 16u, 7u});
-    emit(spv::OpStore, {8u, 17u});
-    emit(spv::OpLoad, {3u, 18u, 8u, spv::MemoryAccessVolatileMask});
-    emit(spv::OpFunctionCall, {1u, 20u, 30u});
-    emit(spv::OpCompositeExtract, {3u, 26u, 25u, 15u});
-    emit(spv::OpStore, {8u, 26u});
-    emit(spv::OpCopyObject, {3u, 27u, 12u});
-    emit(spv::OpStore, {8u, 27u});
-    emit(spv::OpLoad, {3u, 28u, 8u});
-    emit(spv::OpReturn, {});
-    emit(spv::OpFunctionEnd, {});
-    emit(spv::OpFunction, {1u, 30u, spv::FunctionControlMaskNone, 5u});
-    emit(spv::OpLabel, {31u});
-    emit(spv::OpReturn, {});
-    emit(spv::OpFunctionEnd, {});
-    const auto specialized = SpecializeSpirv(words);
-    std::map<std::uint32_t, std::vector<std::uint32_t>> results;
-    std::size_t stores = 0;
-    for (std::size_t cursor = 5; cursor < specialized.size();) {
-        const auto count = specialized[cursor] >> 16u;
-        const auto op = static_cast<spv::Op>(specialized[cursor] & 0xffffu);
-        require(count != 0u && count <= specialized.size() - cursor, "dead computation removal truncated an instruction");
-        if (op == spv::OpLoad || op == spv::OpCopyObject || op == spv::OpIAdd || op == spv::OpIMul || op == spv::OpCompositeExtract || op == spv::OpFunctionCall) results.emplace(specialized[cursor + 2u], std::vector<std::uint32_t>(specialized.begin() + cursor, specialized.begin() + cursor + count));
-        if (op == spv::OpStore) ++stores;
-        cursor += count;
-    }
-    for (const auto id : {13u, 14u, 15u, 16u, 28u}) require(!results.contains(id), "specialization retained a dead computation or copy chain");
-    require(results.at(17u).at(3) == 12u, "copy propagation lost the live source");
-    require(results.at(26u).at(4) == 15u, "copy propagation rewrote a literal as an ID");
-    require(results.contains(18u) && results.contains(20u) && results.contains(27u) && stores == 3u, "specialization removed an effect or decorated copy");
-    require(SpecializeSpirv(specialized) == specialized, "dead computation removal is not stable");
-}
-
 constexpr std::uint64_t PlanSrtAddress = 0x7f0000010000ull;
 constexpr std::uint64_t PlanTableAddress = 0x7f0000020000ull;
 constexpr std::uint64_t PlanMaterialAddress = 0x7f0000030000ull;
@@ -1869,7 +1585,6 @@ struct PlanFixture {
         request.target.supportedCapabilities = capabilities;
         request.target.supportedExtensions = extensions;
         request.target.bdaAbiVersion = 1u;
-        request.target.mslModules = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = useCache;
         return request;
@@ -3029,7 +2744,6 @@ void verifyNanSpeculationKey() {
 
 int main(int argc, char** argv) {
     try {
-        clearEnvironment("APS5_VERIFY_EXECUTION_VALUES");
         clearEnvironment("APS5_VERIFY_MSL_BINDINGS");
         if (argc == 2 && std::string_view(argv[1]) == "--housekeeping-safety") {
             const auto directory = ShaderDiskCache::EntryDirectory();
@@ -3068,14 +2782,12 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--load-prebuilt") return runPrebuiltLoadingProcess();
         if (argc == 2 && std::string_view(argv[1]) == "--load-image-atomics") return runImageAtomicProcess();
         if (argc == 2 && std::string_view(argv[1]) == "--no-failure-memo") return runWithoutFailureMemo();
-        if (argc == 2 && std::string_view(argv[1]) == "--specialized-switch") return runSwitchedSpecialized();
         if (argc == 2 && std::string_view(argv[1]).starts_with("--load-plan")) return runPlanLoadingProcess(argv[1]);
         const auto directory = std::filesystem::temp_directory_path() / ("aps5-shader-disk-cache-test-" + std::to_string(std::random_device{}()));
         std::filesystem::remove_all(directory);
         verifyDefaultDirectory(ArgumentPath(argv, 0));
         setEnvironment("ANYPS5_NO_SHADER_CACHE", "0");
         setPathEnvironment("ANYPS5_SHADER_CACHE_DIR", directory);
-        clearEnvironment("APS5_KEEP_SPECIALIZED_MIB");
         verifyNanSpeculationKey();
         verifyAtomicReplacement(directory);
         verifyResultRoundTrip();
@@ -3091,14 +2803,11 @@ int main(int argc, char** argv) {
         verifyPlanKey();
         verifySharedPlans();
         verifyStore();
-        verifySpecializedStore();
-        verifySpecializedSwitch(argv[0]);
         verifyPersist();
         verifyReleaseMapped();
         verifyPackedModules();
         verifyAcrossProcesses(ArgumentPath(argv, 0));
         verifyImageAtomicModules(ArgumentPath(argv, 0));
-        verifyKeepSpecializedSwitchNeutral(ArgumentPath(argv, 0));
         verifyPrebuiltAcrossProcesses(ArgumentPath(argv, 0), directory);
         verifyPlanAcrossProcesses(ArgumentPath(argv, 0));
         verifyEmissionFailureMemo();
@@ -3106,9 +2815,6 @@ int main(int argc, char** argv) {
         verifyInvocationIsolation();
         verifyBufferAlignmentSpecialization();
         verifyBindingPlanSelection();
-        verifyVertexTypeSpecialization();
-        verifyBuiltinSpecialization();
-        verifySpecializationLiveness();
         verifyPlanBudget();
         verifySharedPlanBudget();
         verifyQueuedPlanWrite();

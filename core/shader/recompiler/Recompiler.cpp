@@ -14,10 +14,8 @@
 #include <cstdio>
 #include "CacheKey.hpp"
 #include "CompiledVariant.hpp"
-#include "VertexInputSpecialization.hpp"
-#include "FragmentOutputSpecialization.hpp"
 #include "EmitterSupport/ExecutionValues.hpp"
-#include "SpirvBackend/SpirvSpecialization.hpp"
+#include "EmitterSupport/StageInputs.hpp"
 #include "RdnaDecoder/RdnaDescriptorFormat.hpp"
 #include "ShaderDiskCache.hpp"
 #include <list>
@@ -59,15 +57,13 @@
 #include "Optimization/include/Optimization/SsaBuilder.hpp"
 #include "Optimization/include/Optimization/TessellationLowering.hpp"
 #include "MslBackend/include/MslBackend/MslEmitter.hpp"
-#include "SpirvBackend/include/SpirvBackend/SpirvEmitter.hpp"
-#include "SpirvBackend/include/SpirvBackend/SpirvEmitterHelpers.hpp"
-#include "SpirvBackend/SpirvMemory/SpirvInputOutput.hpp"
 #include "Translation/include/Translation/InstructionTranslator.hpp"
 #include "Translation/include/Translation/ShaderInputInfoBuilder.hpp"
 #include <exception>
 #include <stdexcept>
 #include <string>
 #include <ControlFlow/RequestSerializer.hpp>
+#include <spirv/unified1/spirv.hpp>
 
 namespace ShaderRecompiler {
 
@@ -309,7 +305,7 @@ IrProgram PrepareResourceProgram(const RecompileRequest& request, ShaderPreparat
     const auto supports = [&](spv::Capability capability) { return std::ranges::find(request.target.supportedCapabilities, static_cast<std::uint32_t>(capability)) != request.target.supportedCapabilities.end(); };
     translateOptions.nativeFloat16 = supports(spv::CapabilityFloat16) && supports(spv::CapabilityRoundingModeRTE) && (supports(spv::CapabilityDenormPreserve) || request.target.fusedExactArithmetic);
     translateOptions.interpolationFunctions = supports(spv::CapabilityInterpolationFunction);
-    translateOptions.centerBarycentrics = request.target.mslModules && translateOptions.interpolationFunctions;
+    translateOptions.centerBarycentrics = translateOptions.interpolationFunctions;
     translateOptions.nativeFloat16Fma = translateOptions.nativeFloat16 && supports(spv::CapabilityFMAKHR);
     translateOptions.float16HostNans = translateOptions.nativeFloat16 && request.target.float16HostNans;
     translateOptions.float16HostNanOrder = translateOptions.float16HostNans && request.target.float16HostNanOrder;
@@ -895,30 +891,6 @@ void prepareInterface(const RecompileRequest& request, IrProgram& program) {
     shaderInfoCollector.Collect(program, inputInfo);
 }
 
-bool declaresAtomicLockTable(std::span<const std::uint32_t> words) {
-    for (std::size_t cursor = 5; cursor < words.size();) {
-        const auto count = words[cursor] >> 16u;
-        const auto op = static_cast<spv::Op>(words[cursor] & 0xffffu);
-        if (count == 0u || op == spv::OpFunction) break;
-        if (op == spv::OpDecorate && count == 4u && cursor + 3u < words.size() && words[cursor + 2u] == spv::DecorationSpecId && PipelineSpecialization::IsAtomicLockTable(words[cursor + 3u])) return true;
-        cursor += count;
-    }
-    return false;
-}
-
-bool verifiesTextOrder() {
-    static const bool enabled = std::getenv("APS5_VERIFY_MSL_BINDINGS") != nullptr;
-    return enabled;
-}
-
-std::optional<std::vector<std::uint32_t>> textAlone(const IrProgram& program, const ShaderStageInputInfo& inputInfo, const CompiledBindingLayout& bindings, const ShaderTargetOptions& options) {
-    try {
-        return PackMslModuleWords(EmitMsl(program, inputInfo, bindings, options));
-    } catch (const std::exception&) {
-        return std::vector<std::uint32_t>{};
-    }
-}
-
 MslSlotUses readMslSlots(const std::string& source) {
     try {
         return CollectMslSlotUses(source);
@@ -931,7 +903,7 @@ MslSlotUses readMslSlots(const std::string& source) {
 CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program) {
     const auto inputInfo = RequestInputInfo(request);
     constexpr BindingAllocator bindingAllocator;
-    bool registration = request.target.registrationModules && request.shader.stage == ShaderStage::Fragment;
+    const bool registration = request.target.registrationModules && request.shader.stage == ShaderStage::Fragment;
     program.Metadata().bindingLayoutComplete = false;
     if (request.shader.stage == ShaderStage::Fragment && std::ranges::any_of(program.Info().outputs, [](const StageOutput& output) { return output.kind == StageOutputKind::StencilRef; }) && std::ranges::find(request.target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityStencilExportEXT)) == request.target.supportedCapabilities.end()) throw std::runtime_error("a pixel shader that exports the stencil reference needs VK_EXT_shader_stencil_export, which the device lacks");
     auto bindings = bindingAllocator.Allocate(program, request.layout, registration);
@@ -1008,17 +980,13 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
     targetOptions.float16NarrowNans = request.target.float16NarrowNans || request.target.relaxedFloat;
     targetOptions.meshInlineFunctions = request.target.meshInlineFunctions;
     targetOptions.coherentBufferAtomics = request.target.coherentBufferAtomics;
-    targetOptions.allowMissingFloat64 = request.target.mslModules;
     targetOptions.spannedShuffleThroughMemory = request.target.spannedShuffleThroughMemory;
     targetOptions.spannedUnreachableStays = request.target.spannedUnreachableStays || request.target.spannedUnreachableVerify;
     targetOptions.spannedUnreachableVerify = request.target.spannedUnreachableVerify;
 
-    constexpr SpirvEmitter spirvEmitter;
     CompiledShaderArtifact result;
     result.variantId = nextVariantId();
-    SpirvEmitInfo emitted;
     const auto writeText = [&] {
-        if (!request.target.mslModules) return;
         const char* kind = request.shader.stage == ShaderStage::Compute ? "compute" : request.shader.stage == ShaderStage::Vertex ? "vertex" : request.shader.stage == ShaderStage::Fragment ? "pixel" : request.shader.stage == ShaderStage::Local ? "local" : request.shader.stage == ShaderStage::TessellationControl ? "tessellation control" : request.shader.stage == ShaderStage::TessellationEvaluation ? "tessellation evaluation" : targetOptions.meshAsCompute ? "mesh" : nullptr;
         if (kind == nullptr) {
             result.mslRefusal = "stage not written as MSL";
@@ -1038,54 +1006,9 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
             NoteMslCoverage((std::string(kind) + " emitter error, " + error.what()).c_str());
         }
     };
-    const auto writeSpirv = [&] {
-        try {
-            result.spirv = spirvEmitter.Emit(program, inputInfo, bindings, targetOptions, &emitted);
-        } catch (const NarrowReadFirstLaneUnsupported& error) {
-            std::fprintf(stderr, "[wave-readfirstlane] 0x%llx falls back to subgroup-local shuffle: %s\n", static_cast<unsigned long long>(request.shader.codeAddress), error.what());
-            targetOptions.narrowReadFirstLaneExchange = false;
-            result.spirv = spirvEmitter.Emit(program, inputInfo, bindings, targetOptions, &emitted);
-        } catch (const SpannedWaveUnsupported& error) {
-            std::fprintf(stderr, "[spanned-wave] 0x%llx falls back to two lanes per invocation: %s\n", static_cast<unsigned long long>(request.shader.codeAddress), error.what());
-            targetOptions.spannedWaves = false;
-            result.spirv = spirvEmitter.Emit(program, inputInfo, bindings, targetOptions, &emitted);
-        }
-        if (registration && result.spirv.size() > request.target.registrationWordLimit) {
-            registration = false;
-            program.Metadata().bindingLayoutComplete = false;
-            bindings = bindingAllocator.Allocate(program, request.layout, false);
-            targetOptions.registrationModules = false;
-            result.spirv = spirvEmitter.Emit(program, inputInfo, bindings, targetOptions, &emitted);
-        }
-    };
-    const bool textFirst = request.target.mslModules && request.target.omitSpirv && !registration;
-    if (textFirst) {
-        writeText();
-        if (result.msl.empty()) writeSpirv();
-    } else {
-        const auto before = verifiesTextOrder() && request.target.mslModules && !registration ? textAlone(program, inputInfo, bindings, targetOptions) : std::nullopt;
-        try {
-            writeSpirv();
-        } catch (const std::exception& error) {
-            if (before.has_value() && !before->empty()) std::fprintf(stderr, "[text-first] 0x%llx stage %u: SPIR-V refused, Metal wrote: %s\n", static_cast<unsigned long long>(request.shader.codeAddress), static_cast<unsigned>(stage), error.what());
-            throw;
-        }
-        writeText();
-        if (before.has_value() && !std::ranges::equal(*before, result.msl.Words())) throw std::runtime_error("APS5_VERIFY_MSL_BINDINGS: the Metal text written before SPIR-V differs from the one written after it");
-    }
-    NoteCompiledProgram(!result.spirv.empty());
-    const auto computed = ComputeExecutionValues(program, inputInfo, targetOptions);
-    if (const auto differences = result.spirv.empty() ? std::string() : DescribeExecutionValueDifferences(computed, emitted); !differences.empty()) {
-        static const bool verify = std::getenv("APS5_VERIFY_EXECUTION_VALUES") != nullptr;
-        char address[24];
-        std::snprintf(address, sizeof(address), "0x%llx", static_cast<unsigned long long>(request.shader.codeAddress));
-        const auto text = std::string("[execution-values] ") + address + " stage " + std::to_string(static_cast<unsigned>(stage)) + ": " + differences;
-        if (verify) throw std::runtime_error("APS5_VERIFY_EXECUTION_VALUES: " + text);
-        std::fprintf(stderr, "%s\n", text.c_str());
-    }
-    if (emitted.missingFloat64 && result.msl.empty()) throw std::runtime_error("64-bit float instructions need the Float64 capability, which the device lacks, and the shader has no MSL module: " + result.mslRefusal);
-    if (!emitted.keptPastUnreachable.empty()) std::fprintf(stderr, "[spanned-wave] 0x%llx keeps spanned waves past an OpUnreachable (APS5_SPANNED_UNREACHABLE_STAYS%s); counting it as an exit would refuse: %s\n", static_cast<unsigned long long>(request.shader.codeAddress), targetOptions.spannedUnreachableVerify ? ", verified as specialization-switch defaults" : "", emitted.keptPastUnreachable.c_str());
-    const ExecutionValues& execution = result.msl.empty() ? emitted : computed;
+    writeText();
+    NoteCompiledProgram(false);
+    const auto execution = ComputeExecutionValues(program, inputInfo, targetOptions);
     result.registrationModule = registration;
     if (targetOptions.meshAsCompute) result.meshEmulation = MeshEmulationRole::Compute;
     if (request.shader.stage == ShaderStage::Mesh && request.graphics) result.meshBarycentrics = request.graphics->meshBarycentrics;
@@ -1139,9 +1062,7 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
     }
 
     result.preparedVertexInputs = !result.vertexInputs.empty() && inputInfo.vertex != nullptr && inputInfo.vertex->fetchEmbedded;
-    if (result.preparedVertexInputs && !result.spirv.empty()) PrepareVertexInputSpecialization(result);
-    result.atomicLockTable = result.facts.declaresAtomicLockTable || declaresAtomicLockTable(result.spirv.Words());
-    result.emittedSpirvWords = static_cast<std::uint32_t>(result.spirv.size());
+    result.atomicLockTable = result.facts.declaresAtomicLockTable;
     return {request.layout, {}, std::move(static_cast<CompiledBindingLayout&>(bindings)), std::move(result)};
 }
 
@@ -1174,269 +1095,14 @@ CompiledVariant compileVariant(const RecompileRequest& request, IrProgram progra
     });
 }
 
-struct SpecializedModule {
-    std::uint64_t specializationId = 0;
-    std::vector<PipelineSpecializationConstant> specialization;
-    std::vector<std::uint32_t> bindings;
-    bool pushData = false;
-    SpirvContentHash hash;
-    mutable std::mutex mutex;
-    mutable SharedSpirv::Weak spirv;
-};
-
-struct SpecializedSpirv {
-    std::shared_ptr<const SpecializedModule> module;
-    SharedSpirv spirv;
-};
-
-std::vector<std::uint32_t> specializeWords(const CompiledShaderArtifact& artifact, std::span<const std::uint32_t> classes, std::span<const PipelineSpecializationConstant> constants, const SpirvTarget& target) {
-    auto source = SpecializeVertexInputTypes(artifact, classes);
-    std::map<std::uint32_t, std::uint32_t> supplied;
-    for (const auto& constant : constants) {
-        if (!supplied.emplace(constant.id, constant.value).second) throw std::runtime_error("duplicate prepared specialization ID");
-    }
-    std::map<std::uint32_t, std::uint32_t> values;
-    std::set<std::uint32_t> retained;
-    std::set<std::uint32_t> specializedIds;
-    const auto& words = source.Words();
-    if (words.size() < 5u || words[0] != spv::MagicNumber) throw std::runtime_error("invalid prepared specialization module");
-    for (std::size_t cursor = 5; cursor < words.size();) {
-        const auto count = words[cursor] >> 16u;
-        const auto op = static_cast<spv::Op>(words[cursor] & 0xffffu);
-        if (count == 0u || count > words.size() - cursor) throw std::runtime_error("truncated prepared specialization instruction");
-        if (op == spv::OpDecorate && count == 4u && words[cursor + 2u] == spv::DecorationSpecId) {
-            if (PipelineSpecialization::IsDispatchSupplied(words[cursor + 3u])) {
-                if (supplied.contains(words[cursor + 3u])) throw std::runtime_error("a dispatch specialization value is supplied at dispatch, not prepared");
-                if (!retained.insert(words[cursor + 1u]).second) throw std::runtime_error("duplicate dispatch specialization");
-                cursor += count;
-                continue;
-            }
-            if (PipelineSpecialization::IsAtomicLockTable(words[cursor + 3u])) {
-                if (supplied.contains(words[cursor + 3u])) throw std::runtime_error("the atomic lock table is supplied with the pipeline, not prepared");
-                if (!retained.insert(words[cursor + 1u]).second) throw std::runtime_error("duplicate atomic lock table specialization");
-                cursor += count;
-                continue;
-            }
-            const auto found = supplied.find(words[cursor + 3u]);
-            if (found == supplied.end()) throw std::runtime_error("missing prepared specialization value");
-            if (found->first == PipelineSpecialization::MeshLayerBase || found->first == PipelineSpecialization::MeshLayerCount) {
-                retained.insert(words[cursor + 1u]);
-                cursor += count;
-                continue;
-            }
-            if (!values.emplace(words[cursor + 1u], found->second).second) throw std::runtime_error("duplicate prepared specialization value");
-            specializedIds.insert(found->first);
-        }
-        cursor += count;
-    }
-    std::vector<std::uint32_t> materialized(words.begin(), words.begin() + 5);
-    for (std::size_t cursor = 5; cursor < words.size();) {
-        const auto count = words[cursor] >> 16u;
-        const auto op = static_cast<spv::Op>(words[cursor] & 0xffffu);
-        if ((op == spv::OpSpecConstant && count == 4u && retained.contains(words[cursor + 2u])) || (op == spv::OpDecorate && count == 4u && words[cursor + 2u] == spv::DecorationSpecId && retained.contains(words[cursor + 1u]))) {
-            materialized.insert(materialized.end(), words.begin() + cursor, words.begin() + cursor + count);
-        } else if (op == spv::OpSpecConstant) {
-            const auto found = count == 4u ? values.find(words[cursor + 2u]) : values.end();
-            if (found == values.end()) throw std::runtime_error("invalid prepared specialization constant");
-            materialized.insert(materialized.end(), {(4u << 16u) | spv::OpConstant, words[cursor + 1u], words[cursor + 2u], found->second});
-        } else if (!(op == spv::OpDecorate && count == 4u && words[cursor + 2u] == spv::DecorationSpecId)) {
-            materialized.insert(materialized.end(), words.begin() + cursor, words.begin() + cursor + count);
-        }
-        cursor += count;
-    }
-    materialized = SpecializeFragmentOutputs(SpecializeSpirv(materialized), constants, specializedIds);
-    std::map<std::uint32_t, std::uint32_t> descriptorVariables;
-    std::set<std::uint32_t> usedDescriptors;
-    for (std::size_t cursor = 5; cursor < materialized.size();) {
-        const auto count = materialized[cursor] >> 16u;
-        const auto op = static_cast<spv::Op>(materialized[cursor] & 0xffffu);
-        if (op == spv::OpDecorate && count == 4u && materialized[cursor + 2u] == spv::DecorationBinding) descriptorVariables.emplace(materialized[cursor + 1u], materialized[cursor + 3u]);
-        if ((op == spv::OpAccessChain || op == spv::OpInBoundsAccessChain || op == spv::OpPtrAccessChain || op == spv::OpInBoundsPtrAccessChain || op == spv::OpLoad || op == spv::OpCopyObject || op == spv::OpArrayLength) && count >= 4u) usedDescriptors.insert(materialized[cursor + 3u]);
-        cursor += count;
-    }
-    const auto unused = [&](std::uint32_t id) { return descriptorVariables.contains(id) && !usedDescriptors.contains(id); };
-    std::vector<std::uint32_t> compact(materialized.begin(), materialized.begin() + 5);
-    for (std::size_t cursor = 5; cursor < materialized.size();) {
-        const auto count = materialized[cursor] >> 16u;
-        const auto op = static_cast<spv::Op>(materialized[cursor] & 0xffffu);
-        if (op == spv::OpEntryPoint) {
-            const auto start = compact.size();
-            std::size_t interfaceIndex = 3u;
-            for (; interfaceIndex < count; ++interfaceIndex) {
-                const auto word = materialized[cursor + interfaceIndex];
-                if ((word & 0xffu) == 0u || (word & 0xff00u) == 0u || (word & 0xff0000u) == 0u || (word & 0xff000000u) == 0u) { ++interfaceIndex; break; }
-            }
-            compact.insert(compact.end(), materialized.begin() + cursor, materialized.begin() + cursor + interfaceIndex);
-            for (auto index = interfaceIndex; index < count; ++index) if (!unused(materialized[cursor + index])) compact.push_back(materialized[cursor + index]);
-            compact[start] = (static_cast<std::uint32_t>(compact.size() - start) << 16u) | spv::OpEntryPoint;
-        } else if (!((op == spv::OpVariable && unused(materialized[cursor + 2u])) || ((op == spv::OpDecorate || op == spv::OpName) && unused(materialized[cursor + 1u])))) {
-            compact.insert(compact.end(), materialized.begin() + cursor, materialized.begin() + cursor + count);
-        }
-        cursor += count;
-    }
-    materialized = std::move(compact);
-    return materialized;
-}
-
-std::vector<std::byte> specializedCacheKey(const CompiledShaderArtifact& artifact, std::span<const std::uint32_t> classes, std::span<const PipelineSpecializationConstant> constants, const SpirvTarget& target) {
-    constexpr std::string_view tag = "specialized-spirv";
-    std::vector<std::byte> key(tag.size());
-    std::memcpy(key.data(), tag.data(), tag.size());
-    const auto put = [&key](std::uint64_t value) {
-        const auto offset = key.size();
-        key.resize(offset + sizeof(value));
-        std::memcpy(key.data() + offset, &value, sizeof(value));
-    };
-    const auto content = artifact.spirv.ContentHash();
-    put(content.low);
-    put(content.high);
-    put(artifact.vertexInputPatches.size());
-    for (const auto& patch : artifact.vertexInputPatches) {
-        put((static_cast<std::uint64_t>(patch.location) << 32u) | patch.word);
-        for (const auto value : patch.values) put(value);
-    }
-    put(artifact.vertexInputs.size());
-    put(artifact.hostSubgroupSize);
-    put(artifact.bdaAbiVersion);
-    put(artifact.runtimeAbiVersion);
-    put(classes.size());
-    for (const auto value : classes) put(value);
-    put(constants.size());
-    for (const auto& constant : constants) put((static_cast<std::uint64_t>(constant.id) << 32u) | constant.value);
-    put(target.vulkanVersion);
-    put(target.spirvVersion);
-    put(target.subgroupSize);
-    put(target.bdaAbiVersion);
-    put(target.fragmentShaderBarycentricEnabled);
-    for (const auto value : target.maxWorkgroupSize) put(value);
-    put(target.maxWorkgroupInvocations);
-    put(target.maxWorkgroupSharedMemoryBytes);
-    put(target.nonConstantImageOffsets);
-    const auto features = RecompileCacheKey::FeatureDigest(target);
-    put(features[0]);
-    put(features[1]);
-    put(target.mesh.has_value());
-    if (const auto& mesh = target.mesh) {
-        for (const auto value : mesh->maxWorkgroupSize) put(value);
-        for (const auto value : {mesh->maxWorkgroupInvocations, mesh->maxSharedMemoryBytes, mesh->maxOutputVertices, mesh->maxOutputPrimitives, mesh->maxOutputComponents, mesh->maxOutputMemoryBytes, mesh->outputPerVertexGranularity, mesh->outputPerPrimitiveGranularity}) put(value);
-    }
-    put(target.tessellation.has_value());
-    if (const auto& tessellation = target.tessellation) {
-        for (const auto value : {tessellation->maxPatchSize, tessellation->maxControlPerVertexInputComponents, tessellation->maxControlPerVertexOutputComponents, tessellation->maxControlPerPatchOutputComponents, tessellation->maxControlTotalOutputComponents, tessellation->maxEvaluationInputComponents, tessellation->maxEvaluationOutputComponents}) put(value);
-    }
-    return key;
-}
-
-std::vector<std::uint32_t> cachedSpecializeWords(const CompiledShaderArtifact& artifact, std::span<const std::uint32_t> classes, std::span<const PipelineSpecializationConstant> constants, const SpirvTarget& target) {
-    static const bool enabled = std::getenv("APS5_NO_SPECIALIZED_CACHE") == nullptr && ShaderDiskCache::Enabled();
-    if (!enabled) return specializeWords(artifact, classes, constants, target);
-    auto key = specializedCacheKey(artifact, classes, constants, target);
-    std::vector<std::uint32_t> words;
-    if (ShaderDiskCache::LoadSpecialized(key, words)) return words;
-    words = specializeWords(artifact, classes, constants, target);
-    ShaderDiskCache::StoreSpecialized(std::move(key), words);
-    return words;
-}
-
-void keepSpecializedWords(const SharedSpirv& spirv) {
-    static const std::uint64_t budget = [] {
-        const char* text = std::getenv("APS5_KEEP_SPECIALIZED_MIB");
-        if (text == nullptr) return std::uint64_t{0};
-        char* end = nullptr;
-        const auto mib = std::strtoull(text, &end, 0);
-        if (end == text || *end != '\0') throw std::runtime_error("ShaderRecompiler: APS5_KEEP_SPECIALIZED_MIB must be a whole number of MiB");
-        return std::min<std::uint64_t>(mib, std::numeric_limits<std::uint64_t>::max() >> 20u) << 20u;
-    }();
-    if (budget == 0u || spirv.empty()) return;
-    static std::mutex mutex;
-    static std::deque<SharedSpirv> kept;
-    static std::uint64_t bytes = 0;
-    std::lock_guard lock(mutex);
-    kept.push_back(spirv);
-    bytes += spirv.size() * sizeof(std::uint32_t);
-    while (bytes > budget && !kept.empty()) {
-        bytes -= kept.front().size() * sizeof(std::uint32_t);
-        kept.pop_front();
-    }
-}
-
-struct MslSlotReport {
-    std::mutex mutex;
-    std::uint64_t equal = 0;
-    std::uint64_t unusedShaderData = 0;
-    std::uint64_t different = 0;
-    std::uint64_t unread = 0;
-    std::uint64_t withoutText = 0;
-    std::uint64_t pipelineConstants = 0;
-    ~MslSlotReport() {
-        std::fprintf(stderr, "[msl-bindings] equal %llu, equal but for unused shader data %llu, different %llu, kept on the SPIR-V list %llu, without Metal text %llu, pipeline constants missing %llu\n", static_cast<unsigned long long>(equal),
-            static_cast<unsigned long long>(unusedShaderData), static_cast<unsigned long long>(different), static_cast<unsigned long long>(unread), static_cast<unsigned long long>(withoutText), static_cast<unsigned long long>(pipelineConstants));
-    }
-};
-
-void verifyMslSlots(const CompiledShaderArtifact& artifact, const SpecializedModule& module, std::span<const PipelineSpecializationConstant> constants, const RecompileRequest& request) {
+void verifyMslText(const CompiledShaderArtifact& artifact, const RecompileRequest& request) {
     static const bool enabled = std::getenv("APS5_VERIFY_MSL_BINDINGS") != nullptr;
-    if (!enabled || (artifact.spirv.empty() && !artifact.msl.empty())) return;
-    static MslSlotReport report;
-    std::lock_guard lock(report.mutex);
-    if (artifact.msl.empty()) {
-        ++report.withoutText;
-        return;
-    }
-    const auto source = UnpackMslModuleWords(artifact.msl.Unpacked().Words()).source;
-    const auto refuse = [&](const std::string& text) {
-        char program[32];
-        std::snprintf(program, sizeof(program), ", program 0x%llx", static_cast<unsigned long long>(request.shader.codeAddress));
-        const auto line = "[msl-bindings] " + text + program;
-        std::fprintf(stderr, "%s\n", line.c_str());
-        throw std::runtime_error("APS5_VERIFY_MSL_BINDINGS: " + line);
-    };
-    if (const bool names = MslNamesAtomicLockTable(source); names != artifact.facts.declaresAtomicLockTable) refuse(std::string("the Metal text ") + (names ? "names" : "does not name") + " the atomic lock table, its facts say otherwise");
-    const auto named = MslPipelineConstants(source);
-    for (const auto& constant : module.specialization) {
-        if (std::ranges::find(named, constant.id) != named.end()) continue;
-        ++report.pipelineConstants;
-        char line[160];
-        std::snprintf(line, sizeof(line), "[msl-bindings] the Metal text does not name pipeline constant %u, program 0x%llx", constant.id, static_cast<unsigned long long>(request.shader.codeAddress));
-        std::fprintf(stderr, "%s\n", line);
-        throw std::runtime_error(std::string("APS5_VERIFY_MSL_BINDINGS: ") + line);
-    }
-    if (!artifact.mslSlots.complete) {
-        ++report.unread;
-        refuse("the Metal text has no complete binding list");
-    }
-    std::map<std::uint32_t, std::uint32_t> values;
-    for (const auto& constant : constants) values.insert_or_assign(constant.id, constant.value);
-    const auto reached = ReachedMslSlots(artifact.mslSlots, values);
-    if (!reached.uncertain.empty()) {
-        ++report.unread;
-        std::string bindings;
-        for (const auto binding : reached.uncertain) bindings += " " + std::to_string(binding);
-        refuse("the Metal text's binding list is uncertain for" + bindings);
-    }
-    const auto difference = CompareMslSlots(reached, module.bindings, module.pushData);
-    if (difference.Equal()) {
-        ++(difference.unusedShaderData.empty() ? report.equal : report.unusedShaderData);
-        return;
-    }
-    ++report.different;
-    const auto list = [](const std::vector<std::uint32_t>& bindings) {
-        std::string text;
-        for (const auto binding : bindings) text += " " + std::to_string(binding);
-        return text.empty() ? std::string(" none") : text;
-    };
-    std::string line = "[msl-bindings] different: stage " + std::to_string(static_cast<unsigned>(request.shader.stage)) + " missing" + list(difference.missing) + ", extra" + list(difference.extra) + ", uncertain" + list(difference.uncertain)
-        + ", push data " + (difference.pushData ? module.pushData ? "missing" : "extra" : "equal") + ", values";
-    for (const auto& [id, value] : values) {
-        char entry[32];
-        std::snprintf(entry, sizeof(entry), " %u=%x", id, value);
-        line += entry;
-    }
+    if (!enabled) return;
+    const bool names = MslNamesAtomicLockTable(UnpackMslModuleWords(artifact.msl.Unpacked().Words()).source);
+    if (names == artifact.facts.declaresAtomicLockTable) return;
     char program[32];
-    std::snprintf(program, sizeof(program), ", program 0x%llx", static_cast<unsigned long long>(request.shader.codeAddress));
-    line += program;
-    std::fprintf(stderr, "%s\n", line.c_str());
-    throw std::runtime_error("APS5_VERIFY_MSL_BINDINGS: " + line);
+    std::snprintf(program, sizeof(program), "0x%llx", static_cast<unsigned long long>(request.shader.codeAddress));
+    throw std::runtime_error(std::string("APS5_VERIFY_MSL_BINDINGS: the Metal text ") + (names ? "names" : "does not name") + " the atomic lock table, its facts say otherwise, program " + program);
 }
 
 MslReachedSlots slotsFromText(const CompiledShaderArtifact& artifact, std::span<const PipelineSpecializationConstant> constants) {
@@ -1458,52 +1124,6 @@ std::vector<PipelineSpecializationConstant> constantsFromText(const CompiledShad
     return result;
 }
 
-SpecializedSpirv buildSpecializedModule(const CompiledShaderArtifact& artifact, std::span<const std::uint32_t> classes, std::span<const PipelineSpecializationConstant> constants, const SpirvTarget& target) {
-    auto module = std::make_shared<SpecializedModule>();
-    if (artifact.spirv.empty()) {
-        module->specializationId = constants.empty() ? 0u : nextVariantId();
-        return {std::move(module), {}};
-    }
-    auto materialized = cachedSpecializeWords(artifact, classes, constants, target);
-    std::map<std::uint32_t, std::uint32_t> supplied;
-    for (const auto& constant : constants) supplied.emplace(constant.id, constant.value);
-    std::map<std::uint32_t, std::uint32_t> bindingNumbers;
-    std::unordered_set<std::uint32_t> ldsBuffers;
-    bool compute = false;
-    for (std::size_t cursor = 5; cursor < materialized.size();) {
-        const auto count = materialized[cursor] >> 16u;
-        const auto op = static_cast<spv::Op>(materialized[cursor] & 0xffffu);
-        if (op == spv::OpEntryPoint && count >= 2u) compute = materialized[cursor + 1u] == spv::ExecutionModelGLCompute;
-        if (op == spv::OpDecorate && count == 4u && materialized[cursor + 2u] == spv::DecorationBinding) bindingNumbers.emplace(materialized[cursor + 1u], materialized[cursor + 3u]);
-        if (op == spv::OpDecorate && count == 4u && materialized[cursor + 2u] == spv::DecorationDescriptorSet && (materialized[cursor + 3u] == PixelFunctionLdsDescriptorSet || materialized[cursor + 3u] == MeshWindowDescriptorSet || materialized[cursor + 3u] == MeshEmulationDescriptorSet || (compute && materialized[cursor + 3u] == WorkgroupMemoryDescriptorSet))) ldsBuffers.insert(materialized[cursor + 1u]);
-        if (op == spv::OpDecorate && count == 4u && materialized[cursor + 2u] == spv::DecorationSpecId) {
-            const auto id = materialized[cursor + 3u];
-            if (!PipelineSpecialization::IsDispatchSupplied(id) && !PipelineSpecialization::IsAtomicLockTable(id)) module->specialization.push_back({id, supplied.at(id)});
-        }
-        if (op == spv::OpVariable && count >= 4u && !ldsBuffers.contains(materialized[cursor + 2u])) {
-            if (const auto found = bindingNumbers.find(materialized[cursor + 2u]); found != bindingNumbers.end()) module->bindings.push_back(found->second);
-            module->pushData |= materialized[cursor + 3u] == spv::StorageClassPushConstant;
-        }
-        cursor += count;
-    }
-    auto spirv = InternSpirv(std::move(materialized));
-    module->hash = spirv.ContentHash();
-    module->spirv = spirv.Weaken();
-    module->specializationId = constants.empty() ? 0u : nextVariantId();
-    keepSpecializedWords(spirv);
-    return {std::move(module), std::move(spirv)};
-}
-
-SharedSpirv specializedWords(const SpecializedModule& module, const CompiledShaderArtifact& artifact, std::span<const std::uint32_t> classes, std::span<const PipelineSpecializationConstant> constants, const SpirvTarget& target) {
-    std::lock_guard lock(module.mutex);
-    if (auto spirv = module.spirv.Lock(); !spirv.empty()) return spirv;
-    auto spirv = InternSpirv(specializeWords(artifact, classes, constants, target));
-    if (spirv.ContentHash() != module.hash) throw std::runtime_error("ShaderRecompiler: a specialized module built again from its key differs from its first build");
-    module.spirv = spirv.Weaken();
-    keepSpecializedWords(spirv);
-    return spirv;
-}
-
 template <typename Entry, typename Function>
 void runOnce(Entry& entry, Function&& function) {
     if (entry.done.load(std::memory_order_acquire)) return;
@@ -1513,18 +1133,11 @@ void runOnce(Entry& entry, Function&& function) {
     });
 }
 
-struct SpecializedModuleEntry {
-    std::once_flag ready;
-    std::atomic<bool> done{false};
-    std::exception_ptr failure;
-    std::shared_ptr<const SpecializedModule> module;
-};
-
 struct PreparedModuleEntry {
     std::once_flag ready;
     std::atomic<bool> done{false};
     std::exception_ptr failure;
-    std::shared_ptr<const SpecializedModule> module;
+    std::uint64_t specializationId = 0;
     DescriptorBindingPlan bindings;
     std::vector<PipelineSpecializationConstant> specialization;
     SharedSpirv msl;
@@ -1538,49 +1151,6 @@ struct PreparedBindingPlan {
     PrimedSharedMutex mutex;
     std::map<std::vector<std::uint32_t>, std::shared_ptr<PreparedModuleEntry>> modules;
 };
-
-struct RegistrationModuleEntry {
-    std::once_flag ready;
-    std::atomic<bool> done{false};
-    std::exception_ptr failure;
-    std::shared_ptr<const SpecializedModule> module;
-};
-
-SharedSpirv lockedWords(const SpecializedModule& module) {
-    std::lock_guard lock(module.mutex);
-    return module.spirv.Lock();
-}
-
-SpecializedSpirv registrationModule(std::uint64_t variantId, std::span<const std::uint32_t> moduleKey, const std::function<SpecializedSpirv()>& specialize) {
-    std::vector<std::uint64_t> key{variantId};
-    key.insert(key.end(), moduleKey.begin(), moduleKey.end());
-    static PrimedSharedMutex mutex;
-    static std::map<std::vector<std::uint64_t>, std::shared_ptr<RegistrationModuleEntry>> modules;
-    std::shared_ptr<RegistrationModuleEntry> entry;
-    {
-        std::shared_lock lock(mutex);
-        if (const auto found = modules.find(key); found != modules.end()) entry = found->second;
-    }
-    if (entry == nullptr) {
-        std::unique_lock lock(mutex);
-        const auto found = modules.find(key);
-        entry = found != modules.end() ? found->second : modules.emplace(key, std::make_shared<RegistrationModuleEntry>()).first->second;
-    }
-    SharedSpirv built;
-    runOnce(*entry, [&] {
-        try {
-            auto specialized = specialize();
-            entry->module = std::move(specialized.module);
-            built = std::move(specialized.spirv);
-        } catch (...) {
-            entry->failure = std::current_exception();
-        }
-    });
-    if (entry->failure) std::rethrow_exception(entry->failure);
-    if (built.empty()) built = lockedWords(*entry->module);
-    if (built.empty()) built = specialize().spirv;
-    return {entry->module, std::move(built)};
-}
 
 bool bufferSubstitutesEnabled() {
     static const bool enabled = std::getenv("APS5_NO_BUFFER_SUBSTITUTES") == nullptr;
@@ -1657,37 +1227,16 @@ std::shared_ptr<PreparedBindingPlan> preparedBindingPlan(const CompiledVariant& 
     return plan;
 }
 
-SpecializedSpirv specializeModule(const CompiledShaderArtifact& artifact, std::span<const std::uint32_t> classes, std::span<const PipelineSpecializationConstant> constants, const SpirvTarget& target) {
-    struct ModuleKeyStorage {};
-    auto& key = HostThreadLocal<std::vector<std::uint64_t>, ModuleKeyStorage>();
-    key.clear();
-    key.push_back(artifact.variantId);
+std::uint64_t specializationIdOf(std::uint64_t variantId, std::span<const PipelineSpecializationConstant> constants) {
+    if (constants.empty()) return 0u;
+    std::vector<std::uint64_t> key{variantId};
     for (const auto& constant : constants) key.push_back((static_cast<std::uint64_t>(constant.id) << 32u) | constant.value);
-    static PrimedSharedMutex mutex;
-    static std::map<std::vector<std::uint64_t>, std::shared_ptr<SpecializedModuleEntry>> modules;
-    std::shared_ptr<SpecializedModuleEntry> entry;
-    {
-        std::shared_lock lock(mutex);
-        if (const auto found = modules.find(key); found != modules.end()) entry = found->second;
-    }
-    if (entry == nullptr) {
-        std::unique_lock lock(mutex);
-        const auto found = modules.find(key);
-        entry = found != modules.end() ? found->second : modules.emplace(key, std::make_shared<SpecializedModuleEntry>()).first->second;
-    }
-    SharedSpirv built;
-    runOnce(*entry, [&] {
-        try {
-            auto specialized = buildSpecializedModule(artifact, classes, constants, target);
-            entry->module = std::move(specialized.module);
-            built = std::move(specialized.spirv);
-        } catch (...) {
-            entry->failure = std::current_exception();
-        }
-    });
-    if (entry->failure) std::rethrow_exception(entry->failure);
-    if (built.empty() && !artifact.spirv.empty()) built = specializedWords(*entry->module, artifact, classes, constants, target);
-    return {entry->module, std::move(built)};
+    static std::mutex mutex;
+    static std::map<std::vector<std::uint64_t>, std::uint64_t> ids;
+    std::lock_guard lock(mutex);
+    const auto [entry, added] = ids.try_emplace(std::move(key), 0u);
+    if (added) entry->second = nextVariantId();
+    return entry->second;
 }
 
 const ResourceSnapshot& mergeTargetImage(const CompiledVariant& variant, const RecompileRequest& request, const ResourceSnapshot& snapshot, bool registrationDefaults, ResourceSnapshot& merged) {
@@ -1728,25 +1277,6 @@ void recordMemoPatch(MemoPatch& patch, const DescriptorBindingPlan& plan, const 
         for (const auto reg : layout.userDataRegisters) patch.userWords.push_back(reg - variant.info.userDataBase);
     }
     patch.valid = layout.userDataRegisters.size() <= layout.DispatchThreadLimitDword() && (patch.userWords.empty() || patch.pushData || patch.shaderData != MemoPatch::NoBinding);
-}
-
-void dumpFinalSpirv(const RecompileRequest& request, const RecompileResult& result) {
-    static const std::string list = [] { const char* text = std::getenv("APS5_DUMP_SPIRV"); return text ? std::string(text) : std::string(); }();
-    const auto words = result.spirv.Words();
-    if (list.empty() || words.empty()) return;
-    char address[32];
-    std::snprintf(address, sizeof(address), "%llx", static_cast<unsigned long long>(request.shader.codeAddress));
-    if (list != "all" && list.find(address) == std::string::npos) return;
-    char path[128];
-    std::snprintf(path, sizeof(path), "spirv-%d-%s.spv", static_cast<int>(request.shader.stage), address);
-    static std::mutex mutex;
-    std::lock_guard lock(mutex);
-    auto* file = std::fopen(path, "wb");
-    if (file == nullptr) throw std::runtime_error("cannot open SPIR-V dump " + std::string(path));
-    const auto written = std::fwrite(words.data(), sizeof(std::uint32_t), words.size(), file);
-    const auto closed = std::fclose(file);
-    if (written != words.size() || closed != 0) throw std::runtime_error("cannot write SPIR-V dump " + std::string(path));
-    std::fprintf(stderr, "==== SPIR-V 0x%s written to %s\n", address, path);
 }
 
 RecompileResult materializeResult(const CompiledVariant& variant, const RecompileRequest& request, const ResourceSnapshot& captured, bool registrationDefaults = false, MemoPatch* patch = nullptr, const std::vector<BufferSubstitute>* substituteSnapshot = nullptr) {
@@ -1817,7 +1347,6 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
         moduleKey.push_back(request.context.vertex->depthRemapMode);
     }
     result.vertexAttributes.reserve(result.vertexInputs.size());
-    std::array<std::uint32_t, ShaderVertexStageInfo::MaxResources> vertexClasses{};
     std::array<std::uint32_t, ShaderVertexStageInfo::MaxResources / RuntimeAbi::VertexSelectorsPerDword> runtimeSelectors{};
     for (const auto& input : result.vertexInputs) {
         if (!request.context.vertex || input.location >= request.context.vertex->resourcesNum || input.location >= request.context.vertex->resources.size()) throw std::runtime_error("Shader cache: invalid vertex attribute metadata");
@@ -1830,7 +1359,6 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
             const auto numeric = registrationDefaults && format == IrBufferFormat::Invalid ? IrTextureNumericClass::Float : VertexInputNumericClass(format);
             if (numeric == IrTextureNumericClass::Unsupported) throw std::runtime_error("unsupported prepared vertex format");
             const auto kind = numeric == IrTextureNumericClass::Float ? 0u : numeric == IrTextureNumericClass::Sint ? 1u : 2u;
-            vertexClasses.at(input.location) = kind;
             std::uint32_t selectors = kind << 12u;
             auto& formatComponents = result.vertexAttributes.back().formatComponents;
             formatComponents = 1u;
@@ -1888,25 +1416,19 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
             }
             return constants;
         };
-        const auto specialize = [&] {
-            const auto constants = constantsOf();
-            return artifact.registrationModule && plan->bindings.specialization.empty() ? registrationModule(artifact.variantId, moduleKey, [&] { return specializeModule(variant.artifact, vertexClasses, constants, request.target); }) : specializeModule(variant.artifact, vertexClasses, constants, request.target);
-        };
-        SharedSpirv built;
         const auto prepare = [&] {
-            auto specialized = specialize();
-            const auto& module = specialized.module;
-            verifyMslSlots(artifact, *module, constantsOf(), request);
-            const auto fromText = artifact.msl.empty() ? MslReachedSlots{} : slotsFromText(artifact, constantsOf());
-            const auto& slots = artifact.msl.empty() ? module->bindings : fromText.bindings;
-            const bool pushData = artifact.msl.empty() ? module->pushData : fromText.readsPushData;
-            if (variant.bindings.layout.UsesPushData() && !pushData && variant.bindings.layout.ImageKindDword() != 0u) throw std::runtime_error("specialization removed the prepared push constant interface");
-            auto selected = DescriptorBindingBuilder{}.Select(plan->bindings, slots);
-            entry->bindings = std::move(selected);
-            entry->module = module;
-            entry->specialization = artifact.msl.empty() ? module->specialization : constantsFromText(artifact, constantsOf());
-            if (!artifact.msl.empty()) entry->msl = SpecializeMslModule(artifact.msl.Unpacked().Words(), constantsOf());
-            built = std::move(specialized.spirv);
+            const auto constants = constantsOf();
+            entry->specializationId = specializationIdOf(artifact.variantId, constants);
+            if (artifact.msl.empty()) {
+                entry->bindings = plan->bindings;
+                return;
+            }
+            verifyMslText(artifact, request);
+            const auto reached = slotsFromText(artifact, constants);
+            if (variant.bindings.layout.UsesPushData() && !reached.readsPushData && variant.bindings.layout.ImageKindDword() != 0u) throw std::runtime_error("specialization removed the prepared push constant interface");
+            entry->bindings = DescriptorBindingBuilder{}.Select(plan->bindings, reached.bindings);
+            entry->specialization = constantsFromText(artifact, constants);
+            entry->msl = SpecializeMslModule(artifact.msl.Unpacked().Words(), constants);
         };
         runOnce(*entry, [&] {
             try {
@@ -1916,20 +1438,14 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
             }
         });
         if (entry->failure) std::rethrow_exception(entry->failure);
-        const auto& module = entry->module;
-        if (built.empty() && !artifact.spirv.empty()) built = lockedWords(*module);
-        if (built.empty() && !artifact.spirv.empty()) built = specialize().spirv;
-        result.specializationId = module->specializationId;
-        result.spirv = std::move(built);
+        result.specializationId = entry->specializationId;
         result.msl = entry->msl;
         result.specialization = entry->specialization;
         bindingPlan = &entry->bindings;
     } else {
-        result.spirv = artifact.spirv;
         result.msl = artifact.msl;
     }
     result.mslRefusal = artifact.mslRefusal;
-    result.emittedSpirvWords = artifact.emittedSpirvWords;
     result.facts = artifact.facts;
     const auto resolved = ResourceMaterializer::ResolveImageTablesShared(variant.info.info, snapshot, artifact.variantId);
     const auto& tables = *resolved;
@@ -1984,7 +1500,6 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
         result.imageTableShader = snapshot.tables.shader;
         result.imageTableFaults = tables.faults;
     }
-    dumpFinalSpirv(request, result);
     return result;
 }
 
@@ -2004,23 +1519,6 @@ void attachSubstitutes(CompiledVariant& variant) {
     variant.substitutes = table;
 }
 
-}
-
-SharedSpirv InternSpirv(std::vector<std::uint32_t> words) {
-    SharedSpirv spirv(std::move(words));
-    const auto hash = spirv.ContentHash();
-    static std::mutex mutex;
-    static std::unordered_map<std::uint64_t, std::vector<SharedSpirv::Weak>> interned;
-    std::lock_guard lock(mutex);
-    const auto bucket = hash.low ^ (hash.high * 0x9e3779b97f4a7c15ull);
-    auto& candidates = interned[bucket];
-    std::erase_if(candidates, [](const SharedSpirv::Weak& candidate) { return candidate.Expired(); });
-    for (const auto& weak : candidates) {
-        const auto candidate = weak.Lock();
-        if (candidate.ContentHash() == hash && candidate == spirv) return candidate;
-    }
-    candidates.push_back(spirv.Weaken());
-    return spirv;
 }
 
 MeshOutputBudget MeshBarycentricOutputBudget(const MeshConfiguration& mesh, const MeshTargetLimits& limits, const MeshOutputUse& use) {
@@ -2133,7 +1631,6 @@ std::shared_ptr<const CompiledVariant> findOrCompileVariant(SourceEntry& source,
             loaded.layout = request.layout;
             loaded.artifact.variantId = nextVariantId();
             attachSubstitutes(loaded);
-            ShaderDiskCache::ReleaseMapped(loaded.artifact.spirv);
             ShaderDiskCache::ReleaseMapped(loaded.artifact.msl);
             variant = std::make_shared<const CompiledVariant>(std::move(loaded));
             NoteShader(2);
@@ -2365,7 +1862,7 @@ std::uint64_t descriptorBindingBytes(const DescriptorBinding& binding) {
 
 std::uint64_t resultBytes(const RecompileResult& result) {
     const auto bytes = [](const auto& values) { return vectorBytes(values); };
-    auto total = static_cast<std::uint64_t>(sizeof(RecompileResult)) + bytes(result.vertexInputPatches) + bytes(result.runtimeImageResources) + bytes(result.vertexInputs) + bytes(result.parameterExports) + bytes(result.fragmentParameters) + bytes(result.shaderDataUserWords) + bytes(result.specialization) + bytes(result.bindings) + bytes(result.pushConstants) + bytes(result.vertexAttributes) + bytes(result.imageTablePoison) + bytes(result.imageTableRanges) + bytes(result.imageTableReadRanges);
+    auto total = static_cast<std::uint64_t>(sizeof(RecompileResult)) + bytes(result.runtimeImageResources) + bytes(result.vertexInputs) + bytes(result.parameterExports) + bytes(result.fragmentParameters) + bytes(result.shaderDataUserWords) + bytes(result.specialization) + bytes(result.bindings) + bytes(result.pushConstants) + bytes(result.vertexAttributes) + bytes(result.imageTablePoison) + bytes(result.imageTableRanges) + bytes(result.imageTableReadRanges);
     for (const auto& ranges : result.imageTableReadRanges) total += bytes(ranges);
     for (const auto& binding : result.bindings) total += descriptorBindingBytes(binding);
     return total;

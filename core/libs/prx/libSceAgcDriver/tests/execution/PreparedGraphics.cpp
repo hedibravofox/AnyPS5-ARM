@@ -7,6 +7,7 @@
 #include "Optimization/ResourceProgram.hpp"
 #include "CompiledVariant.hpp"
 #include "Optimization/RequestMemoryView.hpp"
+#include "MslBackend/MslEmitter.hpp"
 #include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <array>
@@ -142,11 +143,11 @@ void Check(AgcDriver::VulkanDevice& device, AgcDriver::Graphics::ShaderPath path
     Require(!pixelArtifact.fragmentParameters.empty() && pixelArtifact.fragmentParameters.front().sourceLocation == 3u, "prepared fragment lost interpolant mapping");
     if (!dump.empty()) {
         for (std::size_t index = 0; index < stages.size(); ++index) {
-            const auto& words = GetPreparedArtifact(*stages[index].entry.handle).spirv;
-            const auto name = dump / (std::to_string(static_cast<unsigned>(path)) + "-" + std::to_string(index) + ".spv");
+            const auto text = ShaderRecompiler::UnpackMslModuleWords(GetPreparedArtifact(*stages[index].entry.handle).msl.Words()).source;
+            const auto name = dump / (std::to_string(static_cast<unsigned>(path)) + "-" + std::to_string(index) + ".metal");
             std::ofstream output(name, std::ios::binary);
-            output.write(reinterpret_cast<const char*>(words.data()), static_cast<std::streamsize>(words.size() * sizeof(std::uint32_t)));
-            Require(static_cast<bool>(output), "cannot write prepared graphics SPIR-V");
+            output << text;
+            Require(static_cast<bool>(output), "cannot write prepared graphics Metal text");
         }
     }
     auto incomplete = prepared;

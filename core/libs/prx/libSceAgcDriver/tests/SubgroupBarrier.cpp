@@ -10,7 +10,6 @@
 #include <string>
 #include <string_view>
 #include <tuple>
-#include <unordered_map>
 #include <utility>
 
 namespace {
@@ -28,21 +27,11 @@ constexpr std::array<std::uint32_t, 5> LdsAtomicMax{0x34040082u, 0xd84c0400u, 0x
 constexpr std::array<std::uint32_t, 8> BufferAtomicAdd{0x34040082u, 0x7e020281u, 0xe0c85000u, 0x80000102u, 0xbf8c3f70u, 0xe0701000u, 0x80000102u, 0xbf810000u};
 constexpr std::array<std::uint32_t, 8> BufferAtomicFMin{0x34040082u, 0x7e020300u, 0xe0fc5000u, 0x80000102u, 0xbf8c3f70u, 0xe0701000u, 0x80000102u, 0xbf810000u};
 
-struct Barriers {
-    std::uint32_t subgroupControl = 0;
-    std::uint32_t subgroupMemory = 0;
-};
-
 void require(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-struct MemoryBarriers {
-    std::uint32_t workgroup = 0;
-    std::uint32_t device = 0;
-};
-
-ShaderRecompiler::RecompileResult recompileProgram(std::span<const std::uint32_t> code, std::uint32_t threads, bool waveLdsMemoryBarriers, bool deviceScopeLdsMemoryBarriers, bool deviceAtomicWorkgroupMemoryBarriers = false, std::span<const std::uint32_t> userData = {}) {
+ShaderRecompiler::RecompileResult recompileProgram(std::span<const std::uint32_t> code, std::uint32_t threads, bool deviceScopeLdsMemoryBarriers, bool deviceAtomicWorkgroupMemoryBarriers = false, std::span<const std::uint32_t> userData = {}) {
     using namespace ShaderRecompiler;
     const std::array<std::uint32_t, 3> capabilities{spv::CapabilityShader, spv::CapabilityInt64, spv::CapabilityGroupNonUniform};
     const std::array<std::string_view, 1> extensions{"SPV_KHR_storage_buffer_storage_class"};
@@ -60,76 +49,15 @@ ShaderRecompiler::RecompileResult recompileProgram(std::span<const std::uint32_t
     request.target.maxWorkgroupSize = {1024u, 1024u, 64u};
     request.target.maxWorkgroupInvocations = 1024;
     request.target.maxWorkgroupSharedMemoryBytes = 49152;
-    request.target.waveLdsMemoryBarriers = waveLdsMemoryBarriers;
     request.target.deviceScopeLdsMemoryBarriers = deviceScopeLdsMemoryBarriers;
     request.target.deviceAtomicWorkgroupMemoryBarriers = deviceAtomicWorkgroupMemoryBarriers;
     request.layout = {0, 0, 0, 128};
-    request.target.mslModules = true;
     request.useCache = false;
     return Recompile(request);
 }
 
-std::unordered_map<std::uint32_t, std::uint32_t> constantsOf(std::span<const std::uint32_t> words) {
-    std::unordered_map<std::uint32_t, std::uint32_t> constants;
-    for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-        if (static_cast<spv::Op>(words[at] & 0xffffu) == spv::OpConstant && (words[at] >> 16u) == 4u) constants[words[at + 2]] = words[at + 3];
-    }
-    return constants;
-}
-
-MemoryBarriers memoryBarriers(std::span<const std::uint32_t> code, bool deviceScopeLdsMemoryBarriers) {
-    const auto result = recompileProgram(code, 128, false, deviceScopeLdsMemoryBarriers);
-    const auto& words = result.spirv.Words();
-    const auto constants = constantsOf(words);
-    MemoryBarriers barriers;
-    for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-        if (static_cast<spv::Op>(words[at] & 0xffffu) != spv::OpMemoryBarrier) continue;
-        const auto scope = constants.find(words[at + 1]);
-        require(scope != constants.end(), "a memory barrier scope is not a 32-bit constant");
-        if (scope->second == spv::ScopeWorkgroup) ++barriers.workgroup;
-        if (scope->second == spv::ScopeDevice) ++barriers.device;
-    }
-    return barriers;
-}
-
-Barriers recompile(std::uint32_t threads, bool waveLdsMemoryBarriers) {
-    const auto result = recompileProgram(BranchedLdsStep, threads, waveLdsMemoryBarriers, false);
-    const auto& words = result.spirv.Words();
-    const auto constants = constantsOf(words);
-    Barriers barriers;
-    for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-        const auto op = static_cast<spv::Op>(words[at] & 0xffffu);
-        if (op != spv::OpControlBarrier && op != spv::OpMemoryBarrier) continue;
-        const auto scope = constants.find(words[at + 1]);
-        require(scope != constants.end(), "a barrier scope is not a 32-bit constant");
-        if (scope->second != spv::ScopeSubgroup) continue;
-        if (op == spv::OpControlBarrier) ++barriers.subgroupControl;
-        else ++barriers.subgroupMemory;
-    }
-    return barriers;
-}
-
-void verifyLdsMemoryBarrierScope() {
-    const std::array<std::pair<const char*, std::span<const std::uint32_t>>, 3> programs{{{"ds_write_b16", LdsHalfStore}, {"ds_add_u32", LdsAtomicAdd}, {"ds_max_f32", LdsAtomicMax}}};
-    for (const auto& [name, code] : programs) {
-        const auto workgroup = memoryBarriers(code, false);
-        require(workgroup.workgroup == 1 && workgroup.device == 0, std::string(name) + " did not order its LDS update with one workgroup-scope OpMemoryBarrier");
-        const auto device = memoryBarriers(code, true);
-        require(device.workgroup == 0 && device.device == 1, std::string(name) + " with device-scope LDS memory barriers did not order its LDS update with one device-scope OpMemoryBarrier");
-    }
-}
-
-void verifyEmittedBarriers() {
-    const auto control = recompile(256, false);
-    require(control.subgroupControl != 0 && control.subgroupMemory == 0, "a wave32 program in a workgroup of eight waves did not order its LDS accesses with subgroup-scope OpControlBarrier only");
-    const auto memory = recompile(256, true);
-    require(memory.subgroupControl == 0 && memory.subgroupMemory != 0, "with wave LDS memory barriers, a wave32 program in a workgroup of eight waves did not order its LDS accesses with subgroup-scope OpMemoryBarrier only");
-    const auto single = recompile(32, true);
-    require(single.subgroupControl == 0 && single.subgroupMemory == 0, "with wave LDS memory barriers, a single-wave workgroup did not keep workgroup-scope barriers");
-}
-
 std::string metalText(std::span<const std::uint32_t> code, std::uint32_t threads, bool deviceScopeLdsMemoryBarriers, bool deviceAtomicWorkgroupMemoryBarriers = false, std::span<const std::uint32_t> userData = {}) {
-    return MslMain(MslSource(recompileProgram(code, threads, false, deviceScopeLdsMemoryBarriers, deviceAtomicWorkgroupMemoryBarriers, userData), "subgroup barrier"), "subgroup barrier");
+    return MslMain(MslSource(recompileProgram(code, threads, deviceScopeLdsMemoryBarriers, deviceAtomicWorkgroupMemoryBarriers, userData), "subgroup barrier"), "subgroup barrier");
 }
 
 void verifyMetalWaveBarriers() {
@@ -192,41 +120,10 @@ void verifyMetalDeviceAtomicFence() {
     }
 }
 
-void verifyDeviceAtomicMemoryBarrierSemantics() {
-    const std::array<std::uint32_t, 4> descriptor{0x1000u, 0u, 256u, 0x31016facu};
-    const std::array<std::pair<const char*, std::span<const std::uint32_t>>, 2> programs{{{"buffer_atomic_add", BufferAtomicAdd}, {"buffer_atomic_fmin", BufferAtomicFMin}}};
-    const auto inspect = [&](std::span<const std::uint32_t> code, bool workgroupSemantics) {
-        const auto result = recompileProgram(code, 64, false, false, workgroupSemantics, descriptor);
-        const auto& words = result.spirv.Words();
-        const auto constants = constantsOf(words);
-        std::uint32_t uniformCount = 0;
-        std::uint32_t workgroupCount = 0;
-        for (std::size_t at = 5; at < words.size() && (words[at] >> 16u) != 0; at += words[at] >> 16u) {
-            if (static_cast<spv::Op>(words[at] & 0xffffu) != spv::OpMemoryBarrier) continue;
-            const auto scope = constants.find(words[at + 1]);
-            const auto semantics = constants.find(words[at + 2]);
-            require(scope != constants.end() && semantics != constants.end(), "device atomic barrier operands are not 32-bit constants");
-            require(scope->second == spv::ScopeDevice, "device atomic barrier did not use device scope");
-            if (semantics->second == (spv::MemorySemanticsAcquireReleaseMask | spv::MemorySemanticsUniformMemoryMask)) ++uniformCount;
-            if (semantics->second == (spv::MemorySemanticsAcquireReleaseMask | spv::MemorySemanticsWorkgroupMemoryMask)) ++workgroupCount;
-        }
-        return std::pair{uniformCount, workgroupCount};
-    };
-    for (const auto& [name, code] : programs) {
-        const auto uniform = inspect(code, false);
-        require(uniform.first == 1 && uniform.second == 0, std::string(name) + " did not emit UniformMemory barrier by default");
-        const auto workgroup = inspect(code, true);
-        require(workgroup.first == 0 && workgroup.second == 1, std::string(name) + " with workgroup-memory barrier flag did not emit WorkgroupMemory barrier");
-    }
-}
-
 }
 
 int main() {
     try {
-        verifyEmittedBarriers();
-        verifyLdsMemoryBarrierScope();
-        verifyDeviceAtomicMemoryBarrierSemantics();
         verifyMetalWaveBarriers();
         verifyMetalLdsFenceScope();
         verifyMetalLdsSubwordStores();

@@ -32,8 +32,7 @@ METAL_CALL = re.compile(r"\bMetal::(?!VulkanOnMetal|NativeDeviceFunction\b|Activ
 MSL_CASES = re.compile(r"((?:case\s+IrOpcode::\w+\s*:\s*)+)(?!\s*(?:return\s+(?:true|false|std::nullopt)\s*;|throw\b|case\b))")
 OPCODE = re.compile(r"IrOpcode::(\w+)")
 REFUSAL = re.compile(r"\bthrow\s+MslNotYet\s*\(")
-MSL_SWITCH = re.compile(r"\btarget\.mslModules\s*=\s*(true|false)\s*;")
-MSL_STAGES = re.compile(r"if\s*\(\s*request\.target\.mslModules\s*\)\s*\{\s*const char\*\s*kind\s*=([^;]*);")
+MSL_STAGES = re.compile(r"const auto writeText = \[&\]\s*\{\s*const char\*\s*kind\s*=([^;]*);")
 LINE_COMMENT = re.compile(r"//[^\n]*")
 CONDITION = re.compile(r"^\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)$")
 PLATFORMS = {
@@ -471,19 +470,17 @@ def shader_default(root):
     area = {
         "title": "Shaders: compute, vertex and pixel on Metal",
         "means": "Whether compute, vertex and pixel shaders are written as Metal text. Other kinds, such as tessellation, are not counted here, and a shader the MSL route cannot write yet stops the game with its reason.",
-        "command": "the value of mslModules in VulkanDevice.cpp and the stages Recompiler.cpp gives to the MSL route",
+        "command": "the stages that Recompiler.cpp writes as Metal text",
         "note": "", "converted": 0, "total": None, "unit": "shader kinds on MSL", "rows": [], "problem": None,
     }
-    device, recompiler = root / AGC / "Execution/src/VulkanDevice.cpp", root / RECOMPILER / "Recompiler.cpp"
+    recompiler = root / RECOMPILER / "Recompiler.cpp"
     stages = MSL_STAGES.findall(read(recompiler)) if recompiler.is_file() else []
-    switch = MSL_SWITCH.search(read(device)) if device.is_file() else None
-    if switch is None or not stages:
+    if not stages:
         return dict(area, problem="the code that chooses the route has changed, so this figure needs a new rule")
     chosen = re.findall(r"ShaderStage::(\w+)", " ".join(stages))
-    direct = switch.group(1) == "true"
     kinds = (("Compute", "Compute"), ("Vertex", "Vertex"), ("Pixel", "Fragment"))
-    area["rows"] = [{"name": name, "state": "direct" if direct and stage in chosen else "original",
-                     "detail": "MSL" if direct and stage in chosen else "no MSL route",
+    area["rows"] = [{"name": name, "state": "direct" if stage in chosen else "original",
+                     "detail": "MSL" if stage in chosen else "no MSL route",
                      "prs": []} for name, stage in kinds]
     return dict(area, total=len(kinds), converted=sum(row["state"] == "direct" for row in area["rows"]))
 

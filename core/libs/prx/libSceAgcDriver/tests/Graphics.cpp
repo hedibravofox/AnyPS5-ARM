@@ -1579,7 +1579,6 @@ std::string pixelMain(std::uint32_t ena, std::uint32_t addr, std::uint32_t sourc
     request.target.subgroupSize = 64;
     request.target.fragmentShaderBarycentricEnabled = true;
     request.layout.pushConstantSizeBytes = 128;
-    request.target.mslModules = true;
     request.useCache = false;
     return MslMain(MslSource(ShaderRecompiler::Recompile(request), "the pixel input program"), "the pixel input program");
 }
@@ -1613,7 +1612,6 @@ std::size_t sampleMaskInputs(std::uint32_t inputs, std::uint16_t quadMask) {
     request.target.subgroupSize = 64;
     request.target.fragmentShaderBarycentricEnabled = true;
     request.layout.pushConstantSizeBytes = 128;
-    request.target.mslModules = true;
     request.useCache = false;
     const auto text = MslMain(MslSource(ShaderRecompiler::Recompile(request), "the sample coverage program"), "the sample coverage program");
     return CountText(text.substr(0, text.find('{')), "uint aps5_coverage [[sample_mask]]");
@@ -1668,7 +1666,6 @@ std::vector<LocatedInput> metalInputs(const ShaderRecompiler::RecompileResult& p
 
 void hostInterpolationTests(std::uint32_t inputs) {
     auto request = pixelParametersRequest(false, inputs);
-    request.target.mslModules = true;
     const auto result = ShaderRecompiler::Recompile(request);
     const auto declared = metalInputs(result);
     const auto name = "inputs " + std::to_string(inputs);
@@ -1684,7 +1681,6 @@ void requirePerVertexRefusal(const ShaderRecompiler::RecompileResult& pixel, con
 
 void explicitInterpolationTests(std::uint32_t inputs) {
     auto request = pixelParametersRequest(true, inputs);
-    request.target.mslModules = true;
     const auto result = ShaderRecompiler::Recompile(request);
     const auto name = "explicit interpolation with inputs " + std::to_string(inputs);
     requirePerVertexRefusal(result, name);
@@ -10445,8 +10441,6 @@ void barycentricEmulationTests() {
         request.target.supportedCapabilities = features;
         request.target.tessellation = TessellationTargetLimits{32, 128, 128, 120, 4096, 128, 128};
         request.target.fragmentBarycentricBuiltins = true;
-        request.target.mslModules = true;
-        request.target.omitSpirv = true;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = false;
         return Recompile(request);
@@ -10475,7 +10469,7 @@ void barycentricEmulationTests() {
         const std::string what = name;
         Require(pixel.barycentricEmulation.active == perVertex && std::ranges::any_of(pixel.fragmentParameters, [](const FragmentParameter& parameter) { return parameter.perVertex; }) == perVertex, what + (perVertex ? " does not read its inputs per vertex" : " reads its inputs per vertex"));
         Require(pixel.msl.empty() == perVertex && pixel.mslRefusal == (perVertex ? "per-vertex pixel input" : ""), what + (perVertex ? " was not refused for its per-vertex input" : " has no Metal text: " + pixel.mslRefusal));
-        if (!perVertex) Require(MslModuleReadsBarycentrics(pixel.msl.Words()) == barycentrics && pixel.spirv.empty(), what + (barycentrics ? " does not read Metal's barycentric coordinates" : " reads Metal's barycentric coordinates"));
+        if (!perVertex) Require(MslModuleReadsBarycentrics(pixel.msl.Words()) == barycentrics, what + (barycentrics ? " does not read Metal's barycentric coordinates" : " reads Metal's barycentric coordinates"));
     }
 }
 
@@ -10775,7 +10769,6 @@ ShaderRecompiler::RecompileResult recompilePixel(std::initializer_list<std::uint
     request.target.subgroupSize = 64;
     request.target.fragmentShaderBarycentricEnabled = true;
     request.layout.pushConstantSizeBytes = 128;
-    request.target.mslModules = true;
     request.useCache = false;
     return ShaderRecompiler::Recompile(request);
 }
@@ -10800,7 +10793,6 @@ ShaderRecompiler::RecompileRequest depthExportRequest(std::uint32_t shaderContro
     request.target.spirvVersion = 0x00010300u;
     request.target.subgroupSize = 64;
     request.layout.pushConstantSizeBytes = 128;
-    request.target.mslModules = true;
     request.useCache = false;
     return request;
 }
@@ -10808,7 +10800,6 @@ ShaderRecompiler::RecompileRequest depthExportRequest(std::uint32_t shaderContro
 ShaderRecompiler::DeserializedRequest replayMetalRequest(const ShaderRecompiler::RecompileRequest& request) {
     const ShaderRecompiler::RequestSerializer serializer;
     auto replayed = serializer.Deserialize(serializer.Serialize(request));
-    replayed.request.target.mslModules = request.target.mslModules;
     return replayed;
 }
 
@@ -10841,7 +10832,6 @@ ShaderRecompiler::RecompileRequest interpolatedAttributeRequest(std::uint32_t co
     request.target.spirvVersion = 0x00010300u;
     request.target.subgroupSize = 64;
     request.layout.pushConstantSizeBytes = 128;
-    request.target.mslModules = true;
     request.useCache = false;
     return request;
 }
@@ -10947,7 +10937,6 @@ ShaderRecompiler::RecompileRequest orderedPixelRequest(std::uint32_t shaderContr
     request.target.spirvVersion = 0x00010300u;
     request.target.subgroupSize = 64;
     request.target.supportedCapabilities = capabilities;
-    request.target.mslModules = true;
     request.layout.pushConstantSizeBytes = 128;
     request.useCache = false;
     return request;
@@ -11005,7 +10994,6 @@ ShaderRecompiler::RecompileRequest stencilRefExportRequest(std::uint32_t shaderC
     request.target.subgroupSize = 64;
     request.target.supportedCapabilities = capabilities;
     request.layout.pushConstantSizeBytes = 128;
-    request.target.mslModules = true;
     request.useCache = false;
     return request;
 }
@@ -11898,7 +11886,6 @@ ShaderRecompiler::RecompileRequest packedExportRequest(const AgcDriver::QueueSta
     request.target.spirvVersion = 0x00010300u;
     request.target.subgroupSize = 64;
     request.layout.pushConstantSizeBytes = 128;
-    request.target.mslModules = true;
     request.useCache = true;
     return request;
 }
@@ -12637,7 +12624,6 @@ void DualSourceBlendTests() {
     request.target.spirvVersion = 0x00010300u;
     request.target.subgroupSize = 64;
     request.layout.pushConstantSizeBytes = 128;
-    request.target.mslModules = true;
     request.useCache = true;
     auto plain = request;
     plain.context.pixel->dualSourceBlend = false;
@@ -13119,7 +13105,6 @@ bool recompilesDebugBranch(std::uint32_t opcode) {
     request.target.subgroupSize = 64;
     request.target.fragmentShaderBarycentricEnabled = true;
     request.layout.pushConstantSizeBytes = 128;
-    request.target.mslModules = true;
     request.useCache = false;
     return CountText(MslMain(MslSource(ShaderRecompiler::Recompile(request), "the debug branch program"), "the debug branch program"), "aps5_out.c0 = APS5_COLOR_0(") == 1u;
 }

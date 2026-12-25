@@ -213,10 +213,6 @@ bool Supported(const AgcDriver::VulkanDevice& device, std::uint32_t format) {
 }
 
 int Run(AgcDriver::VulkanDevice& device) {
-    if (!device.Target().mslModules) {
-        std::puts("skipped, the device takes no Metal text");
-        return VulkanTestSkipped;
-    }
     FillInputs();
     const auto check = [&](const Case& value, std::size_t distinct) {
         Draw(device, value, false, TriangleImage);

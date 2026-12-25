@@ -2,7 +2,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -11,7 +10,6 @@
 #include <optional>
 #include <span>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace {
@@ -286,61 +284,6 @@ ShaderRecompiler::RecompileRequest Request(const ShaderRecompiler::SpirvTarget& 
     return request;
 }
 
-std::vector<std::uint32_t> Spirv(std::uint32_t floatMode, std::span<const std::uint32_t> code) {
-    constexpr std::array<std::uint32_t, 9> capabilities{
-        spv::CapabilityShader, spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot,
-        spv::CapabilityInt64, spv::CapabilityFloat64, spv::CapabilityPhysicalStorageBufferAddresses,
-        spv::CapabilityStorageBuffer8BitAccess, spv::CapabilityDenormPreserve, spv::CapabilitySignedZeroInfNanPreserve,
-    };
-    constexpr std::array<std::string_view, 4> extensions{
-        "SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage", "SPV_KHR_float_controls",
-        "SPV_KHR_storage_buffer_storage_class",
-    };
-    ShaderRecompiler::SpirvTarget target{};
-    target.vulkanVersion = 0x00403000u;
-    target.spirvVersion = 0x00010600u;
-    target.subgroupSize = 32;
-    target.bdaAbiVersion = 1;
-    target.supportedCapabilities = capabilities;
-    target.supportedExtensions = extensions;
-    target.maxWorkgroupSize = {1024, 1024, 64};
-    target.maxWorkgroupInvocations = 1024;
-    target.maxWorkgroupSharedMemoryBytes = 49152;
-    target.float64DenormPreserve = false;
-    const auto userData = UserData();
-    const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(code)}}};
-    auto request = Request(target, code, userData, memory);
-    request.context.floatMode = ShaderRecompiler::ShaderFloatMode{floatMode, true, false, false};
-    return ShaderRecompiler::Recompile(request).spirv.Copy();
-}
-
-bool HasFloat64Values(std::span<const std::uint32_t> words) {
-    std::vector<std::uint32_t> types;
-    bool body = false;
-    for (std::size_t cursor = 5; cursor < words.size();) {
-        const auto count = words[cursor] >> 16u;
-        const auto opcode = words[cursor] & 0xffffu;
-        Require(count != 0 && cursor + count <= words.size(), "malformed SPIR-V while scanning for f64 values");
-        if (opcode == spv::OpTypeFloat && count >= 3 && words[cursor + 2] == 64u) types.push_back(words[cursor + 1]);
-        if (opcode == spv::OpTypeVector && count == 4 && std::find(types.begin(), types.end(), words[cursor + 2]) != types.end()) types.push_back(words[cursor + 1]);
-        body = body || opcode == spv::OpFunction;
-        if (body && count >= 3 && std::find(types.begin(), types.end(), words[cursor + 1]) != types.end()) return true;
-        cursor += count;
-    }
-    return false;
-}
-
-void VerifyIntegerLowering() {
-    Require(HasFloat64Values(Spirv(0xc0u, Code)), "v_ldexp_f64 FLOAT_MODE 0xc0 has no f64 value, so the scan cannot see one");
-    for (std::uint32_t rounding = 1u; rounding < 4u; ++rounding) {
-        for (const std::uint32_t denormal : Denormals) {
-            const std::uint32_t field = rounding << 2u;
-            Require(!HasFloat64Values(Spirv(denormal | field, Code)), "v_ldexp_f64 FLOAT_MODE " + Hex(denormal | field) + " computes an f64 value, which a device without DenormPreserve 64 may flush");
-            Require(!HasFloat64Values(Spirv(denormal, SetRoundMode(field))), "v_ldexp_f64 after s_round_mode " + Hex(field) + " computes an f64 value, which a device without DenormPreserve 64 may flush");
-        }
-    }
-}
-
 std::optional<std::string> Run(AgcDriver::VulkanDevice& device, bool preserve, ShaderRecompiler::ShaderFloatMode floatMode, std::span<const std::uint32_t> code, const Table& table) {
     Input = table.values;
     Output.fill(0xdeadbeefu);
@@ -375,13 +318,8 @@ void Check(const Table& table, const std::uint64_t (&expected)[Threads], const s
 
 int main() {
     try {
-        VerifyIntegerLowering();
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!TargetRunsFloat64(device->Target())) {
-            std::puts("skipped, the device has no shaderFloat64");
-            return VulkanTestSkipped;
-        }
         std::uint32_t checked = 0u;
         for (const bool preserve : {true, false}) {
             if (!preserve && !device->Target().float64DenormPreserve) continue;

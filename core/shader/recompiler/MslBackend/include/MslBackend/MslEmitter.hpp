@@ -89,7 +89,6 @@ std::string_view MslInterpolationText();
 bool IsMslModuleWords(std::span<const std::uint32_t> words);
 std::vector<std::uint32_t> PackMslModuleWords(const MslProgram& program);
 MslProgram UnpackMslModuleWords(std::span<const std::uint32_t> words);
-std::vector<MslAppendOutput> MslModuleAppends(std::span<const std::uint32_t> words);
 bool MslModuleStoresMemory(std::span<const std::uint32_t> words);
 bool MslModuleExpandsRectLists(std::span<const std::uint32_t> words);
 std::string_view MslModuleRectListRefusal(std::span<const std::uint32_t> words);

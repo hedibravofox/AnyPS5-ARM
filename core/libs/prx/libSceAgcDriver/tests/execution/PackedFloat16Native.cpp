@@ -103,43 +103,6 @@ std::string Hex(std::uint32_t value) {
     return text;
 }
 
-struct F16x2Math {
-    bool add = false;
-    bool mul = false;
-    bool fma = false;
-    bool fusedFma = false;
-};
-
-F16x2Math FindF16x2Math(std::span<const std::uint32_t> spirv) {
-    std::optional<std::uint32_t> half;
-    std::optional<std::uint32_t> pair;
-    F16x2Math math;
-    for (std::size_t offset = 5u; offset < spirv.size();) {
-        const std::uint32_t words = spirv[offset] >> 16u;
-        const std::uint32_t opcode = spirv[offset] & 0xffffu;
-        Require(words != 0u && offset + words <= spirv.size(), "packed f16 native: malformed SPIR-V");
-        if (opcode == spv::OpTypeFloat) {
-            Require(words >= 3u, "packed f16 native: malformed float type");
-            if (spirv[offset + 2u] == 16u) half = spirv[offset + 1u];
-        }
-        if (opcode == spv::OpTypeVector) {
-            Require(words >= 4u, "packed f16 native: malformed vector type");
-            if (half && spirv[offset + 2u] == *half && spirv[offset + 3u] == 2u) pair = spirv[offset + 1u];
-        }
-        if (opcode == spv::OpFAdd || opcode == spv::OpFMul || opcode == spv::OpExtInst || opcode == spv::OpFmaKHR) {
-            Require(words >= 5u, "packed f16 native: malformed arithmetic instruction");
-            if (pair && spirv[offset + 1u] == *pair) {
-                math.add = math.add || opcode == spv::OpFAdd;
-                math.mul = math.mul || opcode == spv::OpFMul;
-                math.fma = math.fma || opcode == spv::OpExtInst;
-                math.fusedFma = math.fusedFma || opcode == spv::OpFmaKHR;
-            }
-        }
-        offset += words;
-    }
-    return math;
-}
-
 void CheckMslMath(const ShaderRecompiler::RecompileResult& result, const std::string& name) {
     const auto text = MslMain(MslSource(result, name), name);
     constexpr std::string_view add = " = as_type<uint>(spvFAdd(as_type<half2>(";
@@ -192,7 +155,6 @@ int main() {
                 {0, 0, 0, 128}
             };
             request.useCache = false;
-            request.target.mslModules = true;
             request.context.floatMode = mode.floatMode;
             return ShaderRecompiler::Recompile(request);
         };
@@ -208,14 +170,6 @@ int main() {
             const auto native = compile(target, mode);
             const auto unfused = compile(unfusedTarget, mode);
             const auto emulated = compile(emulatedTarget, mode);
-            const F16x2Math nativeMath = FindF16x2Math(native.spirv.Words());
-            const F16x2Math unfusedMath = FindF16x2Math(unfused.spirv.Words());
-            const F16x2Math emulatedMath = FindF16x2Math(emulated.spirv.Words());
-            Require(nativeMath.add && unfusedMath.add && nativeMath.mul != target.fusedExactArithmetic && unfusedMath.mul != target.fusedExactArithmetic, std::string("packed f16 native: ") + mode.name + " does not use f16vec2 add and mul");
-            Require(nativeMath.fma == target.fusedExactArithmetic && unfusedMath.fma == target.fusedExactArithmetic, std::string("packed f16 native: ") + mode.name + (target.fusedExactArithmetic ? " does not use a fused f16vec2 Fma" : " uses an f16vec2 Fma, which Vulkan does not require to be fused"));
-            Require(nativeMath.fusedFma == fused, std::string("packed f16 native: ") + mode.name + (fused ? " does not use OpFmaKHR on f16vec2 with FMAKHR" : " uses OpFmaKHR without FMAKHR"));
-            Require(!unfusedMath.fusedFma, std::string("packed f16 native: ") + mode.name + " uses OpFmaKHR without FMAKHR");
-            Require(!emulatedMath.add && !emulatedMath.mul && !emulatedMath.fma && !emulatedMath.fusedFma, std::string("packed f16 native: ") + mode.name + " uses f16vec2 math without Float16");
             CheckMslMath(native, std::string("packed f16 native: ") + mode.name);
             for (std::uint32_t batch = 0; batch < Batches; ++batch) {
                 for (auto& word : Input) word = Half() | (Half() << 16u);
@@ -232,7 +186,7 @@ int main() {
                     }
                     compared += Threads * Results * 2u;
                 };
-                check(native, fused ? "OpFmaKHR" : "native");
+                check(native, fused ? "fused f16 fma" : "native");
                 if (fused) check(unfused, "native without FMAKHR");
             }
         }

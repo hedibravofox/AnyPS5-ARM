@@ -271,10 +271,6 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!TargetRunsFloat64(device->Target())) {
-            std::puts("f64 fma denormal mode tests skipped, the device has no shaderFloat64");
-            return VulkanTestSkipped;
-        }
         const Case cases[] = {
             {"v_fma_f64", std::span<const std::uint32_t>(FmaCode), FmaRows, FmaExpected},
             {"v_div_fmas_f64 (VCC clear)", std::span<const std::uint32_t>(DivFmasClearCode), DivFmasClearRows, DivFmasClearExpected},

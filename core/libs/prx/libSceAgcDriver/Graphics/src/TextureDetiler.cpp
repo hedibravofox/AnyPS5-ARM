@@ -220,11 +220,7 @@ void TextureDetiler::adopt(TextureDetiler& other) noexcept {
     imageWordModule = std::exchange(other.imageWordModule, VK_NULL_HANDLE);
     wordModule = std::exchange(other.wordModule, VK_NULL_HANDLE);
     imageDescriptorSets = std::exchange(other.imageDescriptorSets, {});
-    readbackDescriptorLayout = std::exchange(other.readbackDescriptorLayout, VK_NULL_HANDLE);
-    readbackPipelineLayout = std::exchange(other.readbackPipelineLayout, VK_NULL_HANDLE);
-    readbackModules = std::exchange(other.readbackModules, {});
-    readbackPipelines = std::exchange(other.readbackPipelines, {});
-    readbackDescriptorSets = std::exchange(other.readbackDescriptorSets, {});
+    readbackPasses = std::move(other.readbackPasses);
     depthConvertDescriptorLayout = std::exchange(other.depthConvertDescriptorLayout, VK_NULL_HANDLE);
     depthConvertPipelineLayout = std::exchange(other.depthConvertPipelineLayout, VK_NULL_HANDLE);
     depthConvertModule = std::exchange(other.depthConvertModule, VK_NULL_HANDLE);
@@ -234,16 +230,12 @@ void TextureDetiler::adopt(TextureDetiler& other) noexcept {
 
 void TextureDetiler::release() noexcept {
     if (bc1DecodePipeline) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, bc1DecodePipeline, nullptr);
-    for (const auto pool : readbackDescriptorSets.pools) NativeFunction<PFN_vkDestroyDescriptorPool>(context, "vkDestroyDescriptorPool")(context.device, pool, nullptr);
-    for (const auto& entry : readbackPipelines) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, entry.second, nullptr);
-    for (const auto shader : readbackModules) if (shader) NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, shader, nullptr);
+    readbackPasses.clear();
     for (const auto pool : depthConvertDescriptorSets.pools) NativeFunction<PFN_vkDestroyDescriptorPool>(context, "vkDestroyDescriptorPool")(context.device, pool, nullptr);
     if (depthConvertPipeline) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, depthConvertPipeline, nullptr);
     if (depthConvertModule) NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, depthConvertModule, nullptr);
     if (depthConvertPipelineLayout) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, depthConvertPipelineLayout, nullptr);
     if (depthConvertDescriptorLayout) NativeFunction<PFN_vkDestroyDescriptorSetLayout>(context, "vkDestroyDescriptorSetLayout")(context.device, depthConvertDescriptorLayout, nullptr);
-    if (readbackPipelineLayout) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, readbackPipelineLayout, nullptr);
-    if (readbackDescriptorLayout) NativeFunction<PFN_vkDestroyDescriptorSetLayout>(context, "vkDestroyDescriptorSetLayout")(context.device, readbackDescriptorLayout, nullptr);
     for (const auto pool : cmaskDescriptorSets.pools) NativeFunction<PFN_vkDestroyDescriptorPool>(context, "vkDestroyDescriptorPool")(context.device, pool, nullptr);
     if (cmaskPipeline) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, cmaskPipeline, nullptr);
     if (cmaskPipelineLayout) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, cmaskPipelineLayout, nullptr);

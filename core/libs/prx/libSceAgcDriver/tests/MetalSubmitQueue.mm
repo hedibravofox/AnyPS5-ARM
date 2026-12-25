@@ -143,8 +143,13 @@ using namespace AgcDriver::Metal;
 
 namespace {
 
+[[noreturn]] void End(const char* what) {
+    std::fprintf(stderr, "%s\n", what);
+    std::_Exit(1);
+}
+
 void Expect(bool holds, const std::string& what) {
-    if (!holds) throw std::runtime_error(what);
+    if (!holds) End(what.c_str());
 }
 
 constexpr std::uint64_t Brief = 20'000'000;
@@ -403,6 +408,10 @@ void ThreadsKeepOneCount() {
 }
 
 int main() {
+    std::thread([] {
+        std::this_thread::sleep_for(std::chrono::seconds(30));
+        End("Metal submit queue: a wait did not end within 30 s");
+    }).detach();
     @autoreleasepool {
         try {
             OldAndNewKeepTheirOrder();
@@ -416,8 +425,7 @@ int main() {
             AListIsSubmittedOnce();
             ThreadsKeepOneCount();
         } catch (const std::exception& error) {
-            std::fprintf(stderr, "%s\n", error.what());
-            return 1;
+            End(error.what());
         }
     }
     std::puts("Metal submit queue tests passed");

@@ -344,6 +344,9 @@ if(BUILD_TESTING)
         add_test(NAME audit_dump COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_audit_dump.py)
         set_tests_properties(audit_dump PROPERTIES TIMEOUT 30)
+        add_test(NAME tools_guest_imports COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_guest_imports.py)
+        set_tests_properties(tools_guest_imports PROPERTIES TIMEOUT 30)
         foreach(shard RANGE 0 11)
             if(shard EQUAL 0)
                 set(conventions_test_name conventions_function_bodies)

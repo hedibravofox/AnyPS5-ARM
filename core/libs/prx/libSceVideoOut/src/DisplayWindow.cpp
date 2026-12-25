@@ -1,4 +1,5 @@
 #include "prx/libSceVideoOut/include/DisplayWindow.hpp"
+#include "prx/libSceVideoOut/include/MacFullscreen.hpp"
 #include "prx/libSceVideoOut/include/StatsOverlay.hpp"
 #include "prx/libSceVideoOut/include/Telemetry.hpp"
 #include "prx/libSceVideoOut/include/WindowTitleUpdate.hpp"
@@ -57,14 +58,27 @@ void applyAppIcon(SDL_Window* window) {
 
 class SdlHostWindow final : public IHostFullscreenWindow {
 public:
-    explicit SdlHostWindow(SDL_Window* window) : window(window) {}
+    explicit SdlHostWindow(SDL_Window* window) : window(window), mac(window) {}
 
     bool IsFullscreen() const override {
+        if (mac.Available()) return mac.IsFullscreen();
         return (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
     }
 
+    bool IsSwitching() const override {
+        return mac.IsSwitching();
+    }
+
     void SetFullscreen(bool fullscreen) override {
-        require(SDL_SetWindowFullscreen(window, fullscreen ? static_cast<Uint32>(SDL_WINDOW_FULLSCREEN_DESKTOP) : 0u) == 0, SDL_GetError());
+        if (mac.Available()) {
+            mac.Switch();
+            return;
+        }
+        SDL_SetWindowFullscreen(window, fullscreen ? static_cast<Uint32>(SDL_WINDOW_FULLSCREEN_DESKTOP) : 0u);
+    }
+
+    void StopWaiting() override {
+        mac.StopWaiting();
     }
 
     HostWindowSize Size() const override {
@@ -83,6 +97,7 @@ public:
 
 private:
     SDL_Window* window;
+    MacFullscreenWindow mac;
 };
 
 
@@ -113,12 +128,12 @@ void DisplayWindow::create(std::uint32_t sourceWidth, std::uint32_t sourceHeight
     const auto fullscreenMode = ParseHostFullscreenMode(fullscreenSetting, &unrecognizedFullscreen);
     if (unrecognizedFullscreen) std::fprintf(stderr, "%s\n", HostFullscreenWarning(fullscreenSetting).c_str());
     const auto title = GetAppTitle_nid_postfix();
-    const auto fullscreenFlag = fullscreenMode == HostFullscreenMode::Borderless ? static_cast<Uint32>(SDL_WINDOW_FULLSCREEN_DESKTOP) : 0u;
-    window = SDL_CreateWindow(title.value, SDL_WINDOWPOS_CENTERED_DISPLAY(displayIndex), SDL_WINDOWPOS_CENTERED_DISPLAY(displayIndex), static_cast<int>(initialSize.width), static_cast<int>(initialSize.height), SDL_WINDOW_SHOWN | SDL_WINDOW_METAL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | fullscreenFlag);
+    window = SDL_CreateWindow(title.value, SDL_WINDOWPOS_CENTERED_DISPLAY(displayIndex), SDL_WINDOWPOS_CENTERED_DISPLAY(displayIndex), static_cast<int>(initialSize.width), static_cast<int>(initialSize.height), SDL_WINDOW_SHOWN | SDL_WINDOW_METAL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
     require(window != nullptr, SDL_GetError());
     SDL_SetWindowMinimumSize(window, static_cast<int>(DisplayWindowMinimumWidth), static_cast<int>(DisplayWindowMinimumHeight));
     applyAppIcon(window);
     installSubclass();
+    MacAdoptFullscreenMenuItem();
     hostWindow = std::make_unique<SdlHostWindow>(window);
     fullscreen = std::make_unique<HostFullscreenState>(*hostWindow);
     fullscreen->Adopt(fullscreenMode, HostWindowSize{static_cast<int>(initialSize.width), static_cast<int>(initialSize.height)});
@@ -139,14 +154,24 @@ void DisplayWindow::Destroy() noexcept {
     SDL_DestroyWindow(window);
     window = nullptr;
     borderless = false;
+    borderlessWanted = false;
 }
 
 SDL_Window* DisplayWindow::Handle() const {
     return window;
 }
 
+bool DisplayWindow::IsFullscreen() const {
+    return hostWindow != nullptr && hostWindow->IsFullscreen();
+}
+
+bool DisplayWindow::IsSettled() const {
+    return fullscreen == nullptr || (fullscreen->Settled() && !borderlessWanted);
+}
+
 void DisplayWindow::ToggleFullscreen() {
     require(window != nullptr && fullscreen != nullptr, "window must exist before toggling fullscreen");
+    borderlessWanted = false;
     if (borderless) leaveBorderless();
     fullscreen->Toggle();
     fullscreen->Refresh(MouseIsOpen_nid_no_patch());
@@ -156,11 +181,34 @@ void DisplayWindow::ToggleBorderless() {
     require(window != nullptr && fullscreen != nullptr, "window must exist before toggling borderless");
     if (borderless) {
         leaveBorderless();
-    } else {
-        if (hostWindow->IsFullscreen()) fullscreen->Toggle();
+    } else if (borderlessWanted) {
+        borderlessWanted = false;
+    } else if (fullscreen->Settled() && !hostWindow->IsFullscreen()) {
         enterBorderless();
+    } else {
+        borderlessWanted = true;
+        if (hostWindow->IsFullscreen() && fullscreen->Settled()) fullscreen->Toggle();
+        serveBorderless();
     }
     fullscreen->Refresh(MouseIsOpen_nid_no_patch());
+}
+
+void DisplayWindow::serveBorderless() {
+    if (!borderlessWanted || !fullscreen->Settled()) return;
+    borderlessWanted = false;
+    if (!hostWindow->IsFullscreen()) enterBorderless();
+}
+
+bool IsFullscreenShortcut(const SDL_Event& event) {
+    if (event.type != SDL_KEYDOWN || event.key.keysym.scancode != SDL_SCANCODE_F) return false;
+    return (event.key.keysym.mod & KMOD_CTRL) != 0 && (event.key.keysym.mod & KMOD_GUI) != 0;
+}
+
+void DisplayWindow::ServeSwitches() {
+    if (window == nullptr || fullscreen == nullptr) return;
+    if (MacTakeFullscreenMenuRequest()) ToggleFullscreen();
+    fullscreen->Update();
+    serveBorderless();
 }
 
 void DisplayWindow::enterBorderless() {

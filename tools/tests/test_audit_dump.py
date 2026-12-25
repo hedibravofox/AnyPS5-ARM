@@ -1,6 +1,6 @@
 import contextlib
 import io
-import locale
+import json
 import os
 import subprocess
 import sys
@@ -9,15 +9,15 @@ import unittest
 from pathlib import Path, PureWindowsPath
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 import audit_dump
 import unwrap_self
+from test_guest_imports import GLOBAL, title_elf
 
 SELF = b"\x4f\x15\x3d\x1d" + b"\0" * 60
-ELF = b"\x7fELF" + b"\0" * 12 + b"\x18\xfe" + b"\0" * 46
-EXECUTABLE = b"\x7fELF" + b"\0" * 12 + b"\x10\xfe" + b"\0" * 46
-PAYLOAD = b"\x7fELF" + b"\0" * 12 + b"\x03\x00" + b"\0" * 46
-REFUSAL = "FAIL: Forbidden syscall instruction at code offset 0x52c7; it is a ps5-payload-dev SDK syscall stub"
+ELF = title_elf()
+EXECUTABLE = title_elf(kind=0xfe10)
+PAYLOAD = title_elf(kind=3, name="", needed=("libkernel_web.sprx",), symbols=(("sceKernelWrite", GLOBAL, 0),), jump=((7, 1),))
 
 
 def fake_unwrap(source, destination, verbose=False):
@@ -43,24 +43,23 @@ class AuditDumpTests(unittest.TestCase):
                     self.assertEqual((self.dump / name).read_bytes(), contents)
                     (self.dump / name).unlink()
 
-    def test_colliding_module_stops_before_conversion_or_audit(self):
+    def test_colliding_module_stops_before_listing_or_audit(self):
         self.module("eboot.elf", ELF + b"different executable")
-        with mock.patch.object(audit_dump, "convert") as convert, mock.patch.object(audit_dump.import_audit, "main") as audit:
-            code, errors = self.run_main(self.dump, "--relinker", self.relinker, "--libs", "libs")
+        with mock.patch.object(audit_dump, "write_registries") as listing, mock.patch.object(audit_dump.import_audit, "main") as audit:
+            code, errors = self.run_main(self.dump, "--libs", "libs")
         self.assertEqual(code, 2)
         self.assertIn("eboot.elf", errors)
         self.assertIn("staged executable", errors)
-        convert.assert_not_called()
+        listing.assert_not_called()
         audit.assert_not_called()
 
     def test_same_name_in_a_module_directory_does_not_replace_the_executable(self):
         self.module("sce_module/eboot.elf", ELF + b"module")
         source = self.root / "source"
-        directories, extra = audit_dump.prepare(self.dump, source, log=lambda text: None)
+        directories = audit_dump.prepare(self.dump, source, log=lambda text: None)
         self.assertEqual((source / "eboot.elf").read_bytes(), ELF + b"eboot.bin")
         self.assertEqual((source / "sce_module/eboot.elf").read_bytes(), ELF + b"module")
         self.assertEqual(directories, [source / "sce_module"])
-        self.assertEqual(extra, [])
 
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -68,8 +67,6 @@ class AuditDumpTests(unittest.TestCase):
         self.dump = self.root / "app0"
         self.dump.mkdir()
         (self.dump / "eboot.bin").write_bytes(SELF)
-        self.relinker = self.root / "relinker.exe"
-        self.relinker.write_bytes(b"")
         patcher = mock.patch.object(unwrap_self, "unwrap", side_effect=fake_unwrap)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -89,11 +86,11 @@ class AuditDumpTests(unittest.TestCase):
                 (dump / name).mkdir(parents=True)
                 (dump / "eboot.bin").write_bytes(SELF)
                 source = self.root / ("source-" + name)
-                directories, extra = audit_dump.prepare(dump, source, log=lambda text: None)
+                directories = audit_dump.prepare(dump, source, log=lambda text: None)
                 self.assertTrue((source / name).is_dir())
-                self.assertEqual((directories, extra), ([], []))
+                self.assertEqual(directories, [])
 
-    def test_every_module_location_is_staged_and_the_extra_ones_become_module_dirs(self):
+    def test_every_module_location_is_staged(self):
         self.module("sce_module/libc.prx")
         self.module("Media/Modules/Il2CppUserAssemblies.prx")
         self.module("Media/Plugins/PSNCore.prx", ELF)
@@ -101,13 +98,12 @@ class AuditDumpTests(unittest.TestCase):
         self.module("Media/Plugins/readme.txt", b"text")
         (self.dump / "sce_modules").mkdir()
         source = self.root / "work" / "source"
-        directories, extra = audit_dump.prepare(self.dump, source, log=lambda text: None)
+        directories = audit_dump.prepare(self.dump, source, log=lambda text: None)
         self.assertTrue((source / "eboot.elf").read_bytes().startswith(ELF))
         self.assertTrue((source / "sce_module" / "libc.prx").read_bytes().endswith(b"libc.prx"))
         self.assertEqual((source / "Media/Plugins/PSNCore.prx").read_bytes(), ELF)
         self.assertTrue((source / "libfmod.prx").is_file())
         self.assertFalse((source / "Media/Plugins/readme.txt").exists())
-        self.assertEqual(extra, ["Media/Modules", "Media/Plugins", "."])
         self.assertEqual(directories, [source / "sce_module", source / "Media/Modules", source / "Media/Plugins", source])
 
     def test_modules_with_other_names_are_staged_by_magic(self):
@@ -118,7 +114,7 @@ class AuditDumpTests(unittest.TestCase):
             self.module(Path(location) / "guest.bin", ELF)
             self.module(Path(location) / "guest.dat", SELF)
             self.module(Path(location) / "asset.bin", b"ordinary data")
-        directories, extra = audit_dump.prepare(self.dump, source, log=messages.append)
+        directories = audit_dump.prepare(self.dump, source, log=messages.append)
         for location in locations:
             with self.subTest(location=location):
                 self.assertEqual((source / location / "guest.bin").read_bytes(), ELF)
@@ -126,7 +122,6 @@ class AuditDumpTests(unittest.TestCase):
                 self.assertFalse((source / location / "asset.bin").exists())
         self.assertFalse((source / "eboot.bin").exists())
         self.assertEqual(directories, [source / location for location in locations])
-        self.assertEqual(extra, [*audit_dump.EXTRA_DIRECTORIES, "."])
         self.assertEqual(messages, ["staged eboot.bin and 12 modules"])
 
     def test_eboot_alias_is_not_staged_as_an_extra_module(self):
@@ -137,10 +132,9 @@ class AuditDumpTests(unittest.TestCase):
             self.skipTest("hard links unavailable")
         source = self.root / "source"
         messages = []
-        directories, extra = audit_dump.prepare(self.dump, source, log=messages.append)
+        directories = audit_dump.prepare(self.dump, source, log=messages.append)
         self.assertFalse((source / alias.name).exists())
         self.assertEqual(directories, [])
-        self.assertEqual(extra, [])
         self.assertEqual(messages, ["staged eboot.bin and 0 modules"])
 
     def test_executables_found_by_magic_are_skipped_with_a_message(self):
@@ -149,12 +143,11 @@ class AuditDumpTests(unittest.TestCase):
         self.module("sce_module/launcher.bin", EXECUTABLE)
         source = self.root / "source"
         messages = []
-        directories, extra = audit_dump.prepare(self.dump, source, log=messages.append)
+        directories = audit_dump.prepare(self.dump, source, log=messages.append)
         self.assertFalse((source / "eboot.bin.esbak").exists())
         self.assertFalse((source / "sce_module" / "launcher.bin").exists())
         self.assertTrue((source / "sce_module" / "libc.prx").is_file())
         self.assertEqual(directories, [source / "sce_module"])
-        self.assertEqual(extra, [])
         self.assertEqual(messages, ["skipped launcher.bin: not a shared module (ELF type 0xfe10)",
                                     "skipped eboot.bin.esbak: not a shared module (ELF type 0xfe10)",
                                     "staged eboot.bin and 1 modules"])
@@ -171,20 +164,24 @@ class AuditDumpTests(unittest.TestCase):
             return fake_unwrap(source_path, destination, verbose)
 
         with mock.patch.object(unwrap_self, "unwrap", side_effect=unwrap):
-            directories, extra = audit_dump.prepare(self.dump, source, log=messages.append)
+            directories = audit_dump.prepare(self.dump, source, log=messages.append)
         self.assertFalse((source / "eboot.bin.esbak").exists())
         self.assertTrue((source / "sce_module" / "libc.prx").is_file())
         self.assertEqual(directories, [source / "sce_module"])
-        self.assertEqual(extra, [])
         self.assertEqual(messages, ["skipped eboot.bin.esbak: not a shared module "
                                     "(file is smaller than the SELF header area)",
                                     "staged eboot.bin and 1 modules"])
 
-    def test_an_executable_with_a_module_suffix_still_reaches_the_relinker(self):
+    def test_an_executable_with_a_module_suffix_is_staged_and_then_refused(self):
         self.module("sce_module/odd.prx", EXECUTABLE)
         source = self.root / "source"
         audit_dump.prepare(self.dump, source, log=lambda text: None)
         self.assertEqual((source / "sce_module" / "odd.prx").read_bytes(), EXECUTABLE)
+        with mock.patch.object(audit_dump.import_audit, "main") as audit:
+            code, errors = self.run_main(self.dump, "--libs", "libs")
+        self.assertEqual(code, 2)
+        self.assertIn("odd.prx: not a shared module (ELF type 0xfe10)", errors)
+        audit.assert_not_called()
 
     def test_a_module_that_is_neither_a_self_nor_an_elf_is_refused(self):
         self.module("sce_module/broken.prx", b"MZ" + b"\0" * 62)
@@ -204,13 +201,12 @@ class AuditDumpTests(unittest.TestCase):
                 self.module(Path(location) / name, b"not a module")
         original = {path: path.read_bytes() for path in self.dump.rglob("*") if path.is_file()}
         source = self.root / "source"
-        directories, extra = audit_dump.prepare(self.dump, source, log=lambda text: None)
+        directories = audit_dump.prepare(self.dump, source, log=lambda text: None)
         for relative in staged:
             self.assertTrue((source / relative).read_bytes().startswith(ELF), str(relative))
         copied = {path.relative_to(source) for path in source.rglob("*") if path.is_file()}
         self.assertEqual(copied, {Path("eboot.elf"), *staged})
         self.assertEqual(directories, [source / location for location in locations])
-        self.assertEqual(extra, [*audit_dump.EXTRA_DIRECTORIES, "."])
         self.assertEqual({path: path.read_bytes() for path in original}, original)
 
     def test_invalid_extended_modules_are_not_silently_skipped(self):
@@ -221,45 +217,6 @@ class AuditDumpTests(unittest.TestCase):
                     audit_dump.prepare(self.dump, self.root / "source", log=lambda text: None)
                 (self.dump / "sce_module" / name).unlink()
 
-    def test_the_relinker_gets_the_registry_and_module_dir_options(self):
-        with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")) as run:
-            audit_dump.convert(self.relinker, self.root / "source", self.root / "out" / "app.elf", ["Media/Modules", "."])
-        command = run.call_args.args[0]
-        self.assertEqual(command[:2], [str(self.relinker), "--registry"])
-        self.assertEqual(command[2:6], ["--module-dir", "Media/Modules", "--module-dir", "."])
-        self.assertEqual(command[6:], [str(self.root / "source" / "eboot.elf"), str(self.root / "out" / "app.elf")])
-
-    def test_the_relinker_gets_the_requested_conversion_flags(self):
-        flags = ["--function-symbol-roots", "--trap-sdk-syscall-stubs"]
-        with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")) as run:
-            audit_dump.convert(self.relinker, self.root / "source", self.root / "out" / "app.elf", ["."], flags)
-        command = run.call_args.args[0]
-        self.assertEqual(command[:4], [str(self.relinker), "--registry", "--trap-sdk-syscall-stubs", "--function-symbol-roots"])
-        self.assertEqual(command[4:6], ["--module-dir", "."])
-
-    def test_main_passes_only_the_conversion_flags_it_was_given(self):
-        for arguments, expected in (([], []), (["--trap-sdk-syscall-stubs"], ["--trap-sdk-syscall-stubs"]),
-                                    (["--function-symbol-roots"], ["--function-symbol-roots"]),
-                                    (["--function-symbol-roots", "--trap-sdk-syscall-stubs"], ["--trap-sdk-syscall-stubs", "--function-symbol-roots"])):
-            with self.subTest(arguments=arguments), \
-                    mock.patch.object(audit_dump, "convert", return_value=subprocess.CompletedProcess([], 1, "", "FAIL: refused")) as convert:
-                code, _ = self.run_main(self.dump, "--relinker", self.relinker, "--libs", "libs", *arguments)
-                self.assertEqual(code, 2)
-                self.assertEqual(list(convert.call_args.args[4]), expected)
-
-    def test_to_intel_reaches_the_relinker_only_when_given(self):
-        for extra, expected in (((), []), (("--to-intel",), ["--to-intel"])):
-            with self.subTest(extra=extra):
-                with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "")) as run, \
-                        mock.patch.object(audit_dump.import_audit, "main") as audit:
-                    code, _ = self.run_main(self.dump, "--relinker", self.relinker, "--libs", "libs", *extra,
-                                            "--work", self.root / "work")
-                self.assertEqual(code, 2)
-                audit.assert_not_called()
-                command = run.call_args.args[0]
-                self.assertEqual(command[1:2 + len(expected)], ["--registry", *expected])
-                self.assertEqual(command.count("--to-intel"), len(expected))
-
     def run_main(self, *arguments):
         errors = io.StringIO()
         printed = io.StringIO()
@@ -267,167 +224,65 @@ class AuditDumpTests(unittest.TestCase):
             code = audit_dump.main([str(argument) for argument in arguments])
         return code, errors.getvalue()
 
-    def test_conversion_decodes_both_streams_as_utf8_under_a_legacy_locale(self):
-        message = "module-\u754c-\U0001f3ae.prx"
-        payload = message.encode("utf-8")
-        child = f"import os; os.write(1, {payload!r}); os.write(2, {payload!r})"
-        run = subprocess.run
-
-        def relink(command, **options):
-            return run([sys.executable, "-c", child], timeout=5, **options)
-
-        with mock.patch.object(locale, "getpreferredencoding", return_value="cp1252"), \
-                mock.patch.object(locale, "getencoding", return_value="cp1252", create=True), \
-                mock.patch.object(subprocess, "run", side_effect=relink):
-            result = audit_dump.convert(self.relinker, self.root / "source", self.root / "app.elf", [])
-        self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stdout, message)
-        self.assertEqual(result.stderr, message)
-
-    def test_non_utf8_diagnostic_bytes_preserve_the_conversion_failure(self):
-        payload = b"FAIL: native diagnostic \xff\n"
-        run = subprocess.run
-        for stream in (1, 2):
-            with self.subTest(stream=stream):
-                child = f"import os, sys; os.write({stream}, {payload!r}); sys.exit(3)"
-
-                def relink(command, **options):
-                    return run([sys.executable, "-c", child], timeout=5, **options)
-
-                with mock.patch.object(locale, "getpreferredencoding", return_value="utf-8"), \
-                        mock.patch.object(locale, "getencoding", return_value="utf-8", create=True), \
-                        mock.patch.object(subprocess, "run", side_effect=relink), \
-                        mock.patch.object(audit_dump.import_audit, "main") as audit:
-                    code, errors = self.run_main(self.dump, "--relinker", self.relinker, "--libs", "libs")
-                self.assertEqual(code, 2)
-                self.assertIn("relinker exited with 3", errors)
-                self.assertIn("FAIL: native diagnostic \ufffd", errors)
-                audit.assert_not_called()
-
     def test_the_audit_gets_every_registry_library_and_module_directory(self):
         self.module("sce_module/libc.prx")
+        self.module("sce_module/libc.prx.bak")
         work = self.root / "work"
-
-        def relink(command, **options):
-            output = Path(command[-1]).parent
-            (output / "app.registry.json").write_text("[]")
-            (output / "app.libc.prx.guest.prx.registry.json").write_text("[]")
-            (output / "app.libc.prx.guest.prx.needed.json").write_text("{}")
-            return subprocess.CompletedProcess(command, 0, "", "")
-
-        with mock.patch.object(subprocess, "run", side_effect=relink), mock.patch.object(audit_dump.import_audit, "main", return_value=1) as audit:
-            code, _ = self.run_main(self.dump, "--relinker", self.relinker, "--libs", "libs-a", "--libs", "libs-b", "--work", work, "--json", "report.json")
+        with mock.patch.object(audit_dump.import_audit, "main", return_value=1) as audit:
+            code, _ = self.run_main(self.dump, "--libs", "libs-a", "--libs", "libs-b", "--work", work, "--json", "report.json")
         self.assertEqual(code, 1)
         argv = audit.call_args.args[0]
         output = work / "output"
         self.assertEqual(argv[:2], [str(output / "app.libc.prx.guest.prx.registry.json"), str(output / "app.registry.json")])
         self.assertEqual(argv[2:], ["--libs", "libs-a", "--libs", "libs-b", "--modules", str(work / "source" / "sce_module"), "--json", "report.json"])
 
-    def refusing(self, work, name, diagnostic=REFUSAL):
-        commands = []
+    def test_the_imports_of_the_executable_and_its_modules_reach_the_audit(self):
+        (self.dump / "eboot.bin").write_bytes(title_elf(kind=0xfe10, count="gnu", needed=("libGame.prx", "libkernel.prx"), modules=((1, "libGame"), (2, "libkernel")),
+                                                        symbols=(("aaaaaaaaaaa#A#B", GLOBAL, 0), ("bbbbbbbbbbb#A#C", GLOBAL, 0)), jump=((7, 1), (7, 2))))
+        self.module("sce_module/libGame.prx", title_elf(name="libGame", count="gnu", needed=("libkernel.prx",), modules=((1, "libkernel"),),
+                                                        symbols=(("aaaaaaaaaaa#A#A", GLOBAL, 3), ("ccccccccccc#A#B", GLOBAL, 0)), jump=((7, 2),)))
+        libs, report = self.root / "libs", self.root / "report.json"
+        libs.mkdir()
+        (libs / "libkernel.prx").write_bytes(title_elf(count="gnu", symbols=(("bbbbbbbbbbb", GLOBAL, 3),)))
+        code, errors = self.run_main(self.dump, "--libs", libs, "--json", report)
+        self.assertEqual((code, errors), (1, ""))
+        imports = {(record["nid"], record["library"]): (record["class"], record["references"]) for record in json.loads(report.read_text())["imports"]}
+        self.assertEqual(imports[("bbbbbbbbbbb", "libkernel.prx")], ("implemented", 1))
+        self.assertEqual(imports[("ccccccccccc", "libkernel.prx")], ("absent", 1))
+        self.assertNotIn(("aaaaaaaaaaa", "libGame.prx"), imports)
 
-        def relink(command, **options):
-            commands.append(list(command))
-            output = Path(command[-1]).parent
-            (output / "app.libc.prx.guest.prx.registry.json").write_text("[]")
-            refused = work / "source" / name
-            if refused.exists():
-                (output / "app.stale.registry.json").write_text("[]")
-                return subprocess.CompletedProcess(command, 2, "", f"{diagnostic}\nInput: {refused}\n")
-            (output / "app.registry.json").write_text("[]")
-            return subprocess.CompletedProcess(command, 0, "", "")
-
-        return commands, relink
-
-    def run_refusing(self, work, name, diagnostic=REFUSAL):
-        commands, relink = self.refusing(work, name, diagnostic)
-        errors = io.StringIO()
-        printed = io.StringIO()
-        with mock.patch.object(subprocess, "run", side_effect=relink), \
-                mock.patch.object(audit_dump.import_audit, "main", return_value=0) as audit, \
-                contextlib.redirect_stderr(errors), contextlib.redirect_stdout(printed):
-            code = audit_dump.main([str(self.dump), "--relinker", str(self.relinker), "--libs", "libs", "--work", str(work)])
-        return code, commands, audit, printed.getvalue(), errors.getvalue()
-
-    def test_a_payload_the_relinker_refuses_is_skipped_and_the_conversion_repeats(self):
-        self.module("sce_module/libc.prx")
-        self.module("lapy.elf", PAYLOAD)
-        work = self.root / "work"
-        code, commands, audit, printed, errors = self.run_refusing(work, "lapy.elf")
-        self.assertEqual(code, 0)
-        self.assertEqual(errors, "")
-        self.assertEqual(len(commands), 2)
-        self.assertEqual(commands[0][1:4], ["--registry", "--module-dir", "."])
-        self.assertNotIn("--module-dir", commands[1])
-        self.assertFalse((work / "source" / "lapy.elf").exists())
-        self.assertIn("skipped lapy.elf: Forbidden syscall instruction at code offset 0x52c7; "
-                      "it is a ps5-payload-dev SDK syscall stub", printed)
-        output = work / "output"
-        argv = audit.call_args.args[0]
-        self.assertEqual(argv[:2], [str(output / "app.libc.prx.guest.prx.registry.json"), str(output / "app.registry.json")])
-        self.assertEqual(argv[2:], ["--libs", "libs", "--modules", str(work / "source" / "sce_module")])
-
-    def test_a_refused_payload_leaves_the_other_modules_beside_eboot_in_place(self):
+    def test_a_payload_beside_eboot_is_skipped_and_the_other_modules_stay(self):
         self.module("plugin.prx")
         self.module("lapy.elf", PAYLOAD)
-        work = self.root / "work"
-        code, commands, audit, printed, errors = self.run_refusing(work, "lapy.elf")
-        self.assertEqual(code, 0)
-        self.assertEqual(commands[1][1:4], ["--registry", "--module-dir", "."])
-        self.assertTrue((work / "source" / "plugin.prx").is_file())
-        self.assertIn("--modules", audit.call_args.args[0])
+        source = self.root / "source"
+        messages = []
+        self.assertEqual(audit_dump.prepare(self.dump, source, log=messages.append), [source])
+        self.assertFalse((source / "lapy.elf").exists())
+        self.assertTrue((source / "plugin.prx").is_file())
+        self.assertEqual(messages, ["skipped lapy.elf: it names no console module, like a payload for the console's ELF loader", "staged eboot.bin and 1 modules"])
 
-    def test_a_refused_module_with_a_module_suffix_still_fails(self):
-        self.module("sce_module/odd.prx", PAYLOAD)
-        work = self.root / "work"
-        code, commands, audit, printed, errors = self.run_refusing(work, "sce_module/odd.prx")
-        self.assertEqual(code, 2)
-        self.assertEqual(len(commands), 1)
-        self.assertIn("relinker exited with 2", errors)
-        self.assertIn("Forbidden syscall instruction", errors)
-        self.assertTrue((work / "source" / "sce_module" / "odd.prx").is_file())
-        audit.assert_not_called()
-
-    def test_another_refusal_of_a_file_found_by_its_header_still_fails(self):
-        self.module("sce_module/libc.prx")
-        self.module("lapy.elf", PAYLOAD)
-        work = self.root / "work"
-        code, commands, audit, printed, errors = self.run_refusing(work, "lapy.elf", "FAIL: Unsupported relocation type 99")
-        self.assertEqual(code, 2)
-        self.assertEqual(len(commands), 1)
-        self.assertIn("Unsupported relocation type 99", errors)
-        self.assertTrue((work / "source" / "lapy.elf").is_file())
-        audit.assert_not_called()
-
-    def test_a_forbidden_syscall_that_is_not_an_sdk_stub_still_fails(self):
-        self.module("sce_module/libc.prx")
-        self.module("lapy.elf", PAYLOAD)
-        work = self.root / "work"
-        refusal = "FAIL: Forbidden syscall instruction at code offset 0x1a0: syscall number 20"
-        code, commands, audit, printed, errors = self.run_refusing(work, "lapy.elf", refusal)
-        self.assertEqual(code, 2)
-        self.assertEqual(len(commands), 1)
-        self.assertIn("Forbidden syscall instruction at code offset 0x1a0: syscall number 20", errors)
-        self.assertTrue((work / "source" / "lapy.elf").is_file())
-        audit.assert_not_called()
+    def test_a_file_whose_tables_cannot_be_read_stops_before_the_audit(self):
+        for name, data in (("sce_module/odd.prx", ELF[:64]), ("odd.elf", ELF[:64])):
+            with self.subTest(name=name):
+                self.module(name, data)
+                with mock.patch.object(audit_dump.import_audit, "main") as audit:
+                    code, errors = self.run_main(self.dump, "--libs", "libs")
+                self.assertEqual(code, 2)
+                self.assertIn(Path(name).name, errors)
+                self.assertIn("program header", errors)
+                audit.assert_not_called()
+                (self.dump / name).unlink()
 
     def test_the_modules_beside_eboot_are_audited_without_the_executable(self):
         self.module("sce_module/libc.prx")
         self.module("libfmod.prx")
         self.module("guest.bin", ELF)
         work = self.root / "work"
-        commands = []
 
-        def relink(command, **options):
-            commands.append(command)
-            (Path(command[-1]).parent / "app.registry.json").write_text("[]")
-            return subprocess.CompletedProcess(command, 0, "", "")
-
-        with mock.patch.object(subprocess, "run", side_effect=relink), mock.patch.object(audit_dump.import_audit, "main", return_value=0) as audit:
-            code, _ = self.run_main(self.dump, "--relinker", self.relinker, "--libs", "libs", "--work", work)
+        with mock.patch.object(audit_dump.import_audit, "main", return_value=0) as audit:
+            code, _ = self.run_main(self.dump, "--libs", "libs", "--work", work)
         self.assertEqual(code, 0)
         source = work / "source"
-        self.assertEqual(commands[0][-4:], ["--module-dir", ".", str(source / "eboot.elf"), str(work / "output" / "app.elf")])
         argv = audit.call_args.args[0]
         modules = [Path(argv[index + 1]) for index, option in enumerate(argv) if option == "--modules"]
         self.assertEqual(len(modules), 2)
@@ -441,15 +296,11 @@ class AuditDumpTests(unittest.TestCase):
     def test_modules_beside_eboot_that_cannot_be_gathered_stop_before_the_audit(self):
         self.module("libfmod.prx")
 
-        def relink(command, **options):
-            (Path(command[-1]).parent / "app.registry.json").write_text("[]")
-            return subprocess.CompletedProcess(command, 0, "", "")
-
-        with mock.patch.object(subprocess, "run", side_effect=relink), \
+        with \
                 mock.patch.object(audit_dump.os, "link", side_effect=OSError("no links")), \
                 mock.patch.object(audit_dump.shutil, "copyfile", side_effect=OSError("no copies")), \
                 mock.patch.object(audit_dump.import_audit, "main") as audit:
-            code, errors = self.run_main(self.dump, "--relinker", self.relinker, "--libs", "libs", "--work", self.root / "work")
+            code, errors = self.run_main(self.dump, "--libs", "libs", "--work", self.root / "work")
         self.assertEqual(code, 2)
         self.assertIn("cannot gather the modules beside eboot.bin: no copies", errors)
         audit.assert_not_called()
@@ -462,17 +313,13 @@ class AuditDumpTests(unittest.TestCase):
         (work / "source" / "sce_module").mkdir(parents=True)
         (work / "source" / "sce_module" / "gone.prx").write_bytes(ELF)
 
-        def relink(command, **options):
-            (Path(command[-1]).parent / "app.registry.json").write_text("[]")
-            return subprocess.CompletedProcess(command, 0, "", "")
-
-        with mock.patch.object(subprocess, "run", side_effect=relink), mock.patch.object(audit_dump.import_audit, "main", return_value=0) as audit:
-            code, _ = self.run_main(self.dump, "--relinker", self.relinker, "--libs", "libs", "--work", work)
+        with mock.patch.object(audit_dump.import_audit, "main", return_value=0) as audit:
+            code, _ = self.run_main(self.dump, "--libs", "libs", "--work", work)
         self.assertEqual(code, 0)
         self.assertEqual(audit.call_args.args[0][:2], [str(work / "output" / "app.registry.json"), "--libs"])
         self.assertFalse((work / "source" / "sce_module" / "gone.prx").exists())
 
-    def test_an_undeletable_stale_registry_stops_before_conversion(self):
+    def test_an_undeletable_stale_registry_stops_before_listing(self):
         work = self.root / "work"
         stale = work / "output" / "locked" / "stale.registry.json"
         stale.parent.mkdir(parents=True)
@@ -486,16 +333,16 @@ class AuditDumpTests(unittest.TestCase):
                 raise PermissionError(13, "Permission denied", str(stale))
             return real_rmtree(path, ignore_errors=ignore_errors, **kwargs)
 
-        with mock.patch.object(audit_dump.shutil, "rmtree", side_effect=rmtree), mock.patch.object(audit_dump, "convert") as convert, mock.patch.object(audit_dump.import_audit, "main", return_value=0) as audit:
-            code, errors = self.run_main(self.dump, "--relinker", self.relinker, "--libs", "libs", "--work", work)
+        with mock.patch.object(audit_dump.shutil, "rmtree", side_effect=rmtree), mock.patch.object(audit_dump, "write_registries") as listing, mock.patch.object(audit_dump.import_audit, "main", return_value=0) as audit:
+            code, errors = self.run_main(self.dump, "--libs", "libs", "--work", work)
         self.assertEqual(code, 2)
         self.assertIn("cannot empty", errors)
         self.assertIn(str(work / "output"), errors)
-        convert.assert_not_called()
+        listing.assert_not_called()
         audit.assert_not_called()
         self.assertTrue(stale.exists())
 
-    def test_output_directory_creation_failure_stops_before_conversion(self):
+    def test_output_directory_creation_failure_stops_before_listing(self):
         work = self.root / "work"
         original_mkdir = Path.mkdir
 
@@ -505,42 +352,42 @@ class AuditDumpTests(unittest.TestCase):
             return original_mkdir(path, *args, **kwargs)
 
         with mock.patch.object(Path, "mkdir", mkdir), mock.patch.object(audit_dump, "prepare") as prepare, \
-                mock.patch.object(audit_dump, "convert") as convert, mock.patch.object(audit_dump.import_audit, "main") as audit:
-            code, errors = self.run_main(self.dump, "--relinker", self.relinker, "--libs", "libs", "--work", work)
+                mock.patch.object(audit_dump, "write_registries") as listing, mock.patch.object(audit_dump.import_audit, "main") as audit:
+            code, errors = self.run_main(self.dump, "--libs", "libs", "--work", work)
         self.assertEqual(code, 2)
         self.assertIn("cannot create", errors)
         self.assertIn(str(work / "output"), errors)
         self.assertIn("permission denied", errors)
         prepare.assert_not_called()
-        convert.assert_not_called()
+        listing.assert_not_called()
         audit.assert_not_called()
         self.assertEqual((self.dump / "eboot.bin").read_bytes(), SELF)
 
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "needs POSIX permissions and a non-root user")
-    def test_a_non_writable_stale_directory_stops_before_conversion(self):
+    def test_a_non_writable_stale_directory_stops_before_listing(self):
         work = self.root / "work"
         locked = work / "output" / "locked"
         locked.mkdir(parents=True)
         (locked / "stale.registry.json").write_text("[]")
         locked.chmod(0o500)
         try:
-            with mock.patch.object(audit_dump, "convert") as convert, mock.patch.object(audit_dump.import_audit, "main", return_value=0) as audit:
-                code, errors = self.run_main(self.dump, "--relinker", self.relinker, "--libs", "libs", "--work", work)
+            with mock.patch.object(audit_dump, "write_registries") as listing, mock.patch.object(audit_dump.import_audit, "main", return_value=0) as audit:
+                code, errors = self.run_main(self.dump, "--libs", "libs", "--work", work)
             self.assertEqual(code, 2)
             self.assertIn("cannot empty", errors)
-            convert.assert_not_called()
+            listing.assert_not_called()
             audit.assert_not_called()
         finally:
             locked.chmod(0o700)
 
-    def test_a_generated_directory_that_survives_removal_stops_before_conversion(self):
+    def test_a_generated_directory_that_survives_removal_stops_before_listing(self):
         work = self.root / "work"
         (work / "source").mkdir(parents=True)
-        with mock.patch.object(audit_dump.shutil, "rmtree"), mock.patch.object(audit_dump, "convert") as convert, mock.patch.object(audit_dump.import_audit, "main", return_value=0) as audit:
-            code, errors = self.run_main(self.dump, "--relinker", self.relinker, "--libs", "libs", "--work", work)
+        with mock.patch.object(audit_dump.shutil, "rmtree"), mock.patch.object(audit_dump, "write_registries") as listing, mock.patch.object(audit_dump.import_audit, "main", return_value=0) as audit:
+            code, errors = self.run_main(self.dump, "--libs", "libs", "--work", work)
         self.assertEqual(code, 2)
         self.assertIn("still exists", errors)
-        convert.assert_not_called()
+        listing.assert_not_called()
         audit.assert_not_called()
 
     def directory_link(self, target, link):
@@ -559,12 +406,12 @@ class AuditDumpTests(unittest.TestCase):
                     link = self.dump / relative
                     self.directory_link(target, link)
                     try:
-                        with mock.patch.object(audit_dump, "convert") as convert, mock.patch.object(audit_dump.import_audit, "main") as audit:
+                        with mock.patch.object(audit_dump, "write_registries") as listing, mock.patch.object(audit_dump.import_audit, "main") as audit:
                             with self.assertRaises(SystemExit) as error:
-                                self.run_main(self.dump, "--relinker", self.relinker, "--libs", "libs", "--work", work)
+                                self.run_main(self.dump, "--libs", "libs", "--work", work)
                         self.assertEqual(error.exception.code, 2)
                         self.assertEqual(module.read_bytes(), SELF)
-                        convert.assert_not_called()
+                        listing.assert_not_called()
                         audit.assert_not_called()
                     finally:
                         link.unlink()
@@ -585,7 +432,7 @@ class AuditDumpTests(unittest.TestCase):
                     self.skipTest("symbolic links unavailable")
                 try:
                     with self.assertRaises(SystemExit) as error:
-                        self.run_main(self.dump, "--relinker", self.relinker, "--libs", "libs", "--work", work)
+                        self.run_main(self.dump, "--libs", "libs", "--work", work)
                     self.assertEqual(error.exception.code, 2)
                     self.assertEqual(target.read_bytes(), SELF)
                 finally:
@@ -602,7 +449,7 @@ class AuditDumpTests(unittest.TestCase):
         self.directory_link(shared, link)
         try:
             with self.assertRaises(SystemExit) as error:
-                self.run_main(self.dump, "--relinker", self.relinker, "--libs", "libs", "--work", shared / "work")
+                self.run_main(self.dump, "--libs", "libs", "--work", shared / "work")
             self.assertEqual(error.exception.code, 2)
             self.assertEqual(marker.read_bytes(), b"original")
         finally:
@@ -617,59 +464,52 @@ class AuditDumpTests(unittest.TestCase):
         self.directory_link(shared, link)
         work = self.root / "work"
         try:
-            with mock.patch.object(audit_dump, "convert", return_value=subprocess.CompletedProcess([], 0)) as convert, \
+            with mock.patch.object(audit_dump, "write_registries", return_value=[]) as listing, \
                     mock.patch.object(audit_dump.import_audit, "main", return_value=0):
-                code, errors = self.run_main(self.dump, "--relinker", self.relinker, "--libs", "libs", "--work", work)
+                code, errors = self.run_main(self.dump, "--libs", "libs", "--work", work)
             self.assertEqual(code, 0, errors)
             self.assertEqual(original.read_bytes(), SELF)
             self.assertEqual((work / "source" / "sce_module" / "libc.prx").read_bytes(), ELF + b"libc.prx")
-            convert.assert_called_once()
+            listing.assert_called_once()
         finally:
             link.unlink()
 
-    def test_work_cleanup_refuses_relinker_or_libraries_in_generated_directories(self):
+    def test_work_cleanup_refuses_libraries_in_generated_directories(self):
         for generated in ("source", "output"):
-            for kind in ("relinker", "libs"):
-                with self.subTest(generated=generated, kind=kind), tempfile.TemporaryDirectory() as directory:
-                    work = Path(directory)
-                    target = work / generated / "nested"
-                    target.mkdir(parents=True)
-                    marker = target / "keep.prx"
-                    marker.write_bytes(b"keep")
-                    relinker = marker if kind == "relinker" else self.relinker
-                    libs = target if kind == "libs" else self.root / "libs"
-                    with mock.patch.object(audit_dump, "prepare") as prepare, \
-                            mock.patch.object(audit_dump, "convert") as convert, \
-                            self.assertRaises(SystemExit) as error:
-                        self.run_main(self.dump, "--relinker", relinker, "--libs", libs, "--work", work)
-                    self.assertEqual(error.exception.code, 2)
-                    self.assertEqual(marker.read_bytes(), b"keep")
-                    prepare.assert_not_called()
-                    convert.assert_not_called()
+            with self.subTest(generated=generated), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                target = work / generated / "nested"
+                target.mkdir(parents=True)
+                marker = target / "keep.prx"
+                marker.write_bytes(b"keep")
+                with mock.patch.object(audit_dump, "prepare") as prepare, \
+                        mock.patch.object(audit_dump, "write_registries") as listing, \
+                        self.assertRaises(SystemExit) as error:
+                    self.run_main(self.dump, "--libs", target, "--work", work)
+                self.assertEqual(error.exception.code, 2)
+                self.assertEqual(marker.read_bytes(), b"keep")
+                prepare.assert_not_called()
+                listing.assert_not_called()
 
     def test_work_cleanup_refuses_outward_input_links(self):
         for generated in ("source", "output"):
-            for kind in ("relinker", "libs"):
-                with self.subTest(generated=generated, kind=kind), tempfile.TemporaryDirectory() as directory:
-                    work = Path(directory)
-                    nested = work / generated / "nested"
-                    nested.mkdir(parents=True)
-                    outside = self.relinker if kind == "relinker" else self.root
-                    link = nested / "input-link"
-                    try:
-                        os.symlink(outside, link, target_is_directory=kind == "libs")
-                    except OSError:
-                        self.skipTest("symbolic links unavailable")
-                    relinker = link if kind == "relinker" else self.relinker
-                    libs = link if kind == "libs" else self.root
-                    with mock.patch.object(audit_dump, "prepare") as prepare, \
-                            mock.patch.object(audit_dump, "convert") as convert, \
-                            self.assertRaises(SystemExit) as error:
-                        self.run_main(self.dump, "--relinker", relinker, "--libs", libs, "--work", work)
-                    self.assertEqual(error.exception.code, 2)
-                    self.assertTrue(link.is_symlink())
-                    prepare.assert_not_called()
-                    convert.assert_not_called()
+            with self.subTest(generated=generated), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                nested = work / generated / "nested"
+                nested.mkdir(parents=True)
+                link = nested / "input-link"
+                try:
+                    os.symlink(self.root, link, target_is_directory=True)
+                except OSError:
+                    self.skipTest("symbolic links unavailable")
+                with mock.patch.object(audit_dump, "prepare") as prepare, \
+                        mock.patch.object(audit_dump, "write_registries") as listing, \
+                        self.assertRaises(SystemExit) as error:
+                    self.run_main(self.dump, "--libs", link, "--work", work)
+                self.assertEqual(error.exception.code, 2)
+                self.assertTrue(link.is_symlink())
+                prepare.assert_not_called()
+                listing.assert_not_called()
 
     def test_symbolic_link_loops_are_usage_errors_before_input_is_removed(self):
         loop = self.root / "loop"
@@ -678,32 +518,31 @@ class AuditDumpTests(unittest.TestCase):
         except OSError:
             self.skipTest("symbolic links unavailable")
         for name, arguments, expected in (
-            ("work", ("--relinker", self.relinker, "--work", loop), "cannot check work directory against the input dump"),
-            ("relinker", ("--relinker", loop), "no such relinker"),
-            ("json", ("--relinker", self.relinker, "--json", loop), "cannot check JSON output against the input dump"),
-            ("libs", ("--relinker", self.relinker, "--libs", loop), "cannot check work directory against input"),
+            ("work", ("--work", loop), "cannot check work directory against the input dump"),
+            ("json", ("--json", loop), "cannot check JSON output against the input dump"),
+            ("libs", ("--libs", loop), "cannot check work directory against input"),
         ):
             with self.subTest(name=name):
                 errors = io.StringIO()
-                with mock.patch.object(audit_dump, "prepare", return_value=([], [])) as prepare, mock.patch.object(audit_dump, "convert", return_value=subprocess.CompletedProcess([], 0)) as convert:
+                with mock.patch.object(audit_dump, "prepare", return_value=[]) as prepare, mock.patch.object(audit_dump, "write_registries", return_value=[]) as listing:
                     with contextlib.redirect_stderr(errors), self.assertRaises(SystemExit) as error:
                         audit_dump.main([str(argument) for argument in (self.dump, "--libs", "libs", *arguments)])
                 self.assertEqual(error.exception.code, 2)
                 self.assertIn(expected, errors.getvalue())
                 prepare.assert_not_called()
-                convert.assert_not_called()
+                listing.assert_not_called()
                 self.assertEqual((self.dump / "eboot.bin").read_bytes(), SELF)
 
     def assert_overlap_rejected(self, dump, work):
         marker = dump / "original-marker"
         marker.write_bytes(b"preserve original")
         original = (dump / "eboot.bin").read_bytes()
-        with mock.patch.object(audit_dump, "prepare", return_value=([], [])) as prepare, mock.patch.object(audit_dump, "convert", return_value=subprocess.CompletedProcess([], 0)) as convert, mock.patch.object(audit_dump.import_audit, "main", return_value=0):
+        with mock.patch.object(audit_dump, "prepare", return_value=[]) as prepare, mock.patch.object(audit_dump, "write_registries", return_value=[]) as listing, mock.patch.object(audit_dump.import_audit, "main", return_value=0):
             with self.assertRaises(SystemExit) as error:
-                self.run_main(dump, "--relinker", self.relinker, "--libs", "libs", "--work", work)
+                self.run_main(dump, "--libs", "libs", "--work", work)
         self.assertEqual(error.exception.code, 2)
         prepare.assert_not_called()
-        convert.assert_not_called()
+        listing.assert_not_called()
         self.assertEqual((dump / "eboot.bin").read_bytes(), original)
         self.assertEqual(marker.read_bytes(), b"preserve original")
 
@@ -724,14 +563,14 @@ class AuditDumpTests(unittest.TestCase):
         marker.write_bytes(b"previous work")
         original = (self.dump / "eboot.bin").read_bytes()
         errors = io.StringIO()
-        with mock.patch.object(audit_dump, "prepare", return_value=([], [])) as prepare, mock.patch.object(audit_dump, "convert", return_value=subprocess.CompletedProcess([], 0)) as convert, mock.patch.object(audit_dump.import_audit, "main", return_value=0) as audit:
+        with mock.patch.object(audit_dump, "prepare", return_value=[]) as prepare, mock.patch.object(audit_dump, "write_registries", return_value=[]) as listing, mock.patch.object(audit_dump.import_audit, "main", return_value=0) as audit:
             with contextlib.redirect_stderr(errors), self.assertRaises(SystemExit) as error:
-                audit_dump.main([str(arg) for arg in (self.dump, "--relinker", self.relinker, "--libs", "libs", "--work", work, "--json", report)])
+                audit_dump.main([str(arg) for arg in (self.dump, "--libs", "libs", "--work", work, "--json", report)])
         self.assertEqual(error.exception.code, 2)
         if expected_error is not None:
             self.assertIn(expected_error, errors.getvalue())
         prepare.assert_not_called()
-        convert.assert_not_called()
+        listing.assert_not_called()
         audit.assert_not_called()
         self.assertEqual((self.dump / "eboot.bin").read_bytes(), original)
         self.assertEqual(marker.read_bytes(), b"previous work")
@@ -917,87 +756,23 @@ class AuditDumpTests(unittest.TestCase):
             os.symlink(self.dump / "sce_module" / "missing.prx", self.dump / "sce_module" / "libc.prx")
         except OSError:
             self.skipTest("symbolic links unavailable")
-        with mock.patch.object(subprocess, "run") as run:
-            code, errors = self.run_main(self.dump, "--relinker", self.relinker, "--libs", "libs")
+        with mock.patch.object(audit_dump, "write_registries") as listing:
+            code, errors = self.run_main(self.dump, "--libs", "libs")
         self.assertEqual(code, 2)
         self.assertIn("libc.prx", errors)
-        run.assert_not_called()
+        listing.assert_not_called()
 
-    def test_a_relinker_failure_returns_2_with_its_message(self):
-        with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 3, "", "bad input")), mock.patch.object(audit_dump.import_audit, "main") as audit:
-            code, errors = self.run_main(self.dump, "--relinker", self.relinker, "--libs", "libs")
-        self.assertEqual(code, 2)
-        self.assertIn("relinker exited with 3", errors)
-        self.assertIn("bad input", errors)
-        audit.assert_not_called()
-
-    def test_relinker_launch_errors_return_2_without_auditing(self):
-        for error in (PermissionError(13, "Permission denied", str(self.relinker)),
-                      FileNotFoundError(2, "No such file or directory", str(self.relinker))):
-            with self.subTest(error=type(error).__name__):
-                with mock.patch.object(subprocess, "run", side_effect=error), mock.patch.object(audit_dump.import_audit, "main") as audit:
-                    code, errors = self.run_main(self.dump, "--relinker", self.relinker, "--libs", "libs")
-                self.assertEqual(code, 2)
-                self.assertIn("cannot run relinker", errors)
-                self.assertIn(str(self.relinker.resolve()), errors)
-                self.assertIn(error.strerror, errors)
-                audit.assert_not_called()
-                self.assertEqual((self.dump / "eboot.bin").read_bytes(), SELF)
-
-    def test_json_output_relinker_paths_are_rejected_before_staging(self):
-        for report in (self.relinker, self.root / "missing" / ".." / self.relinker.name):
-            with self.subTest(report=report):
-                original = self.relinker.read_bytes()
-                self.assert_report_rejected(report)
-                self.assertEqual(self.relinker.read_bytes(), original)
-
-    def test_json_output_hardlinked_to_the_relinker_is_rejected_before_staging(self):
-        report = self.root / "relinker-report.json"
-        os.link(self.relinker, report)
-        self.assert_report_rejected(report)
-        self.assertTrue(report.samefile(self.relinker))
-
-    def test_actual_cli_rejects_a_relinker_report_before_work_cleanup(self):
-        (self.dump / "eboot.bin").write_bytes(ELF)
-        work = self.root / "cli-work"
-        marker = work / "source" / "preserve"
-        marker.parent.mkdir(parents=True)
-        marker.write_bytes(b"preserve work")
-        result = subprocess.run([sys.executable, audit_dump.__file__, str(self.dump),
-                                 "--relinker", str(self.relinker), "--libs", "libs", "--work", str(work),
-                                 "--json", str(self.relinker)], capture_output=True, text=True, encoding="utf-8", timeout=10)
-        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        self.assertIn("JSON output would overwrite the relinker", result.stderr)
-        self.assertNotIn("Traceback", result.stderr)
-        self.assertEqual(marker.read_bytes(), b"preserve work")
-        self.assertEqual((self.dump / "eboot.bin").read_bytes(), ELF)
-
-    def test_an_invalid_relinker_executable_is_reported_without_a_traceback(self):
-        (self.dump / "eboot.bin").write_bytes(ELF)
-        result = subprocess.run([sys.executable, audit_dump.__file__, str(self.dump),
-                                 "--relinker", str(self.relinker), "--libs", str(self.root / "missing-libs")],
-                                capture_output=True, text=True, encoding="utf-8",
-                                env=dict(os.environ, PYTHONIOENCODING="utf-8"))
-        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        self.assertIn("cannot run relinker", result.stderr)
-        self.assertIn(str(self.relinker.resolve()), result.stderr)
-        self.assertNotIn("Traceback", result.stderr)
-        self.assertEqual((self.dump / "eboot.bin").read_bytes(), ELF)
-
-    def test_a_dump_without_eboot_or_a_missing_relinker_is_an_argument_error(self):
+    def test_a_dump_without_eboot_is_an_argument_error(self):
         (self.dump / "eboot.bin").unlink()
         with self.assertRaises(SystemExit):
-            self.run_main(self.dump, "--relinker", self.relinker, "--libs", "libs")
-        (self.dump / "eboot.bin").write_bytes(SELF)
-        with self.assertRaises(SystemExit):
-            self.run_main(self.dump, "--relinker", self.root / "missing.exe", "--libs", "libs")
+            self.run_main(self.dump, "--libs", "libs")
 
     def test_errors_name_a_non_ascii_dump_on_a_cp1252_console(self):
         dump = self.root / "日本"
         dump.mkdir()
         env = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
         result = subprocess.run([sys.executable, "-X", "utf8=0", audit_dump.__file__, str(dump),
-                                 "--relinker", str(self.relinker), "--libs", "libs"], env=env, capture_output=True, timeout=10)
+                                 "--libs", "libs"], env=env, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 2)
         self.assertIn(f"{dump}: no eboot.bin", result.stderr.decode("utf-8"))
 
@@ -1065,7 +840,7 @@ class StageModulesTests(unittest.TestCase):
             modules = []
             for name in names:
                 module = Path(directory) / name
-                module.write_bytes(b"x")
+                module.write_bytes(ELF)
                 modules.append(module)
             types = {"shared.bin": audit_dump.SHARED_MODULE_TYPES[0], "executable.bin": 2, "plain.bin": None}
             staged, log = self.stage(modules, source, types)

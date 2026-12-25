@@ -26,10 +26,11 @@ struct MslMeshParameter {
     bool missing = false;
 };
 
+std::string MslMeshSlots(bool argumentTable);
 std::string_view MslMeshPrelude();
 std::string MslMeshInterface(const MslMeshLayout& layout);
 std::string MslMeshRecords(const MslMeshLayout& layout, const std::vector<std::string>& lanes);
-MslProgram MslMeshPassthrough(std::uint32_t recordSlots, const std::vector<MslMeshParameter>& parameters, bool layered);
+MslProgram MslMeshPassthrough(std::uint32_t recordSlots, const std::vector<MslMeshParameter>& parameters, bool layered, bool argumentTable);
 
 }
 

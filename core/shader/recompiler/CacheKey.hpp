@@ -410,7 +410,7 @@ private:
         append(key, value.coherentBufferAtomics);
         append(key, value.spannedShuffleThroughMemory);
         append(key, value.spannedUnreachableStays);
-        append(key, value.spannedUnreachableVerify);
+        append(key, static_cast<std::uint32_t>(value.spannedUnreachableVerify) | (static_cast<std::uint32_t>(value.argumentTable) << 1u));
     }
 };
 

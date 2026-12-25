@@ -1,24 +1,23 @@
 import argparse
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import guest_imports
 import import_audit
 import unwrap_self
 
-DESCRIPTION = """Audit the imports of an extracted title before it is launched. Unwraps the dump's eboot.bin and the modules
-it ships (sce_module/, sce_modules/ and prx/, Unity's Media/Modules/ and Media/Plugins/, and module files beside
-eboot.bin) into a work directory, converts them with relinker --registry, and runs tools/import_audit.py on the
-registries with the unwrapped modules as --modules. A file found by its header rather than a module suffix that is
-not a shared module after unwrapping, such as a dumper's eboot.bin.esbak backup, is skipped with a message. So is
-one the relinker refuses for a ps5-payload-dev SDK syscall stub, such as a payload for the console's ELF loader: the
-conversion then runs again without it. The dump
-is only read; the source/ and output/ directories of a reused --work directory are emptied first. Exit code: that of import_audit.py, or 2
-when unwrapping or conversion fails."""
+DESCRIPTION = """Audit the imports of an extracted title before it is translated. Unwraps the dump's eboot.bin and the
+modules it ships (sce_module/, sce_modules/ and prx/, Unity's Media/Modules/ and Media/Plugins/, and module files beside
+eboot.bin) into a work directory, lists each file's imports from its own symbol and relocation tables, and runs
+tools/import_audit.py on the lists with the unwrapped modules as --modules. A file found by its header rather than a
+module suffix is skipped with a message when it is not a shared module after unwrapping, such as a dumper's
+eboot.bin.esbak backup, or names no console module, such as a payload for the console's ELF loader. The dump is only
+read; the source/ and output/ directories of a reused --work directory are emptied first. Exit code: that of
+import_audit.py, or 2 when a file cannot be unwrapped or read."""
 
 STANDARD_DIRECTORIES = ("sce_module", "sce_modules", "prx")
 EXTRA_DIRECTORIES = ("Media/Modules", "Media/Plugins")
@@ -26,9 +25,7 @@ MODULE_SUFFIXES = import_audit.MODULE_FILE_SUFFIXES
 ELF_MAGIC = b"\x7fELF"
 MODULE_MAGICS = (ELF_MAGIC, unwrap_self.SELF_MAGIC.to_bytes(4, "little"),
                  unwrap_self.SELF_MAGIC_KERNEL.to_bytes(4, "little"))
-SHARED_MODULE_TYPES = (3, 0xFE18)
-PAYLOAD_REFUSAL = "it is a ps5-payload-dev SDK syscall stub"
-INPUT_PREFIX = "Input: "
+SHARED_MODULE_TYPES = guest_imports.SHARED_MODULE_TYPES
 
 
 def stage(source, destination):
@@ -68,6 +65,10 @@ def stage_modules(modules, source, log):
                 described = "unknown" if kind is None else f"0x{kind:x}"
                 log(f"skipped {module.name}: not a shared module (ELF type {described})")
                 continue
+            if not guest_imports.Tables(destination, destination.read_bytes()).names_a_module():
+                destination.unlink()
+                log(f"skipped {module.name}: it names no console module, like a payload for the console's ELF loader")
+                continue
         staged.append(module)
     return staged
 
@@ -92,7 +93,6 @@ def prepare(dump, source, log=print):
             raise unwrap_self.Refused(f"{module}: module name collides with the staged executable eboot.elf")
     stage(dump / "eboot.bin", source / "eboot.elf")
     module_directories = []
-    extra = []
     count = 0
     for relative in STANDARD_DIRECTORIES + EXTRA_DIRECTORIES:
         directory = dump / relative
@@ -105,15 +105,12 @@ def prepare(dump, source, log=print):
             continue
         count += len(modules)
         module_directories.append(source / relative)
-        if relative in EXTRA_DIRECTORIES:
-            extra.append(relative)
     beside = stage_modules([module for module in modules_of(dump) if not module.samefile(dump / "eboot.bin")], source, log)
     if beside:
         count += len(beside)
         module_directories.append(source)
-        extra.append(".")
     log(f"staged eboot.bin and {count} modules")
-    return module_directories, extra
+    return module_directories
 
 
 def audit_directories(directories, source):
@@ -131,41 +128,13 @@ def audit_directories(directories, source):
     return audited
 
 
-def refused_payload(diagnostic, source):
-    lines = diagnostic.splitlines()
-    for index, line in enumerate(lines):
-        if index == 0 or not line.startswith(INPUT_PREFIX) or PAYLOAD_REFUSAL not in lines[index - 1]:
-            continue
-        refused = Path(line[len(INPUT_PREFIX):].strip())
-        if refused.suffix.lower() in MODULE_SUFFIXES:
-            return None
-        try:
-            wanted = comparison_path(refused)
-            for staged in source.rglob("*"):
-                if staged.is_file() and staged != source / "eboot.elf" and comparison_path(staged) == wanted:
-                    return staged, lines[index - 1].removeprefix("FAIL: ").strip()
-        except (OSError, RuntimeError):
-            return None
-    return None
-
-
-def remaining(module_directories, extra, source):
-    kept = [directory for directory in module_directories
-            if any(path.is_file() and path != source / "eboot.elf" for path in directory.iterdir())]
-    names = {"." if directory == source else directory.relative_to(source).as_posix() for directory in kept}
-    return kept, [relative for relative in extra if relative in names]
-
-
-RELINKER_FLAGS = ("--trap-sdk-syscall-stubs", "--function-symbol-roots", "--to-intel")
-
-
-def convert(relinker, source, output, extra, flags=()):
-    command = [str(relinker), "--registry"]
-    command += [flag for flag in RELINKER_FLAGS if flag in flags]
-    for relative in extra:
-        command += ["--module-dir", relative]
-    command += [str(source / "eboot.elf"), str(output)]
-    return subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
+def write_registries(directories, source, output, log=print):
+    executable = source / "eboot.elf"
+    modules = [path for directory in directories for path in sorted(directory.iterdir()) if path.is_file() and path != executable]
+    registries, copies = guest_imports.write_registries(executable, modules, output)
+    for copy, original in copies.items():
+        log(f"skipped {copy.name}: a backup copy of {original.name}")
+    return registries
 
 
 def comparison_path(path, links=frozenset()):
@@ -205,20 +174,13 @@ def report_overlaps_dump(report, dump):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=DESCRIPTION, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("dump", help="the title's extracted app0 directory, holding eboot.bin")
-    parser.add_argument("--relinker", required=True, help="the relinker executable")
     parser.add_argument("--libs", action="append", required=True, help="built .prx directory, as for import_audit.py (repeatable)")
-    parser.add_argument("--work", help="directory for the unwrapped files and registries (default: a temporary one, removed afterwards)")
-    parser.add_argument("--trap-sdk-syscall-stubs", action="store_true", help="pass relinker --trap-sdk-syscall-stubs, as a ps5-payload-dev SDK title is converted")
-    parser.add_argument("--function-symbol-roots", action="store_true", help="pass relinker --function-symbol-roots, for modules whose function symbol sizes overrun their code")
-    parser.add_argument("--to-intel", action="store_true", help="convert AMD-only instructions for an Intel host, as relinker --to-intel does")
+    parser.add_argument("--work", help="directory for the unwrapped files and import lists (default: a temporary one, removed afterwards)")
     parser.add_argument("--json", help="also write import_audit.py's JSON report to this file outside the input dump")
     args = parser.parse_args(argv)
     dump = Path(args.dump)
     if not (dump / "eboot.bin").is_file():
         parser.error(f"{dump}: no eboot.bin")
-    if not Path(args.relinker).is_file():
-        parser.error(f"{args.relinker}: no such relinker")
-    relinker = Path(args.relinker).resolve()
     dump_path = comparison_path(dump)
     try:
         dump_inputs = [dump / "eboot.bin", *modules_of(dump)]
@@ -237,11 +199,8 @@ def main(argv=None):
             overlaps = report_overlaps_dump(report, dump)
             report_path = comparison_path(report)
             report_locations = (Path(os.path.abspath(report)), report_path, comparison_path(report.parent) / report.name)
-            relinker_alias = report_path == comparison_path(relinker) or (report.exists() and report.samefile(relinker))
         except (OSError, RuntimeError) as error:
             parser.error(f"{report}: cannot check JSON output against the input dump: {error}")
-        if relinker_alias:
-            parser.error(f"{report}: JSON output would overwrite the relinker")
         if overlaps:
             parser.error(f"{report}: JSON output overlaps the input dump")
         if report.is_dir():
@@ -262,7 +221,7 @@ def main(argv=None):
                 parser.error(f"{report}: JSON output overlaps a work directory that will be cleared: {generated}")
             if dump_path.is_relative_to(generated_path) or generated_path.is_relative_to(dump_path):
                 parser.error(f"{generated}: work directory overlaps the input dump")
-            for input_path in (Path(args.relinker), *(Path(library) for library in args.libs), *dump_inputs):
+            for input_path in (*(Path(library) for library in args.libs), *dump_inputs):
                 try:
                     resolved = comparison_path(input_path)
                 except (OSError, RuntimeError) as error:
@@ -289,36 +248,15 @@ def main(argv=None):
             print(f"FAIL: cannot create {output}: {error}", file=sys.stderr)
             return 2
         try:
-            module_directories, extra = prepare(dump, source)
-        except (unwrap_self.Refused, OSError) as error:
+            module_directories = prepare(dump, source)
+        except (unwrap_self.Refused, import_audit.AuditError, OSError) as error:
             print(f"FAIL: unwrapping {dump}: {error}", file=sys.stderr)
             return 2
-        while True:
-            try:
-                flags = [flag for flag in RELINKER_FLAGS if getattr(args, flag[2:].replace("-", "_"))]
-                result = convert(relinker, source, output / "app.elf", extra, flags)
-            except OSError as error:
-                print(f"FAIL: cannot run relinker {relinker}: {error}", file=sys.stderr)
-                return 2
-            if result.returncode == 0:
-                break
-            diagnostic = (result.stderr or result.stdout).strip()
-            refused = refused_payload(diagnostic, source)
-            if refused is None:
-                print(f"FAIL: relinker exited with {result.returncode}", file=sys.stderr)
-                print(diagnostic, file=sys.stderr)
-                return 2
-            payload, reason = refused
-            try:
-                payload.unlink()
-                shutil.rmtree(output)
-                output.mkdir(parents=True)
-            except OSError as error:
-                print(f"FAIL: cannot repeat the conversion without {payload.name}: {error}", file=sys.stderr)
-                return 2
-            print(f"skipped {payload.name}: {reason}")
-            module_directories, extra = remaining(module_directories, extra, source)
-        registries = sorted(str(path) for path in output.rglob("*.registry.json"))
+        try:
+            registries = sorted(map(str, write_registries(module_directories, source, output)))
+        except (import_audit.AuditError, OSError) as error:
+            print(f"FAIL: listing the imports of {dump}: {error}", file=sys.stderr)
+            return 2
         audit = registries + [option for library in args.libs for option in ("--libs", library)]
         try:
             audited = audit_directories(module_directories, source)

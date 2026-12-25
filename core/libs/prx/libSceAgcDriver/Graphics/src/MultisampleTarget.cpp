@@ -1,5 +1,5 @@
 #include "prx/libSceAgcDriver/Graphics/include/RenderCommands.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/ImageHandles.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MapImportGate.hpp"
@@ -355,15 +355,14 @@ public:
             info.usage = imageUsage;
             info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            Check(NativeFunction<PFN_vkCreateImage>(context, "vkCreateImage")(context.device, &info, nullptr, &created.image), "vkCreateImage multisampled target");
-            VkMemoryRequirements requirements{};
-            NativeFunction<PFN_vkGetImageMemoryRequirements>(context, "vkGetImageMemoryRequirements")(context.device, created.image, &requirements);
+            created.image = MakeImage(context, info, "vkCreateImage multisampled target");
+            const auto requirements = ImageRequirements(context, created.image);
             VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
             allocation.allocationSize = requirements.size;
             created.bytes = requirements.size;
             allocation.memoryTypeIndex = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
             created.memory = AllocateImageMemory(context, allocation, requirements.memoryTypeBits, "vkAllocateMemory multisampled target");
-            Check(NativeFunction<PFN_vkBindImageMemory>(context, "vkBindImageMemory")(context.device, created.image, created.memory, 0), "vkBindImageMemory multisampled target");
+            BindImage(context, created.image, created.memory, 0, "vkBindImageMemory multisampled target");
             VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
             viewInfo.image = created.image;
             viewInfo.viewType = sampleFormat == VK_FORMAT_UNDEFINED ? VK_IMAGE_VIEW_TYPE_2D : VK_IMAGE_VIEW_TYPE_2D_ARRAY;
@@ -372,7 +371,7 @@ public:
             VkImageViewUsageCreateInfo viewUsage{VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
             viewUsage.usage = sampleFormat == VK_FORMAT_UNDEFINED ? imageUsage & ~VK_IMAGE_USAGE_STORAGE_BIT : VK_IMAGE_USAGE_SAMPLED_BIT;
             if (sampleFormat != VK_FORMAT_UNDEFINED || (imageUsage & VK_IMAGE_USAGE_STORAGE_BIT) != 0) viewInfo.pNext = &viewUsage;
-            Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &created.view), "vkCreateImageView multisampled target");
+            created.view = MakeImageView(context, viewInfo, "vkCreateImageView multisampled target");
         } catch (...) {
             destroy(created);
             throw;
@@ -394,15 +393,14 @@ public:
             info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
             info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            Check(NativeFunction<PFN_vkCreateImage>(context, "vkCreateImage")(context.device, &info, nullptr, &created.image), "vkCreateImage multisampled reinterpretation");
-            VkMemoryRequirements requirements{};
-            NativeFunction<PFN_vkGetImageMemoryRequirements>(context, "vkGetImageMemoryRequirements")(context.device, created.image, &requirements);
+            created.image = MakeImage(context, info, "vkCreateImage multisampled reinterpretation");
+            const auto requirements = ImageRequirements(context, created.image);
             VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
             allocation.allocationSize = requirements.size;
             created.bytes = requirements.size;
             allocation.memoryTypeIndex = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
             created.memory = AllocateImageMemory(context, allocation, requirements.memoryTypeBits, "vkAllocateMemory multisampled reinterpretation");
-            Check(NativeFunction<PFN_vkBindImageMemory>(context, "vkBindImageMemory")(context.device, created.image, created.memory, 0), "vkBindImageMemory multisampled reinterpretation");
+            BindImage(context, created.image, created.memory, 0, "vkBindImageMemory multisampled reinterpretation");
             recordCommands(context, [&](VkCommandBuffer commands, Recorder*) { recordToGeneral(commands, created.image); });
         } catch (...) {
             destroy(created);
@@ -412,8 +410,8 @@ public:
     }
 
     void destroy(const Allocation& allocation) noexcept {
-        if (allocation.view) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, allocation.view, nullptr);
-        if (allocation.image) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, allocation.image, nullptr);
+        DestroyImageView(context, allocation.view);
+        DestroyImage(context, allocation.image);
         if (allocation.memory) MemoryAccounting::Free(context, allocation.memory);
     }
 
@@ -501,9 +499,7 @@ public:
             viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
             viewInfo.format = viewFormat;
             viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            VkImageView created = VK_NULL_HANDLE;
-            Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &created), "vkCreateImageView multisampled target sample columns");
-            return created;
+            return MakeImageView(context, viewInfo, "vkCreateImageView multisampled target sample columns");
         };
         if (columns.image == VK_NULL_HANDLE) {
             const auto storable = [&](VkFormat viewFormat) {
@@ -529,15 +525,14 @@ public:
                 info.usage = columnUsage;
                 info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
                 info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-                Check(NativeFunction<PFN_vkCreateImage>(context, "vkCreateImage")(context.device, &info, nullptr, &created.image), "vkCreateImage multisampled target sample columns");
-                VkMemoryRequirements requirements{};
-                NativeFunction<PFN_vkGetImageMemoryRequirements>(context, "vkGetImageMemoryRequirements")(context.device, created.image, &requirements);
+                created.image = MakeImage(context, info, "vkCreateImage multisampled target sample columns");
+                const auto requirements = ImageRequirements(context, created.image);
                 VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
                 allocation.allocationSize = requirements.size;
                 created.bytes = requirements.size;
                 allocation.memoryTypeIndex = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
                 created.memory = AllocateImageMemory(context, allocation, requirements.memoryTypeBits, "vkAllocateMemory multisampled target sample columns");
-                Check(NativeFunction<PFN_vkBindImageMemory>(context, "vkBindImageMemory")(context.device, created.image, created.memory, 0), "vkBindImageMemory multisampled target sample columns");
+                BindImage(context, created.image, created.memory, 0, "vkBindImageMemory multisampled target sample columns");
                 columns = created;
                 created = {};
                 columns.view = makeView(hostFormat);
@@ -558,7 +553,7 @@ public:
     }
 
     void releaseColumns() noexcept {
-        if (columnUintView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, columnUintView, nullptr);
+        DestroyImageView(context, columnUintView);
         columnUintView = VK_NULL_HANDLE;
         destroy(columns);
         destroy(columnSnapshot);
@@ -907,21 +902,20 @@ public:
             info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
             info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            Check(NativeFunction<PFN_vkCreateImage>(context, "vkCreateImage")(context.device, &info, nullptr, &created.image), "vkCreateImage multisampled resolve copy");
-            VkMemoryRequirements requirements{};
-            NativeFunction<PFN_vkGetImageMemoryRequirements>(context, "vkGetImageMemoryRequirements")(context.device, created.image, &requirements);
+            created.image = MakeImage(context, info, "vkCreateImage multisampled resolve copy");
+            const auto requirements = ImageRequirements(context, created.image);
             VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
             allocation.allocationSize = requirements.size;
             created.bytes = requirements.size;
             allocation.memoryTypeIndex = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
             created.memory = AllocateImageMemory(context, allocation, requirements.memoryTypeBits, "vkAllocateMemory multisampled resolve copy");
-            Check(NativeFunction<PFN_vkBindImageMemory>(context, "vkBindImageMemory")(context.device, created.image, created.memory, 0), "vkBindImageMemory multisampled resolve copy");
+            BindImage(context, created.image, created.memory, 0, "vkBindImageMemory multisampled resolve copy");
             VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
             viewInfo.image = created.image;
             viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
             viewInfo.format = format;
             viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &created.view), "vkCreateImageView multisampled resolve copy");
+            created.view = MakeImageView(context, viewInfo, "vkCreateImageView multisampled resolve copy");
             recordCommands(context, [&](VkCommandBuffer commands, Recorder*) { recordToGeneral(commands, created.image, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT); });
         } catch (...) {
             destroy(created);
@@ -943,7 +937,7 @@ public:
             VkImageViewUsageCreateInfo viewUsage{VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
             viewUsage.usage = twinViewUsage;
             viewInfo.pNext = &viewUsage;
-            Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &twinView), "vkCreateImageView multisampled target twin");
+            twinView = MakeImageView(context, viewInfo, "vkCreateImageView multisampled target twin");
         }
         return twinView;
     }
@@ -1324,7 +1318,7 @@ private:
         reinterpretCopies.clear();
         for (const auto& [format, copy] : resolveCopies) destroy(copy);
         resolveCopies.clear();
-        if (twinView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, twinView, nullptr);
+        DestroyImageView(context, twinView);
         releaseColumns();
         destroy({image, memory, view});
         for (const auto& allocation : retired) destroy(allocation);
@@ -2378,11 +2372,9 @@ bool probeResolveFollowsView(const Context& context, VkFormat viewFormat, VkForm
             info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             auto owned = std::make_shared<OwnedImage>(context, VK_NULL_HANDLE, VK_NULL_HANDLE);
-            VkImage image = VK_NULL_HANDLE;
-            Check(NativeFunction<PFN_vkCreateImage>(context, "vkCreateImage")(context.device, &info, nullptr, &image), "vkCreateImage resolve view probe");
-            owned->image = image;
+            owned->image = MakeImage(context, info, "vkCreateImage resolve view probe");
             owned->Allocate(context, info, "vkAllocateMemory resolve view probe");
-            Check(NativeFunction<PFN_vkBindImageMemory>(context, "vkBindImageMemory")(context.device, image, owned->allocation.Memory(), owned->allocation.Offset()), "vkBindImageMemory resolve view probe");
+            BindImage(context, owned->image, owned->allocation.Memory(), owned->allocation.Offset(), "vkBindImageMemory resolve view probe");
             return owned;
         };
         const auto view = [&](VkImage image, VkImageView& created) {
@@ -2394,7 +2386,7 @@ bool probeResolveFollowsView(const Context& context, VkFormat viewFormat, VkForm
             info.viewType = VK_IMAGE_VIEW_TYPE_2D;
             info.format = viewFormat;
             info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &info, nullptr, &created), "vkCreateImageView resolve view probe");
+            created = MakeImageView(context, info, "vkCreateImageView resolve view probe");
         };
         for (auto& source : sources) source = make(viewFormat, samples, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 0);
         resolved[0] = make(imageFormat, 1u, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT);
@@ -2433,10 +2425,15 @@ bool probeResolveFollowsView(const Context& context, VkFormat viewFormat, VkForm
     }
     if (!failure.empty()) follows = false;
     for (const auto created : resolveViews) {
-        if (created != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, created, nullptr);
+        DestroyImageView(context, created);
     }
     for (const auto created : sourceViews) {
-        if (created != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, created, nullptr);
+        DestroyImageView(context, created);
+    }
+    for (const auto* images : {&resolved, &sources}) {
+        for (const auto& owned : *images) {
+            if (owned != nullptr) DestroyImage(context, std::exchange(owned->image, VK_NULL_HANDLE));
+        }
     }
     return follows;
 }

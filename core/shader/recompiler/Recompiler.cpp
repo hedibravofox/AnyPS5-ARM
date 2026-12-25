@@ -1024,7 +1024,6 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
     result.meshWindowBuffer = execution.meshWindowBuffer;
     result.dispatchThreadLimit = bindings.layout.dispatchThreadLimit;
     result.splitStateLanes = execution.splitStateLanes;
-    result.scratchPoolSlotDwords = execution.scratchPoolSlotDwords;
     result.vertexOffsetSgpr = program.Info().vertexOffsetSgpr;
     result.instanceOffsetSgpr = program.Info().instanceOffsetSgpr;
     result.vertexOffsetShared = program.Info().vertexOffsetShared;

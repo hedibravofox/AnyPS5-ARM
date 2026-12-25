@@ -28,12 +28,6 @@ std::uint32_t GuestThreads(const ShaderWorkgroupInputInfo& workgroup) {
     return std::max(workgroup.threadsNum[0], 1u) * std::max(workgroup.threadsNum[1], 1u) * std::max(workgroup.threadsNum[2], 1u);
 }
 
-std::uint32_t ScratchPoolLanes(std::uint32_t invocations, std::uint32_t laneCount) {
-    if (laneCount != 2u) return invocations;
-    const auto last = invocations - 1u;
-    return last + (last & ~31u) + 33u;
-}
-
 }
 
 bool WindowSelectsAllowed(const IrProgram& program, std::uint32_t laneCount) {
@@ -78,10 +72,7 @@ ExecutionValues ComputeExecutionValues(const IrProgram& program, const ShaderSta
     values.functionLdsBuffer = target.largePixelFunctionLdsBuffer && stage == IrShaderStage::Pixel && requirements.functionLds && requirements.functionLdsDwords > target.pixelFunctionStorageDwords;
     values.meshWindowBuffer = target.meshWindowBuffer && stage == IrShaderStage::Mesh && window != 0u && laneCount * invocations * window <= MeshWindowSlotDwords;
     values.windowSelects = target.windowSelects && !values.meshWindowBuffer && WindowSelectsAllowed(program, laneCount);
-    if (stage == IrShaderStage::Compute) {
-        if (program.Metadata().splitState) values.splitStateLanes = laneCount * invocations;
-        if (requirements.functionScratch) values.scratchPoolSlotDwords = ScratchPoolLanes(invocations, laneCount) * program.Info().scratchDwords;
-    }
+    if (stage == IrShaderStage::Compute && program.Metadata().splitState) values.splitStateLanes = laneCount * invocations;
     const bool deviceFloat64 = std::ranges::find(target.supportedCapabilities, DeviceFeature::Float64) != target.supportedCapabilities.end();
     values.missingFloat64 = !deviceFloat64 && requirements.float64 && requirements.float64NeedsDevice;
     return values;

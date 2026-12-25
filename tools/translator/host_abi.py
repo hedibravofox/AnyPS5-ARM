@@ -5,11 +5,17 @@ differs from the console's.
     python3 tools/translator/host_abi.py <output .c> --sources <file>... [--report <file>] [--jobs <n>]
 
 Each library source is compiled to LLVM IR for arm64 and for x86-64 with its own build command (or,
-with --sources, with plain clang flags), and every exported definition is read on both sides. Clang
-has already applied each ABI there: an x86-64 structure argument is split into eightbytes
-(name.coerce0, name.coerce1) or passed in stack memory (byval), an arm64 one is a register array, a
-homogeneous floating-point aggregate or a pointer to a copy. The two lowerings are paired argument by
-argument and each side is laid out in registers and stack slots.
+with --sources, with plain clang flags), and every exported definition is read on both sides. The
+files of --sources are written for both. The libraries only build for arm64, so the x86-64 side
+compiles the source as the arm64 build preprocesses it, without its assembly statements, which no
+signature depends on. guest_types holds the headers that side reads instead of the engine's: there
+libc's X87LongDouble is the compiler's own long double, as in the console's programs. A source that
+does not compile on either side ends the run with an error and no table, since a call to an export
+missing from the tables gets wrong arguments. Clang has already applied each ABI there: an x86-64
+structure argument is split into eightbytes (name.coerce0, name.coerce1) or passed in stack memory
+(byval), an arm64 one is a register array, a homogeneous floating-point aggregate or a pointer to a
+copy. The two lowerings are paired argument by argument and each side is laid out in registers and
+stack slots.
 
 - An export that returns through a hidden result pointer on both sides and has nothing else to
   translate is listed in aps5_hidden_result_exports: the bridge passes rdi as x8.
@@ -31,6 +37,7 @@ argument and each side is laid out in registers and stack slots.
   two sides do not pair, a long double inside a hidden result) are written to the report."""
 import argparse
 import concurrent.futures
+import itertools
 import json
 import os
 import re
@@ -51,6 +58,9 @@ RESULT = re.compile(r"(\{[^}]*\}|\[[^\]]*\]|<[^>]*>|\S+)\s*$")
 COERCED = re.compile(r"^(?P<base>.*)\.coerce(?P<index>\d?)\d*$")
 
 GPR_OFFSETS = {"rdi": 56, "rsi": 48, "rdx": 16, "rcx": 8, "r8": 64, "r9": 72, "rax": 0}
+GUEST_TYPES = HERE / "guest_types"
+CPP_OUTPUT = {"c": "cpp-output", "c++": "c++-cpp-output", "objective-c": "objective-c-cpp-output", "objective-c++": "objective-c++-cpp-output"}
+ASSEMBLY_TOKEN = re.compile(r'''\b\d(?:[\w.]|'\w)*|(?:u8|[uUL])?R"(?P<delimiter>[^(\s]*)\(.*?\)(?P=delimiter)"|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\b(?:__asm__|__asm|asm)\b|[():]''', re.S)
 ARGUMENT_GPRS = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"]
 RSP_OFFSET = 32
 XMM_OFFSET = 160
@@ -60,6 +70,10 @@ X87_TOP_OFFSET = 752
 
 
 class Unsupported(Exception):
+    pass
+
+
+class NotLowered(Exception):
     pass
 
 
@@ -213,7 +227,7 @@ def parameter(text):
             "align": int(align.group(1)) if align else 8}
 
 
-def lowered(entry, architecture):
+def build_command(entry):
     arguments = shlex.split(entry["command"]) if "command" in entry else list(entry["arguments"])
     kept = []
     skip = False
@@ -227,18 +241,86 @@ def lowered(entry, architecture):
         if argument in ("-c", "-MD", "-MMD") or argument.startswith(("-march=", "-mcpu=", "-mtune=")):
             continue
         kept.append(argument)
-    for index, argument in enumerate(kept[:-1]):
-        if argument == "-arch":
-            kept[index + 1] = architecture
-    kept += ["-S", "-emit-llvm", "-O0", "-w", "-fno-discard-value-names", "-o", "-"]
+    return kept
+
+
+def without(arguments, options):
+    kept = []
+    index = 0
+    while index < len(arguments):
+        width = 2 if arguments[index] == "-Xclang" else 1
+        if arguments[index + width - 1] in options:
+            index += 2 * width
+            continue
+        kept += arguments[index:index + width]
+        index += width
+    return kept
+
+
+def without_assembly(text):
+    pieces, copied, start, depth, operands = [], 0, None, 0, False
+    for match in ASSEMBLY_TOKEN.finditer(text):
+        token = match.group()
+        if start is None:
+            if token in ("asm", "__asm", "__asm__"):
+                start, depth, operands = match.start(), 0, False
+        elif token == "(":
+            depth += 1
+        elif token == ")":
+            depth -= 1
+            if depth == 0:
+                if operands:
+                    pieces += [text[copied:start], "\n" * text.count("\n", start, match.end())]
+                    copied = match.end()
+                start = None
+        elif token == ":":
+            operands = True
+    return "".join(pieces) + text[copied:]
+
+
+def guest_macros():
+    listing = subprocess.run(["clang", "-arch", "x86_64", "-dM", "-E", "-x", "c", os.devnull], capture_output=True, text=True, check=True).stdout
+    changed = ["-U__ARM_NEON", "-U__ARM_NEON__"]
+    for line in listing.splitlines():
+        _, name, *value = line.split(None, 2)
+        if "LDBL" in name or name == "__SIZEOF_LONG_DOUBLE__":
+            changed += [f"-U{name}", f"-D{name}={''.join(value)}"]
+    return changed
+
+
+def compiled(command, entry, text=None):
     for _ in range(2):
-        result = subprocess.run(kept, cwd=entry["directory"], capture_output=True, text=True)
+        result = subprocess.run(command, cwd=entry["directory"], input=text, capture_output=True, text=True)
         if result.returncode == 0:
-            break
-    else:
-        return None
+            return result.stdout
+    raise NotLowered(next((line for line in result.stderr.splitlines() if "error:" in line), result.stderr.strip()[-300:]))
+
+
+IR = ["-S", "-emit-llvm", "-O0", "-w", "-fno-discard-value-names", "-o", "-"]
+
+
+def host_lowering(entry):
+    return definitions_of(compiled(build_command(entry) + IR, entry))
+
+
+def guest_lowering(entry, macros):
+    if entry.get("portable"):
+        command = build_command(entry)
+        command[command.index("-arch") + 1] = "x86_64"
+        return definitions_of(compiled(command + IR, entry))
+    command = without(build_command(entry), ("-include-pch",))
+    source = next(argument for argument in reversed(command) if Path(entry["directory"], argument).resolve() == Path(entry["directory"], entry["file"]).resolve())
+    compiler = next(index for index, argument in enumerate(command) if argument.startswith("-"))
+    language = command[command.index("-x") + 1] if "-x" in command else "c" if source.endswith(".c") else "c++"
+    text = compiled(command[:compiler] + ["-I", str(GUEST_TYPES)] + command[compiler:] + macros + ["-E", "-w"], entry)
+    command = without([argument for argument in command if argument != source], ("-x", "-include"))
+    command[command.index("-arch") + 1] = "x86_64"
+    return definitions_of(compiled(command + ["-x", CPP_OUTPUT[language], "-"] + IR, entry, without_assembly(text)))
+
+
+def definitions_of(text):
     definitions, functions = {}, {}
-    for line in result.stdout.splitlines():
+    for line in text.splitlines():
         typed = TYPE_DEFINITION.match(line)
         if typed:
             definitions[typed.group("name")] = typed.group("body")
@@ -643,8 +725,16 @@ def emit(out, key, entry):
     out.extend(lines)
 
 
-def compare(entry):
-    return entry["file"], lowered(entry, "arm64"), lowered(entry, "x86_64")
+def compare(entry, macros):
+    side = "arm64"
+    try:
+        host = host_lowering(entry)
+        if not any(export_name(name) for name in host[1]):
+            return entry["file"], host, host, None
+        side = "x86-64"
+        return entry["file"], host, guest_lowering(entry, macros), None
+    except NotLowered as error:
+        return entry["file"], None, None, f"{side}: {error}"
 
 
 def commands(build, names):
@@ -668,7 +758,7 @@ def commands(build, names):
 def source_commands(files):
     for file in files:
         path = Path(file).resolve()
-        yield {"directory": str(path.parent), "file": str(path), "arguments": ["clang", "-arch", "arm64", "-x", "c", "-c", str(path)]}
+        yield {"portable": True, "directory": str(path.parent), "file": str(path), "arguments": ["clang", "-arch", "arm64", "-x", "c", "-c", str(path)]}
 
 
 def export_name(name):
@@ -723,16 +813,19 @@ def main():
     entries = list(source_commands(arguments.sources)) if arguments.sources else list(commands(arguments.build.resolve(), arguments.libraries))
     hidden, plans, variadic, problems, unbuilt = {}, {}, {}, [], []
     with concurrent.futures.ThreadPoolExecutor(arguments.jobs) as pool:
-        for file, arm64, x86 in pool.map(compare, entries):
-            if arm64 is None or x86 is None:
-                unbuilt.append(f"{file}: {'arm64' if arm64 is None else 'x86-64'} IR failed")
+        for file, arm64, x86, failure in pool.map(compare, entries, itertools.repeat(guest_macros())):
+            if failure is not None:
+                unbuilt.append(f"{file}: {failure}")
                 continue
             types_arm64, host_functions = arm64
             types_x86, guest_functions = x86
             for name, host in host_functions.items():
                 exported = export_name(name)
                 guest = guest_functions.get(name)
-                if exported is None or guest is None or nid(exported) in plans or nid(exported) in variadic:
+                if exported is None or nid(exported) in plans or nid(exported) in variadic:
+                    continue
+                if guest is None:
+                    problems.append(f"{exported}: no x86-64 definition of this name ({file})")
                     continue
                 try:
                     if guest["variadic"] or host["variadic"]:
@@ -753,6 +846,12 @@ def main():
                     plans[nid(exported)] = (exported, lines, len(plans))
                 except Unsupported as error:
                     problems.append(f"{exported}: {error} ({file})")
+    if arguments.report:
+        arguments.report.write_text("".join(f"{line}\n" for line in sorted(problems) + sorted(unbuilt)))
+    if unbuilt:
+        arguments.output.unlink(missing_ok=True)
+        print("\n".join(sorted(unbuilt)), file=sys.stderr)
+        sys.exit(f"{arguments.output} not written: {len(unbuilt)} of {len(entries)} sources do not compile")
     with arguments.output.open("w") as out:
         out.write(HEADER)
         out.write("\nconst char* const aps5_hidden_result_exports[] = {\n")
@@ -770,9 +869,7 @@ def main():
         for key in sorted(variadic):
             out.write(f'    {{"{key}", {variadic[key][0]}, {variadic[key][1]}}},\n')
         out.write("    {0, 0, 0},\n};\n")
-    if arguments.report:
-        arguments.report.write_text("".join(f"{line}\n" for line in sorted(problems) + sorted(unbuilt)))
-    print(f"{len(hidden)} hidden-result exports, {len(plans)} plans and {len(variadic)} variadic exports written to {arguments.output}; {len(problems)} exports not translated, {len(unbuilt)} sources not lowered")
+    print(f"{len(hidden)} hidden-result exports, {len(plans)} plans and {len(variadic)} variadic exports written to {arguments.output}; {len(problems)} exports not translated")
 
 
 if __name__ == "__main__":

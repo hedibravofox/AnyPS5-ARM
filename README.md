@@ -1,4 +1,13 @@
-# AnyPS5 for Mac
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/logo-dark.svg">
+    <img src="docs/brand/logo-light.svg" alt="AnyPS5 for Mac" width="480">
+  </picture>
+</h1>
+
+<p align="center"><b>Translated, not emulated.</b></p>
+
+<p align="center"><sub>An independent project with no connection to Sony or Apple.</sub></p>
 
 **PS5 games as native Mac apps on Apple silicon.** The game's code is translated for the Mac's chip, and its shaders are translated for Metal. There is no emulator, no virtual machine and no Rosetta.
 
@@ -8,7 +17,11 @@ This is an independent fork of [AnyTogether/AnyPS5-ARM](https://github.com/AnyTo
 
 ## How it works
 
-The engine has three parts of its own: **Calque** for the game's code, **Reflet** for its shaders and **Alliage** for its graphics.
+The engine has three parts of its own:
+
+- **Calque** makes a native Mac (arm64) copy of the game's code.
+- **Reflet** rebuilds the game's shaders as native Metal shaders.
+- **Alliage** translates the PS5's graphics commands into native Metal.
 
 ```mermaid
 flowchart LR

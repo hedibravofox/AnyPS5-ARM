@@ -610,8 +610,6 @@ struct VulkanDevice::State {
     bool multiDrawIndirect = false;
     bool drawIndirectCount = false;
     bool pushDescriptor = false;
-    // The Graphics::Context built once after setup (see graphicsContext); its pool reference is
-    // dropped before the pool at teardown.
     Graphics::Context context;
     bool contextReady = false;
     std::unique_ptr<Graphics::TextureDetiler> detiler;

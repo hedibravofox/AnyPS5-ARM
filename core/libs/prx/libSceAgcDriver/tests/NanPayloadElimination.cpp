@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "IntermediateRepresentation/IrProgram.hpp"
 #include "Optimization/NanPayloadEliminator.hpp"
 #include "MslText.hpp"
@@ -10,7 +11,6 @@
 #include <functional>
 #include <initializer_list>
 #include <span>
-#include <spirv/unified1/spirv.hpp>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -112,7 +112,7 @@ bool run(const char* name, const std::function<bool()>& test) {
 
 RecompileResult Recompiled(std::span<const std::uint32_t> code) {
     const std::array<std::uint32_t, 4> userData{0x10000000u, 0x00100000u, 0x40u, 0x00027facu};
-    const std::array<std::uint32_t, 4> capabilities{1u, 61u, spv::CapabilityDenormPreserve, spv::CapabilitySignedZeroInfNanPreserve};
+    const std::array<std::uint32_t, 4> capabilities{1u, 61u, ShaderRecompiler::DeviceFeature::DenormPreserve, ShaderRecompiler::DeviceFeature::SignedZeroInfNanPreserve};
     const std::array<std::string_view, 1> extensions{"SPV_KHR_storage_buffer_storage_class"};
     RecompileRequest request{};
     request.shader = {ShaderStage::Compute, 0x20000u, code, 0, {}};

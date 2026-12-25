@@ -1,10 +1,10 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Float16NanProbe.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
 #include "prx/libSceAgcDriver/tests/MslText.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -58,10 +58,10 @@ std::size_t CountSelects(const std::string& text) {
 
 void VerifyText() {
     constexpr std::array<std::uint32_t, 12> capabilities{
-        spv::CapabilityShader, spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot,
-        spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess,
-        spv::CapabilityDenormPreserve, spv::CapabilitySignedZeroInfNanPreserve, spv::CapabilityFloat16,
-        spv::CapabilityRoundingModeRTE, spv::CapabilityInt16, spv::CapabilityFMAKHR,
+        ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::GroupNonUniform, ShaderRecompiler::DeviceFeature::GroupNonUniformBallot,
+        ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess,
+        ShaderRecompiler::DeviceFeature::DenormPreserve, ShaderRecompiler::DeviceFeature::SignedZeroInfNanPreserve, ShaderRecompiler::DeviceFeature::Float16,
+        ShaderRecompiler::DeviceFeature::RoundingModeRTE, ShaderRecompiler::DeviceFeature::Int16, ShaderRecompiler::DeviceFeature::FMA,
     };
     constexpr std::array<std::string_view, 6> extensions{
         "SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage", "SPV_KHR_float_controls",
@@ -131,10 +131,10 @@ int main(int argc, char** argv) {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         const auto target = device->Target();
-        const auto supports = [&](spv::Capability capability) {
-            return std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(capability)) != target.supportedCapabilities.end();
+        const auto supports = [&](std::uint32_t capability) {
+            return std::ranges::find(target.supportedCapabilities, capability) != target.supportedCapabilities.end();
         };
-        if (!supports(spv::CapabilityFloat16) || !supports(spv::CapabilityRoundingModeRTE) || !supports(spv::CapabilityDenormPreserve)) {
+        if (!supports(ShaderRecompiler::DeviceFeature::Float16) || !supports(ShaderRecompiler::DeviceFeature::RoundingModeRTE) || !supports(ShaderRecompiler::DeviceFeature::DenormPreserve)) {
             std::puts("f16 NaN probe: skipped, the device has no native f16 with RTE rounding and kept denormals");
             return VulkanTestSkipped;
         }

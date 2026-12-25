@@ -1,8 +1,8 @@
+#include "DeviceFeature.hpp"
 #include "MslText.hpp"
 #include "Recompiler.hpp"
 #include "PipelineSpecialization.hpp"
 #include "Optimization/ResourceProgram.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <array>
 #include <bit>
 #include <cstdint>
@@ -31,7 +31,7 @@ ShaderRecompiler::RecompileRequest baseRequest(bool remap, ShaderRecompiler::Sha
     request.target.vulkanVersion = 0x00401000u;
     request.target.spirvVersion = 0x00010300u;
     request.target.subgroupSize = 64;
-    static constexpr std::array<std::uint32_t, 3> capabilities{spv::CapabilityShader, spv::CapabilityClipDistance, spv::CapabilityTessellation};
+    static constexpr std::array<std::uint32_t, 3> capabilities{ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::ClipDistance, ShaderRecompiler::DeviceFeature::Tessellation};
     request.target.supportedCapabilities = capabilities;
     request.target.depthRangeRemap = remap;
     if (stage == ShaderStage::TessellationEvaluation) {

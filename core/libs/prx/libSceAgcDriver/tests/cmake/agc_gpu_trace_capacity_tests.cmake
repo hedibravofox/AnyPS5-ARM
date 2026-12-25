@@ -4,7 +4,6 @@ if(BUILD_TESTING)
             ${LIBS_INCLUDE_DIR}
             ${CMAKE_SOURCE_DIR}/core/shader/recompiler
             ${ANYPS5_VULKAN_HEADERS_INCLUDE_DIR}
-            ${ANYPS5_SPIRV_HEADERS_INCLUDE_DIR}
             ${agcZlibIncludeDir}
     )
     target_link_libraries(agc_gpu_trace_capacity_tests PRIVATE libSceAgcDriver SDL2-static libc jpeg_turbo)

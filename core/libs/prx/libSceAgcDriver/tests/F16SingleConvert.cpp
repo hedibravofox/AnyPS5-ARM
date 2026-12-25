@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "BdaAbi.hpp"
 #include "MslText.hpp"
 #include "Recompiler.hpp"
@@ -6,7 +7,6 @@
 #include <exception>
 #include <initializer_list>
 #include <span>
-#include <spirv/unified1/spirv.hpp>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -22,11 +22,11 @@ void Check(bool condition, const std::string& message) {
 
 SpirvTarget Target(bool nativeFloat16) {
     static constexpr std::array<std::uint32_t, 5> plain{
-        spv::CapabilityInt64, spv::CapabilityFloat64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess, spv::CapabilityClipDistance,
+        ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::Float64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess, ShaderRecompiler::DeviceFeature::ClipDistance,
     };
     static constexpr std::array<std::uint32_t, 8> native{
-        spv::CapabilityInt64, spv::CapabilityFloat64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess, spv::CapabilityClipDistance,
-        spv::CapabilityFloat16, spv::CapabilityRoundingModeRTE, spv::CapabilityDenormPreserve,
+        ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::Float64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess, ShaderRecompiler::DeviceFeature::ClipDistance,
+        ShaderRecompiler::DeviceFeature::Float16, ShaderRecompiler::DeviceFeature::RoundingModeRTE, ShaderRecompiler::DeviceFeature::DenormPreserve,
     };
     static constexpr std::array<std::string_view, 4> extensions{
         "SPV_EXT_descriptor_indexing", "SPV_KHR_8bit_storage", "SPV_KHR_float_controls", "SPV_KHR_physical_storage_buffer",

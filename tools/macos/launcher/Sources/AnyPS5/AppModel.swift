@@ -741,6 +741,7 @@ final class AppModel: ObservableObject {
         didSet { if active != oldValue { retroFocusChanged() } }
     }
     @Published private(set) var rosettaMissing = false
+    var rosettaInstalled: @Sendable () -> Bool = { Rosetta.installed }
     @Published private(set) var logText = ""
     @Published var translocated = AppLocation.isTranslocated
 
@@ -2665,6 +2666,10 @@ final class AppModel: ObservableObject {
         guard retroPlay == nil else { return }
         if let disc = game.retro { return playsInHost(disc.platform) ? playInHost(game, disc) : playStandalone(game, disc) }
         guard root(of: game) != nil, starting == nil, running == nil, emulator == nil, syncing == nil, fontWait == nil else { return }
+        if copyKind(of: game) == .rosetta {
+            rosettaMissing = !rosettaInstalled()
+            if rosettaMissing { return show(T.format(.rosettaNeeded, game.name), symbol: "exclamationmark.triangle.fill") }
+        }
         if !asItIs, needsRebuild(game) {
             return rebuildFirst(game) { [weak self] in self?.play(game, trace: trace, once: once, asItIs: true) }
         }
@@ -4108,13 +4113,6 @@ final class AppModel: ObservableObject {
             withAnimation(Motion.overlay) { self.toast = nil }
         }
     }
-
-    func installRosetta() {
-        Task.detached {
-            let installed = Rosetta.install()
-            await MainActor.run { self.rosettaMissing = !installed }
-        }
-    }
 }
 
 enum Rosetta {
@@ -4131,13 +4129,6 @@ enum Rosetta {
         } catch {
             return false
         }
-    }
-
-    static func install() -> Bool {
-        let script = "do shell script \"/usr/sbin/softwareupdate --install-rosetta --agree-to-license\" with administrator privileges"
-        var error: NSDictionary?
-        NSAppleScript(source: script)?.executeAndReturnError(&error)
-        return error == nil && installed
     }
 }
 

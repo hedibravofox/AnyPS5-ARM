@@ -1,7 +1,7 @@
+#include "DeviceFeature.hpp"
 #include "MslText.hpp"
 #include "Recompiler.hpp"
 #include "EmitterSupport/StageInputs.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <array>
 #include <cstdint>
 #include <iostream>
@@ -24,7 +24,7 @@ RecompileResult compile(std::uint32_t waveSize, std::uint32_t limit, bool int64A
         0x7e020280u, 0x7e0402c1u, 0x7e060280u, 0x7e080281u,
         0xd9000000u, 0x00000201u, 0xbf8cc07fu, 0xbf810000u
     };
-    static constexpr std::array<std::uint32_t, 8> capabilities{spv::CapabilityShader, spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformShuffle, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess, spv::CapabilityInt64Atomics};
+    static constexpr std::array<std::uint32_t, 8> capabilities{ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::GroupNonUniform, ShaderRecompiler::DeviceFeature::GroupNonUniformBallot, ShaderRecompiler::DeviceFeature::GroupNonUniformShuffle, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::PhysicalStorageBufferAddresses, ShaderRecompiler::DeviceFeature::StorageBuffer8BitAccess, ShaderRecompiler::DeviceFeature::Int64Atomics};
     static constexpr std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     static constexpr std::array<std::uint32_t, 4> userData{};
     RecompileRequest request{};
@@ -81,8 +81,8 @@ void verifyNarrowReadFirstLaneBudget() {
         0x7e040208u, 0xd8340000u, 0x00000200u, 0xbf810000u
     };
     static constexpr std::array<std::uint32_t, 4> capabilities{
-        spv::CapabilityShader, spv::CapabilityGroupNonUniform,
-        spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformShuffle};
+        ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::GroupNonUniform,
+        ShaderRecompiler::DeviceFeature::GroupNonUniformBallot, ShaderRecompiler::DeviceFeature::GroupNonUniformShuffle};
     constexpr std::uint32_t threads = 128u;
     constexpr std::uint32_t ldsDwords = 8064u;
     constexpr std::uint32_t exchangeDwords = threads + (threads + 31u) / 32u;
@@ -130,7 +130,7 @@ void verifySpecializedImageWithoutBuffers() {
         0x7e140280u, 0x7e160280u, 0x7e180280u, 0x7e1a0280u, 0xf0001f08u, 0x00010a1eu,
         0xbf8c3f70u, 0xd8340000u, 0x00000a01u, 0xbf810000u
     };
-    static constexpr std::array<std::uint32_t, 4> capabilities{spv::CapabilityShader, spv::CapabilityGroupNonUniform, spv::CapabilityGroupNonUniformBallot, spv::CapabilityGroupNonUniformShuffle};
+    static constexpr std::array<std::uint32_t, 4> capabilities{ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::GroupNonUniform, ShaderRecompiler::DeviceFeature::GroupNonUniformBallot, ShaderRecompiler::DeviceFeature::GroupNonUniformShuffle};
     const auto textureAddress = reinterpret_cast<std::uintptr_t>(Texture.data());
     std::array<std::uint32_t, 12> userData{};
     userData[4] = static_cast<std::uint32_t>(textureAddress >> 8u);

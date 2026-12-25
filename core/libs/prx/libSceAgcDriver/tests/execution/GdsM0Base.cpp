@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Pm4.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
@@ -170,7 +171,7 @@ int main() {
             std::printf("skipped, the device's subgroups are narrower than a wave32 (%u lanes)\n", device->Target().subgroupSize);
             return VulkanTestSkipped;
         }
-        const bool int64Atomics = TargetHasCapability(device->Target(), spv::CapabilityInt64Atomics);
+        const bool int64Atomics = TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::Int64Atomics);
         if (!int64Atomics) std::puts("skipping the 64-bit add, the device has no shaderBufferInt64Atomics");
         AgcDriver::QueueState queue;
         for (const auto& workgroup : Workgroups) {

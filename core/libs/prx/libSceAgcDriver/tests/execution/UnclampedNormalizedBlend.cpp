@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "../MetalBufferDouble.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
@@ -192,7 +193,7 @@ struct Target {
 void Draw(AgcDriver::VulkanDevice& device, std::span<const Target> targets, std::uint32_t exportFormat, std::span<const std::uint32_t> pixelCode, const DrawSetup& setup = {}) {
     auto target = device.Target();
     std::vector<std::uint32_t> capabilities(target.supportedCapabilities.begin(), target.supportedCapabilities.end());
-    if (setup.withoutInterlock) std::erase(capabilities, static_cast<std::uint32_t>(spv::CapabilityFragmentShaderPixelInterlockEXT));
+    if (setup.withoutInterlock) std::erase(capabilities, ShaderRecompiler::DeviceFeature::FragmentShaderPixelInterlock);
     target.supportedCapabilities = capabilities;
     constexpr std::uint32_t waveSize = 64;
     std::vector<std::uint32_t> vertexUserData(4, 0u);
@@ -523,11 +524,11 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!TargetHasCapability(device->Target(), spv::CapabilityFragmentShaderPixelInterlockEXT)) {
+        if (!TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::FragmentShaderPixelInterlock)) {
             std::puts("skipped, the device lacks fragmentShaderPixelInterlock");
             return VulkanTestSkipped;
         }
-        if (!TargetHasCapability(device->Target(), spv::CapabilityStorageImageReadWithoutFormat)) {
+        if (!TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::StorageImageReadWithoutFormat)) {
             std::puts("skipped, the device lacks shaderStorageImageReadWithoutFormat");
             return VulkanTestSkipped;
         }

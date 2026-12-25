@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "../MetalBufferDouble.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
@@ -197,7 +198,7 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!TargetHasCapability(device->Target(), spv::CapabilityStencilExportEXT)) {
+        if (!TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::StencilExport)) {
             std::puts("skipped, the device lacks VK_EXT_shader_stencil_export");
             return VulkanTestSkipped;
         }

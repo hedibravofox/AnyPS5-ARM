@@ -51,7 +51,7 @@ struct AnyPS5App: App {
     @StateObject private var model = AppModel()
 
     var body: some Scene {
-        Window("AnyPS5", id: "main") {
+        Window("AnyPS5 for Mac", id: "main") {
             RootView()
                 .environmentObject(model)
                 .frame(minWidth: 1100, minHeight: 650)

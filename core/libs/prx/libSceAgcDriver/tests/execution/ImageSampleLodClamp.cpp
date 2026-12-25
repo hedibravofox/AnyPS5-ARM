@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureTiling.hpp"
@@ -387,7 +388,7 @@ int main(int argc, char** argv) {
         const bool shaderLane = argc > 1 && std::strcmp(argv[1], "--shader-lane") == 0;
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!TargetHasCapability(device->Target(), spv::CapabilityMinLod)) {
+        if (!TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::MinLod)) {
             std::puts("skipped, the device has no shaderResourceMinLod");
             return VulkanTestSkipped;
         }

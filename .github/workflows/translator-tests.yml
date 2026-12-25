@@ -47,7 +47,8 @@ on:
       - 'core/libs/prx/libpng16/**'
       - '!core/libs/prx/*/tests/**'
   schedule:
-    - cron: '11 5 * * *'
+    - cron: '17 3 * * *'
+      timezone: Europe/Paris
   workflow_dispatch:
 
 permissions:

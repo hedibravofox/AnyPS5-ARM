@@ -69,15 +69,7 @@ cp "$source/BrowserPad/index.html" "$app/Contents/Resources/browser-pad/index.ht
 mkdir -p "$app/Contents/Resources/l10n"
 cp "$source"/l10n/*.json "$app/Contents/Resources/l10n/"
 
-scratch="$(mktemp -d)"
-trap 'rm -rf "$scratch"' EXIT
-swift "$source/icon.swift" "$scratch/icon.png"
-mkdir "$scratch/AppIcon.iconset"
-for size in 16 32 128 256 512; do
-    sips -z $size $size "$scratch/icon.png" --out "$scratch/AppIcon.iconset/icon_${size}x${size}.png" >/dev/null
-    sips -z $((size * 2)) $((size * 2)) "$scratch/icon.png" --out "$scratch/AppIcon.iconset/icon_${size}x${size}@2x.png" >/dev/null
-done
-iconutil -c icns "$scratch/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"
+iconutil -c icns "$source/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"
 
 cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

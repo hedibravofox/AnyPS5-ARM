@@ -201,7 +201,7 @@ public struct SharedSettings: Codable, Sendable {
 
     public static func read(_ data: Data) throws -> SharedSettings {
         let shared = try JSONDecoder().decode(SharedSettings.self, from: data)
-        guard shared.format == format else { throw InstallError("not an AnyPS5 settings file") }
+        guard shared.format == format else { throw InstallError("not an AnyPS5 for Mac settings file") }
         return shared
     }
 }

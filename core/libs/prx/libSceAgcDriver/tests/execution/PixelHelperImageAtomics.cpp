@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
@@ -243,7 +244,7 @@ int main(int argc, char** argv) {
             std::printf("skipped, subgroup size %u cannot hold a wave32\n", device->Target().subgroupSize);
             return VulkanTestSkipped;
         }
-        if (!TargetHasCapability(device->Target(), spv::CapabilityStorageImageReadWithoutFormat) || !TargetHasCapability(device->Target(), spv::CapabilityStorageImageWriteWithoutFormat)) {
+        if (!TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::StorageImageReadWithoutFormat) || !TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::StorageImageWriteWithoutFormat)) {
             std::puts("skipped, the device lacks shaderStorageImageReadWithoutFormat or shaderStorageImageWriteWithoutFormat");
             return VulkanTestSkipped;
         }

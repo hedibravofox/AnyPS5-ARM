@@ -73,7 +73,7 @@ T NextArgumentOf(void* state) {
     return NextArgument<T>(static_cast<VaList*>(state));
 }
 
-[[noreturn]] inline std::va_list HostFormattingUnavailable() {
+[[noreturn]] inline std::decay_t<std::va_list> HostFormattingUnavailable() {
     throw std::logic_error("libc formats and scans through its own code on arm64");
 }
 

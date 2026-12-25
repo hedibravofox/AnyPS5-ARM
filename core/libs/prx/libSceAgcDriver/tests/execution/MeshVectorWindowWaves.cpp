@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Submit/include/Dcb.hpp"
@@ -166,7 +167,7 @@ int main(int argc, char** argv) {
         {
             const auto device = OpenVulkanTestDevice();
             if (!device) return VulkanTestSkipped;
-            if (!TargetHasCapability(device->Target(), spv::CapabilityMeshShadingEXT)) {
+            if (!TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::MeshShading)) {
                 std::puts("skipped, the device has no VK_EXT_mesh_shader");
                 return VulkanTestSkipped;
             }

@@ -49,7 +49,6 @@ if(BUILD_TESTING)
             ${CMAKE_SOURCE_DIR}/core/libs/prx/libSceAgcDriver/tests/execution
             ${CMAKE_SOURCE_DIR}/core/shader/recompiler
             ${ANYPS5_VULKAN_HEADERS_INCLUDE_DIR}
-            ${ANYPS5_SPIRV_HEADERS_INCLUDE_DIR}
     )
     target_link_libraries(gnm_driver_submit_tests PRIVATE libSceGnmDriver libSceAgcDriver SDL2-static libc)
     set_target_properties(gnm_driver_submit_tests PROPERTIES CXX_EXTENSIONS OFF)
@@ -64,7 +63,6 @@ if(BUILD_TESTING)
             ${CMAKE_SOURCE_DIR}/core/libs/prx/libSceAgcDriver/tests/execution
             ${CMAKE_SOURCE_DIR}/core/shader/recompiler
             ${ANYPS5_VULKAN_HEADERS_INCLUDE_DIR}
-            ${ANYPS5_SPIRV_HEADERS_INCLUDE_DIR}
     )
     target_link_libraries(gnm_driver_compute_queue_tests PRIVATE libSceGnmDriver libSceAgcDriver libkernel SDL2-static libc)
     set_target_properties(gnm_driver_compute_queue_tests PROPERTIES CXX_EXTENSIONS OFF)

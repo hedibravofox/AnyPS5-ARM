@@ -34,7 +34,7 @@ endif()
 option(APS5_ENABLE_TIMING_LOG "Write frame timings asynchronously to frame-timing.log" OFF)
 option(APS5_ENABLE_TRACY "Build the Tracy profiler client and report performance timer scopes as Tracy zones" OFF)
 option(ANYPS5_LIBRESSL_ORACLE "Build guest_libressl_oracle, which compares libSceLibreSsl with LibreSSL 2.5.4 downloaded from ftp.openbsd.org" OFF)
-option(ANYPS5_USE_SYSTEM_DEPS "Resolve SDL2, freetype, Vulkan-Headers and SPIRV-Headers from the system instead of the bundled submodules" OFF)
+option(ANYPS5_USE_SYSTEM_DEPS "Resolve SDL2, freetype and Vulkan-Headers from the system instead of the bundled submodules" OFF)
 add_compile_definitions(APS5_ENABLE_TIMING_LOG=$<BOOL:${APS5_ENABLE_TIMING_LOG}>)
 include(cmake/SystemDeps.cmake)
 
@@ -626,6 +626,9 @@ if(BUILD_TESTING)
         add_test(NAME minimum_macos COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_minimum_macos.py)
         set_tests_properties(minimum_macos PROPERTIES TIMEOUT 30)
+        add_test(NAME native_calling_tables COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_host_abi.py)
+        set_tests_properties(native_calling_tables PROPERTIES TIMEOUT 60)
         add_test(NAME native_title_packaging COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_package_native_title.py)
         set_tests_properties(native_title_packaging PROPERTIES TIMEOUT 60)

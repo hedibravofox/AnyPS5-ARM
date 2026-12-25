@@ -14,7 +14,7 @@ Comments in code can only be added to indicate areas of [technical debt](Technic
 
 [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)
 
-There's no need to add image files to the repository. Attach images to the pull request instead.
+There's no need to add image files to the repository. Attach images to the pull request instead. The only exceptions are the brand files: the logos in `docs/brand/*.svg`, described in `docs/brand/README.md`, and the launcher's icon in `tools/macos/launcher/AppIcon.iconset/`.
 
 ### Host writes into guest memory
 

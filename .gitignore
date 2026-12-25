@@ -112,6 +112,7 @@ downloads/
 !/assets/*.jpg
 !/assets/*.png
 !mobile/assets/*.png
+!tools/macos/launcher/AppIcon.iconset/*.png
 
 .DS_Store
 Thumbs.db

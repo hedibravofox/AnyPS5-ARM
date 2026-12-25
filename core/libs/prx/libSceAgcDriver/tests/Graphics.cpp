@@ -5681,18 +5681,6 @@ void clipDistanceTests() {
     Require(AgcDriver::Graphics::DrawRejection(queue, false).find("more than eight") != std::string::npos, "nine clip distances passed the precheck");
 }
 
-void framebufferLayerTests() {
-    AgcDriver::Graphics::Context context{};
-    context.limits.maxFramebufferWidth = 64;
-    context.limits.maxFramebufferHeight = 64;
-    context.limits.maxFramebufferLayers = 3;
-    AgcDriver::Graphics::Framebuffer accepted(context, VK_NULL_HANDLE, {}, {64, 64}, 3);
-    for (const VkRenderPass pass : std::array<VkRenderPass, 2>{VK_NULL_HANDLE, reinterpret_cast<VkRenderPass>(1)}) {
-        expectFailure([&] { AgcDriver::Graphics::Framebuffer rejected(context, pass, {}, {64, 64}, 0); }, "framebuffer layers exceed device limits");
-        expectFailure([&] { AgcDriver::Graphics::Framebuffer rejected(context, pass, {}, {64, 64}, 4); }, "framebuffer layers exceed device limits");
-    }
-}
-
 void quadPixelMaskTests() {
     using AgcDriver::Graphics::DecodeState;
     using AgcDriver::Graphics::DrawRejection;
@@ -9959,7 +9947,6 @@ struct SampleLocationsUse {
 };
 
 std::vector<SampleLocationsUse> pipelineSampleLocations;
-std::vector<SampleLocationsUse> passSampleLocations;
 
 void recordSampleLocations(std::vector<SampleLocationsUse>& uses, const VkSampleLocationsInfoEXT& info) {
     uses.push_back({info.sampleLocationGridSize, {info.pSampleLocations, info.pSampleLocations + info.sampleLocationsCount}});
@@ -9978,38 +9965,15 @@ VKAPI_ATTR VkResult VKAPI_CALL sampleLocationCreateGraphicsPipelines(VkDevice, V
     return VK_SUCCESS;
 }
 
-VKAPI_ATTR VkResult VKAPI_CALL sampleLocationCreateRenderPass(VkDevice, const VkRenderPassCreateInfo*, const VkAllocationCallbacks*, VkRenderPass* pass) {
-    *pass = makeHandle<VkRenderPass>();
-    ++mock.live;
-    return VK_SUCCESS;
-}
-
-VKAPI_ATTR VkResult VKAPI_CALL sampleLocationCreateFramebuffer(VkDevice, const VkFramebufferCreateInfo*, const VkAllocationCallbacks*, VkFramebuffer* framebuffer) {
-    *framebuffer = makeHandle<VkFramebuffer>();
-    ++mock.live;
-    return VK_SUCCESS;
-}
-
-VKAPI_ATTR void VKAPI_CALL sampleLocationDestroyRenderPass(VkDevice, VkRenderPass, const VkAllocationCallbacks*) { --mock.live; }
-VKAPI_ATTR void VKAPI_CALL sampleLocationDestroyFramebuffer(VkDevice, VkFramebuffer, const VkAllocationCallbacks*) { --mock.live; }
 VKAPI_ATTR void VKAPI_CALL sampleLocationSetViewport(VkCommandBuffer, std::uint32_t, std::uint32_t, const VkViewport*) {}
 VKAPI_ATTR void VKAPI_CALL sampleLocationSetScissor(VkCommandBuffer, std::uint32_t, std::uint32_t, const VkRect2D*) {}
 VKAPI_ATTR void VKAPI_CALL sampleLocationEndRenderPass(VkCommandBuffer) {}
 
-VKAPI_ATTR void VKAPI_CALL sampleLocationBeginRenderPass(VkCommandBuffer, const VkRenderPassBeginInfo* begin, VkSubpassContents) {
-    const auto* locations = static_cast<const VkRenderPassSampleLocationsBeginInfoEXT*>(begin->pNext);
-    if (locations == nullptr || locations->sType != VK_STRUCTURE_TYPE_RENDER_PASS_SAMPLE_LOCATIONS_BEGIN_INFO_EXT) return;
-    for (std::uint32_t index = 0; index < locations->attachmentInitialSampleLocationsCount; ++index) recordSampleLocations(passSampleLocations, locations->pAttachmentInitialSampleLocations[index].sampleLocationsInfo);
-    for (std::uint32_t index = 0; index < locations->postSubpassSampleLocationsCount; ++index) recordSampleLocations(passSampleLocations, locations->pPostSubpassSampleLocations[index].sampleLocationsInfo);
-}
+VKAPI_ATTR void VKAPI_CALL sampleLocationBeginRenderPass(VkCommandBuffer, const VkRenderPassBeginInfo*, VkSubpassContents) {}
 
 PFN_vkVoidFunction VKAPI_CALL sampleLocationProc(VkDevice device, const char* name) {
     static const std::map<std::string_view, PFN_vkVoidFunction> table{
         {"vkCreateGraphicsPipelines", reinterpret_cast<PFN_vkVoidFunction>(sampleLocationCreateGraphicsPipelines)},
-        {"vkCreateRenderPass", reinterpret_cast<PFN_vkVoidFunction>(sampleLocationCreateRenderPass)},
-        {"vkDestroyRenderPass", reinterpret_cast<PFN_vkVoidFunction>(sampleLocationDestroyRenderPass)},
-        {"vkCreateFramebuffer", reinterpret_cast<PFN_vkVoidFunction>(sampleLocationCreateFramebuffer)},
-        {"vkDestroyFramebuffer", reinterpret_cast<PFN_vkVoidFunction>(sampleLocationDestroyFramebuffer)},
         {"vkCmdBeginRenderPass", reinterpret_cast<PFN_vkVoidFunction>(sampleLocationBeginRenderPass)},
         {"vkCmdSetViewport", reinterpret_cast<PFN_vkVoidFunction>(sampleLocationSetViewport)},
         {"vkCmdEndRenderPass", reinterpret_cast<PFN_vkVoidFunction>(sampleLocationEndRenderPass)},
@@ -10092,7 +10056,6 @@ void sampleLocationGridFallbackTests() {
         mock = MockVulkan{};
         RuntimeSwitches::Assign(RuntimeSwitch::WideLibraryKeys, wide);
         pipelineSampleLocations.clear();
-        passSampleLocations.clear();
         auto context = mockContext();
         context.deviceProc = sampleLocationProc;
         const MockCommandProcScope commandsThrough10099(sampleLocationProc);
@@ -10121,19 +10084,16 @@ void sampleLocationGridFallbackTests() {
         if (libraries) {
             Require(Pipeline::Prebuild(context, state, VertexInputLayout{}, resources, shaders), "the sample location pipeline's libraries were not prebuilt");
         } else {
-            Pipeline pipeline(context, state, VertexInputLayout{}, resources, shaders, VK_IMAGE_LAYOUT_GENERAL);
+            Pipeline pipeline(context, state, VertexInputLayout{}, resources, shaders);
             const std::array<VkImageView, 1> depthView{makeHandle<VkImageView>()};
-            const auto framebuffer = pipeline.AcquireFramebuffer(std::span(depthView).first(depth ? 1u : 0u), {}, {64, 64});
             CommandState recording;
             recording.Begin(makeHandle<VkCommandBuffer>());
-            pipeline.Begin(recording, *framebuffer, {64, 64}, state);
+            pipeline.Begin(recording, std::span(depthView).first(depth ? 1u : 0u), {64, 64}, state);
         }
         ClearPipelineLibraries(context.device);
         Require(mock.live == 0, "sample location grid fallback tests leaked Vulkan objects");
-        Require(pipelineSampleLocations.size() == (libraries && wide ? 2u : 1u) && passSampleLocations.empty(), "the pipeline or its libraries did not take their sample locations once per pipeline or library keyed by them, or the render pass begin carried sample locations");
-        auto uses = pipelineSampleLocations;
-        uses.insert(uses.end(), passSampleLocations.begin(), passSampleLocations.end());
-        return uses;
+        Require(pipelineSampleLocations.size() == (libraries && wide ? 2u : 1u), "the pipeline or its libraries did not take their sample locations once per pipeline or library keyed by them, or the render pass begin carried sample locations");
+        return pipelineSampleLocations;
     };
     const auto expect = [](const std::vector<SampleLocationsUse>& uses, VkExtent2D grid, std::span<const VkSampleLocationEXT> locations, const std::string& what) {
         for (const auto& use : uses) {
@@ -10349,7 +10309,6 @@ void sampleOrderTests() {
         for (const bool maskedPass : {false, true}) {
             mock = MockVulkan{};
             pipelineSampleLocations.clear();
-            passSampleLocations.clear();
             pipelineSampleMasks.clear();
             auto context = capable();
             context.graphicsPipelineLibrary = libraries;
@@ -10358,12 +10317,12 @@ void sampleOrderTests() {
             const PipelineSetLayouts resources{makeHandle<VkDescriptorSetLayout>(), VK_NULL_HANDLE, false, mainKey, {}};
             std::size_t standInMasks = 0;
             {
-                Pipeline pipeline(context, state, VertexInputLayout{}, resources, shaders, VK_IMAGE_LAYOUT_GENERAL);
+                Pipeline pipeline(context, state, VertexInputLayout{}, resources, shaders);
                 Require(!pipeline.ReordersSamples(), "a 2x checkerboard pipeline on a device without a 2x2 grid reordered its samples");
                 standInMasks = pipelineSampleMasks.size();
                 auto gridded = context;
                 gridded.sampleLocationGridSampleCounts = VK_SAMPLE_COUNT_2_BIT;
-                Pipeline native(gridded, state, VertexInputLayout{}, resources, shaders, VK_IMAGE_LAYOUT_GENERAL);
+                Pipeline native(gridded, state, VertexInputLayout{}, resources, shaders);
                 Require(!native.ReordersSamples(), "a 2x checkerboard pipeline on a device with a 2x2 grid reordered its samples");
             }
             ClearPipelineLibraries(context.device);
@@ -10520,11 +10479,11 @@ void staticDiscardPipelineTests() {
     state.rasterizerDiscard = true;
     Require(!Pipeline::Prebuild(context, state, VertexInputLayout{}, resources, shaders), "a pipeline that bakes rasterizer discard was built from pipeline libraries");
     {
-        Pipeline pipeline(context, state, VertexInputLayout{}, resources, shaders, VK_IMAGE_LAYOUT_GENERAL);
+        Pipeline pipeline(context, state, VertexInputLayout{}, resources, shaders);
         Require(mock.discardPipelines.size() == 1, "a pipeline that bakes rasterizer discard was not created whole");
         const auto& created = mock.discardPipelines.front();
         Require(created.fragmentStages == 0, "a pipeline that bakes rasterizer discard kept its fragment shader stage");
-        Require(created.colorAttachments == 0 && created.depthFormat == VK_FORMAT_UNDEFINED, "a pipeline that bakes rasterizer discard declared attachments its render pass does not begin with");
+        Require(created.colorAttachments == 1 && created.depthFormat == VK_FORMAT_D32_SFLOAT, "a pipeline that bakes rasterizer discard does not declare the targets its pass begins with");
         Require(std::ranges::none_of(created.dynamicStates, [](VkDynamicState dynamicState) { return dynamicState == VK_DYNAMIC_STATE_STENCIL_REFERENCE || dynamicState == VK_DYNAMIC_STATE_DEPTH_BOUNDS || dynamicState == VK_DYNAMIC_STATE_BLEND_CONSTANTS || dynamicState == VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT; }), "a pipeline that bakes rasterizer discard made fragment state dynamic");
         CommandState tracker;
         tracker.Begin(makeHandle<VkCommandBuffer>());
@@ -10822,70 +10781,160 @@ void refusedBeforeSpirvTests() {
     Require(mock.live == 0, "the refused pipelines leaked Vulkan objects");
 }
 
-void framebufferOwnerTests() {
+struct BegunPass {
+    AgcDriver::Metal::PassTargets targets;
+    std::vector<AgcDriver::Metal::PassTarget> colors;
+    VkSubpassContents contents = VK_SUBPASS_CONTENTS_INLINE;
+};
+
+struct DeclaredTargets {
+    bool renderPass = false;
+    std::vector<VkFormat> colors;
+    VkFormat depth = VK_FORMAT_UNDEFINED;
+    VkFormat stencil = VK_FORMAT_UNDEFINED;
+};
+
+std::vector<BegunPass> begunPasses;
+std::vector<DeclaredTargets> declaredTargets;
+
+VKAPI_ATTR VkResult VKAPI_CALL drawPassCreateGraphicsPipelines(VkDevice, VkPipelineCache, std::uint32_t count, const VkGraphicsPipelineCreateInfo* infos, const VkAllocationCallbacks*, VkPipeline* pipelines) {
+    Require(count == 1, "the draw pass test expects one graphics pipeline per call");
+    DeclaredTargets declared;
+    declared.renderPass = infos[0].renderPass != VK_NULL_HANDLE;
+    for (auto* next = static_cast<const VkBaseInStructure*>(infos[0].pNext); next != nullptr; next = next->pNext) {
+        if (next->sType != VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR) continue;
+        const auto* rendering = reinterpret_cast<const VkPipelineRenderingCreateInfoKHR*>(next);
+        declared.colors.assign(rendering->pColorAttachmentFormats, rendering->pColorAttachmentFormats + rendering->colorAttachmentCount);
+        declared.depth = rendering->depthAttachmentFormat;
+        declared.stencil = rendering->stencilAttachmentFormat;
+    }
+    declaredTargets.push_back(std::move(declared));
+    *pipelines = makeHandle<VkPipeline>();
+    ++mock.live;
+    return VK_SUCCESS;
+}
+
+PFN_vkVoidFunction VKAPI_CALL drawPassProc(VkDevice device, const char* name) {
+    if (std::strcmp(name, "vkCreateGraphicsPipelines") == 0) return reinterpret_cast<PFN_vkVoidFunction>(drawPassCreateGraphicsPipelines);
+    return sampleLocationProc(device, name);
+}
+
+void drawPassTests() {
     using namespace AgcDriver::Graphics;
     mock = MockVulkan{};
+    begunPasses.clear();
+    declaredTargets.clear();
     auto context = mockContext();
-    context.graphicsPipelineLibrary = true;
-    context.pipelineLinkTimeOptimization = false;
-    context.limits.maxColorAttachments = 1;
-    context.limits.maxFramebufferWidth = 4;
-    context.limits.maxFramebufferHeight = 4;
-    context.limits.maxFramebufferLayers = 1;
-    context.deviceProc = +[](VkDevice device, const char* name) -> PFN_vkVoidFunction {
-        if (std::strcmp(name, "vkCreateGraphicsPipelines") == 0) {
-            return reinterpret_cast<PFN_vkVoidFunction>(+[](VkDevice, VkPipelineCache, std::uint32_t count, const VkGraphicsPipelineCreateInfo*, const VkAllocationCallbacks*, VkPipeline* pipeline) -> VkResult {
-                Require(count == 1, "framebuffer owner test expects one graphics pipeline");
-                *pipeline = makeHandle<VkPipeline>();
-                ++mock.live;
-                return VK_SUCCESS;
-            });
-        }
-        return mockProc(device, name);
+    context.deviceProc = drawPassProc;
+    const MockCommandProcScope commandScope(drawPassProc);
+    context.device = makeHandle<VkDevice>();
+    context.limits.maxColorAttachments = 8;
+    context.limits.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+    context.limits.framebufferDepthSampleCounts = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT;
+    context.limits.maxFramebufferWidth = 64;
+    context.limits.maxFramebufferHeight = 32;
+    context.limits.maxFramebufferLayers = 3;
+    auto vertex = standInVertex(1);
+    auto fragment = standInPixel(2);
+    const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
+    const std::array<std::uint32_t, 1> mainKey{41};
+    const PipelineSetLayouts resources{makeHandle<VkDescriptorSetLayout>(), VK_NULL_HANDLE, false, mainKey, {}};
+    State base{};
+    base.samples = 4;
+    base.renderLayers = 3;
+    base.hasColorTarget = true;
+    base.colors.resize(2);
+    base.colors[0].format = VK_FORMAT_R8G8B8A8_UNORM;
+    base.colors[1].format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    base.colors[1].exportIndex = 2;
+    base.blends.resize(3);
+    auto deep = base;
+    deep.depth = DepthTarget{0, 0, {64, 32}, VK_FORMAT_D32_SFLOAT_S8_UINT, 1.0f, 0};
+    deep.depth->samples = 4;
+    const std::array<VkImageView, 3> views{makeHandle<VkImageView>(), makeHandle<VkImageView>(), makeHandle<VkImageView>()};
+    const auto viewsOf = [&](const State& state) { return std::span(views).first(state.depth ? 3u : 2u); };
+    BegunPassObserver() = +[](const AgcDriver::Metal::PassTargets& targets, VkSubpassContents contents) {
+        begunPasses.push_back({targets, {targets.colors.begin(), targets.colors.end()}, contents});
     };
-    {
-        State state{};
-        state.hasColorTarget = true;
-        state.samples = 2;
-        state.colors.resize(1);
-        state.colors[0].format = VK_FORMAT_R8G8B8A8_UNORM;
-        state.colors[0].samples = 2;
-        state.blends.resize(1);
-        auto vertex = standInVertex();
-        auto fragment = standInPixel();
-        const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
-        Pipeline pipeline(context, state, VertexInputLayout{}, PipelineSetLayouts{}, shaders);
-        const std::array<VkImageView, 1> views{makeHandle<VkImageView>()};
-        std::array<std::shared_ptr<void>, 1> owners{std::make_shared<int>(1)};
-        const std::weak_ptr<void> firstOwner = owners[0];
-        auto first = pipeline.AcquireFramebuffer(views, owners, {4, 4});
-        auto repeated = pipeline.AcquireFramebuffer(views, owners, {4, 4});
-        Require(first == repeated, "a live framebuffer owner did not reuse its framebuffer");
-        auto aliasOwner = std::shared_ptr<void>(std::make_shared<int>(3), owners[0].get());
-        owners[0].swap(aliasOwner);
-        auto aliased = pipeline.AcquireFramebuffer(views, owners, {4, 4});
-        Require(aliased != first, "the same pointer with a different owner reused a framebuffer");
-        owners[0].swap(aliasOwner);
-        aliasOwner.reset();
-        auto retainedOwner = owners[0];
-        owners[0] = std::make_shared<int>(2);
-        auto distinct = pipeline.AcquireFramebuffer(views, owners, {4, 4});
-        Require(distinct != first, "identical image-view handles reused another live owner's framebuffer");
-        retainedOwner.reset();
-        Require(firstOwner.expired(), "the framebuffer cache retained its image owner");
-        const std::weak_ptr<Framebuffer> retired = first;
-        auto recycled = pipeline.AcquireFramebuffer(views, owners, {4, 4});
-        Require(recycled == distinct && recycled != first, "an expired owner matched a recycled image-view handle");
-        first.reset();
-        repeated.reset();
-        recycled = pipeline.AcquireFramebuffer(views, owners, {4, 4});
-        Require(retired.expired(), "the framebuffer cache retained an unused framebuffer after its owner expired");
-        const std::weak_ptr<void> lastOwner = owners[0];
-        owners[0].reset();
-        Require(lastOwner.expired(), "a cached framebuffer kept the final image owner alive");
+    const auto begin = [&](const State& state, bool secondary = false) {
+        begunPasses.clear();
+        declaredTargets.clear();
+        Pipeline pipeline(context, state, VertexInputLayout{}, resources, shaders);
+        CommandState recording;
+        recording.Begin(makeHandle<VkCommandBuffer>());
+        pipeline.Begin(recording, viewsOf(state), {64, 32}, state, nullptr, secondary);
+        Require(begunPasses.size() == 1 && !declaredTargets.empty(), "a draw did not begin one pass");
+        Require((recording.BoundPipeline() == VK_NULL_HANDLE) == secondary, "a pass with inline contents did not bind its pipeline, or one with secondary contents did");
+        const auto& pass = begunPasses.front();
+        const auto& declared = declaredTargets.front();
+        Require(pass.targets.width == 64 && pass.targets.height == 32 && pass.targets.layers == 3, "a draw's pass took the wrong extent or layers");
+        Require(!declared.renderPass && declared.colors.size() == pass.colors.size() && declared.depth == pass.targets.depth.format && declared.stencil == (state.depth ? declared.depth : VK_FORMAT_UNDEFINED), "a draw's pipeline does not declare its pass's targets");
+        std::vector<VkImageView> bound;
+        for (std::size_t slot = 0; slot < pass.colors.size(); ++slot) {
+            const auto& color = pass.colors[slot];
+            Require(declared.colors[slot] == color.format && (color.view == VK_NULL_HANDLE) == (color.format == VK_FORMAT_UNDEFINED), "a draw's pipeline declares another color format than its pass");
+            if (color.view == VK_NULL_HANDLE) continue;
+            Require(color.load == VK_ATTACHMENT_LOAD_OP_LOAD && color.store == VK_ATTACHMENT_STORE_OP_STORE && color.resolve == VK_NULL_HANDLE, "a draw's pass does not keep its color target");
+            bound.push_back(color.view);
+        }
+        if (state.depth) {
+            Require(pass.targets.depth.view == views.back() && pass.targets.depth.format == VK_FORMAT_D32_SFLOAT_S8_UINT, "a draw's pass took the wrong depth target");
+            Require(pass.targets.depth.load == VK_ATTACHMENT_LOAD_OP_LOAD && pass.targets.depth.store == VK_ATTACHMENT_STORE_OP_STORE && pass.targets.stencilLoad == VK_ATTACHMENT_LOAD_OP_LOAD && pass.targets.stencilStore == VK_ATTACHMENT_STORE_OP_STORE, "a draw's pass does not keep its depth target");
+            bound.push_back(pass.targets.depth.view);
+        } else {
+            Require(pass.targets.depth.view == VK_NULL_HANDLE, "a draw without a depth target bound one");
+        }
+        Require(pipeline.BoundViews(viewsOf(state)) == bound, "the views a draw's verifier reads differ from the ones its pass binds");
+        return pass;
+    };
+    const auto expectColors = [&](const BegunPass& pass, VkImageView first, VkImageView last, const char* what) {
+        Require(pass.colors.size() == 3 && pass.colors[0].view == first && pass.colors[1].view == VK_NULL_HANDLE && pass.colors[2].view == last, what);
+    };
+    for (const auto& state : {base, deep}) {
+        const auto pass = begin(state);
+        expectColors(pass, views[0], views[1], "a draw's color targets are not at their export slots");
+        Require(pass.targets.samples == 4 && pass.contents == VK_SUBPASS_CONTENTS_INLINE, "a multisampled draw's pass took the wrong sample count or contents");
+        auto discarding = state;
+        discarding.rasterizerDiscard = true;
+        expectColors(begin(discarding), views[0], views[1], "a draw that discards its primitives does not keep its pass's targets");
+        auto partial = state;
+        partial.colors[0].partialWriteMask = 1;
+        expectColors(begin(partial), VK_NULL_HANDLE, views[1], "a color target written through its program is bound to the pass");
+        auto merged = state;
+        merged.mergedCoverage = true;
+        expectFailure([&] { static_cast<void>(begin(merged)); }, "an overrasterized draw");
+        Require(begunPasses.empty(), "an overrasterized draw began a pass");
     }
+    auto truncated = deep;
+    truncated.truncatedCoverage = true;
+    expectFailure([&] { static_cast<void>(begin(truncated)); }, "one-sample color targets beside a multisampled depth target");
+    Require(begunPasses.empty(), "a draw with one-sample colors beside a multisampled depth target began a pass");
+    Require(begin(base, true).contents == VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS, "a pass for secondary command buffers began with inline contents");
+    begunPasses.clear();
+    {
+        Pipeline pipeline(context, base, VertexInputLayout{}, resources, shaders);
+        CommandState recording;
+        recording.Begin(makeHandle<VkCommandBuffer>());
+        const auto targets = viewsOf(base);
+        pipeline.CheckTargets(targets, {64, 32}, 1);
+        pipeline.CheckTargets(targets, {64, 32}, 3);
+        expectFailure([&] { pipeline.CheckTargets(targets.first(1), {64, 32}, 1); }, "render targets do not match the pipeline's attachments");
+        expectFailure([&] { static_cast<void>(pipeline.BoundViews(views)); }, "render targets do not match the pipeline's attachments");
+        for (const VkExtent2D extent : {VkExtent2D{65, 32}, VkExtent2D{64, 33}, VkExtent2D{0, 32}, VkExtent2D{64, 0}}) {
+            expectFailure([&] { pipeline.CheckTargets(targets, extent, 1); }, "render target extent exceeds device limits");
+            expectFailure([&] { pipeline.Begin(recording, targets, extent, base); }, "render target extent exceeds device limits");
+        }
+        for (const std::uint32_t layers : {0u, 4u}) {
+            expectFailure([&] { pipeline.CheckTargets(targets, {64, 32}, layers); }, "render target layers exceed device limits");
+            auto layered = base;
+            layered.renderLayers = layers;
+            expectFailure([&] { pipeline.Begin(recording, targets, {64, 32}, layered); }, "render target layers exceed device limits");
+        }
+    }
+    Require(begunPasses.empty(), "a draw with refused targets began a pass");
+    BegunPassObserver() = nullptr;
     ClearPipelineLibraries(context.device);
-    Require(mock.live == 0, "framebuffer owner tests leaked Vulkan objects");
+    Require(mock.live == 0, "draw pass tests leaked Vulkan objects");
 }
 
 void barycentricEmulationTests() {
@@ -15587,32 +15636,29 @@ void recordedDrawRetentionTests() {
     Require(!available(retentionVertex, sizeof(vertices), vertexUsage), "recorded vertices were recycled before completion");
     auto pipeline = recipe->pipeline.lock();
     Require(pipeline != nullptr, "recorded pipeline expired");
-    for (std::uint32_t size = 17; size < 30; ++size) pipeline->AcquireFramebuffer({}, {}, {size, size});
-    Require(!recipe->framebuffer.expired(), "recorded framebuffer was evicted before completion");
     pipeline.reset();
     ClearCachedPipelines(context.device);
     SharedResourceCache().Clear();
     Require(!recipe->pipeline.expired(), "recorded pipeline was released before completion");
     Require(!recipe->templateRef.expired(), "recorded resources were released before completion");
     recorder.OnComplete([&] {
-        Require(!recipe->pipeline.expired() && !recipe->framebuffer.expired() && !recipe->templateRef.expired(), "recorded owners expired before a completion action");
+        Require(!recipe->pipeline.expired() && !recipe->templateRef.expired(), "recorded owners expired before a completion action");
         throw std::runtime_error("retention completion failure");
     });
     recorder.Sync();
     Require(available(retentionIndex, sizeof(indices), indexUsage), "recorded indices survived completion");
     Require(available(retentionVertex, sizeof(vertices), vertexUsage), "recorded vertices survived completion");
-    Require(recipe->pipeline.expired() && recipe->framebuffer.expired() && recipe->templateRef.expired(), "recorded owners survived completion");
+    Require(recipe->pipeline.expired() && recipe->templateRef.expired(), "recorded owners survived completion");
 
     mock.deferFences = true;
     retentionFences.clear();
     std::shared_ptr<const AgcDriver::DrawRecipe> replayed;
     Draw(context, state, draw, shaders, {}, &replayed);
     Require(replayed != nullptr, "retention replay draw did not produce a recipe");
-    const auto owned = [&] { return !replayed->pipeline.expired() && !replayed->framebuffer.expired() && !replayed->templateRef.expired(); };
-    const auto released = [&] { return replayed->pipeline.expired() && replayed->framebuffer.expired() && replayed->templateRef.expired(); };
+    const auto owned = [&] { return !replayed->pipeline.expired() && !replayed->templateRef.expired(); };
+    const auto released = [&] { return replayed->pipeline.expired() && replayed->templateRef.expired(); };
     auto replayedPipeline = replayed->pipeline.lock();
     Require(replayedPipeline != nullptr, "retention replay pipeline expired");
-    for (std::uint32_t size = 17; size < 30; ++size) replayedPipeline->AcquireFramebuffer({}, {}, {size, size});
     replayedPipeline.reset();
     ClearCachedPipelines(context.device);
     SharedResourceCache().Clear();
@@ -15961,8 +16007,8 @@ void commandStateTests() {
         const std::array<std::uint32_t, 1> mainKey{41};
         const PipelineSetLayouts resources{makeHandle<VkDescriptorSetLayout>(), VK_NULL_HANDLE, false, mainKey, {}};
         {
-            Pipeline first(pipelineContext, state, VertexInputLayout{}, resources, shaders, VK_IMAGE_LAYOUT_GENERAL);
-            Pipeline second(pipelineContext, state, VertexInputLayout{}, resources, shaders, VK_IMAGE_LAYOUT_GENERAL);
+            Pipeline first(pipelineContext, state, VertexInputLayout{}, resources, shaders);
+            Pipeline second(pipelineContext, state, VertexInputLayout{}, resources, shaders);
             CommandState tracker;
             tracker.Begin(commands);
             stateLog.clear();
@@ -15987,21 +16033,20 @@ void commandStateTests() {
             first.Continue(tracker, moved);
             expectStateLog({stateLine("bind", 0u, bound)}, "the first pipeline again");
             const std::array<VkImageView, 1> passView{makeHandle<VkImageView>()};
-            const auto passFramebuffer = first.AcquireFramebuffer(passView, {}, {64, 64});
             CommandState passes;
             passes.Begin(commands);
             stateLog.clear();
-            first.Begin(passes, *passFramebuffer, {64, 64}, state);
+            first.Begin(passes, passView, {64, 64}, state);
             const auto firstPass = stateLog;
             Require(firstPass.size() == 5, "the first render pass of a batch did not bind and set every dynamic state");
             expectStateLog(firstPass, "the first render pass of a batch");
             EndRenderPass(pipelineContext, commands);
-            first.Begin(passes, *passFramebuffer, {64, 64}, state);
+            first.Begin(passes, passView, {64, 64}, state);
             expectStateLog({}, "a second render pass of the same batch with an identical draw");
             auto resized = state;
             resized.viewport.width = 32.0f;
             EndRenderPass(pipelineContext, commands);
-            first.Begin(passes, *passFramebuffer, {64, 64}, resized);
+            first.Begin(passes, passView, {64, 64}, resized);
             expectStateLog({stateLine("viewport", 0.0f, 0.0f, 32.0f, 64.0f, 0.0f, 1.0f)}, "a third render pass of the same batch that changes the viewport");
             CommandState unsuppressed;
             unsuppressed.Begin(commands, false);
@@ -16020,7 +16065,7 @@ void commandStateTests() {
             stored.depthBiasPerFace = true;
             stored.backDepthBiasConstant = 5.0f;
             stored.backDepthBiasSlope = 4.0f;
-            Pipeline scaled(converted, stored, VertexInputLayout{}, resources, shaders, VK_IMAGE_LAYOUT_GENERAL);
+            Pipeline scaled(converted, stored, VertexInputLayout{}, resources, shaders);
             Require(scaled.SplitsFaces(), "the converted depth format pipeline did not split its faces");
             CommandState scaledTracker;
             scaledTracker.Begin(commands);
@@ -16047,7 +16092,7 @@ void commandStateTests() {
             convertedLibraries.pipelineLinkTimeOptimization = false;
             auto storedWhole = stored;
             storedWhole.depthBiasPerFace = false;
-            Pipeline scaledLibraries(convertedLibraries, storedWhole, VertexInputLayout{}, resources, shaders, VK_IMAGE_LAYOUT_GENERAL);
+            Pipeline scaledLibraries(convertedLibraries, storedWhole, VertexInputLayout{}, resources, shaders);
             CommandState librariesTracker;
             librariesTracker.Begin(commands);
             stateLog.clear();
@@ -16066,7 +16111,7 @@ void commandStateTests() {
                 blockOptimizedLink = true;
                 releaseOptimizedLink = false;
             }
-            Pipeline linked(optimizing, state, VertexInputLayout{}, resources, shaders, VK_IMAGE_LAYOUT_GENERAL);
+            Pipeline linked(optimizing, state, VertexInputLayout{}, resources, shaders);
             CommandState swapTracker;
             swapTracker.Begin(commands);
             linked.Continue(swapTracker, state);
@@ -16550,7 +16595,7 @@ int main(int argc, char** argv) {
         tessellationPipelineLibraryCacheTests();
         tessellationTextTests(true);
         refusedBeforeSpirvTests();
-        framebufferOwnerTests();
+        drawPassTests();
         hdrComponentSwapTests();
         depthMaintenanceTests();
         depthExpandPassTests();
@@ -16618,7 +16663,6 @@ int main(int argc, char** argv) {
         MsaaEnableSingleSampleTests();
         multisampledDepthTests();
         clipDistanceTests();
-        framebufferLayerTests();
         msaaEnableClearOneSampleTargetTests();
         UnwrittenSampleLocationTests();
         sampleLocationGridFallbackTests();

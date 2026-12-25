@@ -53,14 +53,8 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateLayout(VkDevice, const VkPipelineLayoutCrea
     return VK_SUCCESS;
 }
 
-VKAPI_ATTR VkResult VKAPI_CALL CreatePass(VkDevice, const VkRenderPassCreateInfo*, const VkAllocationCallbacks*, VkRenderPass* output) {
-    *output = MakeHandle<VkRenderPass>();
-    return VK_SUCCESS;
-}
-
 VKAPI_ATTR void VKAPI_CALL DestroyModule(VkDevice, VkShaderModule, const VkAllocationCallbacks*) { --live; }
 VKAPI_ATTR void VKAPI_CALL DestroyLayout(VkDevice, VkPipelineLayout, const VkAllocationCallbacks*) { --live; }
-VKAPI_ATTR void VKAPI_CALL DestroyPass(VkDevice, VkRenderPass, const VkAllocationCallbacks*) { --live; }
 VKAPI_ATTR void VKAPI_CALL DestroyPipeline(VkDevice, VkPipeline, const VkAllocationCallbacks*) { --live; }
 
 VKAPI_ATTR VkResult VKAPI_CALL CreatePipeline(VkDevice, VkPipelineCache, std::uint32_t count, const VkGraphicsPipelineCreateInfo*, const VkAllocationCallbacks*, VkPipeline* output) {
@@ -83,11 +77,9 @@ VKAPI_ATTR VkResult VKAPI_CALL CreatePipeline(VkDevice, VkPipelineCache, std::ui
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL Resolve(VkDevice, const char* name) {
     if (std::strcmp(name, "vkCreateShaderModule") == 0) return reinterpret_cast<PFN_vkVoidFunction>(CreateModule);
     if (std::strcmp(name, "vkCreatePipelineLayout") == 0) return reinterpret_cast<PFN_vkVoidFunction>(CreateLayout);
-    if (std::strcmp(name, "vkCreateRenderPass") == 0) return reinterpret_cast<PFN_vkVoidFunction>(CreatePass);
     if (std::strcmp(name, "vkCreateGraphicsPipelines") == 0) return reinterpret_cast<PFN_vkVoidFunction>(CreatePipeline);
     if (std::strcmp(name, "vkDestroyShaderModule") == 0) return reinterpret_cast<PFN_vkVoidFunction>(DestroyModule);
     if (std::strcmp(name, "vkDestroyPipelineLayout") == 0) return reinterpret_cast<PFN_vkVoidFunction>(DestroyLayout);
-    if (std::strcmp(name, "vkDestroyRenderPass") == 0) return reinterpret_cast<PFN_vkVoidFunction>(DestroyPass);
     if (std::strcmp(name, "vkDestroyPipeline") == 0) return reinterpret_cast<PFN_vkVoidFunction>(DestroyPipeline);
     return nullptr;
 }

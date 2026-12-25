@@ -8,14 +8,9 @@
 
 namespace AgcDriver::Graphics {
 
-inline void RecordBeginRenderPass(const Context& context, VkCommandBuffer commands, const VkRenderPassBeginInfo* begin, VkSubpassContents contents) {
+inline void RecordBeginPass(const Context& context, VkCommandBuffer commands, const Metal::PassTargets& targets, VkSubpassContents contents = VK_SUBPASS_CONTENTS_INLINE) {
     static_cast<void>(context);
-    Metal::BeginRenderPass(commands, *begin, contents);
-}
-
-inline void RecordBeginPass(const Context& context, VkCommandBuffer commands, const Metal::PassTargets& targets) {
-    static_cast<void>(context);
-    Metal::BeginPass(commands, targets, VK_SUBPASS_CONTENTS_INLINE);
+    Metal::BeginPass(commands, targets, contents);
 }
 
 inline void RecordEndRenderPass(const Context& context, VkCommandBuffer commands) {
@@ -101,16 +96,6 @@ inline void RecordExecuteCommands(const Context& context, VkCommandBuffer comman
 inline void RecordBindPipeline(const Context& context, VkCommandBuffer commands, VkPipelineBindPoint point, VkPipeline pipeline) {
     static_cast<void>(context);
     Metal::BindPipeline(commands, point, pipeline);
-}
-
-inline void RecordBeginRendering(const Context& context, VkCommandBuffer commands, const VkRenderingInfoKHR* rendering) {
-    static_cast<void>(context);
-    Metal::BeginRendering(commands, *rendering);
-}
-
-inline void RecordEndRendering(const Context& context, VkCommandBuffer commands) {
-    static_cast<void>(context);
-    Metal::EndRendering(commands);
 }
 
 inline void RecordDrawMeshTasks(const Context& context, VkCommandBuffer commands, std::uint32_t x, std::uint32_t y, std::uint32_t z) {

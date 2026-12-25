@@ -980,6 +980,7 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
     targetOptions.spannedShuffleThroughMemory = request.target.spannedShuffleThroughMemory;
     targetOptions.spannedUnreachableStays = request.target.spannedUnreachableStays || request.target.spannedUnreachableVerify;
     targetOptions.spannedUnreachableVerify = request.target.spannedUnreachableVerify;
+    targetOptions.argumentTable = request.target.argumentTable;
 
     CompiledShaderArtifact result;
     result.variantId = nextVariantId();
@@ -1401,6 +1402,7 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
         }
         const auto constantsOf = [&] {
             auto constants = plan->bindings.specialization;
+            if (request.target.argumentTable) std::erase_if(constants, [](const auto& constant) { return PipelineSpecialization::IsDescriptorPlace(constant.id); });
             constants.push_back({PipelineSpecialization::MeshLayerBase, 0u});
             constants.push_back({PipelineSpecialization::MeshLayerCount, 0xffffffffu});
             std::size_t index = 0;

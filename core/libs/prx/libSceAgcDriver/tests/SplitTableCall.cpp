@@ -69,13 +69,14 @@ SpirvTarget SplitTarget() {
     return target;
 }
 
-RecompileResult RecompileSplit(const SplitTableCallProgram& part, std::span<const std::uint32_t> userData, std::uint64_t address, std::uint32_t waveSize = 32u, bool spanned = false) {
+RecompileResult RecompileSplit(const SplitTableCallProgram& part, std::span<const std::uint32_t> userData, std::uint64_t address, std::uint32_t waveSize = 32u, bool spanned = false, bool argumentTable = false) {
     const std::span<const std::uint32_t> words(part.code);
     RecompileRequest request{};
     request.shader = {ShaderStage::Compute, address, words, 0, {}};
     request.target = SplitTarget();
     request.target.spannedWaves = spanned;
     request.target.spannedAnySubgroup = spanned;
+    request.target.argumentTable = argumentTable;
     request.layout = {0, 0, 0, 128};
     request.context.waveSize = waveSize;
     request.context.userData = userData;
@@ -111,6 +112,9 @@ void CheckSplitPrograms() {
     Check(split.has_value(), "the waterfall caller cannot split: " + refusal);
     const auto programs = BuildSplitTableCallPrograms(program, calls[0], callees, *split, 4u);
     const std::array<std::uint32_t, 16> userData{};
+    const auto tabled = MslSource(RecompileSplit(programs.entry, userData, 0x710000u, 32u, false, true), "entry with an argument table");
+    const auto entry = "device uint* const aps5_split = aps5_set0.slot[" + std::to_string(ArgumentTableAbi::HeadOffset(ArgumentTableAbi::Head::SplitState) / ArgumentTableAbi::SlotBytes) + "u];";
+    Check(CountText(tabled, entry) == 1u && CountText(tabled, "aps5_set3") == 0u && CountText(tabled, "constant aps5_set0_slots& aps5_set0 [[buffer(0)]]") == 1u, "entry with an argument table: the split state is not read through its entry of the table's head");
     CheckSplitModule(RecompileSplit(programs.entry, userData, 0x710000u), "entry");
     for (std::size_t callee = 0; callee < programs.callees.size(); ++callee) CheckSplitModule(RecompileSplit(programs.callees[callee], userData, 0x720000u + callee * 0x1000u), "callee " + std::to_string(callee));
     CheckSplitModule(RecompileSplit(programs.resume, userData, 0x730000u), "resume", false);

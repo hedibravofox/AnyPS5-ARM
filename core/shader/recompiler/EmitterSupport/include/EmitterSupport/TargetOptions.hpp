@@ -55,6 +55,7 @@ struct ShaderTargetOptions {
     bool spannedShuffleThroughMemory = false;
     bool spannedUnreachableStays = false;
     bool spannedUnreachableVerify = false;
+    bool argumentTable = false;
     bool narrowReadFirstLaneExchange = true;
 };
 

@@ -1,6 +1,7 @@
 #ifndef CORE_SHADER_RECOMPILIER_MSLBACKEND_INCLUDE_MSLBACKEND_MSLEMITTER_HPP
 #define CORE_SHADER_RECOMPILIER_MSLBACKEND_INCLUDE_MSLBACKEND_MSLEMITTER_HPP
 
+#include "ArgumentTableAbi.hpp"
 #include "IntermediateRepresentation/IrProgram.hpp"
 #include "Optimization/BindingAllocator.hpp"
 #include "Optimization/ShaderStageInputInfo.hpp"
@@ -60,6 +61,7 @@ struct MslProgram {
     bool drawsRectLists = false;
     std::uint32_t tessellationModes = 0;
     ShaderModuleFacts facts;
+    std::optional<ArgumentTableAbi::Layout> argumentTable;
 };
 
 struct MslTessellationModes {
@@ -79,6 +81,7 @@ inline constexpr std::uint32_t MslModuleExpandsRectListsFlag = 2u;
 inline constexpr std::uint32_t MslModuleReadsBarycentricsFlag = 4u;
 inline constexpr std::uint32_t MslModulePullsVertexAttributesFlag = 8u;
 inline constexpr std::uint32_t MslModuleDrawsRectListsFlag = 16u;
+inline constexpr std::uint32_t MslModuleArgumentTableFlag = 32u;
 inline constexpr std::uint32_t MslModuleRectListRefusalShift = 8u;
 inline constexpr std::uint32_t MslModuleTessellationFlag = 0x80000000u;
 inline constexpr std::uint32_t MslModuleMaxControlPoints = 32u;
@@ -96,6 +99,7 @@ bool MslModuleReadsBarycentrics(std::span<const std::uint32_t> words);
 bool MslModulePullsVertexAttributes(std::span<const std::uint32_t> words);
 bool MslModuleDrawsRectLists(std::span<const std::uint32_t> words);
 std::optional<MslTessellationModes> MslModuleTessellationModes(std::span<const std::uint32_t> words);
+std::optional<ArgumentTableAbi::Layout> MslModuleArgumentTable(std::span<const std::uint32_t> words);
 std::uint32_t MslBufferFormatBytes(std::uint32_t format);
 std::vector<std::uint32_t> MslPipelineConstants(std::string_view source);
 [[nodiscard]] bool MslNamesAtomicLockTable(std::string_view source);

@@ -2,6 +2,7 @@
 #define CORE_SHADER_RECOMPILIER_OPTIMIZATION_INCLUDE_OPTIMIZATION_BINDINGALLOCATOR_HPP
 
 #include "IntermediateRepresentation/IrProgram.hpp"
+#include "ArgumentTableAbi.hpp"
 #include "Recompiler.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -21,6 +22,8 @@ struct BindingAllocationResult : CompiledBindingLayout {
     std::vector<std::byte> pushConstants;
     std::vector<std::uint32_t> shaderDataUserWords;
 };
+
+[[nodiscard]] ArgumentTableAbi::Layout ArgumentTableLayoutFor(const IrBindingLayout& layout, IrShaderStage stage);
 
 class BindingAllocator {
 public:

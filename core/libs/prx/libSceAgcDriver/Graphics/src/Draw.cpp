@@ -3044,10 +3044,6 @@ void keepRecordedDraw(Recorder& recorder, const std::shared_ptr<ShaderResources>
     }
 }
 
-// What recordDraw records from: the recorder, the resources, the pipeline, the
-// resident targets with their views, the indirect records (null for a direct draw), how the
-// completion work is handled (`listed`, `completion`, `waited`: see Draw) and, from a recipe, the
-// push constant block (else assembled from the stages).
 class RecorderVerification final : public VerifiedRecording {
 public:
     explicit RecorderVerification(Recorder& recorder) : recorder(recorder) {}
@@ -5598,8 +5594,6 @@ DrawRecipeOutcome DrawWithRecipe(const Context& context, const State& state, con
     timer.phase(PhaseLookup);
     outcome.completion = resources->ChecksFaults();
     outcome.recorded = true;
-    // The pipeline is the recipe's while the pipeline store still holds it (its device's teardown
-    // or its eviction bound drops it: a miss).
     auto pipeline = recipe.pipeline.lock();
     if (pipeline == nullptr) return miss(DrawRecipeMiss::ObjectsGone);
     pipeline->CheckTargets(recipe.targetViews, state.renderExtent, state.renderLayers);

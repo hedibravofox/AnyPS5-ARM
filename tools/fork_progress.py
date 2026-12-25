@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime, timezone
 from html import escape
 from pathlib import Path
 
@@ -14,13 +15,6 @@ RECOMPILER = Path("core/shader/recompiler")
 WORKFLOW = Path(".github/workflows/mac-ci.yml")
 KNOWN_FAILURES = Path(".github/mac-ci/ctest-known-failures.txt")
 SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".inc", ".inl", ".m", ".mm", ".S", ".s"}
-STATES = {
-    "original": ("To do", "\u25cb"),
-    "direct": ("Done", "\u2714"),
-    "progress": ("In progress", "\u25d0"),
-    "waiting": ("Done, waiting to merge", "\u25d1"),
-    "removed": ("Removed", "\u2715"),
-}
 GRAPHICS_START = {"commit": "35044d7b3cd", "date": "2026-12-22", "calls": 1477}
 OPERATIONS = Path(__file__).resolve().parent / "fork_progress_operations.txt"
 PLATFORM_START = {"commit": "5c5e3697d76", "date": "2026-12-19", "linux": 6485, "x86_64": 2114}
@@ -52,6 +46,7 @@ NOT_RUN = re.compile(r"^(?:\S+Z )?\s*\d+ - \S+ \((?:Skipped|Disabled|Not Run)\)\
 LISTED_TEST = re.compile(r"^\s*Test\s+#\d+: (\S+)")
 REGISTERED = re.compile(r"^(?:\S+Z )?Registered tests: ordinary (\d+) \(known failures (\d+), could hang (\d+), window (\d+)\), GPU (\d+) \(known failures (\d+), could hang (\d+), window (\d+)\)\s*$", re.MULTILINE)
 ESCAPES = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+NO_FULL_RUN = "no daily or manual run of main has finished every native test yet; a push to main only builds"
 READ_ERRORS = (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError)
 
 
@@ -218,7 +213,7 @@ def full_test_run(repository):
                     registered = registered_tests(log)
                     return {"ordinary": summaries[0], "gpu": summaries[1], "window": summaries[2] if len(summaries) == 3 else None,
                             "registered": split_window_tests(registered) if len(summaries) == 3 else registered, "commit": run["headSha"], "date": run["createdAt"][:10]}, None
-        return None, "no daily or manual run of main has finished every native test yet; a push to main only builds"
+        return None, NO_FULL_RUN
     except READ_ERRORS:
         return None, "the fork's CI runs could not be read"
 
@@ -406,7 +401,7 @@ def graphics(root, changes=None):
         "command": "places in core/libs/prx/libSceAgcDriver (tests excluded, Metal files included) that look up a Vulkan function by name or call one; start: " + str(start) + " on " + GRAPHICS_START["commit"] + " (" + GRAPHICS_START["date"] + ")",
         "note": str(left) + " Vulkan calls are left; there were " + str(start) + " at the start. " + str(native_form) + " of those already reach the in-tree Metal code without the Vulkan dispatch, but still in Vulkan's form, so they count as left. For information: " + str(metal) + " direct Metal calls outside the Metal files.",
         "converted": max(0, start - left), "total": max(start, left) if paths else None, "unit": "Vulkan calls removed", "rows": rows,
-        "problem": None if paths else "the graphics driver's sources were not found", "uses_open_work": True,
+        "problem": None if paths else "the graphics driver's sources were not found", "uses_open_work": True, "native_form": native_form,
         **waiting_fields(removed, waiting),
     }
 
@@ -539,7 +534,7 @@ def platform(root, changes=None):
         "title": "Platform: Linux and x86-64 code removed",
         "means": "Of the lines only Linux or x86-64 used when the fork began removing other platforms, the share that is gone. New arm64 code does not raise it.",
         "command": "lines inside #if blocks naming __linux__ or __x86_64__ under core/, tests excluded; start: " + str(PLATFORM_START["linux"]) + " Linux and " + str(PLATFORM_START["x86_64"]) + " x86-64 lines on " + PLATFORM_START["commit"] + " (" + PLATFORM_START["date"] + ")",
-        "note": str(totals["linux"]) + " Linux lines and " + str(totals["x86_64"]) + " x86-64 lines are left; Windows lines, not part of the share: " + str(totals["windows"]) + ". For information: " + str(totals["arm64"]) + " lines are for arm64 only.",
+        "note": str(totals["linux"]) + " Linux lines and " + str(totals["x86_64"]) + " x86-64 lines are left; Windows lines, not part of the share: " + str(totals["windows"]) + ". For information: " + str(totals["arm64"]) + " lines are for arm64 only. Code for other systems that stands outside such #if blocks is not counted, so the step can still be in progress at 100%.",
         "converted": max(0, start - left), "total": max(start, left) if paths else None, "unit": "lines removed", "rows": rows,
         "problem": None if paths else "the engine's sources were not found", "uses_open_work": True,
         **waiting_fields(removed, waiting),
@@ -547,25 +542,53 @@ def platform(root, changes=None):
 
 
 REPOSITORY = "https://github.com/hedibravofox/AnyPS5-ARM-native"
+BRAND = ROOT / "docs/brand"
+HEADLINE = "SPIR-V is gone. Now Vulkan follows."
+LEAD = "The goal is to put as few layers as possible between a PS5 game and the Mac. The first detour, SPIR-V, has been removed. The second one, Vulkan, is being taken out of the graphics driver call by call."
+STEPS = (
+    ("Remove SPIR-V", "done", "No shader takes the detour through SPIR-V any more. Its code and libraries are gone; a few old names are still in the source.", "Shaders"),
+    ("Direct Metal", "now", "The graphics driver still speaks in Vulkan’s terms, on a small layer of our own over Metal. That layer is being taken out piece by piece.", "Graphics"),
+    ("Remove Linux and Windows code", "now", "The project is built only for the Mac, and nearly all code for other systems is gone. The last part is in the tool that prepares the game files.", "Platform"),
+    ("Performance improvements", "next", "Speed work starts when the steps before it are finished.", None),
+)
+STEP_STATES = {"done": "Done", "now": "In progress", "next": "After the others"}
+TITLE_TYPE = re.compile(r"^[a-z]+(?:\([^)]*\))?!?:\s*")
 STYLE = """
-:root { --fg:#1f2328; --bg:#ffffff; --muted:#59636e; --line:#d1d9e0; --original:#b35900; --direct:#0a7d55; --progress:#1f6feb; --waiting:#8250df; --removed:#6e7781; }
-@media (prefers-color-scheme: dark) { :root { --fg:#e6edf3; --bg:#0d1117; --muted:#9198a1; --line:#3d444d; --original:#f0a95a; --direct:#3fc28f; --progress:#6cb6ff; --waiting:#c297ff; --removed:#9198a1; } }
-body { font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color:var(--fg); background:var(--bg); max-width:760px; margin:0 auto; padding:24px 16px; }
-h1, h2 { margin:1.2em 0 .4em; } h3 { margin:1.2em 0 0; } h3 + p { margin:0 0 .4em; } p, li { color:var(--fg); } .muted { color:var(--muted); }
-code { font-size:12px; word-break:break-all; }
-.state { font-weight:600; white-space:nowrap; } .s-original { color:var(--original); } .s-direct { color:var(--direct); } .s-progress { color:var(--progress); } .s-waiting { color:var(--waiting); } .s-removed { color:var(--removed); text-decoration:line-through; }
-.bar { display:flex; height:18px; border:1px solid var(--line); border-radius:4px; overflow:hidden; margin:4px 0 2px; }
-.bar span { display:block; height:100%; } .b-direct { background:var(--direct); } .b-waiting { background:var(--waiting); } .b-original { background:repeating-linear-gradient(45deg, var(--original) 0 6px, transparent 6px 9px); }
-a { color:inherit; }
-.missing { border:1px dashed var(--line); padding:4px 8px; border-radius:4px; }
-dt { font-weight:600; margin-top:12px; } dd { margin:0; font-size:13px; }
-details { margin:6px 0 18px; }
+:root { color-scheme:light dark; --bg:#fff; --ink:#06053d; --soft:#4c4b8b; --a:#3230a3; --b:#605ede; --zone:#efeffc; --line:#cfcef0; }
+@media (prefers-color-scheme:dark) { :root { --bg:#0d0c2b; --ink:#fff; --soft:#bfbef4; --a:#c2c1f6; --b:#8786ea; --zone:#17164a; --line:#34327a; } }
+* { box-sizing:border-box; min-width:0; }
+body { margin:0; background:var(--bg); color:var(--ink); font:17px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif; overflow-wrap:break-word; }
+h1,h2,h3,.big,.num { font-family:ui-rounded,"SF Pro Rounded",system-ui,sans-serif; line-height:1.1; margin:0; text-wrap:balance; }
+p { margin:0; } ul,ol { list-style:none; margin:0; padding:0; } a { color:inherit; } a:focus-visible,summary:focus-visible { outline:3px solid var(--b); outline-offset:3px; }
+.band { padding:clamp(32px,5vw,68px) max(5vw,16px); } .in { max-width:1120px; margin:auto; } .zone { background:var(--zone); }
+header { background:#3230a3; color:#fff; } header .logo { display:block; width:min(330px,72vw); height:auto; }
+.phrase { margin:14px 0 clamp(30px,5vw,56px); color:#dcdbfb; font-weight:600; }
+h1 { font-size:clamp(33px,5vw,54px); max-width:17ch; } h2 { font-size:clamp(26px,3.4vw,38px); margin-bottom:28px; } h3 { font-size:20px; }
+.hero { display:grid; grid-template-columns:minmax(0,1.05fr) minmax(0,1fr); gap:clamp(28px,5vw,64px); align-items:end; } .lead { margin-top:18px; max-width:52ch; color:#e6e5fd; }
+.big { font-size:clamp(62px,10vw,118px); font-weight:800; letter-spacing:-.03em; } .big.unknown { font-size:clamp(33px,5vw,54px); letter-spacing:0; } .cap { font-weight:600; font-size:19px; margin:4px 0 16px; }
+.bar { display:flex; height:16px; border-radius:8px; overflow:hidden; background:var(--line); } .bar i { background:var(--a); } .bar u { background:var(--b); }
+header .bar { height:26px; border-radius:13px; background:#06053d; } header .bar i { background:#fff; } header .bar u { background:#8786ea; }
+.key { display:flex; flex-wrap:wrap; gap:4px 22px; margin-top:12px; font-size:15px; color:#e6e5fd; }
+.path { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); } .path li { padding-right:20px; position:relative; }
+.path li::before { content:""; position:absolute; top:13px; left:0; right:0; height:4px; background:var(--line); } .path li:last-child::before { display:none; } .path li.done::before { background:var(--a); }
+.path i { display:block; position:relative; width:30px; height:30px; border-radius:50%; background:var(--bg); border:4px solid var(--line); margin-bottom:16px; }
+.path .done i { background:var(--a); border-color:var(--a); } .path .done i::after { content:""; position:absolute; left:7px; top:2px; width:6px; height:12px; border:solid var(--bg); border-width:0 3px 3px 0; transform:rotate(45deg); }
+.path .now i { border-color:var(--b); background:radial-gradient(circle,var(--b) 0 5px,var(--bg) 6px); } .path b { display:block; color:var(--soft); font-size:15px; margin:4px 0 8px; } .path p { font-size:15.5px; }
+.parts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:clamp(24px,4vw,52px); } .parts svg { width:84px; height:84px; margin-left:-4px; } .parts h3 { font-size:28px; margin:14px 0 6px; } .parts .what { min-height:3.2em; }
+.num { font-size:36px; font-weight:800; margin:20px 0 2px; } .num small { font-size:17px; font-weight:600; color:var(--soft); } .num.unknown { font-size:26px; } .parts .bar { margin:8px 0 14px; } .note { color:var(--soft); font-size:15px; }
+.dark { display:none; } @media (prefers-color-scheme:dark) { .light { display:none; } .dark { display:block; } }
+.two { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.25fr); gap:clamp(32px,6vw,80px); }
+.list li { display:flex; justify-content:space-between; gap:18px; padding:13px 0; border-top:1px solid var(--line); } .list b { text-align:right; } .base li { flex-wrap:wrap; gap:2px 18px; } .base b { margin-left:auto; } .list a { color:var(--soft); flex:none; padding:0 2px; }
+.figure { margin:0 0 30px; } .figure .bar { margin:8px 0; } .figure h4 { margin:0; font-size:17px; } .group { margin:0 0 22px; } .group p { color:var(--soft); font-size:15px; margin-top:4px; } .group:not(:first-child) { margin-top:44px; }
+details { font-size:15px; } summary { cursor:pointer; color:var(--soft); padding:6px 0; } details p { margin:6px 0; max-width:75ch; } code { font-size:13px; overflow-wrap:anywhere; } .missing { border-left:4px solid var(--b); padding:4px 0 4px 14px; }
+footer { background:#06053d; color:#dcdbfb; font-size:15px; } footer nav { display:flex; flex-wrap:wrap; gap:4px 26px; margin-bottom:18px; font-weight:600; color:#fff; } footer nav a { padding:10px 0; } footer p { max-width:75ch; margin-top:8px; }
+@media (max-width:860px) { .hero,.two,.path { grid-template-columns:minmax(0,1fr); } .path li { display:grid; grid-template-columns:30px minmax(0,1fr); gap:16px; padding:0 0 26px; } .path li::before { top:0; bottom:0; left:13px; right:auto; width:4px; height:auto; } .path i { margin:0; } }
+@media (max-width:680px) { .parts { grid-template-columns:minmax(0,1fr); } .parts .what { min-height:0; } }
 """
 
 
-def state_cell(state):
-    label, symbol = STATES[state]
-    return '<span class="state s-' + state + '">' + symbol + " " + escape(label) + "</span>"
+def drawing(name, attributes):
+    return re.sub(r'<svg ([^>]*?)width="\d+" height="\d+" ', lambda match: "<svg " + attributes + " " + match.group(1), read(BRAND / (name + ".svg")).strip(), count=1)
 
 
 def percent(value):
@@ -574,19 +597,26 @@ def percent(value):
     return "{:.1%}".format(min(value, 0.999) if value < 1 else 1)
 
 
-def share_lines(area):
-    title = "<strong>" + escape(area["title"]) + "</strong> "
-    if area.get("problem") or not area["total"]:
-        return ["<div><p class=\"missing\">" + title + "not available: " + escape(area.get("problem") or "nothing to count") + ".</p></div>"]
-    share = area["converted"] / area["total"]
-    waiting = min(area.get("waiting", 0), area["total"] - area["converted"])
-    waiting_share = waiting / area["total"]
-    text = title + percent(share) + ' <span class="muted">(' + str(area["converted"]) + " of " + str(area["total"]) + " " + escape(area["unit"]) + " on main)</span>"
-    if waiting:
-        text += " " + state_cell("waiting") + " +" + percent(waiting_share) + ' <span class="muted">(' + str(waiting) + ", " + escape(area["waiting_from"]) + ")</span>"
-    label = area["title"] + " " + percent(share) + (", " + percent(waiting_share) + " waiting to merge" if waiting else "")
-    bar = "".join('<span class="b-' + state + '" style="width:' + "{:.2f}".format(width * 100) + '%"></span>' for state, width in (("direct", share), ("waiting", waiting_share), ("original", 1 - share - waiting_share)) if width > 0)
-    return ["<div>" + text, '<div class="bar" role="img" aria-label="' + escape(label) + '">' + bar + "</div></div>"]
+def number(value):
+    return "{:,}".format(value)
+
+
+def known(area):
+    return not area.get("problem") and bool(area["total"])
+
+
+def reason(area):
+    text = area.get("problem") or "nothing to count"
+    return text[0].upper() + text[1:] + "."
+
+
+def waiting_units_of(area):
+    return min(area.get("waiting", 0), area["total"] - area["converted"])
+
+
+def bar(area):
+    parts = (("i", area["converted"] / area["total"]), ("u", waiting_units_of(area) / area["total"]))
+    return '<div class="bar" aria-hidden="true">' + "".join("<" + tag + ' style="width:' + "{:.2f}".format(width * 100) + '%"></' + tag + ">" for tag, width in parts if width > 0) + "</div>"
 
 
 def open_work_text(changes, unread):
@@ -595,51 +625,121 @@ def open_work_text(changes, unread):
     return "Could not be read, so missing here: " + labels_text(unread) + "." if unread else ""
 
 
-STEPS = (
-    ("1. Remove SPIR-V", "Done: no shader takes that route any more. A few old names are still in the source. The figures below show how much of the direct route to Metal is written.", "Shaders"),
-    ("2. Direct Metal", "In progress: the driver still works in Vulkan's terms, on a small layer of our own over Metal. That layer is being taken out piece by piece.", "Graphics"),
-    ("3. The app on this engine", "In progress: the launcher can make native apps; its old Rosetta route still has to go. There is no figure for this step.", None),
-    ("4. Remove Linux and Windows code", "In progress: only the Mac version is built; some leftovers are still in the source, also outside what the figure counts.", "Platform"),
-    ("5. Performance", "After the steps before it. There is no figure for this step.", None),
-)
+def hero_figure(area, open_work):
+    if not known(area):
+        return '<div class="big unknown">Not known right now</div><p class="cap">How many of the driver’s Vulkan calls are removed: ' + escape(reason(area)) + "</p>"
+    waiting = waiting_units_of(area)
+    keys = [number(area["converted"]) + " removed"] + ([number(waiting) + " in open pull requests"] if waiting else []) + [number(area["total"] - area["converted"] - waiting) + " still to do"]
+    return ('<div class="big">' + percent(area["converted"] / area["total"]) + '</div><p class="cap">of the driver’s Vulkan calls are removed</p>' + bar(area)
+            + '<div class="key">' + "".join("<span>" + key + "</span>" for key in keys) + "</div>" + ('<p class="key">' + escape(open_work) + "</p>" if open_work else ""))
 
 
-def render(areas, steps=None, changes=None, unread=()):
-    out = ["<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
-           "<title>Fork progress</title><style>" + STYLE + "</style></head><body>",
-           "<h1>Fork progress</h1>",
-           "<p>PS5 games as native Mac programs, with as few layers as possible in between. The engine and the translated games run as arm64 code, without Rosetta or MoltenVK. The way there has five steps, in this order: when two of them compete, the earlier one comes first. The <a href=\"" + REPOSITORY + "/blob/main/docs/ROADMAP.md\">roadmap</a> lists what each one contains.</p>"]
-    out.append("<h2>The path</h2>")
-    placed = []
-    for heading, text, prefix in STEPS:
-        out.append("<h3>" + escape(heading) + '</h3><p class="muted">' + escape(text) + "</p>")
-        for area in areas:
-            if prefix and area["title"].startswith(prefix):
-                placed.append(area)
-                out += share_lines(area)
-    rest = [area for area in areas if area not in placed]
-    if rest:
-        out.append("<h2>The base: native arm64</h2>")
-        for area in rest:
-            out += share_lines(area)
-    text = open_work_text(changes, unread)
-    if text:
-        out.append('<p class="missing">' + escape(text) + "</p>")
-    out.append("<details><summary>What each figure means</summary><p>The figures measure different things, so there is no total.</p><dl>")
-    for area in areas:
-        out.append("<dt>" + escape(area["title"]) + "</dt><dd>" + escape(area["means"]) + (" " + escape(area["note"]) if area["note"] else "")
-                   + '<br><span class="muted">Counted by: <code>' + escape(area["command"]) + "</code></span></dd>")
-    out.append('</dl><p>Every counted item: <a href="fork-progress.json">fork-progress.json</a>.</p></details>')
-    out.append("<h2>Latest steps</h2>")
-    if steps is None:
-        out.append('<p class="missing">Not available: the merged pull requests could not be read.</p>')
+def part(name, what, area, counted, note):
+    out = "<section>" + drawing(name.lower() + "-light", 'class="light" aria-hidden="true"') + drawing(name.lower() + "-dark", 'class="dark" aria-hidden="true"') + "<h3>" + name + '</h3><p class="what">' + escape(what) + "</p>"
+    if known(area):
+        out += '<div class="num">' + number(area["converted"]) + " <small>of " + number(area["total"]) + "</small></div><p>" + escape(counted) + "</p>" + bar(area)
     else:
-        out.append("<ul>")
-        out += ["<li>" + escape(pr["mergedAt"][:10]) + ' &nbsp; <a href="' + REPOSITORY + "/pull/" + str(pr["number"]) + '">#' + str(pr["number"]) + "</a> " + escape(pr["title"]) + "</li>" for pr in steps]
-        out.append("</ul>")
-    out.append('<p>The translator is checked with the excellent x86 instruction tests of <a href="https://github.com/FEX-Emu/FEX">FEX</a>. Thank you to its team.</p>')
-    out.append('<p class="muted"><a href="' + REPOSITORY + '">Project</a> &nbsp; <a href="' + REPOSITORY + '/blob/main/docs/user/COMPATIBILITY.md">Tested games</a> &nbsp; <a href="progress.html">Library and shader details</a></p></body></html>')
-    return "\n".join(out)
+        out += '<div class="num unknown">Not known right now</div><p>How many ' + escape(counted) + ": " + escape(reason(area)) + "</p>"
+    return out + ('<p class="note">' + escape(note) + "</p>" if note else "") + "</section>"
+
+
+def programs_note(area):
+    if not known(area):
+        return "Small test programs: not known right now. " + reason(area)
+    if area["converted"] == area["total"]:
+        return "All " + number(area["total"]) + " small test programs run natively."
+    return number(area["converted"]) + " of " + number(area["total"]) + " small test programs run natively."
+
+
+def base_rows(found):
+    def value(area):
+        if known(area):
+            return number(area["converted"]) + " of " + number(area["total"])
+        return "Known after the next full daily run" if area.get("problem") == NO_FULL_RUN else "Not known right now. " + reason(area)
+    rows = [("System libraries built for Apple silicon", value(found["Libraries built for arm64"]))]
+    tests = [("Tests that pass: " + name, found["Native tests: " + TEST_KINDS[kind][0]]) for kind, name in (("ordinary", "ordinary"), ("gpu", "graphics"), ("window", "windows"))]
+    if len({value(area) for _, area in tests}) == 1 and not known(tests[0][1]):
+        return rows + [("Tests that pass: ordinary, graphics, windows", value(tests[0][1]))]
+    return rows + [(name, value(area)) for name, area in tests]
+
+
+def plain_title(title):
+    text = TITLE_TYPE.sub("", title)
+    return text[:1].upper() + text[1:]
+
+
+def link(address, text):
+    return '<a href="' + address + '">' + escape(text) + "</a>"
+
+
+def page(title, top, main, others, date):
+    nav = [link(REPOSITORY, "Project"), link(REPOSITORY + "/blob/main/docs/ROADMAP.md", "Roadmap"), *others]
+    return "\n".join([
+        '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
+        "<title>" + escape(title) + "</title><style>" + STYLE + "</style></head><body>",
+        '<header class="band"><div class="in">' + drawing("logo-dark", 'class="logo" role="img" aria-label="AnyPS5 for Mac"') + '<p class="phrase">Translated, not emulated.</p>',
+        top + "</div></header>", "<main>" + main + "</main>",
+        '<footer class="band"><div class="in"><nav>' + "".join(nav) + "</nav>",
+        "<p>As of " + date + ". The figures are counted from the source and from the test runs. They measure different things, so there is no total, and none of them says how many games run.</p>",
+        "<p>An independent project with no connection to Sony or Apple, based on " + link("https://github.com/AnyTogether/AnyPS5-ARM", "AnyTogether/AnyPS5-ARM") + " and " + link("https://github.com/boykopovar/AnyPS5", "boykopovar/AnyPS5")
+        + ". The translator is checked with the instruction tests of " + link("https://github.com/FEX-Emu/FEX", "FEX") + "; thank you to its team.</p></div></footer></body></html>"])
+
+
+def today():
+    now = datetime.now(timezone.utc)
+    return str(now.day) + now.strftime(" %B %Y")
+
+
+def changes_list(steps, title):
+    if steps is None:
+        return '<p class="missing">Not known right now. The merged pull requests could not be read.</p>'
+    return '<ul class="list">' + "".join("<li><span>" + escape(title(pr)) + "</span>" + link(REPOSITORY + "/pull/" + str(pr["number"]), "#" + str(pr["number"])) + "</li>" for pr in steps) + "</ul>"
+
+
+def render(areas, steps=None, changes=None, unread=(), date=None):
+    found = {area["title"]: area for area in areas}
+    graphics_area, shader_area = found["Graphics: Vulkan calls removed"], found["Shaders: operations with an MSL version"]
+    top = '<div class="hero"><div><h1>' + escape(HEADLINE) + '</h1><p class="lead">' + escape(LEAD) + "</p></div><div>" + hero_figure(graphics_area, open_work_text(changes, unread)) + "</div></div>"
+    path = "".join('<li class="' + state + '"><i></i><div><h3>' + escape(name) + "</h3><b>" + STEP_STATES[state] + "</b><p>" + escape(text) + "</p></div></li>" for name, state, text, _ in STEPS)
+    native_form = graphics_area.get("native_form", 0) if known(graphics_area) else 0
+    missing = known(shader_area) and shader_area["converted"] < shader_area["total"]
+    parts = [part("Calque", "Makes a native Mac (arm64) copy of the game’s code.", found["Translator: FEX instruction tests"], "instruction tests give the right result", programs_note(found["Translator: native programs"])),
+             part("Reflet", "Rebuilds the game’s shaders as native Metal shaders.", shader_area, "shader operations have a Metal version", "A shader that needs a missing one stops the game with a clear error." if missing else ""),
+             part("Alliage", "Translates the PS5’s graphics commands into native Metal.", graphics_area, "Vulkan calls are removed from the driver", number(native_form) + " of those left already go straight to our Metal code, but still in Vulkan’s form." if native_form else "")]
+    base = "".join("<li><span>" + escape(name) + "</span><b>" + escape(text) + "</b></li>" for name, text in base_rows(found))
+    main = ('<div class="band"><div class="in"><h2>The path</h2><ol class="path">' + path + "</ol></div></div>"
+            + '<div class="band zone"><div class="in"><h2>The three parts of the engine</h2><div class="parts">' + "\n".join(parts) + "</div></div></div>"
+            + '<div class="band"><div class="in two"><section><h2>The base</h2><ul class="list base">' + base + "</ul></section><section><h2>Latest changes</h2>"
+            + changes_list(steps, lambda pr: plain_title(pr["title"])) + "</section></div></div>")
+    return page("AnyPS5 for Mac: progress", top, main, [link("fork-progress-details.html", "All figures and how they are counted")], date or today())
+
+
+def figure(area):
+    out = '<div class="figure"><h4>' + escape(area["title"]) + "</h4>"
+    if known(area):
+        waiting = waiting_units_of(area)
+        out += "<p><b>" + percent(area["converted"] / area["total"]) + "</b> (" + number(area["converted"]) + " of " + number(area["total"]) + " " + escape(area["unit"]) + ")"
+        out += (", and +" + percent(waiting / area["total"]) + " (" + number(waiting) + ") in open pull requests " + escape(area["waiting_from"]) if waiting else "") + "</p>" + bar(area)
+    else:
+        out += '<p class="missing">Not known right now. ' + escape(reason(area)) + "</p>"
+    return (out + "<details><summary>What it means and how it is counted</summary><p>" + escape(area["means"]) + "</p>" + ("<p>" + escape(area["note"]) + "</p>" if area["note"] else "")
+            + "<p>Counted by: <code>" + escape(area["command"]) + "</code></p></details></div>")
+
+
+def render_details(areas, steps=None, changes=None, unread=(), date=None):
+    placed, groups = [], []
+    for name, state, text, prefix in STEPS:
+        own = [area for area in areas if prefix and area["title"].startswith(prefix)]
+        placed += own
+        groups.append('<div class="group"><h3>' + escape(name) + "</h3><p>" + STEP_STATES[state] + ". " + escape(text) + ("" if own else " There is no figure for this step.") + "</p></div>" + "".join(map(figure, own)))
+    rest = [area for area in areas if area not in placed]
+    text = open_work_text(changes, unread)
+    top = "<h1>All figures and how they are counted</h1><p class=\"lead\">Every figure on the progress page comes from here. Every counted item is in " + link("fork-progress.json", "fork-progress.json") + ".</p>"
+    main = ('<div class="band"><div class="in">' + ('<p class="missing">' + escape(text) + "</p><br>" if text else "") + "<h2>The path</h2>" + "".join(groups) + "</div></div>"
+            + '<div class="band zone"><div class="in"><h2>The base: native arm64</h2>' + "".join(map(figure, rest)) + "</div></div>"
+            + '<div class="band"><div class="in"><h2>Latest changes</h2>' + changes_list(steps, lambda pr: pr["mergedAt"][:10] + "  " + pr["title"])
+            + "<p><br>" + link("progress.html", "Library and shader details") + "</p></div></div>")
+    return page("AnyPS5 for Mac: all figures", top, main, [link("fork-progress.html", "Progress page"), link(REPOSITORY + "/blob/main/docs/user/COMPATIBILITY.md", "Tested games")], date or today())
 
 
 def measure(root, changes=None, tests=(None, "this build did not read the fork's CI runs"), translated=(None, "this build did not read the fork's CI runs")):
@@ -666,6 +766,7 @@ def main(argv=None):
     areas = measure(args.root, changes, full_test_run(args.open_prs_of), translator_run(args.root, args.open_prs_of))
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / "fork-progress.html").write_text(render(areas, steps, changes, unread), encoding="utf-8")
+    (args.output / "fork-progress-details.html").write_text(render_details(areas, steps, changes, unread), encoding="utf-8")
     (args.output / "fork-progress.json").write_text(json.dumps({"areas": areas, "latest_steps": steps, "open_pull_requests_read": changes is not None, "unread_pull_requests": unread}, indent=1, sort_keys=True), encoding="utf-8")
     for area in areas:
         if area.get("problem") or not area["total"]:

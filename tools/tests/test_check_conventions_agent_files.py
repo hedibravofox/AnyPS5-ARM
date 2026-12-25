@@ -27,6 +27,8 @@ class AgentFileTests(unittest.TestCase):
     def test_ordinary_docs_are_still_allowed(self):
         self.assertTrue(allowed_notes("docs/dev/Claudette.md"))
         self.assertTrue(allowed_notes("README.md"))
+        self.assertTrue(allowed_notes("docs/brand/README.md"))
+        self.assertIs(allowed_notes("docs/brand/notes.md"), False)
         self.assertIs(allowed_notes("core/x.cpp"), None)
 
 

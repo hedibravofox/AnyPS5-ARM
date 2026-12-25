@@ -20,45 +20,18 @@ void LogPipelineStatistics_nid_no_patch(const Context& context, VkPipeline pipel
 void LogPipelineBuildStart(std::string_view kind, std::span<const CompiledShader> shaders);
 void LogComputePipelineBuildStart(const ShaderRecompiler::RecompileResult& shader);
 
-// The attachments of one render pass instance. Work recorded with it references the handle until
-// the batch completes, so a recorded draw keeps the object (Recorder::Keep) like its pipeline.
-class Framebuffer {
-public:
-    Framebuffer(const Context& context, VkRenderPass renderPass, std::span<const VkImageView> targets, VkExtent2D extent, std::uint32_t layers = 1);
-    ~Framebuffer();
-    Framebuffer(const Framebuffer&) = delete;
-    Framebuffer& operator=(const Framebuffer&) = delete;
-    VkFramebuffer Handle() const { return framebuffer; }
-    std::span<const VkImageView> Views() const { return views; }
-    // Forgets the handle without destroying it (the device it belongs to is already gone).
-    void Abandon() noexcept;
-
-private:
-    Context context;
-    VkFramebuffer framebuffer = VK_NULL_HANDLE;
-    std::vector<VkImageView> views;
-};
-
-// The shader modules, layout, render pass and VkPipeline of one draw configuration. Viewport,
-// scissor, depth bounds and depth bias are dynamic state set at Begin, so pipelines are shared by draws that differ only there
-// (see CachedPipeline).
 class Pipeline {
 public:
-    // `state` carries the blend states with the outputs the pixel shader lacks already masked and
-    // `vertexInput` the layout of the draw's vertex descriptors; the shaders were validated by the
-    // caller (ValidateShaders). `attachmentLayout` is the layout the color attachments are in
-    // before, during and after the pass (GENERAL for resident targets, which then need no
-    // transitions).
-    Pipeline(const Context& context, const State& state, const VertexInputLayout& vertexInput, const ShaderResources& resources, std::span<const CompiledShader> shaders, VkImageLayout attachmentLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    Pipeline(const Context& context, const State& state, const VertexInputLayout& vertexInput, const PipelineSetLayouts& resources, std::span<const CompiledShader> shaders, VkImageLayout attachmentLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    Pipeline(const Context& context, const State& state, const VertexInputLayout& vertexInput, const ShaderResources& resources, std::span<const CompiledShader> shaders);
+    Pipeline(const Context& context, const State& state, const VertexInputLayout& vertexInput, const PipelineSetLayouts& resources, std::span<const CompiledShader> shaders);
     ~Pipeline();
     static bool Prebuild(const Context& context, const State& state, const VertexInputLayout& vertexInput, const PipelineSetLayouts& resources, std::span<const CompiledShader> shaders);
     Pipeline(const Pipeline&) = delete;
     Pipeline& operator=(const Pipeline&) = delete;
     VkPipelineLayout Layout() const;
-    std::shared_ptr<Framebuffer> AcquireFramebuffer(std::span<const VkImageView> targets, std::span<const std::shared_ptr<void>> owners, VkExtent2D extent, std::uint32_t layers = 1);
-    // Begins the render pass on the framebuffer, binds the pipeline and sets its dynamic state.
-    void Begin(CommandState& recording, const Framebuffer& framebuffer, VkExtent2D extent, const State& state, const State* masked = nullptr, bool secondaryContents = false) const;
+    void CheckTargets(std::span<const VkImageView> targets, VkExtent2D extent, std::uint32_t layers) const;
+    std::vector<VkImageView> BoundViews(std::span<const VkImageView> targets) const;
+    void Begin(CommandState& recording, std::span<const VkImageView> targets, VkExtent2D extent, const State& state, const State* masked = nullptr, bool secondaryContents = false) const;
     // The same inside a render pass another pipeline of the same attachments began (compatible by
     // construction: the attachment formats alone decide).
     void Continue(CommandState& recording, const State& state, const State* masked = nullptr) const;
@@ -74,7 +47,6 @@ public:
     bool SampleLocationsEnabled() const { return sampleLocationsEnabled; }
     bool NarrowLibraryKeys() const { return narrowLibraryKeys; }
     VkFormat DepthFormat() const { return depthFormat; }
-    bool DynamicRendering() const { return dynamicRendering; }
     std::uint32_t ColorSlotCount() const { return static_cast<std::uint32_t>(colorSlots.size()); }
     bool BindsColor() const {
         for (const auto slot : colorSlots) {
@@ -90,16 +62,6 @@ public:
     void Abandon() noexcept;
 
 private:
-    struct CachedFramebuffer {
-        std::vector<VkImageView> views;
-        std::vector<std::weak_ptr<void>> owners;
-        std::vector<const void*> ownerPointers;
-        std::vector<bool> owned;
-        VkExtent2D extent;
-        std::uint32_t layers = 1;
-        std::uint64_t depthReleases = 0;
-        std::shared_ptr<Framebuffer> framebuffer;
-    };
     void release() noexcept;
     void setLibraryState(CommandState& recording, const State& state) const;
     void setColorWriteMasks(CommandState& recording, const State& state, const State* masked, bool secondChannel) const;
@@ -107,7 +69,6 @@ private:
     Context context;
     std::vector<VkShaderModule> _modules;
     VkPipelineLayout layout = VK_NULL_HANDLE;
-    VkRenderPass renderPass = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
     VkPipeline backFaces = VK_NULL_HANDLE;
     VkPipeline twin = VK_NULL_HANDLE;
@@ -116,8 +77,6 @@ private:
     VkDescriptorSetLayout meshBuffersLayout = VK_NULL_HANDLE;
     VkDescriptorSetLayout emptySetLayout = VK_NULL_HANDLE;
     std::size_t attachments = 0;
-    std::size_t colorAttachments = 0;
-    std::vector<bool> boundAttachments;
     bool depthBounds = false;
     bool depthBias = false;
     bool libraries = false;
@@ -127,14 +86,14 @@ private:
     bool staticDiscard = false;
     std::uint32_t dynamicSlots = 0;
     std::shared_ptr<OptimizedPipeline> optimized;
-    bool dynamicRendering = false;
+    bool fixedPushSlots = false;
+    std::uint32_t passSamples = 1;
     VkFormat depthFormat = VK_FORMAT_UNDEFINED;
-    VkImageLayout attachmentLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     std::vector<std::uint32_t> colorSlots;
+    std::vector<VkFormat> colorFormats;
     bool sampleLocationsEnabled = false;
     VkExtent2D sampleLocationGrid{1, 1};
     SampleOrder sampleOrder{};
-    std::vector<CachedFramebuffer> framebuffers;
 };
 
 // The pipeline for this configuration, shared across draws and frames: keyed by the stages'

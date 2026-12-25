@@ -200,6 +200,32 @@ void RequireOnScreen(SDL_Window* window, const char* what) {
     Require(frames.width == size.first && frames.height == size.second, std::string(what) + ": the last frame on the Metal layer is " + std::to_string(frames.width) + "x" + std::to_string(frames.height) + ", the window's drawable is " + std::to_string(size.first) + "x" + std::to_string(size.second));
 }
 
+void CheckLayerPictures(const std::filesystem::path& directory, std::pair<std::uint32_t, std::uint32_t> size) {
+    constexpr std::size_t Header = 54;
+    int checked = 0;
+    for (const auto& path : ListFiles(directory)) {
+        std::ifstream file(path, std::ios::binary);
+        const std::vector<char> bmp((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        Require(bmp.size() > Header, path.string() + " holds no picture");
+        std::uint32_t width = 0;
+        std::int32_t height = 0;
+        std::memcpy(&width, bmp.data() + 18, sizeof(width));
+        std::memcpy(&height, bmp.data() + 22, sizeof(height));
+        if (width != size.first || height != -static_cast<std::int32_t>(size.second)) continue;
+        Require(bmp.size() == Header + static_cast<std::size_t>(size.first) * size.second * 4u, path.string() + " does not hold the window's pixels");
+        for (std::uint32_t y = 8; y < Height - 8; y += 4) {
+            for (std::uint32_t x = 8; x < 248; x += 4) {
+                const auto column = static_cast<std::size_t>(x) * size.first / Width;
+                const auto row = static_cast<std::size_t>(y) * size.second / Height;
+                const auto* pixel = reinterpret_cast<const unsigned char*>(bmp.data()) + Header + (row * size.first + column) * 4u;
+                Require(std::abs(static_cast<int>(pixel[0]) - static_cast<int>(x)) <= 2 && std::abs(static_cast<int>(pixel[1]) - static_cast<int>(y)) <= 2, path.string() + " does not show the buffer scaled to the window at " + std::to_string(x) + "," + std::to_string(y));
+            }
+        }
+        ++checked;
+    }
+    Require(checked != 0, "no layer picture has the resized window's size");
+}
+
 int Run(bool fileTrigger) {
     SetEnvironment("APS5_DUMP_FRAMES", "3");
     SetEnvironment("APS5_DUMP_SCALE", "1");
@@ -207,6 +233,10 @@ int Run(bool fileTrigger) {
     const auto screenshots = std::filesystem::current_path() / "screenshots";
     std::filesystem::create_directories(screenshots);
     SetEnvironment("ANYPS5_SCREENSHOTS", screenshots.string());
+    const auto layerPictures = std::filesystem::current_path() / "layer-pictures";
+    std::filesystem::create_directories(layerPictures);
+    SetEnvironment("APS5_METAL_LAYER_PICTURES", layerPictures.string());
+    SetEnvironment("APS5_METAL_LAYER_PICTURES_EVERY_MS", "1");
     const auto trigger = std::filesystem::current_path() / "screenshot.request";
     SetEnvironment("APS5_SCREENSHOT_TRIGGER", fileTrigger ? trigger.string() : "");
 
@@ -310,12 +340,14 @@ int Run(bool fileTrigger) {
         present(srgb);
     }
     RequireOnScreen(window, "the resized window");
+    const auto resized = DrawableSize(window);
 
     AgcDriverReleaseWindow_nid_postfix(window);
     LibcRunShutdown_nid_postfix();
     SDL_DestroyWindow(window);
     SDL_Quit();
 
+    CheckLayerPictures(layerPictures, resized);
     const auto dumps = ReadDumps();
     FindDump(dumps, ExpectedBgra8(), "SDR presentation of the 8-bit buffer");
     FindDump(dumps, sdrPq, "SDR presentation of the PQ buffer");

@@ -40,6 +40,7 @@ public:
 protected:
     InternalPass(const Context& context, std::string_view name, VkPipelineBindPoint point, std::span<const InternalBindingKind> bindings, std::uint32_t pushBytes);
 
+    void checkResources(std::span<const InternalBinding> bindings) const;
     void bindResources(VkCommandBuffer commands, std::span<const InternalBinding> bindings) const;
     void push(VkCommandBuffer commands, std::span<const std::byte> bytes) const;
 

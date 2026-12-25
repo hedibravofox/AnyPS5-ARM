@@ -365,7 +365,7 @@ void FrameGenerator::SubmitNewest(VkQueue queue, VkImage target, VkSemaphore don
     recordNewest(list.get(), target);
     const VkCommandBuffer commands = list.get();
     const Metal::SubmitPoint signal{done, 0};
-    slot = {queue, Graphics::SubmitTracked(queue, std::span(&commands, 1), std::span(&signal, 1))};
+    slot = {queue, Graphics::SubmitTracked(queue, std::span(&commands, 1), {}, std::span(&signal, 1))};
 }
 
 }

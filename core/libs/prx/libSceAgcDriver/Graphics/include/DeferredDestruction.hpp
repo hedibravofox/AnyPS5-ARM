@@ -31,7 +31,7 @@ bool DeferImageViewDestruction(VkDevice device, VkImageView view);
 bool DeferSamplerDestruction(VkDevice device, VkSampler sampler);
 PFN_vkFreeMemory DeferringNativeFreeMemory();
 PFN_vkQueueSubmit TrackedNativeQueueSubmit();
-Metal::QueueSerial SubmitTracked(VkQueue queue, std::span<const VkCommandBuffer> lists, std::span<const Metal::SubmitPoint> signals = {});
+Metal::QueueSerial SubmitTracked(VkQueue queue, std::span<const VkCommandBuffer> lists, std::span<const Metal::SubmitPoint> waits = {}, std::span<const Metal::SubmitPoint> signals = {});
 void ForgetSubmittedFence(VkFence fence);
 void ForgetQueue(VkQueue queue) noexcept;
 std::size_t DeferredObjects(VkDevice device);

@@ -331,11 +331,11 @@ PFN_vkQueueSubmit TrackedNativeQueueSubmit() {
     return &trackedNativeQueueSubmit;
 }
 
-Metal::QueueSerial SubmitTracked(VkQueue queue, std::span<const VkCommandBuffer> lists, std::span<const Metal::SubmitPoint> signals) {
-    if (!deferring()) return Metal::SubmitLists(queue, lists, {}, signals);
+Metal::QueueSerial SubmitTracked(VkQueue queue, std::span<const VkCommandBuffer> lists, std::span<const Metal::SubmitPoint> waits, std::span<const Metal::SubmitPoint> signals) {
+    if (!deferring()) return Metal::SubmitLists(queue, lists, waits, signals);
     Metal::QueueSerial serial;
     trackSubmission(queue, [&] {
-        serial = Metal::SubmitLists(queue, lists, {}, signals);
+        serial = Metal::SubmitLists(queue, lists, waits, signals);
         return Submitted{VK_NULL_HANDLE, serial, true};
     });
     return serial;

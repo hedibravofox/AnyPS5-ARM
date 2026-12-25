@@ -345,6 +345,12 @@ void ForgetSubmittedFence(VkFence fence) {
     forgetFence(fence);
 }
 
+void ForgetQueue(VkQueue queue) noexcept {
+    auto& state = registry();
+    std::lock_guard lock(state.mutex);
+    state.queues.erase(queue);
+}
+
 std::size_t DeferredObjects(VkDevice device) {
     auto& state = registry();
     std::lock_guard lock(state.mutex);

@@ -23,6 +23,7 @@ PFN_vkFreeMemory DeferringNativeFreeMemory();
 PFN_vkQueueSubmit TrackedNativeQueueSubmit();
 Metal::QueueSerial SubmitTracked(VkQueue queue, std::span<const VkCommandBuffer> lists);
 void ForgetSubmittedFence(VkFence fence);
+void ForgetQueue(VkQueue queue) noexcept;
 std::size_t DeferredObjects(VkDevice device);
 
 }

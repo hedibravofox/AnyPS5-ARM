@@ -228,6 +228,7 @@ void ImagesOutliveTheSubmissionsThatUseThem() {
 }
 
 AgcDriver::Metal::QueueSerial reachedSerial;
+std::vector<VkQueue> askedQueues;
 bool refuseSubmit = false;
 
 void DestroyedOnceTheSerialIsReached() {
@@ -238,7 +239,8 @@ void DestroyedOnceTheSerialIsReached() {
             serial = {7};
             return true;
         },
-        .reachedSerial = +[](VkQueue, AgcDriver::Metal::QueueSerial& serial) {
+        .reachedSerial = +[](VkQueue queue, AgcDriver::Metal::QueueSerial& serial) {
+            askedQueues.push_back(queue);
             serial = reachedSerial;
             return true;
         },
@@ -272,7 +274,21 @@ void DestroyedOnceTheSerialIsReached() {
     fenceResult = VK_SUCCESS;
     DestroyDeferredAtIdle(context);
     Expect(threw && events.empty() && DeferredObjects(device) == 1, "a refused submission did not throw, or left the queue counted as idle");
+    SubmitTracked(context.queue, std::span(&list, 1));
     DestroyDeferredObjects(device);
+    ForgetQueue(context.queue);
+    const auto later = Handle<VkDevice>(0x141);
+    auto laterContext = ContextFor(later, DeferDestructionToIdle(later, mockProc));
+    laterContext.queue = Handle<VkQueue>(0x901);
+    SubmitTracked(laterContext.queue, std::span(&list, 1));
+    Expect(DeferBufferDestruction(later, Handle<VkBuffer>(0x73)), "a later device's buffer was not deferred");
+    events.clear();
+    askedQueues.clear();
+    DestroyDeferredAtIdle(laterContext);
+    Expect(askedQueues == std::vector<VkQueue>{laterContext.queue}, "the queue of a closed device was asked for its serial");
+    Expect(events == std::vector<std::string>{"buffer 115 on 321"}, "a later device's buffer was not destroyed once its own queue was idle");
+    DestroyDeferredObjects(later);
+    ForgetQueue(laterContext.queue);
     fenceResult = VK_NOT_READY;
 }
 

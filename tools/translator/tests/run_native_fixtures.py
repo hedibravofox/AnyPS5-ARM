@@ -125,30 +125,25 @@ LINKED_MODULES = {"module-start": MODULE_START, "module-unwind": MODULE_UNWIND, 
 PACKAGED = {"module-start-packaged": MODULE_START}
 
 
-def package(build, libraries, directory, table):
+def package(build, directory, table):
     """Translates and links the fixture with the steps that package a title, the larger modules in
     parts; `table` stands for the host call plans, which take minutes to write for the whole
     engine."""
-    work, engine_run = directory / "package", package_native_title.run
+    work = directory / "package"
     (work / "inputs").mkdir(parents=True)
     modules = [{"name": name, "elf": f"{name}.elf"} for name in ("eboot", *PACKAGED[directory.name])]
     for module in modules:
         shutil.copy2(directory / module["elf"], work / "inputs")
     (work / "title.json").write_text(json.dumps({"titleId": "FIXTURE", "modules": modules}))
 
-    def run(*command, **options):
-        if any(str(part).endswith("host_abi.py") for part in command):
-            return shutil.copy2(table.with_suffix(".c"), command[2])
-        return engine_run(*command, **options)
-
     steps = io.StringIO()
-    with mock.patch.object(package_native_title, "run", run), mock.patch.object(package_native_title, "MODULE_SHARD_CODE", 64), contextlib.redirect_stdout(steps):
+    with mock.patch.object(package_native_title, "MODULE_SHARD_CODE", 64), contextlib.redirect_stdout(steps):
         if package_native_title.translate(argparse.Namespace(work=work, translator=build, jobs=2, shards=2, min_free_gb=1)) != 0:
             return f"translation failed: {steps.getvalue()[-300:]}"
         if not any((work / "objects").glob("*-shard1.o")):
             return "no module was translated in parts"
         try:
-            package_native_title.link(argparse.Namespace(work=work, libs=directory / "libs", translator=build, build=libraries.resolve().parents[2], jobs=2, incomplete=False))
+            package_native_title.link(argparse.Namespace(work=work, libs=directory / "libs", translator=build, build=None, host_abi=table.with_suffix(".c"), jobs=2, incomplete=False))
         except (package_native_title.Failure, subprocess.CalledProcessError) as error:
             return f"link failed: {error}"
     shutil.copy2(work / "link" / "eboot", directory / "eboot")
@@ -207,7 +202,7 @@ def translate_and_run(build, libraries, directory, expected_exit, expected_outpu
         if (error := link_modules(build, directory, table)) is not None:
             return error
     elif directory.name in PACKAGED:
-        if (error := package(build, libraries, directory, table)) is not None:
+        if (error := package(build, directory, table)) is not None:
             return error
     else:
         subprocess.run(["clang++", "-arch", "arm64", str(directory / "guest.o"), str(table), str(build / "libaps5-translator-runtime.a"),

@@ -1,4 +1,6 @@
 #include "prx/libSceAgcDriver/Execution/include/MslDrawVerifier.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalImages.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MslReference.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
@@ -163,9 +165,8 @@ struct Copies {
     std::vector<std::uint64_t> modules;
 };
 
-void Barrier(const Context& context, VkCommandBuffer commands) {
-    const VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
-    context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier")(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+void Barrier(VkCommandBuffer commands) {
+    Metal::MemoryBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
 }
 
 VkBufferImageCopy Region(const Plane& plane) {
@@ -176,20 +177,20 @@ VkBufferImageCopy Region(const Plane& plane) {
     return region;
 }
 
-void CopySamples(const Context& context, VkCommandBuffer commands, VkImage source, std::uint32_t sourceLayer, VkImage destination, std::uint32_t destinationLayer, const SampledAttachment& attachment) {
+void CopySamples(VkCommandBuffer commands, VkImage source, std::uint32_t sourceLayer, VkImage destination, std::uint32_t destinationLayer, const SampledAttachment& attachment) {
     VkImageCopy region{};
     region.srcSubresource = {attachment.aspects, 0u, sourceLayer, 1u};
     region.dstSubresource = {attachment.aspects, 0u, destinationLayer, 1u};
     region.extent = {attachment.extent.width, attachment.extent.height, 1u};
-    context.Function<PFN_vkCmdCopyImage>("vkCmdCopyImage")(commands, source, VK_IMAGE_LAYOUT_GENERAL, destination, VK_IMAGE_LAYOUT_GENERAL, 1u, &region);
+    Metal::CopyImage(commands, source, destination, std::span(&region, 1));
 }
 
 void ToBuffer(const VerifiedDraw& draw, VerifiedRecording& recording, const Copies& copies, const Buffer& buffer) {
     const auto commands = recording.Commands();
     const bool first = &buffer == copies.pre.get();
-    Barrier(draw.context, commands);
-    for (const auto& attachment : copies.sampled) CopySamples(draw.context, commands, attachment.image, attachment.layer, (first ? attachment.before : attachment.after)->Image(), 0u, attachment);
-    if (!copies.sampled.empty()) Barrier(draw.context, commands);
+    Barrier(commands);
+    for (const auto& attachment : copies.sampled) CopySamples(commands, attachment.image, attachment.layer, (first ? attachment.before : attachment.after)->Image(), 0u, attachment);
+    if (!copies.sampled.empty()) Barrier(commands);
     for (const auto& plane : copies.planes) {
         if (plane.samples != 1u) {
             const auto elements = plane.extent.width * plane.extent.height * plane.samples;
@@ -197,20 +198,20 @@ void ToBuffer(const VerifiedDraw& draw, VerifiedRecording& recording, const Copi
             continue;
         }
         const auto region = Region(plane);
-        draw.context.Function<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer")(commands, plane.image, VK_IMAGE_LAYOUT_GENERAL, buffer.Handle(), 1, &region);
+        Metal::CopyImageToBuffer(commands, plane.image, buffer.Handle(), std::span(&region, 1));
     }
-    Barrier(draw.context, commands);
+    Barrier(commands);
 }
 
 void FromBuffer(const VerifiedDraw& draw, VerifiedRecording& recording, const Copies& copies, const Buffer& buffer) {
     const auto commands = recording.Commands();
-    for (const auto& attachment : copies.sampled) CopySamples(draw.context, commands, attachment.before->Image(), 0u, attachment.image, attachment.layer, attachment);
+    for (const auto& attachment : copies.sampled) CopySamples(commands, attachment.before->Image(), 0u, attachment.image, attachment.layer, attachment);
     for (const auto& plane : copies.planes) {
         if (plane.samples != 1u) continue;
         const auto region = Region(plane);
-        draw.context.Function<PFN_vkCmdCopyBufferToImage>("vkCmdCopyBufferToImage")(commands, buffer.Handle(), plane.image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+        Metal::CopyBufferToImage(commands, buffer.Handle(), plane.image, std::span(&region, 1));
     }
-    Barrier(draw.context, commands);
+    Barrier(commands);
 }
 
 std::vector<ReferenceTarget> Targets(const Copies& copies) {
@@ -356,13 +357,12 @@ std::shared_ptr<Graphics::Buffer> RecordReferenceRestore(const Graphics::Context
     auto kept = std::make_shared<Graphics::Buffer>(context, restore.bytes.size(), usage);
     std::memcpy(kept->Bytes().data(), restore.bytes.data(), restore.bytes.size());
     auto patched = std::make_shared<Graphics::Buffer>(context, before.Size(), usage);
-    const auto copy = context.Function<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer");
     const VkBufferCopy whole{0, 0, before.Size()};
-    copy(commands, before.Handle(), patched->Handle(), 1, &whole);
-    Barrier(context, commands);
+    Metal::CopyBuffer(commands, before.Handle(), patched->Handle(), std::span(&whole, 1));
+    Barrier(commands);
     std::vector<VkBufferCopy> regions;
     for (const auto& part : restore.copies) regions.push_back({part.source, part.destination, part.bytes});
-    copy(commands, kept->Handle(), patched->Handle(), static_cast<std::uint32_t>(regions.size()), regions.data());
+    Metal::CopyBuffer(commands, kept->Handle(), patched->Handle(), regions);
     keep(kept);
     keep(patched);
     return patched;

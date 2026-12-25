@@ -1362,7 +1362,6 @@ Recorder::Recorder(const Context& context, bool timelineSemaphores) : context(co
         beginCommandBuffer = NativeFunction<PFN_vkBeginCommandBuffer>(context, "vkBeginCommandBuffer");
         endCommandBuffer = NativeFunction<PFN_vkEndCommandBuffer>(context, "vkEndCommandBuffer");
         queueSubmit = NativeFunction<PFN_vkQueueSubmit>(context, "vkQueueSubmit");
-        cmdPipelineBarrier = context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier");
     }
     if (!timelineSemaphores) return;
     // The timeline starts at 0 and every Submit signals its serial (1, 2, ...): a value that only
@@ -3259,7 +3258,6 @@ void Recorder::endSamples(Batch& batch) {
 void Recorder::foldSamples(Batch& batch, VkDeviceAddress target, std::uint32_t blocks) {
     const auto commands = batch.commands;
     const auto copy = [this](VkCommandBuffer target, VkQueryPool pool, std::uint32_t first, std::uint32_t count, VkBuffer destination, VkDeviceSize offset, VkDeviceSize stride, VkQueryResultFlags flags) { CopyQueryPoolResults(context, target, pool, first, count, destination, offset, stride, flags); };
-    const auto bindCompute = context.ComputeBinding();
     std::size_t done = 0;
     do {
         const auto count = static_cast<std::uint32_t>(std::min<std::size_t>(SampleFoldCapacity, pendingSamples.size() - done));
@@ -3272,7 +3270,7 @@ void Recorder::foldSamples(Batch& batch, VkDeviceAddress target, std::uint32_t b
         done += count;
         const bool last = done == pendingSamples.size();
         recordBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-        bindCompute(commands, samplePipeline);
+        context.BindComputePipeline(commands, samplePipeline);
         struct {
             VkDeviceAddress counter;
             VkDeviceAddress target;

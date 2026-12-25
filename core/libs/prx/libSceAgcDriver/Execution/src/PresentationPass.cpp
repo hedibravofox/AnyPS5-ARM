@@ -7,6 +7,7 @@
 #include "prx/libSceAgcDriver/Execution/include/DisplayFormat.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PqToSdr.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalCompute.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RenderCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/shaders/PresentationPassFrag_msl.h"
@@ -307,9 +308,9 @@ void PresentationPass::draw(VkCommandBuffer commands, const Slot& slot, VkImageV
     state.BindPipeline(context, drawing, 0);
     state.SetViewport(context, {0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f});
     state.SetScissor(context, scissor);
-    context.Function<PFN_vkCmdBindDescriptorSets>("vkCmdBindDescriptorSets")(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &slot.set, 0, nullptr);
-    context.Function<PFN_vkCmdPushConstants>("vkCmdPushConstants")(commands, pipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(parameters), parameters);
-    context.Function<PFN_vkCmdDraw>("vkCmdDraw")(commands, 3, 1, 0, 0);
+    Metal::BindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, 0, std::span(&slot.set, 1));
+    Metal::PushConstants(commands, 0, std::as_bytes(std::span(parameters)));
+    Metal::Draw(commands, 3, 1, 0, 0);
     Graphics::RecordEndRenderPass(context, commands);
 }
 

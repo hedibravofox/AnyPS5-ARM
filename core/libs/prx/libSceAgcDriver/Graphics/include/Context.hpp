@@ -119,72 +119,6 @@ private:
     const char* value;
 };
 
-template<typename TFunction>
-class TrackedFunction {
-public:
-    TrackedFunction& operator=(TFunction bound) {
-        function = bound;
-        return *this;
-    }
-
-    TFunction Bound() const { return function; }
-
-private:
-    friend struct Context;
-    TFunction function = nullptr;
-};
-
-// Device entry points resolved once per device (VulkanDevice's State fills it after setup): the
-// loader's vkGetDeviceProcAddr is a name lookup under its global mutex per call, paid at every
-// record site otherwise. Null members (tests, APS5_NO_PROC_TABLE=1) resolve per call (Resolved).
-struct DeviceFunctions {
-    PFN_vkCmdPipelineBarrier cmdPipelineBarrier = nullptr;
-    PFN_vkCmdCopyBuffer cmdCopyBuffer = nullptr;
-    PFN_vkCmdUpdateBuffer cmdUpdateBuffer = nullptr;
-    PFN_vkCmdFillBuffer cmdFillBuffer = nullptr;
-    TrackedFunction<PFN_vkCmdBindPipeline> cmdBindPipeline;
-    PFN_vkCmdBindDescriptorSets cmdBindDescriptorSets = nullptr;
-    PFN_vkCmdPushConstants cmdPushConstants = nullptr;
-    PFN_vkCmdPushDescriptorSetKHR cmdPushDescriptorSet = nullptr;
-    PFN_vkCmdDispatch cmdDispatch = nullptr;
-    PFN_vkCmdDispatchIndirect cmdDispatchIndirect = nullptr;
-    TrackedFunction<PFN_vkCmdSetViewport> cmdSetViewport;
-    TrackedFunction<PFN_vkCmdSetScissor> cmdSetScissor;
-    TrackedFunction<PFN_vkCmdSetDepthBounds> cmdSetDepthBounds;
-    TrackedFunction<PFN_vkCmdSetDepthBias> cmdSetDepthBias;
-    TrackedFunction<PFN_vkCmdSetCullModeEXT> cmdSetCullMode;
-    TrackedFunction<PFN_vkCmdSetFrontFaceEXT> cmdSetFrontFace;
-    TrackedFunction<PFN_vkCmdSetDepthTestEnableEXT> cmdSetDepthTestEnable;
-    TrackedFunction<PFN_vkCmdSetDepthBiasEnableEXT> cmdSetDepthBiasEnable;
-    TrackedFunction<PFN_vkCmdSetDepthWriteEnableEXT> cmdSetDepthWriteEnable;
-    TrackedFunction<PFN_vkCmdSetDepthCompareOpEXT> cmdSetDepthCompareOp;
-    TrackedFunction<PFN_vkCmdSetDepthBoundsTestEnableEXT> cmdSetDepthBoundsTestEnable;
-    TrackedFunction<PFN_vkCmdSetStencilTestEnableEXT> cmdSetStencilTestEnable;
-    TrackedFunction<PFN_vkCmdSetStencilOpEXT> cmdSetStencilOp;
-    TrackedFunction<PFN_vkCmdSetStencilCompareMask> cmdSetStencilCompareMask;
-    TrackedFunction<PFN_vkCmdSetStencilWriteMask> cmdSetStencilWriteMask;
-    TrackedFunction<PFN_vkCmdSetStencilReference> cmdSetStencilReference;
-    PFN_vkCmdBindVertexBuffers cmdBindVertexBuffers = nullptr;
-    PFN_vkCmdBindIndexBuffer cmdBindIndexBuffer = nullptr;
-    PFN_vkCmdDraw cmdDraw = nullptr;
-    PFN_vkCmdDrawIndexed cmdDrawIndexed = nullptr;
-    PFN_vkCmdDrawIndirect cmdDrawIndirect = nullptr;
-    PFN_vkCmdDrawIndexedIndirect cmdDrawIndexedIndirect = nullptr;
-    PFN_vkCmdCopyBufferToImage cmdCopyBufferToImage = nullptr;
-    PFN_vkCmdCopyImageToBuffer cmdCopyImageToBuffer = nullptr;
-    PFN_vkCmdClearColorImage cmdClearColorImage = nullptr;
-    PFN_vkUpdateDescriptorSets updateDescriptorSets = nullptr;
-    PFN_vkAllocateDescriptorSets allocateDescriptorSets = nullptr;
-    PFN_vkCreateBuffer createBuffer = nullptr;
-    PFN_vkDestroyBuffer destroyBuffer = nullptr;
-    PFN_vkGetBufferMemoryRequirements getBufferMemoryRequirements = nullptr;
-    PFN_vkBindBufferMemory bindBufferMemory = nullptr;
-    PFN_vkAllocateMemory allocateMemory = nullptr;
-    PFN_vkFreeMemory freeMemory = nullptr;
-    PFN_vkMapMemory mapMemory = nullptr;
-    PFN_vkUnmapMemory unmapMemory = nullptr;
-};
-
 // Per-thread count of vkGetDeviceProcAddr lookups made through Context::Function (the [vk] line).
 std::uint64_t& DeviceProcLookups();
 
@@ -267,8 +201,6 @@ struct Context {
     // (VulkanDevice's State::copiedWriters; the draw counterpart is DrawCopiedWriters): an indirect
     // draw whose records one of them produces reads them on the CPU. Null in tests.
     const std::vector<std::shared_ptr<ShaderResources>>* copiedWriters = nullptr;
-    // The device's resolved entry points (see DeviceFunctions); null until the device set up.
-    const DeviceFunctions* functions = nullptr;
     // VK_EXT_descriptor_indexing with non-uniform sampled/storage image array indexing enabled
     // (bindless image tables in graphics stages).
     bool descriptorIndexing = false;
@@ -335,31 +267,8 @@ struct Context {
         return lookup<TFunction>(name.Value());
     }
 
-    // The table's entry point, or a per-call lookup while the table is absent or lacks it.
-    template<typename TFunction>
-    TFunction Resolved(TFunction DeviceFunctions::*member, FunctionName name) const {
-        if (functions != nullptr && functions->*member != nullptr) return functions->*member;
-        return lookup<TFunction>(name.Value());
-    }
-
-    class ComputeBinder {
-    public:
-        void operator()(VkCommandBuffer commands, VkPipeline pipeline) const {
-            Metal::BindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-        }
-
-    private:
-        friend struct Context;
-        explicit ComputeBinder(PFN_vkCmdBindPipeline function) : bind(function) {}
-        PFN_vkCmdBindPipeline bind;
-    };
-
-    ComputeBinder ComputeBinding() const {
-        return ComputeBinder(tracked(&DeviceFunctions::cmdBindPipeline, "vkCmdBindPipeline"));
-    }
-
     void BindComputePipeline(VkCommandBuffer commands, VkPipeline pipeline) const {
-        ComputeBinding()(commands, pipeline);
+        Metal::BindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     }
 
     std::uint32_t MemoryType(std::uint32_t mask, VkMemoryPropertyFlags flags) const {
@@ -467,7 +376,6 @@ struct Context {
 
 private:
     friend class CommandState;
-    friend void FillDeviceFunctions(const Context& context, DeviceFunctions& functions);
 
     template<typename TFunction>
     TFunction lookup(const char* name) const {
@@ -476,12 +384,6 @@ private:
         const auto function = reinterpret_cast<TFunction>(deviceProc(device, name));
         if (function == nullptr) throw std::runtime_error(std::string("AGC graphics: missing Vulkan function: ") + name);
         return function;
-    }
-
-    template<typename TFunction>
-    TFunction tracked(TrackedFunction<TFunction> DeviceFunctions::*member, const char* name) const {
-        if (functions != nullptr && (functions->*member).function != nullptr) return (functions->*member).function;
-        return lookup<TFunction>(name);
     }
 };
 

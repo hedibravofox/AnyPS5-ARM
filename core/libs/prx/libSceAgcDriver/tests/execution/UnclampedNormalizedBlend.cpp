@@ -447,7 +447,6 @@ struct RecoveryAtImageCreation {
         resolver = base.deviceProc;
         auto context = base;
         context.deviceProc = resolve;
-        context.functions = nullptr;
         return context;
     }
 

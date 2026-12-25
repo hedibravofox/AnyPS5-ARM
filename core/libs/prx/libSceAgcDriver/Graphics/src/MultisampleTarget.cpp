@@ -463,7 +463,7 @@ public:
                 region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
                 region.dstSubresource = region.srcSubresource;
                 region.extent = {target.extent.width, target.extent.height, 1};
-                context.Function<PFN_vkCmdCopyImage>("vkCmdCopyImage")(commands, image, VK_IMAGE_LAYOUT_GENERAL, columnSnapshot.image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+                Metal::CopyImage(commands, image, columnSnapshot.image, std::span(&region, 1));
                 RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
                 for (std::uint64_t offset = 0; offset < bytes; offset += stride) {
                     const auto count = std::min<std::uint64_t>(stride, bytes - offset);
@@ -473,7 +473,7 @@ public:
                 VkBufferImageCopy columnsRegion{};
                 columnsRegion.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
                 columnsRegion.imageExtent = {target.extent.width * target.samples, target.extent.height, 1};
-                context.Function<PFN_vkCmdCopyBufferToImage>("vkCmdCopyBufferToImage")(commands, columnBuffer->Handle(), columns.image, VK_IMAGE_LAYOUT_GENERAL, 1, &columnsRegion);
+                Metal::CopyBufferToImage(commands, columnBuffer->Handle(), columns.image, std::span(&columnsRegion, 1));
                 RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
                 if (recorder != nullptr) {
                     recorder->Keep(columnBuffer, columnBuffer->Size());
@@ -675,7 +675,7 @@ public:
             VkBufferImageCopy region{};
             region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             region.imageExtent = {width, target.extent.height, 1};
-            context.Function<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer")(commands, columns.image, VK_IMAGE_LAYOUT_GENERAL, columnBuffer->Handle(), 1, &region);
+            Metal::CopyImageToBuffer(commands, columns.image, columnBuffer->Handle(), std::span(&region, 1));
             RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
             if (recorder != nullptr) recorder->Keep(columnBuffer, columnBuffer->Size());
             upload = RecordMultisampleColorUpload(context, commands, image, elementFormat, target.extent, target.samples, target.elementBytes, *columnBuffer, columnStride(), recorder);

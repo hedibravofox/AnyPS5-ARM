@@ -4012,18 +4012,15 @@ public:
         std::map<std::pair<std::uint32_t, std::uint32_t>, VkDescriptorImageInfo> images;
         std::map<std::pair<VkDescriptorSet, std::uint32_t>, std::uint32_t> written;
     };
-    explicit DescriptorUpdates(Context& context) : context(context), previous(context.functions),
+    explicit DescriptorUpdates(const Context& context) :
         update(context.Function<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets")) {
         Require(active == nullptr, "nested descriptor update capture");
-        if (previous != nullptr) functions = *previous;
         functions.updateDescriptorSets = captureUpdate;
-        context.functions = &functions;
         observedBefore = ObservedFunctions().exchange(&functions);
         active = this;
     }
     ~DescriptorUpdates() {
         ObservedFunctions().store(observedBefore);
-        context.functions = previous;
         active = nullptr;
     }
     std::vector<Contents> calls;
@@ -4045,11 +4042,9 @@ private:
         active->copies += copyCount;
         active->update(device, count, writes, copyCount, copies);
     }
-    Context& context;
-    const DeviceFunctions* previous;
-    DeviceFunctions functions{};
+    ObservedCommands functions{};
     PFN_vkUpdateDescriptorSets update;
-    const DeviceFunctions* observedBefore = nullptr;
+    const ObservedCommands* observedBefore = nullptr;
     static inline DescriptorUpdates* active = nullptr;
 };
 
@@ -12619,9 +12614,8 @@ VKAPI_ATTR void VKAPI_CALL countingBind(VkCommandBuffer commands, VkPipelineBind
 void firstSampleCopyTrackingTest(const Device& device) {
     auto context = device.GetContext();
     uncountedRealBind = reinterpret_cast<PFN_vkCmdBindPipeline>(context.deviceProc(context.device, "vkCmdBindPipeline"));
-    DeviceFunctions hooks;
+    ObservedCommands hooks;
     hooks.cmdBindPipeline = countingBind;
-    context.functions = &hooks;
     const ObservedFunctionsScope observing(&hooks);
     const bool suppressing = std::getenv("APS5_NO_STATE_SUPPRESSION") == nullptr;
     VkImageCreateInfo imageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -12930,7 +12924,6 @@ void graphicsStateTests(const Device& device) {
     const bool suppressing = std::getenv("APS5_NO_STATE_SUPPRESSION") == nullptr;
     auto context = device.GetContext();
     const auto hooks = stateFunctions();
-    context.functions = &hooks;
     const ObservedFunctionsScope observing(&hooks);
     statePipelines.clear();
     stateLog.clear();

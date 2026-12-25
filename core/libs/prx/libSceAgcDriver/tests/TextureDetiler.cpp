@@ -194,20 +194,14 @@ void RunTextureDetilerTests(const Context& context, const TextureDetilerTestAcce
     }
 
     {
-        DeviceFunctions table{};
-        table.cmdBindPipeline = reinterpret_cast<PFN_vkCmdBindPipeline>(context.deviceProc(context.device, "vkCmdBindPipeline"));
-        table.cmdPushConstants = context.Function<PFN_vkCmdPushConstants>("vkCmdPushConstants");
-        table.cmdDispatch = context.Function<PFN_vkCmdDispatch>("vkCmdDispatch");
-        auto tabled = context;
-        tabled.functions = &table;
-        TextureDetiler cached(tabled);
+        TextureDetiler cached(context);
         cached.Dispatch(commands, TextureTileMode::kStandard4KB, 4, source, 20, destination, 40, layout, 0);
         const auto before = DeviceProcLookups();
         cached.Dispatch(commands, TextureTileMode::kStandard4KB, 4, source, 20, destination, 40, layout, 0);
         const auto lookups = DeviceProcLookups() - before;
-        Require(lookups == 0, "a detile dispatch looked up " + std::to_string(lookups) + " Vulkan functions by name while the device's function table holds them");
-        const auto tabledCapture = access.lastDispatch();
-        Require(tabledCapture.groupsX == 3 && tabledCapture.groupsY == 2 && tabledCapture.groupsZ == 1, "a detile dispatch through the device's function table recorded the wrong group counts");
+        Require(lookups == 0, "a detile dispatch looked up " + std::to_string(lookups) + " Vulkan functions by name");
+        const auto repeated = access.lastDispatch();
+        Require(repeated.groupsX == 3 && repeated.groupsY == 2 && repeated.groupsZ == 1, "a repeated detile dispatch recorded the wrong group counts");
     }
 
     reject([&] { detiler.Dispatch(VK_NULL_HANDLE, TextureTileMode::kStandard4KB, 4, source, 0, destination, 0, layout, 0); }, "active command buffer");

@@ -168,7 +168,6 @@ void meshWindowHostFallback(const Context& context, std::uint32_t memoryTypes) {
     drain(context);
     const auto baseline = MemoryAccounting::Read(context.device).allocations.size();
     auto refusing = context;
-    refusing.functions = nullptr;
     realDeviceProc = context.deviceProc;
     refusedMemory = &context.memory;
     refusedAllocations = 0;
@@ -191,7 +190,6 @@ std::uint32_t meshWindowAccounting(const Context& context) {
     const auto baseline = MemoryAccounting::Read(context.device).allocations.size();
     const auto bytes = (static_cast<std::uint64_t>(ShaderRecompiler::MeshWindowHeaderDwords) + static_cast<std::uint64_t>(ShaderRecompiler::MeshWindowSlots) * ShaderRecompiler::MeshWindowSlotDwords) * 4ull;
     auto recording = context;
-    recording.functions = nullptr;
     realDeviceProc = context.deviceProc;
     meshWindowMemoryTypes = 0;
     recording.deviceProc = recordingDeviceProc;

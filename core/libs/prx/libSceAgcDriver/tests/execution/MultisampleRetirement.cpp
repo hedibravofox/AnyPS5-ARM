@@ -276,7 +276,6 @@ public:
         realClearColorImage = context.Function<PFN_vkCmdClearColorImage>("vkCmdClearColorImage");
         realCopyImage = context.Function<PFN_vkCmdCopyImage>("vkCmdCopyImage");
         context.deviceProc = CountingDeviceProc;
-        context.functions = nullptr;
     }
 
     ~Run() { Clear(); }

@@ -8,7 +8,7 @@ Use your phone as a DualSense for the PS5 games [AnyPS5-ARM](https://github.com/
 
 ## What it does
 
-- **Connects by itself.** The phone finds AnyPS5.app on the same Wi-Fi. The first time, the Mac asks once whether to allow it and both show the same four-digit code; after that it connects with no question. When nothing is found, the Mac's address can be typed in.
+- **Connects by itself.** The phone finds AnyPS5 for Mac on the same Wi-Fi. The first time, the Mac asks once whether to allow it and both show the same four-digit code; after that it connects with no question. When nothing is found, the Mac's address can be typed in.
 - **Launcher mode.** The Mac's games, with their icons, over the selected one's background. Picking a game on the phone picks it on the Mac, and the other way round. **Play** does on the Mac what Play does there (unlock, update or start); **Back to Game** and **Close Game** work while one plays, and starting another game stops the one playing first. The arrows, ✕, ○ and ≡ at the bottom right move around the launcher's own screen: menus, settings, panels.
 - **Several phones.** Up to four phones connect at once, one per player; a phone becomes a player the first time a button is pressed on it in the game. A new phone can pair while others are connected.
 - **The pad.** Both sticks, ✕ ○ □ △, L1 R1, L2 R2, the D-pad, Options and the touchpad, any number of them held at once. Sliding a finger on the touchpad moves the touch, a tap is a click and a finger held still clicks until it lifts; two fingers are two touches. A double tap on a stick holds L3 or R3. The latency from the touch to the game is shown on the phone and in the launcher. The pad takes over by itself when a game starts and gives the phone back to the launcher when it ends.
@@ -23,7 +23,7 @@ Use your phone as a DualSense for the PS5 games [AnyPS5-ARM](https://github.com/
 - **Language.** The phone uses the launcher's language when it has a file for it in `assets/l10n` (English and Turkish so far), else English. To add one, see [TRANSLATING.md](TRANSLATING.md).
 - The version is shown faintly in the bottom right corner.
 
-It needs AnyPS5.app with phone support, and games unlocked with it: a game unlocked before shows **Update available** and needs **Update and Play** once. [AnyPS5 Desktop](https://github.com/AnyTogether/AnyPS5-Desktop), the launcher for Windows and Linux (early preview), pairs with it too.
+It needs AnyPS5 for Mac with phone support, and games unlocked with it: a game unlocked before shows **Update available** and needs **Update and Play** once. [AnyPS5 Desktop](https://github.com/AnyTogether/AnyPS5-Desktop), the launcher for Windows and Linux (early preview), pairs with it too.
 
 ## AnyTogether
 
@@ -109,7 +109,7 @@ ANYPS5_SHOTS=build/shots flutter drive -d <device> --driver test_driver/integrat
 
 `--hidden` keeps that server off Bonjour and `ANYPS5_LAUNCHER` makes the app connect to it alone, so no other launcher on the network is reached. The screenshots land in `build/shots`.
 
-To feel the rumble and the light bar without a game, with the app in front on a phone connected to AnyPS5.app, run `python3 tool/rumble_test.py`: it plays a pretend game on the launcher's bridge and sends the large motor, the small one, a ramp, pulses and a red light bar. `python3 tool/motion_test.py` does the opposite while a game plays: it prints the phone's motion as the game gets it.
+To feel the rumble and the light bar without a game, with the app in front on a phone connected to AnyPS5 for Mac, run `python3 tool/rumble_test.py`: it plays a pretend game on the launcher's bridge and sends the large motor, the small one, a ramp, pulses and a red light bar. `python3 tool/motion_test.py` does the opposite while a game plays: it prints the phone's motion as the game gets it.
 
 ## Design
 

@@ -1,6 +1,6 @@
+#include "DeviceFeature.hpp"
 #include "MslText.hpp"
 #include "Recompiler.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -33,7 +33,7 @@ void require(bool condition, const std::string& message) {
 
 ShaderRecompiler::RecompileResult recompileProgram(std::span<const std::uint32_t> code, std::uint32_t threads, bool deviceScopeLdsMemoryBarriers, bool deviceAtomicWorkgroupMemoryBarriers = false, std::span<const std::uint32_t> userData = {}) {
     using namespace ShaderRecompiler;
-    const std::array<std::uint32_t, 3> capabilities{spv::CapabilityShader, spv::CapabilityInt64, spv::CapabilityGroupNonUniform};
+    const std::array<std::uint32_t, 3> capabilities{ShaderRecompiler::DeviceFeature::Shader, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::GroupNonUniform};
     const std::array<std::string_view, 1> extensions{"SPV_KHR_storage_buffer_storage_class"};
     RecompileRequest request{};
     request.shader = {ShaderStage::Compute, 0x20000u, code, 0, {}};

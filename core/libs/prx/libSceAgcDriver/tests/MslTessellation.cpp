@@ -1,6 +1,6 @@
+#include "DeviceFeature.hpp"
 #include "MslText.hpp"
 #include "Recompiler.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -56,7 +56,7 @@ alignas(256) constexpr std::array<std::uint32_t, 87> MergedHullCode{
 };
 
 alignas(256) constexpr std::array<std::uint16_t, 9> Indices{};
-constexpr std::array<std::uint32_t, 5> Capabilities{spv::CapabilityTessellation, spv::CapabilityDrawParameters, spv::CapabilityClipDistance, spv::CapabilityInt64, spv::CapabilityStorageImageWriteWithoutFormat};
+constexpr std::array<std::uint32_t, 5> Capabilities{ShaderRecompiler::DeviceFeature::Tessellation, ShaderRecompiler::DeviceFeature::DrawParameters, ShaderRecompiler::DeviceFeature::ClipDistance, ShaderRecompiler::DeviceFeature::Int64, ShaderRecompiler::DeviceFeature::StorageImageWriteWithoutFormat};
 
 ShaderRecompiler::RecompileResult Compile(ShaderStage stage, std::span<const std::uint32_t> code, std::uint32_t instances, bool mergedHull = false) {
     alignas(256) static std::array<std::uint32_t, 64> plainBuffer{};

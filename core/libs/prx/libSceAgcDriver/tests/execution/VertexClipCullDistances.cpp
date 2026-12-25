@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
@@ -187,7 +188,7 @@ int main() {
             std::printf("skipped, subgroup size %u cannot hold a wave32\n", device->Target().subgroupSize);
             return VulkanTestSkipped;
         }
-        const bool cullDistance = TargetHasCapability(device->Target(), spv::CapabilityCullDistance);
+        const bool cullDistance = TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::CullDistance);
         if (!cullDistance) std::puts("cull distance cases skipped, the device has no shaderCullDistance");
         const auto runs = [&](const Row& row) { return cullDistance || (row.control & CullDistanceEnables) == 0u; };
         for (const auto waveSize : {64u, 32u}) {

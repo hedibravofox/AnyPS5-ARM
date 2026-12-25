@@ -1,9 +1,9 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
 #include "ExecutionHelpers.hpp"
-#include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -113,7 +113,7 @@ void Run(AgcDriver::VulkanDevice& device, const std::optional<ShaderRecompiler::
     request.context.floatMode = floatMode;
     std::vector<std::uint32_t> capabilities(request.target.supportedCapabilities.begin(), request.target.supportedCapabilities.end());
     if (!nativeFloat16) {
-        std::erase(capabilities, static_cast<std::uint32_t>(spv::CapabilityFloat16));
+        std::erase(capabilities, ShaderRecompiler::DeviceFeature::Float16);
         request.target.supportedCapabilities = capabilities;
     }
     const auto result = ShaderRecompiler::Recompile(request);

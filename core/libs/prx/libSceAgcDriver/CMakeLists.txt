@@ -285,7 +285,6 @@ target_include_directories(libSceAgcDriver PRIVATE
         ${CMAKE_SOURCE_DIR}/3rdparty/FidelityFX-FSR/ffx-fsr
         ${CMAKE_SOURCE_DIR}/core/shader/recompiler/RdnaDecoder/include
         ${ANYPS5_VULKAN_HEADERS_INCLUDE_DIR}
-        ${ANYPS5_SPIRV_HEADERS_INCLUDE_DIR}
 )
 
 file(GLOB_RECURSE agcShaderCacheGuardSources CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -415,7 +414,6 @@ foreach(agcExecutionTestSource IN LISTS agcExecutionTestSources)
             $<TARGET_PROPERTY:shader_recompiler_agc_driver,INTERFACE_INCLUDE_DIRECTORIES>
             ${CMAKE_SOURCE_DIR}/core/shader/recompiler
             ${ANYPS5_VULKAN_HEADERS_INCLUDE_DIR}
-            ${ANYPS5_SPIRV_HEADERS_INCLUDE_DIR}
     )
     target_link_libraries(${agcExecutionTest} PRIVATE libSceAgcDriver SDL2-static libc)
     set_target_properties(${agcExecutionTest} PROPERTIES CXX_EXTENSIONS OFF)
@@ -512,8 +510,7 @@ if(BUILD_TESTING)
         target_include_directories(agc_guest_memory_lifetime_fixture PRIVATE
                 ${LIBS_INCLUDE_DIR}
                 ${CMAKE_SOURCE_DIR}/core/shader/recompiler
-                ${CMAKE_SOURCE_DIR}/3rdparty/Vulkan-Headers/include
-                ${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Headers/include)
+                ${CMAKE_SOURCE_DIR}/3rdparty/Vulkan-Headers/include)
         target_link_libraries(agc_guest_memory_lifetime_fixture PRIVATE libSceAgcDriver SDL2-static libc)
         add_dependencies(agc_guest_memory_lifetime_fixture relinker libkernel)
         set_target_properties(agc_guest_memory_lifetime_fixture PROPERTIES
@@ -636,7 +633,6 @@ target_include_directories(agc_oracle_support PUBLIC
         $<TARGET_PROPERTY:shader_recompiler_agc_driver,INTERFACE_INCLUDE_DIRECTORIES>
         ${CMAKE_SOURCE_DIR}/core/shader/recompiler
         ${ANYPS5_VULKAN_HEADERS_INCLUDE_DIR}
-        ${ANYPS5_SPIRV_HEADERS_INCLUDE_DIR}
 )
 target_link_libraries(agc_oracle_support PUBLIC libSceAgcDriver libc)
 set_target_properties(agc_oracle_support PROPERTIES CXX_EXTENSIONS OFF)

@@ -1,3 +1,4 @@
+#include "DeviceFeature.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
@@ -278,7 +279,7 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (TargetHasCapability(device->Target(), spv::CapabilityFloat64)) {
+        if (TargetHasCapability(device->Target(), ShaderRecompiler::DeviceFeature::Float64)) {
             Run(*device, device->Target(), Code, std::nullopt);
             Check(ExpectedIeee0, "no float mode", Results);
             Run(*device, device->Target(), Code, ShaderRecompiler::ShaderFloatMode{0xf0u, true, false, false});
@@ -294,7 +295,7 @@ int main() {
         }
         auto target = device->Target();
         std::vector<std::uint32_t> capabilities(target.supportedCapabilities.begin(), target.supportedCapabilities.end());
-        std::erase(capabilities, static_cast<std::uint32_t>(spv::CapabilityFloat64));
+        std::erase(capabilities, ShaderRecompiler::DeviceFeature::Float64);
         target.supportedCapabilities = capabilities;
         Run(*device, target, IntegerCode, std::nullopt);
         Check(ExpectedIeee0, "integer f64, no float mode", IntegerResults);

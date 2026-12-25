@@ -319,7 +319,7 @@ jobs:
     needs: eligibility
     if: needs.eligibility.outputs.launcher == 'true'
     # Liquid Glass (glassEffect) needs the macOS 26 SDK.
-    runs-on: macos-26
+    runs-on: ${{ needs.eligibility.outputs.own == 'true' && fromJSON('["self-hosted","macOS","ARM64","anyps5"]') || 'macos-26' }}
     timeout-minutes: 45
     defaults:
       run:
@@ -329,11 +329,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Select the newest Xcode
+        if: runner.environment == 'github-hosted'
         run: |
           xcode=$(ls -d /Applications/Xcode_*.app | grep -iv beta | sort -V | tail -1)
           sudo xcode-select -s "$xcode"
-          swift --version
+      # This fork's own Mac keeps its build and the packages in the runner's folder instead.
       - uses: actions/cache@v6.1.0
+        if: runner.environment == 'github-hosted'
         with:
           path: tools/macos/launcher/.build
           key: launcher-spm-${{ runner.os }}-${{ hashFiles('tools/macos/launcher/Package.resolved') }}-${{ github.sha }}
@@ -342,16 +344,16 @@ jobs:
       # against its fake host.
       - name: Fetch the emulator host's fixtures and fake host
         run: |
+          rm -rf "$RUNNER_TEMP/retro-host"
           git init -q "$RUNNER_TEMP/retro-host"
           git -C "$RUNNER_TEMP/retro-host" fetch -q --depth 1 "$RETRO_HOST_REPOSITORY" "$RETRO_HOST_COMMIT"
           git -C "$RUNNER_TEMP/retro-host" checkout -q FETCH_HEAD
           echo "ANYPS5_RETRO_HOST_CHECKOUT=$RUNNER_TEMP/retro-host" >> "$GITHUB_ENV"
+      # On this fork's own Mac the tests get their own home folder, and a sandbox keeps them from
+      # writing elsewhere, reaching other computers, asking for permissions and using the GPU.
       - name: Run the launcher's tests
         timeout-minutes: 35
-        run: |
-          skips=()
-          while read -r pattern _; do skips+=(--skip "$pattern"); done < <(grep -Ev '^(#|[[:space:]]*$)' "$GITHUB_WORKSPACE/.github/mac-ci/swift-test-skips.txt")
-          swift test --only-use-versions-from-resolved-file "${skips[@]}"
+        run: ../../../.github/mac-ci/launcher-tests.sh
 
   # ---------------------------------------------------------------- summary
 

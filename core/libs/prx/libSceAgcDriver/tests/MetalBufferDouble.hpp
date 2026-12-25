@@ -534,11 +534,8 @@ const AgcDriver::Metal::TestHooks* MockBufferHooks() {
             begin.renderArea.extent = {targets.width, targets.height};
             return RouteUnobservedCommand<PFN_vkCmdBeginRenderPass>(Proc, "vkCmdBeginRenderPass", commands, &begin, contents);
         },
-        .beginRenderPass = +[](VkCommandBuffer commands, const VkRenderPassBeginInfo& begin, VkSubpassContents contents) {
-            return RouteCommand<PFN_vkCmdBeginRenderPass>(Proc, "vkCmdBeginRenderPass", &AgcDriver::Graphics::DeviceFunctions::cmdBeginRenderPass, commands, &begin, contents);
-        },
         .endRenderPass = +[](VkCommandBuffer commands) {
-            return RouteCommand<PFN_vkCmdEndRenderPass>(Proc, "vkCmdEndRenderPass", &AgcDriver::Graphics::DeviceFunctions::cmdEndRenderPass, commands);
+            return RouteUnobservedCommand<PFN_vkCmdEndRenderPass>(Proc, "vkCmdEndRenderPass", commands);
         },
         .bindVertexBuffers = +[](VkCommandBuffer commands, std::uint32_t first, std::span<const VkBuffer> buffers, std::span<const VkDeviceSize> offsets) {
             return RouteCommand<PFN_vkCmdBindVertexBuffers>(Proc, "vkCmdBindVertexBuffers", &AgcDriver::Graphics::DeviceFunctions::cmdBindVertexBuffers, commands, first, static_cast<std::uint32_t>(buffers.size()), buffers.data(), offsets.data());
@@ -594,12 +591,6 @@ const AgcDriver::Metal::TestHooks* MockBufferHooks() {
         },
         .executeCommands = +[](VkCommandBuffer commands, std::span<const VkCommandBuffer> secondaries) {
             return RouteCommand<PFN_vkCmdExecuteCommands>(Proc, "vkCmdExecuteCommands", &AgcDriver::Graphics::DeviceFunctions::cmdExecuteCommands, commands, static_cast<std::uint32_t>(secondaries.size()), secondaries.data());
-        },
-        .beginRendering = +[](VkCommandBuffer commands, const VkRenderingInfo& rendering) {
-            return RouteCommand<PFN_vkCmdBeginRenderingKHR>(Proc, "vkCmdBeginRenderingKHR", &AgcDriver::Graphics::DeviceFunctions::cmdBeginRendering, commands, &rendering);
-        },
-        .endRendering = +[](VkCommandBuffer commands) {
-            return RouteCommand<PFN_vkCmdEndRenderingKHR>(Proc, "vkCmdEndRenderingKHR", &AgcDriver::Graphics::DeviceFunctions::cmdEndRendering, commands);
         },
         .drawMeshTasks = +[](VkCommandBuffer commands, std::uint32_t x, std::uint32_t y, std::uint32_t z) {
             return RouteUnobservedCommand<PFN_vkCmdDrawMeshTasksEXT>(Proc, "vkCmdDrawMeshTasksEXT", commands, x, y, z);

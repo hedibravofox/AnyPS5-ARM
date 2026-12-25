@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalRender.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
@@ -95,12 +96,10 @@ struct Surface {
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkImageView arrayView = VK_NULL_HANDLE;
-    VkRenderPass pass = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
     std::array<VkShaderModule, 2> modules{};
     std::vector<VkImageView> views;
-    std::vector<VkFramebuffer> framebuffers;
 
     Surface(const Context& context, VkFormat format, std::uint32_t elementBytes, std::uint32_t samples, std::uint32_t width = 17u, std::uint32_t height = 5u, std::uint32_t layers = 2u) : context(context), format(format), elementBytes(elementBytes), samples(samples), width(width), height(height), layers(layers) {
         try {
@@ -135,41 +134,12 @@ struct Surface {
             view.format = format;
             view.subresourceRange = {aspect, 0u, 1u, 0u, layers};
             Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &view, nullptr, &arrayView), "readback fixture array view");
-            VkAttachmentDescription attachment{};
-            attachment.format = format;
-            attachment.samples = info.samples;
-            attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-            attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-            attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-            attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-            attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            attachment.finalLayout = VK_IMAGE_LAYOUT_GENERAL;
-            const VkAttachmentReference reference{0u, VK_IMAGE_LAYOUT_GENERAL};
-            VkSubpassDescription subpass{};
-            subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-            if (depth) subpass.pDepthStencilAttachment = &reference;
-            else { subpass.colorAttachmentCount = 1u; subpass.pColorAttachments = &reference; }
-            VkRenderPassCreateInfo renderPass{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-            renderPass.attachmentCount = 1u;
-            renderPass.pAttachments = &attachment;
-            renderPass.subpassCount = 1u;
-            renderPass.pSubpasses = &subpass;
-            Check(context.Function<PFN_vkCreateRenderPass>("vkCreateRenderPass")(context.device, &renderPass, nullptr, &pass), "readback fixture render pass");
             views.resize(layers);
-            framebuffers.resize(layers);
             for (std::uint32_t layer = 0u; layer < layers; ++layer) {
                 view.viewType = VK_IMAGE_VIEW_TYPE_2D;
                 view.subresourceRange.baseArrayLayer = layer;
                 view.subresourceRange.layerCount = 1u;
                 Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &view, nullptr, &views[layer]), "readback fixture layer view");
-                VkFramebufferCreateInfo framebuffer{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-                framebuffer.renderPass = pass;
-                framebuffer.attachmentCount = 1u;
-                framebuffer.pAttachments = &views[layer];
-                framebuffer.width = width;
-                framebuffer.height = height;
-                framebuffer.layers = 1u;
-                Check(context.Function<PFN_vkCreateFramebuffer>("vkCreateFramebuffer")(context.device, &framebuffer, nullptr, &framebuffers[layer]), "readback fixture framebuffer");
             }
             modules[0] = CreateInternalShader(context, MULTISAMPLE_READBACK_VERT_MSL, {1u, 1u, 1u}, "readback fixture vertex shader", false);
             modules[1] = CreateInternalShader(context, depth ? MULTISAMPLE_READBACK_DEPTH_FRAG_MSL : MULTISAMPLE_READBACK_UINT_FRAG_MSL, {1u, 1u, 1u}, "readback fixture pixel shader", false);
@@ -222,7 +192,11 @@ struct Surface {
             graphics.pDepthStencilState = &depthState;
             graphics.pColorBlendState = &color;
             graphics.layout = pipelineLayout;
-            graphics.renderPass = pass;
+            VkPipelineRenderingCreateInfoKHR formats{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR};
+            formats.colorAttachmentCount = depth ? 0u : 1u;
+            formats.pColorAttachmentFormats = &info.format;
+            formats.depthAttachmentFormat = depth ? info.format : VK_FORMAT_UNDEFINED;
+            graphics.pNext = &formats;
             Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, context.pipelineCache, 1u, &graphics, nullptr, &pipeline), "readback fixture graphics pipeline");
         } catch (...) { Release(); throw; }
     }
@@ -235,8 +209,6 @@ struct Surface {
         if (pipeline) context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, pipeline, nullptr);
         if (pipelineLayout) context.Function<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout")(context.device, pipelineLayout, nullptr);
         for (const auto module : modules) if (module) context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, module, nullptr);
-        for (const auto framebuffer : framebuffers) if (framebuffer) context.Function<PFN_vkDestroyFramebuffer>("vkDestroyFramebuffer")(context.device, framebuffer, nullptr);
-        if (pass) context.Function<PFN_vkDestroyRenderPass>("vkDestroyRenderPass")(context.device, pass, nullptr);
         for (const auto view : views) if (view) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, view, nullptr);
         if (arrayView) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, arrayView, nullptr);
         if (image) context.Function<PFN_vkDestroyImage>("vkDestroyImage")(context.device, image, nullptr);
@@ -246,21 +218,23 @@ struct Surface {
     void Render() {
         CommandBatch batch(context);
         for (std::uint32_t layer = 0; layer < layers; ++layer) {
-            const VkClearValue clear{};
-            VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-            begin.renderPass = pass;
-            begin.framebuffer = framebuffers[layer];
-            begin.renderArea = {{0, 0}, {width, height}};
-            begin.clearValueCount = 1u;
-            begin.pClearValues = &clear;
+            const AgcDriver::Metal::PassTarget target{views[layer], format, VK_ATTACHMENT_LOAD_OP_CLEAR};
+            AgcDriver::Metal::PassTargets targets;
+            targets.width = width;
+            targets.height = height;
+            targets.samples = samples;
+            if (format == VK_FORMAT_D32_SFLOAT) targets.depth = target;
+            else targets.colors = {&target, 1u};
+            targets.stencilLoad = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            targets.stencilStore = VK_ATTACHMENT_STORE_OP_DONT_CARE;
             const std::array<std::uint32_t, 5> push{layer, width, height, samples, elementBytes};
-            context.Function<PFN_vkCmdBeginRenderPass>("vkCmdBeginRenderPass")(batch.Handle(), &begin, VK_SUBPASS_CONTENTS_INLINE);
+            AgcDriver::Metal::BeginPass(batch.Handle(), targets, VK_SUBPASS_CONTENTS_INLINE);
             CommandState state;
             state.Begin(batch.Handle(), false);
             state.BindPipeline(context, pipeline, 0);
             context.Function<PFN_vkCmdPushConstants>("vkCmdPushConstants")(batch.Handle(), pipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0u, sizeof(push), push.data());
             context.Function<PFN_vkCmdDraw>("vkCmdDraw")(batch.Handle(), 3u, 1u, 0u, 0u);
-            context.Function<PFN_vkCmdEndRenderPass>("vkCmdEndRenderPass")(batch.Handle());
+            AgcDriver::Metal::EndRenderPass(batch.Handle());
         }
         batch.SubmitAndWait();
     }

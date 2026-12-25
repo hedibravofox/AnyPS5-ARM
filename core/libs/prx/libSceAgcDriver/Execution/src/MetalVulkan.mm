@@ -950,10 +950,6 @@ constexpr char CreatePipelineCacheName[] = "vkCreatePipelineCache";
 constexpr char DestroyPipelineCacheName[] = "vkDestroyPipelineCache";
 constexpr char GetPipelineCacheDataName[] = "vkGetPipelineCacheData";
 constexpr char MergePipelineCachesName[] = "vkMergePipelineCaches";
-constexpr char CreateRenderPassName[] = "vkCreateRenderPass";
-constexpr char DestroyRenderPassName[] = "vkDestroyRenderPass";
-constexpr char CreateFramebufferName[] = "vkCreateFramebuffer";
-constexpr char DestroyFramebufferName[] = "vkDestroyFramebuffer";
 
 template<const char* Name, typename TFunction>
 std::pair<std::string_view, PFN_vkVoidFunction> RoutedEntry() {
@@ -1020,10 +1016,6 @@ PFN_vkVoidFunction NativeDeviceFunction(const char* name) {
         RoutedEntry<DestroyPipelineCacheName, PFN_vkDestroyPipelineCache>(),
         RoutedEntry<GetPipelineCacheDataName, PFN_vkGetPipelineCacheData>(),
         RoutedEntry<MergePipelineCachesName, PFN_vkMergePipelineCaches>(),
-        RoutedEntry<CreateRenderPassName, PFN_vkCreateRenderPass>(),
-        RoutedEntry<DestroyRenderPassName, PFN_vkDestroyRenderPass>(),
-        RoutedEntry<CreateFramebufferName, PFN_vkCreateFramebuffer>(),
-        RoutedEntry<DestroyFramebufferName, PFN_vkDestroyFramebuffer>(),
     };
     const auto found = natives.find(name);
     if (found == natives.end()) throw std::logic_error(std::string("Metal backend: no native device function ") + name);

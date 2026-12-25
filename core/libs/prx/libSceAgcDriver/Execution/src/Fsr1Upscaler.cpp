@@ -2,7 +2,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Fsr1Upscaler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/shaders/Fsr1Easu_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/Fsr1Rcas_msl.h"
@@ -12,7 +11,6 @@
 #include <stdexcept>
 #include <stdint.h>
 #include <string>
-#include <string_view>
 #include <utility>
 
 #define A_CPU 1
@@ -36,6 +34,8 @@ struct RcasConstants {
     std::array<std::uint32_t, 4> con;
     std::array<std::uint32_t, 2> size;
 };
+
+constexpr std::array<Graphics::InternalBindingKind, 2> Bindings{Graphics::InternalBindingKind::SampledImageWithSampler, Graphics::InternalBindingKind::StorageImage};
 
 std::uint32_t divideUp(std::uint32_t value, std::uint32_t by) {
     return (value + by - 1) / by;
@@ -72,7 +72,6 @@ Fsr1Upscaler::Fsr1Upscaler(const Graphics::Context& context, VkFormat destinatio
     if (narrow(destinationFormat) && supports(VK_FORMAT_R8G8B8A8_UNORM, WorkFeatures)) workFormat = VK_FORMAT_R8G8B8A8_UNORM;
     else if (supports(VK_FORMAT_R16G16B16A16_SFLOAT, WorkFeatures)) workFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
     else throw std::runtime_error("FSR 1: the device lacks a storage image format it can blit");
-    const bool wide = workFormat == VK_FORMAT_R16G16B16A16_SFLOAT;
     try {
         VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
         samplerInfo.magFilter = VK_FILTER_NEAREST;
@@ -81,41 +80,9 @@ Fsr1Upscaler::Fsr1Upscaler(const Graphics::Context& context, VkFormat destinatio
         samplerInfo.addressModeU = samplerInfo.addressModeV = samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         samplerInfo.maxLod = 0.0f;
         check(NativeFunction<PFN_vkCreateSampler>(context, "vkCreateSampler")(context.device, &samplerInfo, nullptr, &sampler), "vkCreateSampler");
-        const std::array<VkDescriptorSetLayoutBinding, 2> bindings{{{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}}};
-        VkDescriptorSetLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        layoutInfo.bindingCount = static_cast<std::uint32_t>(bindings.size());
-        layoutInfo.pBindings = bindings.data();
-        check(context.Function<PFN_vkCreateDescriptorSetLayout>("vkCreateDescriptorSetLayout")(context.device, &layoutInfo, nullptr, &setLayout), "vkCreateDescriptorSetLayout");
-        const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(EasuConstants)};
-        VkPipelineLayoutCreateInfo pipelineLayoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        pipelineLayoutInfo.setLayoutCount = 1;
-        pipelineLayoutInfo.pSetLayouts = &setLayout;
-        pipelineLayoutInfo.pushConstantRangeCount = 1;
-        pipelineLayoutInfo.pPushConstantRanges = &push;
-        check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &pipelineLayoutInfo, nullptr, &pipelineLayout), "vkCreatePipelineLayout");
-        const std::array<std::string_view, PassCount> code{FSR1_EASU_MSL, FSR1_RCAS_MSL};
-        for (std::size_t pass = 0; pass < PassCount; ++pass) {
-            modules[pass] = Graphics::CreateInternalShader(context, code[pass], {8, 8, 1}, "vkCreateShaderModule FSR 1");
-            VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-            pipelineInfo.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-            pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-            pipelineInfo.stage.module = modules[pass];
-            pipelineInfo.stage.pName = "main";
-            pipelineInfo.layout = pipelineLayout;
-            check(context.Function<PFN_vkCreateComputePipelines>("vkCreateComputePipelines")(context.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipelines[pass]), "vkCreateComputePipelines");
-        }
-        const std::array<VkDescriptorPoolSize, 2> sizes{{{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, PassCount}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, PassCount}}};
-        VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        poolInfo.maxSets = PassCount;
-        poolInfo.poolSizeCount = static_cast<std::uint32_t>(sizes.size());
-        poolInfo.pPoolSizes = sizes.data();
-        check(context.Function<PFN_vkCreateDescriptorPool>("vkCreateDescriptorPool")(context.device, &poolInfo, nullptr, &pool), "vkCreateDescriptorPool");
-        const std::array<VkDescriptorSetLayout, PassCount> layouts{setLayout, setLayout};
-        VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        allocate.descriptorPool = pool;
-        allocate.descriptorSetCount = PassCount;
-        allocate.pSetLayouts = layouts.data();
-        check(context.Function<PFN_vkAllocateDescriptorSets>("vkAllocateDescriptorSets")(context.device, &allocate, sets.data()), "vkAllocateDescriptorSets");
+        passes.reserve(2);
+        passes.emplace_back(context, Graphics::InternalComputeProgram{"FSR 1 EASU", FSR1_EASU_MSL, {8, 8, 1}, Bindings, sizeof(EasuConstants), {}});
+        passes.emplace_back(context, Graphics::InternalComputeProgram{"FSR 1 RCAS", FSR1_RCAS_MSL, {8, 8, 1}, Bindings, sizeof(RcasConstants), {}});
     } catch (...) {
         release();
         throw;
@@ -186,21 +153,7 @@ void Fsr1Upscaler::releaseImages() noexcept {
 
 void Fsr1Upscaler::release() noexcept {
     releaseImages();
-    for (auto& pipeline : pipelines) {
-        if (pipeline != VK_NULL_HANDLE) context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, pipeline, nullptr);
-        pipeline = VK_NULL_HANDLE;
-    }
-    for (auto& module : modules) {
-        if (module != VK_NULL_HANDLE) context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, module, nullptr);
-        module = VK_NULL_HANDLE;
-    }
-    if (pool != VK_NULL_HANDLE) context.Function<PFN_vkDestroyDescriptorPool>("vkDestroyDescriptorPool")(context.device, pool, nullptr);
-    pool = VK_NULL_HANDLE;
-    sets = {};
-    if (pipelineLayout != VK_NULL_HANDLE) context.Function<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout")(context.device, pipelineLayout, nullptr);
-    pipelineLayout = VK_NULL_HANDLE;
-    if (setLayout != VK_NULL_HANDLE) context.Function<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout")(context.device, setLayout, nullptr);
-    setLayout = VK_NULL_HANDLE;
+    passes.clear();
     if (sampler != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroySampler>(context, "vkDestroySampler")(context.device, sampler, nullptr);
     sampler = VK_NULL_HANDLE;
 }
@@ -217,16 +170,6 @@ void Fsr1Upscaler::Resize(VkExtent2D source, VkExtent2D target) {
         releaseImages();
         throw;
     }
-    const std::array<VkDescriptorImageInfo, 4> infos{{
-        {sampler, input.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, {VK_NULL_HANDLE, easu.view, VK_IMAGE_LAYOUT_GENERAL},
-        {sampler, easu.view, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, output.view, VK_IMAGE_LAYOUT_GENERAL}}};
-    std::array<VkWriteDescriptorSet, 4> writes{};
-    for (std::size_t index = 0; index < writes.size(); ++index) {
-        const bool sampled = index % 2 == 0;
-        writes[index] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sets[index / 2], static_cast<std::uint32_t>(index % 2), 0, 1,
-                         sampled ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &infos[index], nullptr, nullptr};
-    }
-    context.Function<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets")(context.device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
 }
 
 void Fsr1Upscaler::transition(VkCommandBuffer commands, VkImage image, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags fromStage, VkAccessFlags fromAccess, VkPipelineStageFlags toStage, VkAccessFlags toAccess) const {
@@ -242,11 +185,9 @@ void Fsr1Upscaler::transition(VkCommandBuffer commands, VkImage image, VkImageLa
     PipelineBarrierFunction(context)(commands, fromStage, toStage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
 }
 
-void Fsr1Upscaler::dispatch(VkCommandBuffer commands, Pass pass, const void* constants, std::uint32_t bytes) const {
-    context.BindComputePipeline(commands, pipelines[pass]);
-    context.Function<PFN_vkCmdBindDescriptorSets>("vkCmdBindDescriptorSets")(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 0, 1, &sets[pass], 0, nullptr);
-    context.Function<PFN_vkCmdPushConstants>("vkCmdPushConstants")(commands, pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, bytes, constants);
-    context.Function<PFN_vkCmdDispatch>("vkCmdDispatch")(commands, divideUp(output.extent.width, 8), divideUp(output.extent.height, 8), 1);
+void Fsr1Upscaler::dispatch(VkCommandBuffer commands, Pass pass, const Image& from, const Image& to, std::span<const std::byte> constants) const {
+    passes[pass].Bind(commands, std::array{Graphics::InternalBinding::SampledWith(from.view, sampler), Graphics::InternalBinding::StorageTexture(to.view)});
+    passes[pass].Dispatch(commands, constants, divideUp(output.extent.width, 8), divideUp(output.extent.height, 8), 1);
 }
 
 void Fsr1Upscaler::Record(VkCommandBuffer commands, VkImage source, VkImageLayout layout, std::uint32_t layer, VkImage destination, VkOffset2D at) {
@@ -267,13 +208,13 @@ void Fsr1Upscaler::Record(VkCommandBuffer commands, VkImage source, VkImageLayou
     FsrEasuCon(&easuConstants.con[0], &easuConstants.con[4], &easuConstants.con[8], &easuConstants.con[12], static_cast<AF1>(inWidth), static_cast<AF1>(inHeight), static_cast<AF1>(inWidth),
                static_cast<AF1>(inHeight), static_cast<AF1>(outWidth), static_cast<AF1>(outHeight));
     easuConstants.size = {output.extent.width, output.extent.height};
-    dispatch(commands, Easu, &easuConstants, sizeof(easuConstants));
+    dispatch(commands, Easu, input, easu, std::as_bytes(std::span(&easuConstants, 1)));
     transition(commands, easu.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
     transition(commands, output.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
     RcasConstants rcasConstants{};
     FsrRcasCon(rcasConstants.con.data(), static_cast<AF1>(sharpness));
     rcasConstants.size = {output.extent.width, output.extent.height};
-    dispatch(commands, Rcas, &rcasConstants, sizeof(rcasConstants));
+    dispatch(commands, Rcas, easu, output, std::as_bytes(std::span(&rcasConstants, 1)));
     transition(commands, output.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
     VkImageBlit place{};
     place.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};

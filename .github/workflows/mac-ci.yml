@@ -37,8 +37,11 @@ jobs:
     name: Changed parts
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
     outputs:
-      engine: ${{ steps.filter.outputs.engine }}
+      engine: ${{ steps.already.outputs.passed == 'true' && 'false' || steps.filter.outputs.engine }}
       own: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       # The pull request's merge commit (or the pushed commit) and its first parent are enough to list
@@ -65,12 +68,22 @@ jobs:
             echo "engine=$(match '^(core|cmake|3rdparty)/|(^|/)CMakeLists\.txt$|\.cmake$|^\.gitmodules$|^tools/(check_skips|select_tests)\.py$')"
           } | tee -a "$GITHUB_OUTPUT"
 
+      - id: already
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/mac-ci/already-passed.sh mac-ci.yml 'Engine (macOS arm64, native)' schedule workflow_dispatch >> "$GITHUB_OUTPUT"
+
   # ---------------------------------------------------------------- engine
 
   engine-macos:
     name: Engine (macOS arm64, native)
     needs: eligibility
     if: needs.eligibility.outputs.engine == 'true'
+    concurrency:
+      group: ${{ github.event_name == 'schedule' && 'scheduled-mac-runs' || format('mac-ci-run-{0}', github.run_id) }}
+      cancel-in-progress: false
     runs-on: ${{ needs.eligibility.outputs.own == 'true' && fromJSON('["self-hosted","macOS","ARM64","anyps5"]') || 'macos-latest' }}
     timeout-minutes: 150
     env:

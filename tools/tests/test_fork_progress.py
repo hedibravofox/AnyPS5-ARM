@@ -357,7 +357,7 @@ class NativeTests(unittest.TestCase):
 
 
 class TranslatorTests(unittest.TestCase):
-    def run_of(self, log, runs=None, changed=False):
+    def run_of(self, log, runs=None, changed=False, conclusions=None):
         seen = []
 
         def gh(*args):
@@ -365,7 +365,8 @@ class TranslatorTests(unittest.TestCase):
             if "/runs?" in args[-1]:
                 return json.dumps({"workflow_runs": runs or [{"id": 1, "event": "push", "conclusion": "cancelled", "head_sha": "a" * 40}, {"id": 2, "event": "push", "conclusion": "success", "head_sha": "b" * 40}]})
             if args[-1].endswith("/jobs"):
-                return json.dumps({"jobs": [{"name": fork_progress.FEX_JOB, "conclusion": "success", "id": 3}]})
+                conclusion = (conclusions or {}).get(int(args[-1].split("/")[-2]), "success")
+                return json.dumps({"jobs": [{"name": fork_progress.FEX_JOB, "conclusion": conclusion, "id": 3}]})
             return log
         with mock.patch.object(fork_progress, "gh", gh), mock.patch.object(fork_progress, "translator_changed", return_value=changed):
             return fork_progress.translator_run(Path("."), "o/r"), seen
@@ -376,6 +377,11 @@ class TranslatorTests(unittest.TestCase):
         self.assertEqual((run["fex"], run["fixtures"], run["commit"], problem), ((1345, 1390), (48, 49), "b" * 11, None))
         fex, fixtures = fork_progress.translator(run, problem)
         self.assertEqual((fex["converted"], fex["total"], fixtures["converted"], fixtures["total"]), (1345, 1390, 48, 49))
+
+    def test_a_skipped_job_leaves_the_run_before_it(self):
+        runs = [{"id": 1, "event": "schedule", "conclusion": "success", "head_sha": "a" * 40}, {"id": 2, "event": "push", "conclusion": "success", "head_sha": "b" * 40}]
+        (run, problem), _ = self.run_of("FEX asm: 1345/1390\nNative fixtures: 63/63\n", runs, conclusions={1: "skipped"})
+        self.assertEqual((run["commit"], run["fixtures"], problem), ("b" * 11, (63, 63), None))
 
     def test_missing_results_are_unavailable(self):
         (run, problem), _ = self.run_of("nothing")

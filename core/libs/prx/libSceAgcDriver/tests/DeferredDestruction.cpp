@@ -50,6 +50,18 @@ VKAPI_ATTR void VKAPI_CALL mockFreeMemory(VkDevice device, VkDeviceMemory memory
     events.push_back(Name("memory ", reinterpret_cast<const void*>(memory)) + Name(" on ", device));
 }
 
+VKAPI_ATTR void VKAPI_CALL mockDestroyImageView(VkDevice device, VkImageView view, const VkAllocationCallbacks*) {
+    events.push_back(Name("view ", reinterpret_cast<const void*>(view)) + Name(" on ", device));
+}
+
+VKAPI_ATTR void VKAPI_CALL mockDestroySampler(VkDevice device, VkSampler sampler, const VkAllocationCallbacks*) {
+    events.push_back(Name("sampler ", reinterpret_cast<const void*>(sampler)) + Name(" on ", device));
+}
+
+VKAPI_ATTR void VKAPI_CALL mockDestroyImage(VkDevice device, VkImage image, const VkAllocationCallbacks*) {
+    events.push_back(Name("image ", reinterpret_cast<const void*>(image)) + Name(" on ", device));
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL mockQueueWaitIdle(VkQueue queue) {
     events.push_back(Name("idle ", queue));
     return idleResult;
@@ -73,6 +85,9 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL mockProc(VkDevice, const char* name) {
     if (std::strcmp(name, "vkDestroyFence") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&mockDestroyFence);
     if (std::strcmp(name, "vkDestroyBuffer") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&mockDestroyBuffer);
     if (std::strcmp(name, "vkFreeMemory") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&mockFreeMemory);
+    if (std::strcmp(name, "vkDestroyImageView") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&mockDestroyImageView);
+    if (std::strcmp(name, "vkDestroySampler") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&mockDestroySampler);
+    if (std::strcmp(name, "vkDestroyImage") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&mockDestroyImage);
     if (std::strcmp(name, "vkQueueWaitIdle") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&mockQueueWaitIdle);
     return nullptr;
 }
@@ -190,6 +205,23 @@ void DestroyedOnceTheSubmissionsFinished() {
     events.clear();
     SubmitBusy(context);
     DestroyDeferredObjects(device);
+    fenceResult = VK_NOT_READY;
+}
+
+void ImagesOutliveTheSubmissionsThatUseThem() {
+    events.clear();
+    const auto device = Handle<VkDevice>(0x130);
+    const auto context = ContextFor(device, DeferDestructionToIdle(device, mockProc));
+    SubmitBusy(context);
+    Expect(DeferMemoryFree(device, Handle<VkDeviceMemory>(0x61)) && DeferImageDestruction(device, Handle<VkImage>(0x62)) && DeferSamplerDestruction(device, Handle<VkSampler>(0x63)) && DeferImageViewDestruction(device, Handle<VkImageView>(0x64)), "a view, sampler, image or its memory was not deferred");
+    Expect(!DeferImageDestruction(device, VK_NULL_HANDLE) && !DeferSamplerDestruction(device, VK_NULL_HANDLE) && !DeferImageViewDestruction(device, VK_NULL_HANDLE), "an empty image, sampler or view was queued");
+    DestroyDeferredAtIdle(context);
+    Expect(events.empty() && DeferredObjects(device) == 4, "an image was destroyed while a submission was running");
+    fenceResult = VK_SUCCESS;
+    DestroyDeferredAtIdle(context);
+    Expect(events == std::vector<std::string>{"view 100 on 304", "sampler 99 on 304", "image 98 on 304", "memory 97 on 304"} && DeferredObjects(device) == 0, "views, samplers, images and memory were not destroyed in this order once the submission finished");
+    DestroyDeferredObjects(device);
+    Expect(!DeferImageDestruction(device, Handle<VkImage>(0x65)), "an image was deferred after the device went");
     fenceResult = VK_NOT_READY;
 }
 
@@ -316,6 +348,7 @@ int main(int argc, char** argv) {
         }
         DeferredUntilTheQueueIsIdle();
         DestroyedOnceTheSubmissionsFinished();
+        ImagesOutliveTheSubmissionsThatUseThem();
         OtherDevicesDestroyAtOnce();
         ALaterDeviceUsesItsOwnResolver();
     } catch (const std::exception& error) {

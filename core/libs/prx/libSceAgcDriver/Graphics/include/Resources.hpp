@@ -89,9 +89,6 @@ void CopyBuffer(const Context& context, VkCommandBuffer commands, VkBuffer sourc
 // Records a global memory barrier.
 void RecordMemoryBarrier(const Context& context, VkCommandBuffer commands, VkPipelineStageFlags sourceStage, VkPipelineStageFlags destinationStage, VkAccessFlags sourceAccess, VkAccessFlags destinationAccess);
 
-// Resolves every DeviceFunctions entry point of the context's device (once, at device setup).
-void FillDeviceFunctions(const Context& context, DeviceFunctions& functions);
-
 class RenderTarget {
 public:
     RenderTarget(const Context& context, const ColorTarget& target, bool blending);

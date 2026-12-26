@@ -27,8 +27,12 @@ struct Deferred {
     PFN_vkDestroyBuffer destroyBuffer = nullptr;
     PFN_vkFreeMemory freeMemory = nullptr;
     std::vector<VkBuffer> buffers;
+    std::vector<VkImageView> views;
+    std::vector<VkSampler> samplers;
+    std::vector<VkImage> images;
     std::vector<VkDeviceMemory> memory;
     std::chrono::steady_clock::time_point oldest{};
+    std::size_t Objects() const noexcept { return buffers.size() + views.size() + samplers.size() + images.size() + memory.size(); }
 };
 
 struct Registry {
@@ -57,6 +61,9 @@ PFN_vkGetDeviceProcAddr resolverFor(VkDevice device) {
 
 void destroyAll(VkDevice device, const Deferred& deferred) noexcept {
     for (const auto buffer : deferred.buffers) deferred.destroyBuffer(device, buffer, nullptr);
+    for (const auto view : deferred.views) Metal::DestroyImageView(device, view);
+    for (const auto sampler : deferred.samplers) Metal::DestroySampler(device, sampler);
+    for (const auto image : deferred.images) Metal::DestroyImage(device, image);
     for (const auto memory : deferred.memory) MemoryAccounting::Free(deferred.freeMemory, device, memory);
 }
 
@@ -68,7 +75,7 @@ bool defer(VkDevice device, THandle handle, std::vector<THandle> Deferred::*list
         const auto found = state.devices.find(device);
         if (found == state.devices.end()) return false;
         auto& deferred = found->second;
-        if (deferred.buffers.empty() && deferred.memory.empty()) deferred.oldest = std::chrono::steady_clock::now();
+        if (deferred.Objects() == 0) deferred.oldest = std::chrono::steady_clock::now();
         (deferred.*list).push_back(handle);
         return true;
     } catch (...) {
@@ -221,7 +228,7 @@ void DestroyDeferredAtIdle(const Context& context, std::chrono::steady_clock::ti
     {
         std::lock_guard lock(state.mutex);
         const auto found = state.devices.find(context.device);
-        if (found == state.devices.end() || (found->second.buffers.empty() && found->second.memory.empty())) return;
+        if (found == state.devices.end() || found->second.Objects() == 0) return;
     }
     const auto waitIdle = NativeFunction<PFN_vkQueueWaitIdle>(context, "vkQueueWaitIdle");
     const auto take = [&](Deferred& deferred) {
@@ -229,6 +236,9 @@ void DestroyDeferredAtIdle(const Context& context, std::chrono::steady_clock::ti
         taken.destroyBuffer = deferred.destroyBuffer;
         taken.freeMemory = deferred.freeMemory;
         taken.buffers.swap(deferred.buffers);
+        taken.views.swap(deferred.views);
+        taken.samplers.swap(deferred.samplers);
+        taken.images.swap(deferred.images);
         taken.memory.swap(deferred.memory);
         destroyAll(context.device, taken);
     };
@@ -237,7 +247,7 @@ void DestroyDeferredAtIdle(const Context& context, std::chrono::steady_clock::ti
         const auto found = state.devices.find(context.device);
         if (found == state.devices.end()) return;
         auto& deferred = found->second;
-        const auto objects = deferred.buffers.size() + deferred.memory.size();
+        const auto objects = deferred.Objects();
         if (objects == 0) return;
         if (queuesIdle(context, state)) {
             take(deferred);
@@ -282,6 +292,18 @@ bool DeferMemoryFree(VkDevice device, VkDeviceMemory memory) {
     return memory != VK_NULL_HANDLE && defer(device, memory, &Deferred::memory);
 }
 
+bool DeferImageDestruction(VkDevice device, VkImage image) {
+    return image != VK_NULL_HANDLE && defer(device, image, &Deferred::images);
+}
+
+bool DeferImageViewDestruction(VkDevice device, VkImageView view) {
+    return view != VK_NULL_HANDLE && defer(device, view, &Deferred::views);
+}
+
+bool DeferSamplerDestruction(VkDevice device, VkSampler sampler) {
+    return sampler != VK_NULL_HANDLE && defer(device, sampler, &Deferred::samplers);
+}
+
 PFN_vkFreeMemory DeferringNativeFreeMemory() {
     return &deferringNativeFreeMemory;
 }
@@ -298,7 +320,7 @@ std::size_t DeferredObjects(VkDevice device) {
     auto& state = registry();
     std::lock_guard lock(state.mutex);
     const auto found = state.devices.find(device);
-    return found == state.devices.end() ? 0 : found->second.buffers.size() + found->second.memory.size();
+    return found == state.devices.end() ? 0 : found->second.Objects();
 }
 
 }

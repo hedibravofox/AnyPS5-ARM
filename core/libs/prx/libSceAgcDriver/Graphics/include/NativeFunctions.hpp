@@ -17,12 +17,6 @@ TFunction NativeFunction(const Context& context, const char* name) {
     return reinterpret_cast<TFunction>(Metal::NativeDeviceFunction(name));
 }
 
-template<typename TFunction>
-TFunction NativeResolved(const Context& context, TFunction DeviceFunctions::*member, const char* name) {
-    static_cast<void>(member);
-    return NativeFunction<TFunction>(context, name);
-}
-
 }
 
 #endif

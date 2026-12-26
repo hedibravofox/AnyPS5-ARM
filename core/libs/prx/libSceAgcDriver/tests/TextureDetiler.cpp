@@ -1,7 +1,6 @@
 #include "GraphicsTests.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ColorTargetLayout.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
 #include <cstring>
 #include <string>
@@ -195,45 +194,14 @@ void RunTextureDetilerTests(const Context& context, const TextureDetilerTestAcce
     }
 
     {
-        const auto pools = access.descriptorPoolCount();
-        const auto resets = access.descriptorPoolResets();
-        for (int dispatch = 0; dispatch < 3 * 64; ++dispatch) detiler.Dispatch(commands, TextureTileMode::kStandard4KB, 4, source, 0, destination, 0, makeLayout(8, 8, 32, 2, 32, 32), 0);
-        Require(access.descriptorPoolResets() == resets, "a descriptor pool was reset with no recorder to tell that its sets were no longer recorded");
-        Require(access.descriptorPoolCount() >= pools + 2, "full descriptor pools with no recorder must be joined by new pools");
-    }
-
-    {
-        std::lock_guard lock(AgcDriver::GuestMemory::GpuMutex());
-        Recorder recorder(context);
-        recorder.Activate();
-        std::size_t pools = 0;
-        for (int batch = 0; batch < 4; ++batch) {
-            const auto batchCommands = recorder.Commands();
-            for (int dispatch = 0; dispatch < 64; ++dispatch) detiler.Dispatch(batchCommands, TextureTileMode::kStandard4KB, 4, source, 0, destination, 0, makeLayout(8, 8, 32, 2, 32, 32), 0);
-            recorder.Sync();
-            if (batch == 0) pools = access.descriptorPoolCount();
-        }
-        Require(access.descriptorPoolCount() == pools, "a full descriptor pool whose batches completed must be reset and reused, not joined by a new pool");
-    }
-
-    {
-        DeviceFunctions table{};
-        table.updateDescriptorSets = context.Function<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets");
-        table.allocateDescriptorSets = context.Function<PFN_vkAllocateDescriptorSets>("vkAllocateDescriptorSets");
-        table.cmdBindPipeline = reinterpret_cast<PFN_vkCmdBindPipeline>(context.deviceProc(context.device, "vkCmdBindPipeline"));
-        table.cmdBindDescriptorSets = context.Function<PFN_vkCmdBindDescriptorSets>("vkCmdBindDescriptorSets");
-        table.cmdPushConstants = context.Function<PFN_vkCmdPushConstants>("vkCmdPushConstants");
-        table.cmdDispatch = context.Function<PFN_vkCmdDispatch>("vkCmdDispatch");
-        auto tabled = context;
-        tabled.functions = &table;
-        TextureDetiler cached(tabled);
+        TextureDetiler cached(context);
         cached.Dispatch(commands, TextureTileMode::kStandard4KB, 4, source, 20, destination, 40, layout, 0);
         const auto before = DeviceProcLookups();
         cached.Dispatch(commands, TextureTileMode::kStandard4KB, 4, source, 20, destination, 40, layout, 0);
         const auto lookups = DeviceProcLookups() - before;
-        Require(lookups == 0, "a detile dispatch looked up " + std::to_string(lookups) + " Vulkan functions by name while the device's function table holds them");
-        const auto tabledCapture = access.lastDispatch();
-        Require(tabledCapture.groupsX == 3 && tabledCapture.groupsY == 2 && tabledCapture.groupsZ == 1, "a detile dispatch through the device's function table recorded the wrong group counts");
+        Require(lookups == 0, "a detile dispatch looked up " + std::to_string(lookups) + " Vulkan functions by name");
+        const auto repeated = access.lastDispatch();
+        Require(repeated.groupsX == 3 && repeated.groupsY == 2 && repeated.groupsZ == 1, "a repeated detile dispatch recorded the wrong group counts");
     }
 
     reject([&] { detiler.Dispatch(VK_NULL_HANDLE, TextureTileMode::kStandard4KB, 4, source, 0, destination, 0, layout, 0); }, "active command buffer");

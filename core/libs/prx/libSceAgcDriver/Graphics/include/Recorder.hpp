@@ -1055,7 +1055,6 @@ private:
     PFN_vkBeginCommandBuffer beginCommandBuffer = nullptr;
     PFN_vkEndCommandBuffer endCommandBuffer = nullptr;
     PFN_vkQueueSubmit queueSubmit = nullptr;
-    PFN_vkCmdPipelineBarrier cmdPipelineBarrier = nullptr;
     template<typename TFunction>
     TFunction function(TFunction resolved, FunctionName name) const {
         return resolved != nullptr ? resolved : context.Function<TFunction>(name);

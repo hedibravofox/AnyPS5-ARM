@@ -1319,7 +1319,7 @@ def main(argv=None):
     if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
     parser = argparse.ArgumentParser(description="classify the imports of a converted game against the built system libraries")
-    parser.add_argument("registries", nargs="+", type=Path, help="JSON written by 'relinker --registry'")
+    parser.add_argument("registries", nargs="+", type=Path, help="JSON import lists, as tools/audit_dump.py writes them")
     parser.add_argument("--libs", action="append", required=True, help="directory of built .prx files; repeat for several")
     parser.add_argument("--modules", action="append", default=[], help="directory of the title's own modules; each module's own imports are audited, from its registry when that is passed")
     parser.add_argument("--source", default=str(PRX), help="core/libs/prx tree used to find throwing stubs (default: this repository's)")

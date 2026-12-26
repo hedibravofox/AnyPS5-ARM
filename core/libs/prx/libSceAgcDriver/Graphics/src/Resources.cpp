@@ -138,7 +138,7 @@ void Buffer::release() noexcept {
         cache->PutSlot(memory, offset);
         return;
     }
-    if (mapping) NativeResolved(context, &DeviceFunctions::unmapMemory, "vkUnmapMemory")(context.device, memory);
+    if (mapping) NativeFunction<PFN_vkUnmapMemory>(context, "vkUnmapMemory")(context.device, memory);
     if (buffer) DestroyBuffer(context, buffer);
     if (memory) {
         MemoryAccounting::Free(context, memory);
@@ -250,42 +250,6 @@ void CopyBuffer(const Context& context, VkCommandBuffer commands, VkBuffer sourc
 void RecordMemoryBarrier(const Context& context, VkCommandBuffer commands, VkPipelineStageFlags sourceStage, VkPipelineStageFlags destinationStage, VkAccessFlags sourceAccess, VkAccessFlags destinationAccess) {
     static_cast<void>(context);
     Metal::MemoryBarrier(commands, sourceStage, destinationStage, sourceAccess, destinationAccess);
-}
-
-void FillDeviceFunctions(const Context& context, DeviceFunctions& functions) {
-    functions.cmdPipelineBarrier = context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier");
-    functions.cmdCopyBuffer = context.Function<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer");
-    functions.cmdUpdateBuffer = context.Function<PFN_vkCmdUpdateBuffer>("vkCmdUpdateBuffer");
-    functions.cmdFillBuffer = context.Function<PFN_vkCmdFillBuffer>("vkCmdFillBuffer");
-    functions.cmdBindPipeline = context.lookup<PFN_vkCmdBindPipeline>("vkCmdBindPipeline");
-    functions.cmdBindDescriptorSets = context.Function<PFN_vkCmdBindDescriptorSets>("vkCmdBindDescriptorSets");
-    functions.cmdPushConstants = context.Function<PFN_vkCmdPushConstants>("vkCmdPushConstants");
-    if (context.pushDescriptor) functions.cmdPushDescriptorSet = context.Function<PFN_vkCmdPushDescriptorSetKHR>("vkCmdPushDescriptorSetKHR");
-    functions.cmdDispatch = context.Function<PFN_vkCmdDispatch>("vkCmdDispatch");
-    functions.cmdDispatchIndirect = context.Function<PFN_vkCmdDispatchIndirect>("vkCmdDispatchIndirect");
-    functions.cmdSetViewport = context.lookup<PFN_vkCmdSetViewport>("vkCmdSetViewport");
-    functions.cmdSetScissor = context.lookup<PFN_vkCmdSetScissor>("vkCmdSetScissor");
-    functions.cmdSetDepthBounds = context.lookup<PFN_vkCmdSetDepthBounds>("vkCmdSetDepthBounds");
-    functions.cmdSetDepthBias = context.lookup<PFN_vkCmdSetDepthBias>("vkCmdSetDepthBias");
-    functions.cmdBindVertexBuffers = context.Function<PFN_vkCmdBindVertexBuffers>("vkCmdBindVertexBuffers");
-    functions.cmdBindIndexBuffer = context.Function<PFN_vkCmdBindIndexBuffer>("vkCmdBindIndexBuffer");
-    functions.cmdDraw = context.Function<PFN_vkCmdDraw>("vkCmdDraw");
-    functions.cmdDrawIndexed = context.Function<PFN_vkCmdDrawIndexed>("vkCmdDrawIndexed");
-    functions.cmdDrawIndirect = context.Function<PFN_vkCmdDrawIndirect>("vkCmdDrawIndirect");
-    functions.cmdDrawIndexedIndirect = context.Function<PFN_vkCmdDrawIndexedIndirect>("vkCmdDrawIndexedIndirect");
-    functions.cmdCopyBufferToImage = context.Function<PFN_vkCmdCopyBufferToImage>("vkCmdCopyBufferToImage");
-    functions.cmdCopyImageToBuffer = context.Function<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer");
-    functions.cmdClearColorImage = context.Function<PFN_vkCmdClearColorImage>("vkCmdClearColorImage");
-    functions.updateDescriptorSets = NativeFunction<PFN_vkUpdateDescriptorSets>(context, "vkUpdateDescriptorSets");
-    functions.allocateDescriptorSets = NativeFunction<PFN_vkAllocateDescriptorSets>(context, "vkAllocateDescriptorSets");
-    functions.createBuffer = context.Function<PFN_vkCreateBuffer>("vkCreateBuffer");
-    functions.destroyBuffer = context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer");
-    functions.getBufferMemoryRequirements = context.Function<PFN_vkGetBufferMemoryRequirements>("vkGetBufferMemoryRequirements");
-    functions.bindBufferMemory = context.Function<PFN_vkBindBufferMemory>("vkBindBufferMemory");
-    functions.allocateMemory = context.Function<PFN_vkAllocateMemory>("vkAllocateMemory");
-    functions.freeMemory = context.Function<PFN_vkFreeMemory>("vkFreeMemory");
-    functions.mapMemory = context.Function<PFN_vkMapMemory>("vkMapMemory");
-    functions.unmapMemory = context.Function<PFN_vkUnmapMemory>("vkUnmapMemory");
 }
 
 RenderTarget::RenderTarget(const Context& context, const ColorTarget& target, bool blending) : context(context) {

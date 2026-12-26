@@ -337,7 +337,7 @@ def translator_run(root, repository):
             if run["event"] not in ("push", "workflow_dispatch", "schedule") or run["conclusion"] not in ("success", "failure"):
                 continue
             for job in json.loads(gh("api", "repos/" + repository + "/actions/runs/" + str(run["id"]) + "/jobs"))["jobs"]:
-                if job["name"] == FEX_JOB:
+                if job["name"] == FEX_JOB and job["conclusion"] in ("success", "failure"):
                     log = job_log(repository, job["id"])
                     fex, fixtures = FEX_SUMMARY.findall(log), FIXTURE_SUMMARY.findall(log)
                     if fex:

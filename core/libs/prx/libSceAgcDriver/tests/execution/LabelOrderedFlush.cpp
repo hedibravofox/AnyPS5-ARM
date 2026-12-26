@@ -123,7 +123,7 @@ public:
         }
         Require(region != nullptr, "label ordered flush: cannot allocate the guest surface");
         texels = reinterpret_cast<std::uint32_t*>(region);
-        std::fill(texels, texels + SurfaceBytes / 4u, Untouched);
+        Clear();
         GuestAllocations::Mutation().Add(region, SurfaceBytes, true, true, true);
     }
 
@@ -137,6 +137,7 @@ public:
     Surface& operator=(const Surface&) = delete;
 
     std::uint32_t* Texels() const { return texels; }
+    void Clear() const { std::fill(texels, texels + SurfaceBytes / 4u, Untouched); }
 
 private:
     std::uint8_t* region = nullptr;
@@ -254,9 +255,10 @@ int main(int argc, char** argv) {
         } unregisterOutput;
         const int refreshRuns = mode == Mode::Enabled ? 64 : 2;
         StorageTexture::OrderedSkipCounts refreshCounts{};
+        const Surface refreshed;
         for (int run = 0; run < refreshRuns; ++run) {
-            Surface surface;
-            RefreshAfterStore(surface);
+            refreshed.Clear();
+            RefreshAfterStore(refreshed);
             const auto counts = StorageTexture::TakeOrderedSkipCounts();
             refreshCounts.refreshes += counts.refreshes;
             if (refreshCounts.refreshes != 0) break;

@@ -19,6 +19,9 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalLoopGuard.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalCompute.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalImages.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MslDrawVerifier.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MslReference.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
@@ -607,11 +610,6 @@ struct VulkanDevice::State {
     bool multiDrawIndirect = false;
     bool drawIndirectCount = false;
     bool pushDescriptor = false;
-    // The device's resolved entry points (Graphics::DeviceFunctions) and the Graphics::Context
-    // built once after setup (see graphicsContext); the context's pool reference is dropped before
-    // the pool at teardown.
-    Graphics::DeviceFunctions deviceFunctions;
-    bool functionsReady = false;
     Graphics::Context context;
     bool contextReady = false;
     std::unique_ptr<Graphics::TextureDetiler> detiler;
@@ -2122,11 +2120,6 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window) : state(std::make_u
     poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     poolInfo.queueFamilyIndex = family;
     check(state->DeviceFunction<PFN_vkCreateCommandPool>("vkCreateCommandPool")(state->device, &poolInfo, nullptr, &state->pool), "vkCreateCommandPool");
-    static const bool procTable = std::getenv("APS5_NO_PROC_TABLE") == nullptr;
-    if (procTable) {
-        Graphics::FillDeviceFunctions(graphicsContext(), state->deviceFunctions);
-        state->functionsReady = true;
-    }
     Graphics::PrepareImportWatch(graphicsContext());
     state->bufferPool = std::make_shared<Graphics::BufferPool>(graphicsContext());
     state->emptyBuffer = std::make_unique<Graphics::Buffer>(graphicsContext(), Graphics::EmptyBufferBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
@@ -4037,7 +4030,7 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = state->images[index];
     barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    auto pipelineBarrier = state->DeviceFunction<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier");
+    constexpr Graphics::PipelineBarrierCall pipelineBarrier{};
     const auto planeSlot = static_cast<std::size_t>(&slot - state->presentSlots.data());
     VkImageMemoryBarrier planeBarrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     bool planeBound = false;
@@ -4074,7 +4067,7 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
         APS5_LOG_OUT_DEBUG("Recording swapchain clear opaque=%u image=%p", static_cast<unsigned>(opaque), reinterpret_cast<void*>(barrier.image));
         VkClearColorValue clear{};
         clear.float32[3] = opaque ? 1.0f : 0.0f;
-        state->DeviceFunction<PFN_vkCmdClearColorImage>("vkCmdClearColorImage")(commands, barrier.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear, 1, &barrier.subresourceRange);
+        Metal::ClearColorImage(commands, barrier.image, clear, std::span(&barrier.subresourceRange, 1));
     } else {
         APS5_LOG_OUT_DEBUG("Recording swapchain scaled blit width=%u height=%u bytes=%zu buffer=%p image=%p", width, height, pixels.size(), reinterpret_cast<void*>(state->uploadBuffer), reinterpret_cast<void*>(barrier.image));
         require(scaler != nullptr && state->presentation != nullptr, "presentation scaler is unavailable");
@@ -4715,7 +4708,6 @@ Graphics::Context VulkanDevice::buildContext() const {
     context.oversizedBuffer = state->oversizedBuffer ? state->oversizedBuffer->Handle() : VK_NULL_HANDLE;
     context.exactRobustLoads = state->exactRobustLoads;
     context.copiedWriters = state->copiedWriters.get();
-    context.functions = state->functionsReady ? &state->deviceFunctions : nullptr;
     context.descriptorIndexing = state->descriptorIndexing;
     context.descriptorIndexingLimits = state->descriptorIndexingProperties;
     context.imageInt64Atomics = state->imageInt64Atomics;
@@ -5034,30 +5026,27 @@ bool RecordMslVerifiedDispatch(const Graphics::Context& context, Graphics::Recor
     constexpr VkBufferUsageFlags usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     const auto before = std::make_shared<Graphics::Buffer>(context, static_cast<std::size_t>(total), usage);
     pending.msl = std::make_shared<Graphics::Buffer>(context, static_cast<std::size_t>(total), usage);
-    const auto copy = context.Function<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer");
-    const auto copyOut = pending.images.empty() ? nullptr : context.Function<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer");
-    const auto copyIn = pending.images.empty() ? nullptr : context.Function<PFN_vkCmdCopyBufferToImage>("vkCmdCopyBufferToImage");
     const auto imageRegion = [](const MslVerifyImage& image) {
         return VkBufferImageCopy{image.staged, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, image.level, 0, image.layers}, {0, 0, 0}, image.extent};
     };
     const auto save = [&](VkBuffer into) {
         for (const auto& target : pending.targets) {
             const VkBufferCopy region{target.offset, target.staged, target.bytes};
-            copy(commands, target.buffer, into, 1, &region);
+            Metal::CopyBuffer(commands, target.buffer, into, std::span(&region, 1));
         }
         for (const auto& image : pending.images) {
             const auto region = imageRegion(image);
-            copyOut(commands, image.image, VK_IMAGE_LAYOUT_GENERAL, into, 1, &region);
+            Metal::CopyImageToBuffer(commands, image.image, into, std::span(&region, 1));
         }
     };
     const auto restore = [&](VkBuffer from) {
         for (const auto& target : pending.targets) {
             const VkBufferCopy region{target.staged, target.offset, target.bytes};
-            copy(commands, from, target.buffer, 1, &region);
+            Metal::CopyBuffer(commands, from, target.buffer, std::span(&region, 1));
         }
         for (const auto& image : pending.images) {
             const auto region = imageRegion(image);
-            copyIn(commands, from, image.image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+            Metal::CopyBufferToImage(commands, from, image.image, std::span(&region, 1));
         }
     };
     constexpr VkAccessFlags shaderAccess = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
@@ -5845,18 +5834,16 @@ void VulkanDevice::recordSplitSelect(const Graphics::Context& context, VkCommand
     }
     context.BindComputePipeline(commands, state->splitSelectPipeline);
     const std::array<VkDescriptorSet, 2> sets{stateSet, state->splitSelectMemory->set};
-    context.Resolved(&Graphics::DeviceFunctions::cmdBindDescriptorSets, "vkCmdBindDescriptorSets")(commands, VK_PIPELINE_BIND_POINT_COMPUTE, state->splitSelectLayout, 0, static_cast<std::uint32_t>(sets.size()), sets.data(), 0, nullptr);
+    Metal::BindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, 0, sets);
     const auto targets = static_cast<std::uint32_t>(slice.selectTargets.size());
     std::array<std::uint32_t, 8> parameters{slice.lanesPerGroup, ShaderRecompiler::SplitStateAbi::HeaderDwords + slice.targetSlot * slice.capacity, slice.capacity, targets, static_cast<std::uint32_t>(listBase), slice.groups, slice.groupBase, 0u};
     static_assert(sizeof(parameters) == PushBytes);
-    const auto pushConstants = context.Resolved(&Graphics::DeviceFunctions::cmdPushConstants, "vkCmdPushConstants");
-    const auto dispatch = context.Resolved(&Graphics::DeviceFunctions::cmdDispatch, "vkCmdDispatch");
-    pushConstants(commands, state->splitSelectLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, PushBytes, parameters.data());
-    if (slice.groups != 0u) dispatch(commands, (slice.groups + 63u) / 64u, 1, 1);
+    Metal::PushConstants(commands, 0, std::as_bytes(std::span(parameters)));
+    if (slice.groups != 0u) Metal::Dispatch(commands, 0, 0, 0, (slice.groups + 63u) / 64u, 1, 1);
     Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     parameters[7] = 1u;
-    pushConstants(commands, state->splitSelectLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, PushBytes, parameters.data());
-    dispatch(commands, (targets + 1u + 63u) / 64u, 1, 1);
+    Metal::PushConstants(commands, 0, std::as_bytes(std::span(parameters)));
+    Metal::Dispatch(commands, 0, 0, 0, (targets + 1u + 63u) / 64u, 1, 1);
     Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     state->recorder->Keep(state->splitSelectMemory);
 }
@@ -6063,7 +6050,7 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
             splitGroups = slice.groupBase >= total ? 0u : static_cast<std::uint32_t>(std::min<std::uint64_t>(slice.groups, total - slice.groupBase));
         }
         Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-        context.Resolved(&Graphics::DeviceFunctions::cmdBindDescriptorSets, "vkCmdBindDescriptorSets")(commands, VK_PIPELINE_BIND_POINT_COMPUTE, record.objects->layout, ShaderRecompiler::SplitStateAbi::DescriptorSet, 1, &memory->set, 0, nullptr);
+        Metal::BindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, ShaderRecompiler::SplitStateAbi::DescriptorSet, std::span(&memory->set, 1));
         recorder.Keep(std::move(memory));
     }
     const bool storePages = record.objects->storePages && resources.StorePages();
@@ -6073,15 +6060,15 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
     else resources.Bind(commands, VK_PIPELINE_BIND_POINT_COMPUTE, record.objects->layout);
     if (const auto dwords = record.shader->program->workgroupMemoryDwords; dwords != 0) {
         auto memory = state->WorkgroupMemoryFor(context, record.x, record.y, record.z, dwords);
-        context.Resolved(&Graphics::DeviceFunctions::cmdBindDescriptorSets, "vkCmdBindDescriptorSets")(commands, VK_PIPELINE_BIND_POINT_COMPUTE, record.objects->layout, ShaderRecompiler::WorkgroupMemoryDescriptorSet, 1, &memory->set, 0, nullptr);
+        Metal::BindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, ShaderRecompiler::WorkgroupMemoryDescriptorSet, std::span(&memory->set, 1));
         recorder.Keep(std::move(memory));
     }
     if (pool != nullptr) {
-        context.Resolved(&Graphics::DeviceFunctions::cmdBindDescriptorSets, "vkCmdBindDescriptorSets")(commands, VK_PIPELINE_BIND_POINT_COMPUTE, record.objects->layout, ShaderRecompiler::ScratchPoolDescriptorSet, 1, &pool->set, 0, nullptr);
+        Metal::BindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, ShaderRecompiler::ScratchPoolDescriptorSet, std::span(&pool->set, 1));
         recorder.Keep(std::move(pool));
     }
     if (record.pushStages != 0) {
-        context.Resolved(&Graphics::DeviceFunctions::cmdPushConstants, "vkCmdPushConstants")(commands, record.objects->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, Graphics::ComputePushConstantBytes, record.pushBytes->data());
+        Metal::PushConstants(commands, 0, std::as_bytes(std::span(*record.pushBytes)).first(Graphics::ComputePushConstantBytes));
     }
     static const bool reportingDispatch = LibcRunReportEnabled_nid_no_patch();
     if (reportingDispatch) recorder.NoteGuestWork(commands);
@@ -6100,14 +6087,13 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
     if (!compareDispatch && Metal::InstalledReferenceChecker() != nullptr) SkipMslVerify("no Metal text");
     if (split) {
         if (splitSlice->listed >= 0) {
-            context.Resolved(&Graphics::DeviceFunctions::cmdDispatchIndirect, "vkCmdDispatchIndirect")(commands, state->splitSelectMemory->buffer->Handle(), (SplitSelectArgumentWords + 4ull * static_cast<std::uint64_t>(splitSlice->listed)) * sizeof(std::uint32_t));
+            Metal::DispatchIndirect(commands, state->splitSelectMemory->buffer->Handle(), (SplitSelectArgumentWords + 4ull * static_cast<std::uint64_t>(splitSlice->listed)) * sizeof(std::uint32_t));
         } else if (splitSlice->runs.empty()) {
-            if (splitGroups != 0) context.Resolved(&Graphics::DeviceFunctions::cmdDispatch, "vkCmdDispatch")(commands, splitGroups, 1, 1);
+            if (splitGroups != 0) Metal::Dispatch(commands, 0, 0, 0, splitGroups, 1, 1);
         } else {
-            const auto dispatchBase = context.Function<PFN_vkCmdDispatchBase>("vkCmdDispatchBase");
             for (const auto& [first, count] : splitSlice->runs) {
                 if (first >= splitGroups) break;
-                dispatchBase(commands, first, 0, 0, std::min(count, splitGroups - first), 1, 1);
+                Metal::Dispatch(commands, first, 0, 0, std::min(count, splitGroups - first), 1, 1);
             }
         }
         if (splitSlice->readTargets) {
@@ -6122,11 +6108,11 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
             recorder.Keep(state->splitTargets);
         }
     } else if (argumentImport != nullptr) {
-        const auto dispatch = [&] { context.Resolved(&Graphics::DeviceFunctions::cmdDispatchIndirect, "vkCmdDispatchIndirect")(commands, indirectBuffer, indirectOffset); };
+        const auto dispatch = [&] { Metal::DispatchIndirect(commands, indirectBuffer, indirectOffset); };
         if (!verifyMslDispatch(dispatch)) dispatch();
     } else {
         if (record.x <= limit[0] && record.y <= limit[1] && record.z <= limit[2]) {
-            const auto dispatch = [&] { context.Resolved(&Graphics::DeviceFunctions::cmdDispatch, "vkCmdDispatch")(commands, record.x, record.y, record.z); };
+            const auto dispatch = [&] { Metal::Dispatch(commands, 0, 0, 0, record.x, record.y, record.z); };
             if (!verifyMslDispatch(dispatch)) dispatch();
         } else {
             if (compareDispatch) SkipMslVerify("over the group limits");
@@ -6138,7 +6124,6 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
                 std::snprintf(text, sizeof(text), "Vulkan dispatch: workgroup count %ux%ux%u%s exceeds device limits %ux%ux%u and the shader takes no workgroup offset", record.x, record.y, record.z, counted, limit[0], limit[1], limit[2]);
                 throw std::runtime_error(text);
             }
-            const auto dispatchChunk = context.Resolved(&Graphics::DeviceFunctions::cmdDispatch, "vkCmdDispatch");
             bool firstChunk = true;
             for (std::uint32_t zBase = 0; zBase < record.z; zBase += limit[2]) {
                 for (std::uint32_t yBase = 0; yBase < record.y; yBase += limit[1]) {
@@ -6148,7 +6133,7 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
                             context.BindComputePipeline(commands, specializedComputePipeline(context, *record.shader->program, *record.objects, {xBase, yBase, zBase}, storePages, record.programAddress));
                         }
                         firstChunk = false;
-                        dispatchChunk(commands, std::min(limit[0], record.x - xBase), std::min(limit[1], record.y - yBase), std::min(limit[2], record.z - zBase));
+                        Metal::Dispatch(commands, 0, 0, 0, std::min(limit[0], record.x - xBase), std::min(limit[1], record.y - yBase), std::min(limit[2], record.z - zBase));
                     }
                 }
             }

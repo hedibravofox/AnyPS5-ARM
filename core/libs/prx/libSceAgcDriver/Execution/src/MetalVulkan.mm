@@ -1019,6 +1019,10 @@ MTLPixelFormat PixelFormatOf(VkFormat format) {
     return found == nullptr ? MTLPixelFormatInvalid : found->pixel;
 }
 
+VkFormatFeatureFlags ImageFeaturesOf(const PhysicalDevice& physical, VkFormat format) {
+    return FormatPropertiesOf(physical, format).optimalTilingFeatures;
+}
+
 PFN_vkGetInstanceProcAddr VulkanOnMetalInstanceProcAddr() {
     return &GetInstanceProcAddr;
 }

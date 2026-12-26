@@ -1,6 +1,8 @@
 #ifndef CORE_SHADER_RECOMPILER_PIPELINESPECIALIZATION_HPP
 #define CORE_SHADER_RECOMPILER_PIPELINESPECIALIZATION_HPP
 
+#include "RuntimeAbi.hpp"
+
 #include <cstdint>
 
 namespace ShaderRecompiler {
@@ -69,6 +71,11 @@ inline constexpr std::uint32_t SampleShiftBase = 58688u;
 
 inline constexpr std::uint32_t DescriptorIndex(std::uint32_t binding, std::uint32_t element) {
     return DescriptorIndexBase + binding * DescriptorIndexStride + element;
+}
+
+inline constexpr bool IsDescriptorPlace(std::uint32_t id) {
+    constexpr auto kinds = static_cast<std::uint32_t>(RuntimeAbi::Binding::Count);
+    return (id >= HeapCountBase && id < HeapCountBase + kinds) || (id >= DescriptorIndexBase && id < DescriptorIndexBase + kinds * DescriptorIndexStride);
 }
 
 inline constexpr bool IsWorkgroupOffset(std::uint32_t id) {

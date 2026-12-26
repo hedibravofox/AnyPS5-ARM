@@ -10,6 +10,13 @@ std::string Count(std::size_t value) {
 
 }
 
+std::string MslMeshSlots(bool argumentTable) {
+    std::string text;
+    if (!argumentTable) return text;
+    for (std::uint32_t slot = 0; slot < ArgumentTableAbi::MeshRecordsSlots; ++slot) text += "#define APS5_SLOT_2_" + std::to_string(slot) + " " + Count(slot) + "\n";
+    return text;
+}
+
 std::string_view MslMeshPrelude() {
     return R"MSL(struct aps5_mesh_slot {
     device uint* words;
@@ -61,7 +68,7 @@ std::string MslMeshRecords(const MslMeshLayout& layout, const std::vector<std::s
     return text;
 }
 
-MslProgram MslMeshPassthrough(std::uint32_t recordSlots, const std::vector<MslMeshParameter>& parameters, bool layered) {
+MslProgram MslMeshPassthrough(std::uint32_t recordSlots, const std::vector<MslMeshParameter>& parameters, bool layered, bool argumentTable) {
     MslProgram program;
     program.entryPoint = "main0";
     program.storesMemory = false;
@@ -69,7 +76,7 @@ MslProgram MslMeshPassthrough(std::uint32_t recordSlots, const std::vector<MslMe
     program.facts.writesLayerOrViewport = layered;
     auto& text = program.source;
     text = "#include <metal_stdlib>\nusing namespace metal;\n\n";
-    text += "struct aps5_mesh_slot {\n    device const uint* words;\n};\n";
+    text += MslMeshSlots(argumentTable) + "struct aps5_mesh_slot {\n    device const uint* words;\n};\n";
     text += "struct aps5_vertex_out {\n    float4 position [[position]];\n#if APS5_MSL_POINTS\n    float point_size [[point_size]];\n#endif\n";
     if (layered) text += "    uint layer [[render_target_array_index]];\n";
     for (const auto& parameter : parameters) {

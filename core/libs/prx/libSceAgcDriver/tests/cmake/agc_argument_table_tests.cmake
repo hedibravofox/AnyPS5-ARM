@@ -1,0 +1,7 @@
+add_test_executable(agc_argument_table_tests EXCLUDE_FROM_ALL tests/ArgumentTable.cpp)
+target_link_libraries(agc_argument_table_tests PRIVATE shader_recompiler_agc_driver libc)
+set_target_properties(agc_argument_table_tests PROPERTIES CXX_EXTENSIONS OFF)
+
+if(BUILD_TESTING)
+    agc_add_default_test(agc_argument_table_tests)
+endif()

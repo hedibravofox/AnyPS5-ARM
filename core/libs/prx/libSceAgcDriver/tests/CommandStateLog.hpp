@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MetalBufferDouble.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 
@@ -96,8 +97,8 @@ inline VkPipeline stateFakePipeline(std::size_t index) {
     return statePipelines[index];
 }
 
-inline DeviceFunctions stateFunctions() {
-    DeviceFunctions functions;
+inline ObservedCommands stateFunctions() {
+    ObservedCommands functions;
     functions.cmdBindPipeline = stateBind;
     functions.cmdSetViewport = stateViewport;
     functions.cmdSetScissor = stateScissor;

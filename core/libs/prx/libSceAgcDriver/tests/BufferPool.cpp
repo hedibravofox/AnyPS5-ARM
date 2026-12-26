@@ -69,7 +69,6 @@ struct MockDevice {
     unsigned unmaps = 0;
     std::uint32_t typeBits = 3;
     std::uint64_t lookups = 0;
-    bool anyName = false;
 };
 
 MockDevice mock;
@@ -181,8 +180,6 @@ VKAPI_ATTR VkResult VKAPI_CALL mockImageFormatProperties(VkPhysicalDevice, VkFor
     return VK_SUCCESS;
 }
 
-VKAPI_ATTR void VKAPI_CALL mockUnnamed() {}
-
 PFN_vkVoidFunction VKAPI_CALL mockProc(VkDevice, const char* name) {
     ++mock.lookups;
     static const std::map<std::string_view, PFN_vkVoidFunction> table{
@@ -203,7 +200,7 @@ PFN_vkVoidFunction VKAPI_CALL mockProc(VkDevice, const char* name) {
         {"vkDestroyImage", reinterpret_cast<PFN_vkVoidFunction>(mockDestroyImage)},
     };
     const auto it = table.find(name);
-    if (it == table.end()) return mock.anyName ? reinterpret_cast<PFN_vkVoidFunction>(mockUnnamed) : nullptr;
+    if (it == table.end()) return nullptr;
     return it->second;
 }
 
@@ -1651,61 +1648,6 @@ void MemoryAccountingBudgetSnapshot() {
     if (failures == 0) std::puts("storage budget snapshots preserve pressure, fallbacks and the floor");
 }
 
-void TableFill() {
-    mock = MockDevice{};
-    mock.anyName = true;
-    const auto context = mockContext();
-    DeviceFunctions filled{};
-    FillDeviceFunctions(context, filled);
-    mock.anyName = false;
-    const std::array<std::pair<bool, const char*>, 8> entries{{
-        {filled.createBuffer == mockCreateBuffer, "vkCreateBuffer"},
-        {filled.destroyBuffer == mockDestroyBuffer, "vkDestroyBuffer"},
-        {filled.getBufferMemoryRequirements == mockGetBufferMemoryRequirements, "vkGetBufferMemoryRequirements"},
-        {filled.bindBufferMemory == mockBindBufferMemory, "vkBindBufferMemory"},
-        {filled.allocateMemory == mockAllocateMemory, "vkAllocateMemory"},
-        {filled.freeMemory == mockFreeMemory, "vkFreeMemory"},
-        {filled.mapMemory == mockMapMemory, "vkMapMemory"},
-        {filled.unmapMemory == mockUnmapMemory, "vkUnmapMemory"},
-    }};
-    for (const auto& [same, name] : entries) Expect(same, std::string("the device function table's member for ") + name + " was not filled from that name");
-}
-
-void TableLookups() {
-    std::printf("buffer cycle through the device function table: skipped, Metal buffers are made, bound and destroyed without Vulkan function lookups\n");
-    return;
-    mock = MockDevice{};
-    auto context = mockContext();
-    constexpr auto usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    std::size_t round = 0;
-    const auto cycle = [&](const Context& owner) {
-        ++round;
-        for (const std::size_t size : {std::size_t{200}, std::size_t{300}}) {
-            Buffer host(owner, size + round * 8, usage);
-            DeviceBuffer device(owner, (size + round * 8) * 1024, usage);
-        }
-    };
-    cycle(context);
-    const auto untabled = mock.lookups;
-    cycle(context);
-    Expect(mock.lookups > untabled, "a buffer cycle of new sizes without a device function table looked nothing up by name, so the tabled count proves nothing");
-    DeviceFunctions table{};
-    table.createBuffer = mockCreateBuffer;
-    table.destroyBuffer = mockDestroyBuffer;
-    table.getBufferMemoryRequirements = mockGetBufferMemoryRequirements;
-    table.bindBufferMemory = mockBindBufferMemory;
-    table.allocateMemory = mockAllocateMemory;
-    table.freeMemory = mockFreeMemory;
-    table.mapMemory = mockMapMemory;
-    table.unmapMemory = mockUnmapMemory;
-    auto tabled = context;
-    tabled.functions = &table;
-    cycle(tabled);
-    const auto before = mock.lookups;
-    cycle(tabled);
-    Expect(mock.lookups == before, "a host and a device buffer cycle of new sizes looked up " + std::to_string(mock.lookups - before) + " Vulkan functions by name while the device's function table holds them");
-}
-
 extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
     return MockBufferHooks<mockProc, 0b10u>();
 }
@@ -1760,8 +1702,6 @@ int main(int argc, char** argv) {
         LargerClass();
         ExactSizeReuse();
         HostImageReuse();
-        TableFill();
-        TableLookups();
         KeptUntilFence();
         SmallDeviceRetention();
         SmallDeviceOwnTier();

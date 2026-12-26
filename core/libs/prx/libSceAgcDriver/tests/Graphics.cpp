@@ -6803,6 +6803,10 @@ VKAPI_ATTR void VKAPI_CALL mockUpdateDescriptorSets(VkDevice, std::uint32_t coun
     }
 }
 
+VKAPI_ATTR void VKAPI_CALL mockCmdPushDescriptorSet(VkCommandBuffer, VkPipelineBindPoint, VkPipelineLayout, std::uint32_t, std::uint32_t count, const VkWriteDescriptorSet* writes) {
+    mockUpdateDescriptorSets(VK_NULL_HANDLE, count, writes, 0, nullptr);
+}
+
 VKAPI_ATTR void VKAPI_CALL mockCmdBindDescriptorSets(VkCommandBuffer, VkPipelineBindPoint point, VkPipelineLayout, std::uint32_t first, std::uint32_t count, const VkDescriptorSet*, std::uint32_t, const std::uint32_t*) {
     mock.boundPoint = point;
     mock.boundFirst = first;
@@ -7005,6 +7009,7 @@ PFN_vkVoidFunction VKAPI_CALL mockProc(VkDevice, const char* name) {
         {"vkDestroySampler", reinterpret_cast<PFN_vkVoidFunction>(mockDestroySampler)},
         {"vkUpdateDescriptorSets", reinterpret_cast<PFN_vkVoidFunction>(mockUpdateDescriptorSets)},
         {"vkCmdBindDescriptorSets", reinterpret_cast<PFN_vkVoidFunction>(mockCmdBindDescriptorSets)},
+        {"vkCmdPushDescriptorSetKHR", reinterpret_cast<PFN_vkVoidFunction>(mockCmdPushDescriptorSet)},
         {"vkCreateGraphicsPipelines", reinterpret_cast<PFN_vkVoidFunction>(mockCreateGraphicsPipelines)},
         {"vkCreatePipelineLayout", reinterpret_cast<PFN_vkVoidFunction>(mockCreatePipelineLayout)},
         {"vkDestroyPipelineLayout", reinterpret_cast<PFN_vkVoidFunction>(mockDestroyPipelineLayout)},
@@ -10002,7 +10007,6 @@ void sampleOrderTests() {
     {
         auto context = capable();
         const auto stateHooks = CommandStateLog::stateFunctions();
-        context.functions = &stateHooks;
         const ObservedFunctionsScope observing(&stateHooks);
         context.deviceProc = depthOrderProc;
         const MockCommandProcScope commandsThrough10519(depthOrderProc);
@@ -10058,7 +10062,6 @@ void staticDiscardPipelineTests() {
     auto context = mockContext();
     context.depthBounds = true;
     const auto functions = CommandStateLog::stateFunctions();
-    context.functions = &functions;
     const ObservedFunctionsScope observing(&functions);
     context.limits.maxColorAttachments = 1;
     context.limits.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT;
@@ -14836,7 +14839,6 @@ void commandStateTests() {
     constexpr auto both = VK_STENCIL_FACE_FRONT_AND_BACK;
     const auto functions = stateFunctions();
     auto context = mockContext();
-    context.functions = &functions;
     const ObservedFunctionsScope observing(&functions);
     stateLog.clear();
     statePipelines.clear();
@@ -15056,7 +15058,6 @@ void commandStateTests() {
         pipelineContext.deviceProc = sampleLocationProc;
         const MockCommandProcScope commandsThrough16441(sampleLocationProc);
         pipelineContext.device = makeHandle<VkDevice>();
-        pipelineContext.functions = &functions;
         pipelineContext.depthBounds = true;
         pipelineContext.limits.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT;
         pipelineContext.limits.framebufferDepthSampleCounts = VK_SAMPLE_COUNT_1_BIT;
@@ -15815,13 +15816,7 @@ int main(int argc, char** argv) {
                 return capture;
             },
             [] { return mock.pipelineCreateCount; },
-            [] { return mock.pipelineSpecializations.back(); },
-            [] { return mock.descriptorPools.size(); },
-            [] {
-                std::uint32_t resets = 0;
-                for (const auto& [handle, pool] : mock.descriptorPools) resets += pool.resets;
-                return resets;
-            }
+            [] { return mock.pipelineSpecializations.back(); }
         });
         std::cout << "Graphics validation tests passed\n";
         return 0;

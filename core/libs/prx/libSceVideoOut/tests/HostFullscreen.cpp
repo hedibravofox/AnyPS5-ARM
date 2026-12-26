@@ -5,6 +5,7 @@
 #include "prx/libSceVideoOut/include/MacFullscreen.hpp"
 #include "SDL_syswm.h"
 #import <AppKit/AppKit.h>
+#include <IOKit/IOKitLib.h>
 #import <objc/runtime.h>
 #include <cstdio>
 #include <filesystem>
@@ -589,14 +590,23 @@ static int WindowTest() {
 #undef main
 
 
-static bool ScreenIsInUse() {
-    if (CGDisplayIsAsleep(CGMainDisplayID())) return false;
-    const CFDictionaryRef session = CGSessionCopyCurrentDictionary();
-    if (session == nullptr) return false;
-    const auto locked = static_cast<CFBooleanRef>(CFDictionaryGetValue(session, CFSTR("CGSSessionScreenIsLocked")));
-    const bool inUse = locked == nullptr || !CFBooleanGetValue(locked);
-    CFRelease(session);
-    return inUse;
+static const char* WhyScreenIsNotInUse() {
+    if (CGDisplayIsAsleep(CGMainDisplayID())) return "the display is asleep";
+    const io_registry_entry_t root = IORegistryGetRootEntry(kIOMainPortDefault);
+    const CFTypeRef locked = IORegistryEntryCreateCFProperty(root, CFSTR("IOConsoleLocked"), kCFAllocatorDefault, 0);
+    const CFTypeRef users = IORegistryEntryCreateCFProperty(root, CFSTR("IOConsoleUsers"), kCFAllocatorDefault, 0);
+    IOObjectRelease(root);
+    const char* reason = "no user is at the screen";
+    if (users != nullptr && CFGetTypeID(users) == CFArrayGetTypeID()) {
+        for (id user in (__bridge NSArray*)users) {
+            if (![user isKindOfClass:[NSDictionary class]] || ![user[@"kCGSSessionOnConsoleKey"] boolValue]) continue;
+            reason = [user[@"CGSSessionScreenIsLocked"] boolValue] ? "the screen is locked" : nullptr;
+        }
+    }
+    if (locked != nullptr && CFGetTypeID(locked) == CFBooleanGetTypeID() && CFBooleanGetValue(static_cast<CFBooleanRef>(locked))) reason = "the screen is locked";
+    if (users != nullptr) CFRelease(users);
+    if (locked != nullptr) CFRelease(locked);
+    return reason;
 }
 
 static double TimedOnMainThread(const char* what, const std::function<void()>& function) {
@@ -756,8 +766,8 @@ static void SwitchLate(DisplayWindow& window) {
 template <void (*Steps)(DisplayWindow&)>
 static int SwitchTest(int, char**) {
     ::alarm(25);
-    if (!ScreenIsInUse()) {
-        std::printf("skipped, the screen is locked or asleep\n");
+    if (const char* reason = WhyScreenIsNotInUse()) {
+        std::printf("skipped, %s\n", reason);
         return 77;
     }
     OwnedDirectory owned;

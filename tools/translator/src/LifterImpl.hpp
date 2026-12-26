@@ -193,7 +193,7 @@ struct Lifter::Impl {
     void EmitLinkedModule();
     bool CountedLoop(std::uint64_t head, std::uint64_t jump, const std::set<std::uint64_t>& addresses) const;
     std::set<std::uint64_t> PollAddresses(const std::set<std::uint64_t>& addresses) const;
-    void Discard(llvm::BasicBlock* block, std::size_t keepBlocks);
+    void Discard(llvm::BasicBlock* block, llvm::BasicBlock* lastKept);
 
     llvm::IntegerType* Int(unsigned bits) { return builder.getIntNTy(bits); }
     llvm::ConstantInt* Const(unsigned bits, std::uint64_t value);

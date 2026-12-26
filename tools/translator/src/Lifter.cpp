@@ -1580,9 +1580,9 @@ void Lifter::Impl::Emit(const Instruction& instruction) {
     }
 }
 
-void Lifter::Impl::Discard(llvm::BasicBlock* block, std::size_t keepBlocks) {
+void Lifter::Impl::Discard(llvm::BasicBlock* block, llvm::BasicBlock* lastKept) {
     std::vector<llvm::BasicBlock*> appended;
-    for (auto it = std::next(current->begin(), static_cast<std::ptrdiff_t>(keepBlocks)); it != current->end(); ++it) appended.push_back(&*it);
+    for (auto it = std::next(lastKept->getIterator()); it != current->end(); ++it) appended.push_back(&*it);
     for (auto* extra : appended) extra->dropAllReferences();
     while (!block->empty()) block->back().eraseFromParent();
     for (auto* extra : appended) {
@@ -1666,7 +1666,7 @@ void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_
         const auto& instruction = Decode(address);
         auto* block = blocks.at(address);
         builder.SetInsertPoint(block);
-        const auto keep = current->size();
+        auto* lastKept = &current->back();
         try {
             if (instruction.size == 0) throw Unsupported{"(undecodable)"};
             currentAddress = address;
@@ -1678,7 +1678,7 @@ void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_
                 else Trap(unsupportedRuntime, instruction.Next());
             }
         } catch (const Unsupported& unsupported) {
-            Discard(block, keep);
+            Discard(block, lastKept);
             builder.SetInsertPoint(block);
             ++stats.unsupported[unsupported.what];
             stats.unsupportedFirst.emplace(unsupported.what, address - imageBegin);

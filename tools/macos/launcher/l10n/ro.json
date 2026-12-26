@@ -2347,6 +2347,8 @@
   "settingsResetSection": "Restabilește tot",
   "settingsResetSectionDetail": "Readuce fiecare setare din această secțiune la valoarea implicită.",
   "settingsResetSectionDone": "Setări readuse la valorile implicite",
+  "nativeStepTranslate": "Se traduce tot jocul",
+  "nativeStepLink": "Se leagă din nou, traducerea rămâne",
   "nativeInstallDetail": "Instalarea creează o singură dată versiunea nativă pentru acest Mac, ceea ce poate dura cam o oră pentru un joc mare. Salvările tale sunt copiate; versiunea mai veche și salvările ei rămân așa cum sunt.",
   "nativePlayOlder": "Joacă versiunea mai veche",
   "nativePlayOlderDetail": "Pornește copia creată cu motorul mai vechi, cu propriile salvări. Are nevoie de Rosetta."

@@ -2347,6 +2347,8 @@
   "settingsResetSection": "Összes visszaállítása",
   "settingsResetSectionDetail": "A szakasz minden beállítását visszaállítja az alapértelmezettre.",
   "settingsResetSectionDone": "Beállítások visszaállítva az alapértelmezettre",
+  "nativeStepTranslate": "A teljes játék fordítása",
+  "nativeStepLink": "Újraszerkesztés, a fordítás megmarad",
   "nativeInstallDetail": "A telepítés egyszer készíti el a natív verziót ehhez a Machez, ami egy nagy játéknál körülbelül egy órát vehet igénybe. A mentéseid átmásolódnak; a régebbi verzió és a mentései változatlanok maradnak.",
   "nativePlayOlder": "Játék a régebbi verzióval",
   "nativePlayOlderDetail": "Elindítja a régebbi motorral készült példányt a saját mentéseivel. Rosetta szükséges hozzá."

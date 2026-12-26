@@ -2347,6 +2347,8 @@
   "settingsResetSection": "全部恢复",
   "settingsResetSectionDetail": "将此部分的每项设置恢复为默认值。",
   "settingsResetSectionDone": "设置已恢复为默认值",
+  "nativeStepTranslate": "正在转译整个游戏",
+  "nativeStepLink": "正在重新链接，保留已有转译",
   "nativeInstallDetail": "安装会为这台 Mac 制作一次原生版本，大型游戏可能需要约一小时。你的存档会被复制；旧版本及其存档保持不变。",
   "nativePlayOlder": "游玩旧版本",
   "nativePlayOlderDetail": "启动用旧引擎制作的副本，使用它自己的存档。需要 Rosetta。"

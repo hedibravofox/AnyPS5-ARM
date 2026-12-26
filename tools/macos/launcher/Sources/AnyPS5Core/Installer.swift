@@ -162,6 +162,8 @@ public final class Installer: @unchecked Sendable {
     public enum Step: Int, CaseIterable, Sendable {
         case unwrap
         case relink
+        case translate
+        case link
         case copy
         case bundle
         case finish
@@ -704,7 +706,6 @@ public final class Installer: @unchecked Sendable {
                 try fileManager.copyItem(at: parameters, to: source.appendingPathComponent("sce_sys/param.json"))
                 progress(.relink, 0)
                 relinked = try translate(source, root: root)
-                progress(.relink, 1)
             } else {
             // 2. The relinker turns them into a Mach-O executable and guest modules.
             progress(.relink, 0)

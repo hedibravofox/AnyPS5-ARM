@@ -2347,6 +2347,8 @@
   "settingsResetSection": "Ibalik lahat",
   "settingsResetSectionDetail": "Ibinabalik ang bawat setting sa seksyong ito sa default nito.",
   "settingsResetSectionDone": "Naibalik sa default ang mga setting",
+  "nativeStepTranslate": "Isinasalin ang buong laro",
+  "nativeStepLink": "Muling nili-link, pinanatili ang salin",
   "nativeInstallDetail": "Ginagawa ng pag-install ang native na bersyon nang isang beses para sa Mac na ito, na maaaring tumagal nang humigit-kumulang isang oras para sa malaking laro. Kinokopya ang iyong mga save; mananatiling ganoon ang lumang bersyon at ang mga save nito.",
   "nativePlayOlder": "Laruin ang lumang bersyon",
   "nativePlayOlderDetail": "Sinisimulan ang kopyang ginawa gamit ang lumang engine, kasama ang sarili nitong mga save. Kailangan nito ang Rosetta."

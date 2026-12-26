@@ -49,6 +49,31 @@ class FindModules(unittest.TestCase):
         self.assertEqual(tool.module_names(paths), ["libcohtml_Prospero", "libc", "libc_2", "m3d", "eboot_2"])
 
 
+class ModuleCopies(unittest.TestCase):
+    def test_leaves_out_the_copies_the_launcher_leaves_out(self):
+        cases = json.loads((Path(tool.__file__).parent / "macos/launcher/Tests/AnyPS5CoreTests/Fixtures/module-copies.json").read_text())
+        self.assertTrue(cases)
+        for case in cases:
+            for modules in (case["modules"], case["modules"][::-1]):
+                copies = {str(copy): str(used) for copy, used in tool.module_copies([Path(name) for name in modules]).items()}
+                self.assertEqual(copies, case["copies"], modules)
+
+    def test_prepare_lists_one_copy_and_names_the_other(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            dump, work = Path(scratch) / "dump", Path(scratch) / "work"
+            files = {"eboot.bin": b"eboot", "again/eboot.bin": b"eboot", "again/libc.prx": b"copy", "sce_module/libc.prx": b"used"}
+            for name, body in files.items():
+                (dump / name).parent.mkdir(parents=True, exist_ok=True)
+                (dump / name).write_bytes(elf(body)[0])
+            printed = io.StringIO()
+            with mock.patch.object(tool, "title_id_of", return_value="PPSA00001"), contextlib.redirect_stdout(printed):
+                self.assertEqual(tool.prepare(mock.Mock(dump=dump, work=work, patches=Path(scratch))), 0)
+            title = json.loads((work / "title.json").read_text())
+            self.assertEqual([module["source"] for module in title["modules"]], ["eboot.bin", "sce_module/libc.prx"])
+            self.assertTrue((work / "inputs" / "libc.elf").read_bytes().endswith(b"used"))
+        self.assertIn("left out: again/libc.prx, a copy of sce_module/libc.prx\n", printed.getvalue())
+
+
 class PatchElf(unittest.TestCase):
     def title(self, original):
         return {"imageBase": "0x400000", "patches": [{"name": "p", "edits": [{"address": hex(0x400000 + self.address), "original": original, "replacement": "9090"}]}]}

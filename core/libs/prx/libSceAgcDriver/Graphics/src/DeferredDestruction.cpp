@@ -358,4 +358,13 @@ std::size_t DeferredObjects(VkDevice device) {
     return found == state.devices.end() ? 0 : found->second.Objects();
 }
 
+DeferredList DeferredObjectList(VkDevice device) {
+    auto& state = registry();
+    std::lock_guard lock(state.mutex);
+    const auto found = state.devices.find(device);
+    if (found == state.devices.end()) return {};
+    const auto& deferred = found->second;
+    return {deferred.buffers.size(), deferred.images.size(), deferred.views.size(), deferred.samplers.size(), deferred.memory, deferred.oldest};
+}
+
 }

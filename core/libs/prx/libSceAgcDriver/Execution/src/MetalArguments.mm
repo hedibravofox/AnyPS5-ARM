@@ -66,6 +66,7 @@ ArgumentSlice Allocate(Device& device, NSUInteger bytes) {
         } else {
             buffer = [device.metal newBufferWithLength:wanted options:MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined | MTLResourceHazardTrackingModeUntracked];
             if (buffer == nil) throw std::runtime_error("Metal backend: cannot allocate " + std::to_string(wanted) + " bytes of argument buffers");
+            arena->bytes += buffer.length;
             device.MakeResident(buffer);
         }
         auto chunk = std::make_shared<ArgumentChunk>();

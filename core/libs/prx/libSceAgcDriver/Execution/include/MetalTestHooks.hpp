@@ -102,6 +102,7 @@ struct TestHooks {
     bool (*waitForSerial)(VkQueue queue, QueueSerial serial, std::uint64_t timeout, QueueWait& outcome) = nullptr;
     bool (*waitUntilIdle)(VkQueue queue, QueueWait& outcome) = nullptr;
     bool (*queueLost)(VkQueue queue, bool& lost) = nullptr;
+    bool (*readMemoryUse)(VkDevice device, MemoryUse& use) = nullptr;
 };
 
 inline constexpr const char* TestHooksSymbol = "aps5_metal_test_hooks";

@@ -6,8 +6,18 @@
 #include <chrono>
 #include <cstddef>
 #include <span>
+#include <vector>
 
 namespace AgcDriver::Graphics {
+
+struct DeferredList {
+    std::size_t buffers = 0;
+    std::size_t images = 0;
+    std::size_t views = 0;
+    std::size_t samplers = 0;
+    std::vector<VkDeviceMemory> memory;
+    std::chrono::steady_clock::time_point oldest{};
+};
 
 PFN_vkGetDeviceProcAddr DeferDestructionToIdle(VkDevice device, PFN_vkGetDeviceProcAddr resolver);
 PFN_vkGetDeviceProcAddr TrackSubmissionsForDeferredDestruction();
@@ -25,6 +35,7 @@ Metal::QueueSerial SubmitTracked(VkQueue queue, std::span<const VkCommandBuffer>
 void ForgetSubmittedFence(VkFence fence);
 void ForgetQueue(VkQueue queue) noexcept;
 std::size_t DeferredObjects(VkDevice device);
+DeferredList DeferredObjectList(VkDevice device);
 
 }
 

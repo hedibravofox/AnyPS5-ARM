@@ -260,6 +260,7 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
     const auto formats = PassFormatsOf(info);
     const auto& layout = *As<PipelineLayout>(info.layout);
     auto pipeline = std::make_unique<Pipeline>();
+    pipeline->CountIn(device.livePipelines);
     pipeline->bindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     MTLRenderPipelineDescriptor* descriptor = [MTLRenderPipelineDescriptor new];
     std::uint32_t samples = 1;

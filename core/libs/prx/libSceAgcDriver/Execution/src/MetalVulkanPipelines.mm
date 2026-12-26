@@ -40,7 +40,12 @@ id<MTLLibrary> CompileLibrary(Device& device, const std::string& original, const
     id<MTLLibrary> library = BuildWithRetry(device.compileBudget, source.size(), error, [&] { return [device.metal newLibraryWithSource:[NSString stringWithUTF8String:source.c_str()] options:options error:&error]; });
     if (library == nil) throw std::runtime_error("Metal backend: MSL compilation of " + std::to_string(source.size()) + " bytes failed: " + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
     std::lock_guard lock(device.libraryMutex);
-    return device.libraries.emplace(source, library).first->second;
+    const auto [entry, added] = device.libraries.emplace(source, library);
+    if (added) {
+        device.sourceLibraries.fetch_add(1, std::memory_order_relaxed);
+        device.librarySourceBytes.fetch_add(source.size(), std::memory_order_relaxed);
+    }
+    return entry->second;
 }
 
 namespace {
@@ -215,6 +220,7 @@ VkResult VKAPI_CALL CreateComputePipelines(VkDevice device, VkPipelineCache, std
         descriptor.maxTotalThreadsPerThreadgroup = workgroup.width * workgroup.height * workgroup.depth;
         NSError* error = nil;
         auto pipeline = std::make_unique<Pipeline>();
+        pipeline->CountIn(owner.livePipelines);
         pipeline->bindPoint = VK_PIPELINE_BIND_POINT_COMPUTE;
         pipeline->compute = BuildWithRetry(owner.compileBudget, sourceBytes, error, [&] { return ArchivedComputePipeline(owner.pipelines, owner.metal, descriptor, MTLPipelineOptionNone, nil, &error); });
         if (pipeline->compute == nil) throw std::runtime_error("Metal backend: compute pipeline creation from " + std::to_string(sourceBytes) + " source bytes failed: " + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));

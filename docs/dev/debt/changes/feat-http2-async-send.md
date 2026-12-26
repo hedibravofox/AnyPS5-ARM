@@ -1,0 +1,11 @@
+# libSceHttp2
+
+## change [libSceHttp2 asynchronous requests]
+
+- [libSceHttp2 asynchronous requests](../../../core/libs/prx/libSceHttp2/Export.cpp) - sends and reads run on a host worker and queue the transport's result (`event_type` 0 send, 1 read); a transport exception is rethrown by `sceHttp2WaitAsync`. A failed event trigger leaves the completion queued, as the 13.60 module does. A non-null trailing `option` throws: the 11.00 module returns `0x817b11fe`, but PPSA22408 passes one. A second submission while a completion is queued is accepted; 11.00 returns `0x817b1021`. The module bundled with PPSA20397 differs: its `sceHttp2ReadDataAsync` always returns `0x80436063` and its wait ignores `timeout`; the effect on that title is unmeasured. Ported from boykopovar/AnyPS5 11630, 27611, 31502 and 32343.
+
+## add Functional
+
+- [sceHttp2WaitAsync results](../../../core/libs/prx/libSceHttp2/Export.cpp) (libSceHttp2) - measured on firmware 13.590.001 ([#17735](https://github.com/boykopovar/AnyPS5/pull/17735)): nothing queued or running returns `0x817b1065` whatever the timeout; a queued completion is returned with `*timeout` unchanged; with an operation running, a zero timeout returns `0x817b1079` at once and a nonzero one counts down in microseconds. Unmeasured: a null timeout with nothing running (returns `0x817b1065` here), and unreadable option or timeout pointers (`0x817b11fe` here).
+- [libSceHttp2 asynchronous completion](../../../core/libs/prx/libSceHttp2/Export.cpp) (libSceHttp2) - on firmware 13.590.001 the overall timeout does not end an asynchronous send, abort completes it with `0x817b1080`, and deleting the request gives a blocked wait that same result. Unmeasured: whether deletion also triggers the user event (not here), and a synchronous send followed by an asynchronous read, which keeps the overall timeout here.
+- [libSceHttp2 body in pieces](../../../core/libs/prx/libSceHttp2/Transport.cpp) (libSceHttp2) - with a declared length, a send with fewer bytes copies them and returns 0; the request connects once the length is reached, and bytes past it throw. The pattern comes from titles (PPSA17221 starts with size 0); the console's results for the partial calls are unmeasured. Ported from boykopovar/AnyPS5 30783.

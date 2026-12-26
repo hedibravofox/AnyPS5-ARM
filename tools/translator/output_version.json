@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "inputs": "4c4d9717b9fca564338c58d32617fe9b3544e8943cecfde3d37ad34ad1ca9486",
+  "tools": {
+    "llvm": "23.1.8 (Homebrew 23.1.8)",
+    "compiler": "Apple clang version 21.0.0 (clang-2100.5.3.3)",
+    "sdk": "27.3 (26C57)"
+  },
+  "formerly": []
+}

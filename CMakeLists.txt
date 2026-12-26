@@ -635,6 +635,9 @@ if(BUILD_TESTING)
         add_test(NAME native_title_packaging COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_package_native_title.py)
         set_tests_properties(native_title_packaging PROPERTIES TIMEOUT 60)
+        add_test(NAME translator_output_version COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_output_version.py)
+        set_tests_properties(translator_output_version PROPERTIES TIMEOUT 60)
         add_test(NAME native_app_packaging COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_package_native_app.py)
         set_tests_properties(native_app_packaging PROPERTIES TIMEOUT 60)

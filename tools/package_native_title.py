@@ -41,7 +41,7 @@ is inside the bundle or part of macOS, and every name one file imports from anot
 stage-translator copies a translator build with every library it loads from outside macOS (LLVM's z3 and
 zstd from a package manager) beside it and points the copies at each other, so that a later update of the
 package manager's libraries does not stop it. translate, link and bundle take the staged folder as
---translator."""
+--translator. output.txt beside them says which output version tools/translator/output_version.py gives it."""
 import argparse
 import collections
 import json
@@ -81,7 +81,8 @@ MEMORY_PER_LARGEST_INSTRUCTION = 80 << 10
 LARGEST_FUNCTION_MEMORY = 10 << 30
 CODE_BYTES_PER_INSTRUCTION = 4
 LARGE_FUNCTION = 2800
-TRANSLATOR_ARGUMENTS = "-enable-machine-outliner=never"
+TRANSLATOR_ENVIRONMENT = {"APS5_TRANSLATOR_LLVM_ARGS": "-enable-machine-outliner=never", "APS5_TRANSLATOR_TIMING": "1"}
+EBOOT_SHARDS = 24
 GUEST_WINDOW = (0x7000000000, 0x8C00000000)
 IMPORT_LIBRARY = 0x61000049
 SYMBOL_TABLE_SIZE = 0x6100003F
@@ -465,7 +466,7 @@ def translate(arguments):
     def start(name):
         command, extra = jobs[name]
         environment = {key: value for key, value in os.environ.items() if not key.startswith("APS5_")}
-        environment.update({"APS5_TRANSLATOR_LLVM_ARGS": TRANSLATOR_ARGUMENTS, "APS5_TRANSLATOR_TIMING": "1"}, **extra)
+        environment.update(TRANSLATOR_ENVIRONMENT, **extra)
         with (logs / f"{name}.log").open("w") as log:
             process = subprocess.Popen(["nice", "-n", "19", str(translator), *command], stdout=log, stderr=log, env=environment)
         running[process.pid] = (process, name, time.monotonic())
@@ -898,11 +899,18 @@ def check(arguments):
 
 
 def stage_translator(arguments):
+    import output_version
     source, out = arguments.translator.resolve(), arguments.output.resolve()
+    try:
+        build = output_version.Build(source)
+        output = output_version.toolkit_text(output_version.Record.read(build.root), output_version.inputs_of(build))
+    except output_version.Failure as failure:
+        raise Failure(f"nothing says what the translator's output is: {failure}") from failure
     (out / "lib").mkdir(parents=True, exist_ok=True)
     program = out / "aps5-translator"
     shutil.copy2(source / "aps5-translator", program)
     shutil.copy2(source / "libaps5-translator-runtime.a", out / "libaps5-translator-runtime.a")
+    (out / "output.txt").write_text(output, encoding="utf-8")
     queue, staged = [(program, "@loader_path/lib/")], {}
     while queue:
         binary, prefix = queue.pop()
@@ -943,7 +951,7 @@ def main():
     step.add_argument("--work", required=True, type=Path)
     step.add_argument("--translator", required=True, type=Path)
     step.add_argument("--jobs", type=int, default=4)
-    step.add_argument("--shards", type=int, default=24)
+    step.add_argument("--shards", type=int, default=EBOOT_SHARDS)
     step.add_argument("--memory-gb", type=int, help="memory the jobs may need together, by default what the Mac has")
     step.add_argument("--min-free-gb", type=int, default=30, help="start no further job when the work folder's disk has less free")
     step.set_defaults(action=translate)

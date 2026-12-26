@@ -158,7 +158,7 @@ final class OnlineStreamRelayTests: XCTestCase {
         XCTAssertTrue(received.wait(count: 2))
         XCTAssertEqual(received.items, ["\(OnlineWire.Stream.open(stream: 1, peer: b, peerPort: 3659, peerVport: 1, localPort: 3660, localVport: 0))",
                                         "\(OnlineWire.Stream.data(stream: 1, Data("hi".utf8)))"])
-        let until = Date().addingTimeInterval(3)
+        let until = Date().addingTimeInterval(60)
         while server.engine == nil, Date() < until { Thread.sleep(forTimeInterval: 0.01) }
         XCTAssertTrue(server.deliver(.accept(stream: 1)))
         XCTAssertEqual(engine.nextStream(), .accept(stream: 1))

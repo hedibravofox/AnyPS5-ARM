@@ -313,18 +313,18 @@ final class SharePadRelayTests: XCTestCase {
         XCTAssertEqual(bridge, RemoteServer.maxPhones - 1)
         let games = (0 ..< RemoteServer.maxPhones).map { _ in UDPPeer() }
         for (index, game) in games.enumerated() { game.send(RemoteRelayTests.hello, to: server.bridgePorts[index]) }
-        Thread.sleep(forTimeInterval: 0.05)
+        XCTAssertTrue(reached { games.indices.allSatisfy { server.padChannelOpen(bridge: $0) } })
         let packet = SharePadRouterTests().pad(session: 99)
         XCTAssertTrue(router.receive(packet, from: "viewer"))
         var seated = packet
         seated[SharePadRouter.seatByte] = 2
-        XCTAssertEqual(games[bridge].receive(), seated)
+        XCTAssertEqual(games[bridge].receive(within: 60_000), seated)
         XCTAssertNil(games[0].receive())
         XCTAssertFalse(router.receive(packet, from: "stranger"))
         XCTAssertNil(games[bridge].receive())
 
         games[bridge].send(RemoteRelayTests.output, to: server.bridgePorts[bridge])
-        Thread.sleep(forTimeInterval: 0.1)
+        XCTAssertTrue(reached { !outputs.value.isEmpty })
         XCTAssertEqual(outputs.value.first?.0, bridge)
         XCTAssertEqual(outputs.value.first?.1, RemoteRelayTests.output)
         XCTAssertEqual(router.viewer(onBridge: bridge), "viewer")

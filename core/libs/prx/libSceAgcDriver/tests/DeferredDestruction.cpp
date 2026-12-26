@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <span>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -225,6 +227,71 @@ void ImagesOutliveTheSubmissionsThatUseThem() {
     fenceResult = VK_NOT_READY;
 }
 
+AgcDriver::Metal::QueueSerial reachedSerial;
+std::vector<VkQueue> askedQueues;
+bool refuseSubmit = false;
+
+void DestroyedOnceTheSerialIsReached() {
+    events.clear();
+    const AgcDriver::Metal::TestHooks hooks{
+        .submitLists = +[](VkQueue, std::span<const VkCommandBuffer>, std::span<const AgcDriver::Metal::SubmitPoint>, std::span<const AgcDriver::Metal::SubmitPoint>, AgcDriver::Metal::QueueSerial& serial) {
+            if (refuseSubmit) throw std::runtime_error("refused");
+            serial = {7};
+            return true;
+        },
+        .reachedSerial = +[](VkQueue queue, AgcDriver::Metal::QueueSerial& serial) {
+            askedQueues.push_back(queue);
+            serial = reachedSerial;
+            return true;
+        },
+    };
+    const SubmitObserverScope observed(hooks);
+    const auto device = Handle<VkDevice>(0x140);
+    const auto context = ContextFor(device, DeferDestructionToIdle(device, mockProc));
+    fenceResult = VK_NOT_READY;
+    reachedSerial = {6};
+    const auto list = Handle<VkCommandBuffer>(0x800);
+    Expect(SubmitTracked(context.queue, std::span(&list, 1)) == AgcDriver::Metal::QueueSerial{7}, "a tracked submission lost its serial");
+    Expect(DeferBufferDestruction(device, Handle<VkBuffer>(0x71)), "a buffer was not deferred");
+    DestroyDeferredAtIdle(context);
+    Expect(events.empty() && DeferredObjects(device) == 1, "a buffer was destroyed before the last serial was reached");
+    reachedSerial = {7};
+    DestroyDeferredAtIdle(context);
+    Expect(events == std::vector<std::string>{"buffer 113 on 320"} && DeferredObjects(device) == 0, "a buffer was not destroyed without a queue wait once the last serial was reached");
+    events.clear();
+    SubmitBusy(context);
+    Expect(DeferBufferDestruction(device, Handle<VkBuffer>(0x72)), "a second buffer was not deferred");
+    DestroyDeferredAtIdle(context);
+    Expect(events.empty() && DeferredObjects(device) == 1, "an old serial was trusted after a later submission with a fence");
+    refuseSubmit = true;
+    bool threw = false;
+    try {
+        SubmitTracked(context.queue, std::span(&list, 1));
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    refuseSubmit = false;
+    fenceResult = VK_SUCCESS;
+    DestroyDeferredAtIdle(context);
+    Expect(threw && events.empty() && DeferredObjects(device) == 1, "a refused submission did not throw, or left the queue counted as idle");
+    SubmitTracked(context.queue, std::span(&list, 1));
+    DestroyDeferredObjects(device);
+    ForgetQueue(context.queue);
+    const auto later = Handle<VkDevice>(0x141);
+    auto laterContext = ContextFor(later, DeferDestructionToIdle(later, mockProc));
+    laterContext.queue = Handle<VkQueue>(0x901);
+    SubmitTracked(laterContext.queue, std::span(&list, 1));
+    Expect(DeferBufferDestruction(later, Handle<VkBuffer>(0x73)), "a later device's buffer was not deferred");
+    events.clear();
+    askedQueues.clear();
+    DestroyDeferredAtIdle(laterContext);
+    Expect(askedQueues == std::vector<VkQueue>{laterContext.queue}, "the queue of a closed device was asked for its serial");
+    Expect(events == std::vector<std::string>{"buffer 115 on 321"}, "a later device's buffer was not destroyed once its own queue was idle");
+    DestroyDeferredObjects(later);
+    ForgetQueue(laterContext.queue);
+    fenceResult = VK_NOT_READY;
+}
+
 PFN_vkGetDeviceProcAddr TrySetUp(VkDevice device, PFN_vkGetDeviceProcAddr resolver) {
     try {
         return DeferDestructionToIdle(device, resolver);
@@ -333,10 +400,59 @@ void AccountingUntilFree() {
     if (failures == 0) std::puts("deferred memory accounting survives queuing and failed waits, and clears at actual frees");
 }
 
+std::vector<VkDevice> memoryUseReads;
+
+bool readMemoryUse(VkDevice device, AgcDriver::Metal::MemoryUse& use) {
+    memoryUseReads.push_back(device);
+    use = {40u << 20u, 96u << 20u, 11, 12, 13, 14, 19, 15, 16, 17, 18};
+    return true;
+}
+
+void MetalMemoryReport() {
+    Expect(MemoryAccounting::Enabled(), "memory accounting is not enabled");
+    const auto device = Handle<VkDevice>(0x120);
+    const auto proc = DeferDestructionToIdle(device, mockProc);
+    auto context = ContextFor(device, proc);
+    context.memory.memoryHeapCount = 1;
+    context.memory.memoryHeaps[0] = {96u << 20u, VK_MEMORY_HEAP_DEVICE_LOCAL_BIT};
+    context.memory.memoryTypeCount = 1;
+    const auto record = [&](std::uintptr_t value, VkDeviceSize megabytes, const char* category) {
+        const auto memory = Handle<VkDeviceMemory>(value);
+        VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        allocation.allocationSize = megabytes << 20u;
+        MemoryAccounting::Record(device, memory, allocation, context.memory, category);
+        return memory;
+    };
+    record(0x41, 16, "report image");
+    const auto buffer = record(0x42, 8, "report buffer");
+    const auto second = record(0x43, 4, "report buffer");
+    Expect(DeferMemoryFree(device, second) && DeferMemoryFree(device, buffer) && DeferMemoryFree(device, Handle<VkDeviceMemory>(0x44)), "memory was not deferred");
+    Expect(DeferBufferDestruction(device, Handle<VkBuffer>(0x45)), "a buffer was not deferred");
+    Expect(DeferImageDestruction(device, Handle<VkImage>(0x46)) && DeferImageDestruction(device, Handle<VkImage>(0x47)), "an image was not deferred");
+    for (const auto view : {0x48, 0x49, 0x4a}) Expect(DeferImageViewDestruction(device, Handle<VkImageView>(view)), "a view was not deferred");
+    for (const auto sampler : {0x4b, 0x4c, 0x4d, 0x4e}) Expect(DeferSamplerDestruction(device, Handle<VkSampler>(sampler)), "a sampler was not deferred");
+    const auto list = DeferredObjectList(device);
+    Expect(list.buffers == 1 && list.images == 2 && list.views == 3 && list.samplers == 4 && list.memory == std::vector<VkDeviceMemory>{second, buffer, Handle<VkDeviceMemory>(0x44)}, "the late-free list lost an object");
+    const auto caches = [](const Context&) { return MemoryAccounting::CacheUse{5, 6, 7, true, 21, 22, 23, 24}; };
+    MemoryAccounting::ReportMetal(context, caches);
+    MemoryAccounting::ReportMetal(context, caches);
+    Expect(memoryUseReads == std::vector<VkDevice>{device}, "the report did not ask Metal once in ten seconds");
+    Expect(DeferredObjects(device) == 13 && MemoryAccounting::Read(device).allocations.size() == 3, "the report changed the late-free list or the ledger");
+    DestroyDeferredObjects(device);
+    const auto empty = DeferredObjectList(device);
+    Expect(empty.buffers == 0 && empty.memory.empty(), "a removed device kept a late-free list");
+    MemoryAccounting::ForgetDevice(device);
+}
+
 }
 
 extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
-    return MockBufferHooks<nullptr>();
+    static const auto hooks = [] {
+        auto value = *MockBufferHooks<nullptr>();
+        value.readMemoryUse = &readMemoryUse;
+        return value;
+    }();
+    return &hooks;
 }
 
 int main(int argc, char** argv) {
@@ -346,9 +462,14 @@ int main(int argc, char** argv) {
             AccountingUntilFree();
             return failures == 0 ? 0 : 1;
         }
+        if (argc == 2 && std::strcmp(argv[1], "--metal-memory-report") == 0) {
+            MetalMemoryReport();
+            return failures == 0 ? 0 : 1;
+        }
         DeferredUntilTheQueueIsIdle();
         DestroyedOnceTheSubmissionsFinished();
         ImagesOutliveTheSubmissionsThatUseThem();
+        DestroyedOnceTheSerialIsReached();
         OtherDevicesDestroyAtOnce();
         ALaterDeviceUsesItsOwnResolver();
     } catch (const std::exception& error) {

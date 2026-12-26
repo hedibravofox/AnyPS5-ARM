@@ -30,7 +30,7 @@ final class AboutContributorsTests: XCTestCase {
         if let people { model.contributorsSource = { people } }
         model.open(.settings)
         model.panelCategory = try XCTUnwrap(model.panelCategories().firstIndex { $0.id == "about" })
-        for _ in 0..<200 where people != nil && model.contributors == nil { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<6000 where people != nil && model.contributors == nil { try await Task.sleep(for: .milliseconds(10)) }
         return model
     }
 

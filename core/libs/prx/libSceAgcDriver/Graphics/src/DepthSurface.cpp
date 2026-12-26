@@ -1,12 +1,12 @@
 #include "prx/libSceAgcDriver/Graphics/include/RenderCommands.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/ComputeCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/ImageHandles.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DepthSurface.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/InternalCompute.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/InternalDraw.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ThreadScratch.hpp"
 #include "prx/libc/include/HostThreadSlot.hpp"
@@ -181,121 +181,35 @@ DepthToStoragePass& depthToStoragePassFor(const Context& context) {
     return *list.back();
 }
 
-constexpr std::array<VkDynamicState, 3> htileClearDynamicStates{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_STENCIL_REFERENCE};
-
 class HtileClearPass {
 public:
     struct Pass {
-        VkPipeline depth = VK_NULL_HANDLE;
-        VkPipeline stencil = VK_NULL_HANDLE;
+        InternalDraw depth;
+        std::optional<InternalDraw> stencil;
     };
 
     explicit HtileClearPass(const Context& context) : context(context) {
         this->context.bufferPool.reset();
-        const VkPushConstantRange depth{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float)};
-        VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        layoutInfo.pushConstantRangeCount = 1;
-        layoutInfo.pPushConstantRanges = &depth;
-        Check(NativeFunction<PFN_vkCreatePipelineLayout>(context, "vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &layout), "vkCreatePipelineLayout HTILE clear");
     }
-    ~HtileClearPass() { release(); }
     HtileClearPass(const HtileClearPass&) = delete;
     HtileClearPass& operator=(const HtileClearPass&) = delete;
 
     VkDevice Device() const { return context.device; }
-    VkPipelineLayout Layout() const { return layout; }
 
     const Pass& For(VkFormat format, std::uint32_t samples) {
         const auto key = std::pair{format, samples};
         if (const auto found = passes.find(key); found != passes.end()) return found->second;
-        const bool stencil = HasStencil(format);
-        Pass pass;
-        try {
-            pass.depth = create(format, samples, true);
-            if (stencil) pass.stencil = create(format, samples, false);
-        } catch (...) {
-            destroy(pass);
-            throw;
-        }
-        return passes.emplace(key, pass).first->second;
+        Pass pass{create(format, samples, InternalDepthWrite::Depth), std::nullopt};
+        if (HasStencil(format)) pass.stencil.emplace(create(format, samples, InternalDepthWrite::Stencil));
+        return passes.emplace(key, std::move(pass)).first->second;
     }
 
 private:
-    VkPipeline create(VkFormat format, std::uint32_t samples, bool depth) {
-        const auto vertex = CreateInternalShader(context, PRESENTATION_PASS_VERT_MSL, {1, 1, 1}, "vkCreateShaderModule HTILE clear vertex", false);
-        const auto fragment = CreateInternalShader(context, HTILE_CLEAR_APPLY_MSL, {1, 1, 1}, "vkCreateShaderModule HTILE clear fragment", false);
-        std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
-        stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vertex, "main", nullptr};
-        stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fragment, "main", nullptr};
-        VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-        VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-        assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-        VkPipelineViewportStateCreateInfo viewports{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-        viewports.viewportCount = 1;
-        viewports.scissorCount = 1;
-        VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-        raster.polygonMode = VK_POLYGON_MODE_FILL;
-        raster.cullMode = VK_CULL_MODE_NONE;
-        raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-        raster.lineWidth = 1.0f;
-        VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-        multisample.rasterizationSamples = static_cast<VkSampleCountFlagBits>(samples);
-        VkStencilOpState replace{};
-        replace.failOp = VK_STENCIL_OP_REPLACE;
-        replace.passOp = VK_STENCIL_OP_REPLACE;
-        replace.depthFailOp = VK_STENCIL_OP_REPLACE;
-        replace.compareOp = VK_COMPARE_OP_ALWAYS;
-        replace.compareMask = 0xffu;
-        replace.writeMask = 0xffu;
-        VkPipelineDepthStencilStateCreateInfo depthStencil{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-        depthStencil.depthTestEnable = depth ? VK_TRUE : VK_FALSE;
-        depthStencil.depthWriteEnable = depth ? VK_TRUE : VK_FALSE;
-        depthStencil.depthCompareOp = VK_COMPARE_OP_ALWAYS;
-        depthStencil.stencilTestEnable = depth ? VK_FALSE : VK_TRUE;
-        depthStencil.front = replace;
-        depthStencil.back = replace;
-        VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-        dynamic.dynamicStateCount = static_cast<std::uint32_t>(htileClearDynamicStates.size());
-        dynamic.pDynamicStates = htileClearDynamicStates.data();
-        VkPipelineRenderingCreateInfoKHR targets{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR};
-        targets.depthAttachmentFormat = format;
-        if (HasStencil(format)) targets.stencilAttachmentFormat = format;
-        VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-        info.pNext = &targets;
-        info.stageCount = static_cast<std::uint32_t>(stages.size());
-        info.pStages = stages.data();
-        info.pVertexInputState = &input;
-        info.pInputAssemblyState = &assembly;
-        info.pViewportState = &viewports;
-        info.pRasterizationState = &raster;
-        info.pMultisampleState = &multisample;
-        info.pDepthStencilState = &depthStencil;
-        info.pDynamicState = &dynamic;
-        info.layout = layout;
-        VkPipeline pipeline = VK_NULL_HANDLE;
-        VkResult created;
-        created = NativeFunction<PFN_vkCreateGraphicsPipelines>(context, "vkCreateGraphicsPipelines")(context.device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
-        NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, fragment, nullptr);
-        NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, vertex, nullptr);
-        Check(created, "vkCreateGraphicsPipelines HTILE clear");
-        return pipeline;
-    }
-
-    void destroy(Pass& pass) noexcept {
-        if (pass.depth) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, pass.depth, nullptr);
-        if (pass.stencil) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, pass.stencil, nullptr);
-        pass = {};
-    }
-
-    void release() noexcept {
-        for (auto& [key, pass] : passes) destroy(pass);
-        passes.clear();
-        if (layout) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, layout, nullptr);
-        layout = VK_NULL_HANDLE;
+    InternalDraw create(VkFormat format, std::uint32_t samples, InternalDepthWrite write) const {
+        return {context, {.name = "HTILE clear", .vertex = PRESENTATION_PASS_VERT_MSL, .fragment = HTILE_CLEAR_APPLY_MSL, .pushBytes = sizeof(float), .depth = format, .depthWrite = write, .samples = samples}};
     }
 
     Context context;
-    VkPipelineLayout layout = VK_NULL_HANDLE;
     std::map<std::pair<VkFormat, std::uint32_t>, Pass> passes;
 };
 
@@ -874,11 +788,10 @@ bool ProbeStencilShadowCopy(const Context& context, VkFormat format, std::uint32
             info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             auto owned = std::make_shared<OwnedImage>(context, VK_NULL_HANDLE, VK_NULL_HANDLE);
-            VkImage image = VK_NULL_HANDLE;
-            Check(NativeFunction<PFN_vkCreateImage>(context, "vkCreateImage")(context.device, &info, nullptr, &image), "vkCreateImage stencil shadow probe");
+            const auto image = MakeImage(context, info, "vkCreateImage stencil shadow probe");
             owned->image = image;
             owned->Allocate(context, info, "vkAllocateMemory stencil shadow probe");
-            Check(NativeFunction<PFN_vkBindImageMemory>(context, "vkBindImageMemory")(context.device, image, owned->allocation.Memory(), owned->allocation.Offset()), "vkBindImageMemory stencil shadow probe");
+            BindImage(context, image, owned->allocation.Memory(), owned->allocation.Offset(), "vkBindImageMemory stencil shadow probe");
             return owned;
         };
         source = make(VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
@@ -911,7 +824,7 @@ bool ProbeStencilShadowCopy(const Context& context, VkFormat format, std::uint32
         sourceViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
         sourceViewInfo.format = format;
         sourceViewInfo.subresourceRange = aspects;
-        Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &sourceViewInfo, nullptr, &sourceView), "vkCreateImageView stencil shadow probe attachment");
+        sourceView = MakeImageView(context, sourceViewInfo, "vkCreateImageView stencil shadow probe attachment");
         const auto attachmentAccess = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
         RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, attachmentAccess);
         RecordBeginPass(context, commands, {.width = extent.width, .height = extent.height, .samples = samples, .depth = {.view = sourceView, .format = format}, .stencilLoad = VK_ATTACHMENT_LOAD_OP_DONT_CARE});
@@ -937,7 +850,7 @@ bool ProbeStencilShadowCopy(const Context& context, VkFormat format, std::uint32
         viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
         viewInfo.format = format;
         viewInfo.subresourceRange = {VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1};
-        Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView stencil shadow probe");
+        view = MakeImageView(context, viewInfo, "vkCreateImageView stencil shadow probe");
         const std::uint32_t elements = extent.width * extent.height * samples;
         const auto bytes = (static_cast<std::size_t>(elements) + 3u) & ~std::size_t{3u};
         Buffer linear(context, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
@@ -956,8 +869,8 @@ bool ProbeStencilShadowCopy(const Context& context, VkFormat format, std::uint32
     } catch (...) {
         works = false;
     }
-    if (view != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, view, nullptr);
-    if (sourceView != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, sourceView, nullptr);
+    DestroyImageView(context, view);
+    DestroyImageView(context, sourceView);
     return works;
 }
 
@@ -1033,21 +946,20 @@ public:
                 const auto result = context.imageFormatProperties(context.physical, hostFormat, info.imageType, info.tiling, info.usage, info.flags, &attachment);
                 Require(result == VK_SUCCESS && (attachment.sampleCounts & info.samples) != 0u, "depth/stencil format " + std::to_string(hostFormat) + " cannot hold " + std::to_string(target.samples) + " samples on this device");
             }
-            Check(NativeFunction<PFN_vkCreateImage>(context, "vkCreateImage")(context.device, &info, nullptr, &image), "vkCreateImage depth");
-            VkMemoryRequirements requirements{};
-            NativeFunction<PFN_vkGetImageMemoryRequirements>(context, "vkGetImageMemoryRequirements")(context.device, image, &requirements);
+            image = MakeImage(context, info, "vkCreateImage depth");
+            const auto requirements = ImageRequirements(context, image);
             VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
             allocation.allocationSize = requirements.size;
             allocation.memoryTypeIndex = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
             memory = AllocateImageMemory(context, allocation, requirements.memoryTypeBits, "vkAllocateMemory depth target");
-            Check(NativeFunction<PFN_vkBindImageMemory>(context, "vkBindImageMemory")(context.device, image, memory, 0), "vkBindImageMemory depth");
+            BindImage(context, image, memory, 0, "vkBindImageMemory depth");
             if (target.samples != 1u) owned = std::make_shared<OwnedImage>(this->context, image, memory);
             VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
             viewInfo.image = image;
             viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
             viewInfo.format = hostFormat;
             viewInfo.subresourceRange = {aspects, 0, 1, 0, 1};
-            Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView depth");
+            view = MakeImageView(context, viewInfo, "vkCreateImageView depth");
             if (target.samples != 1u && sampleable && this->sampling.refusal.empty()) CheckCurrent();
             auto* recorder = RecorderFor(context);
             if (recorder != nullptr && owned != nullptr) recorder->Keep(owned);
@@ -1292,8 +1204,7 @@ public:
     void ApplyHtileCheck(const std::shared_ptr<Buffer>& check, bool htileStencil) {
         auto* recorder = RecorderFor(context);
         Require(recorder != nullptr, "an HTILE clear checked on the GPU needs a recorder");
-        auto& clearPass = htileClearPassFor(context);
-        const auto& pass = clearPass.For(hostFormat, target.samples);
+        const auto& pass = htileClearPassFor(context).For(hostFormat, target.samples);
         const auto commands = recorder->Commands();
         recorder->Keep(check);
         constexpr VkAccessFlags attachment = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
@@ -1306,16 +1217,15 @@ public:
         const VkRect2D scissor{{0, 0}, target.extent};
         recording.SetViewport(context, viewport);
         recording.SetScissor(context, scissor);
-        const auto slots = CommandState::DynamicSlots(htileClearDynamicStates);
-        recording.BindPipeline(context, pass.depth, slots);
+        pass.depth.BindPipeline(context, recording);
         recording.SetStencilReference(context, VK_STENCIL_FACE_FRONT_AND_BACK, clearStencil);
         const float depth = quantizeDepth(target.format, hostFormat, clearDepth);
-        RecordPushConstants(context, commands, clearPass.Layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(depth), &depth);
+        pass.depth.Push(commands, std::as_bytes(std::span(&depth, 1)));
         RecordDrawIndirect(context, commands, check->Handle(), TextureDetiler::HtileCheckDepthDraw, 1, 16);
-        if (pass.stencil != VK_NULL_HANDLE && htileStencil) {
-            recording.BindPipeline(context, pass.stencil, slots);
+        if (pass.stencil && htileStencil) {
+            pass.stencil->BindPipeline(context, recording);
             recording.SetStencilReference(context, VK_STENCIL_FACE_FRONT_AND_BACK, clearStencil);
-            RecordPushConstants(context, commands, clearPass.Layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(depth), &depth);
+            pass.stencil->Push(commands, std::as_bytes(std::span(&depth, 1)));
             RecordDrawIndirect(context, commands, check->Handle(), TextureDetiler::HtileCheckStencilDraw, 1, 16);
         }
         RecordEndRenderPass(context, commands);
@@ -1398,7 +1308,7 @@ public:
         const bool d16 = target.format == VK_FORMAT_D16_UNORM || target.format == VK_FORMAT_D16_UNORM_S8_UINT;
         const auto format = d16 ? VK_FORMAT_R16_UNORM : VK_FORMAT_R32_SFLOAT;
         if (firstSample == nullptr) firstSample = std::make_shared<FirstSampleTextures>(context, format, target.extent);
-        firstSample->copy.Record(*recorder, source.View(), source.Layout());
+        firstSample->copy.Record(*recorder, source.View());
         const std::array<std::uint32_t, 4> key{static_cast<std::uint32_t>(components.r), static_cast<std::uint32_t>(components.g), static_cast<std::uint32_t>(components.b), static_cast<std::uint32_t>(components.a)};
         auto& texture = firstSample->textures[key];
         if (texture == nullptr) {
@@ -2251,7 +2161,7 @@ private:
             info.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
             info.format = hostFormat;
             info.subresourceRange = {static_cast<VkImageAspectFlags>(aspect), 0u, 1u, 0u, 1u};
-            Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &info, nullptr, &arrayView), "vkCreateImageView depth publication");
+            arrayView = MakeImageView(context, info, "vkCreateImageView depth publication");
             CommandBatch batch(context);
             constexpr VkAccessFlags writes = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
             RecordMemoryBarrier(context, batch.Handle(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, writes, VK_ACCESS_SHADER_READ_BIT);
@@ -2259,10 +2169,10 @@ private:
             RecordMemoryBarrier(context, batch.Handle(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
             batch.SubmitAndWait();
         } catch (...) {
-            if (arrayView != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, arrayView, nullptr);
+            DestroyImageView(context, arrayView);
             throw;
         }
-        NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, arrayView, nullptr);
+        DestroyImageView(context, arrayView);
         linear->Invalidate();
         return linear;
     }
@@ -2348,17 +2258,16 @@ private:
             info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
             info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            Check(NativeFunction<PFN_vkCreateImage>(context, "vkCreateImage")(context.device, &info, nullptr, &uploadImage), "vkCreateImage depth upload");
-            VkMemoryRequirements requirements{};
-            NativeFunction<PFN_vkGetImageMemoryRequirements>(context, "vkGetImageMemoryRequirements")(context.device, uploadImage, &requirements);
+            uploadImage = MakeImage(context, info, "vkCreateImage depth upload");
+            const auto requirements = ImageRequirements(context, uploadImage);
             VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
             allocation.allocationSize = requirements.size;
             allocation.memoryTypeIndex = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
             Check(MemoryAccounting::Allocate(context, allocation, "depth upload", &uploadMemory), "vkAllocateMemory depth upload");
-            Check(NativeFunction<PFN_vkBindImageMemory>(context, "vkBindImageMemory")(context.device, uploadImage, uploadMemory, 0), "vkBindImageMemory depth upload");
+            BindImage(context, uploadImage, uploadMemory, 0, "vkBindImageMemory depth upload");
             depthUpload = std::make_shared<OwnedImage>(context, uploadImage, uploadMemory);
         } catch (...) {
-            if (uploadImage != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, uploadImage, nullptr);
+            DestroyImage(context, uploadImage);
             if (uploadMemory != VK_NULL_HANDLE) MemoryAccounting::Free(context, uploadMemory);
             throw;
         }
@@ -2384,11 +2293,11 @@ private:
             info.usage = sampleShadowUsage();
             info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            Check(NativeFunction<PFN_vkCreateImage>(context, "vkCreateImage")(context.device, &info, nullptr, &image), "vkCreateImage sampled depth shadow");
+            image = MakeImage(context, info, "vkCreateImage sampled depth shadow");
             auto owned = std::make_shared<OwnedImage>(context, image, VK_NULL_HANDLE);
             image = VK_NULL_HANDLE;
             owned->Allocate(context, info, "vkAllocateMemory sampled depth shadow");
-            Check(NativeFunction<PFN_vkBindImageMemory>(context, "vkBindImageMemory")(context.device, owned->image, owned->allocation.Memory(), owned->allocation.Offset()), "vkBindImageMemory sampled depth shadow");
+            BindImage(context, owned->image, owned->allocation.Memory(), owned->allocation.Offset(), "vkBindImageMemory sampled depth shadow");
             sampleShadow = std::move(owned);
             auto* recorder = RecorderFor(context);
             if (recorder != nullptr) recorder->Keep(sampleShadow);
@@ -2407,7 +2316,7 @@ private:
             if (batch) batch->SubmitAndWait();
             else Recorder::CountBarriers(Recorder::CommandClass::Draw, 1);
         } catch (...) {
-            if (image != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, image, nullptr);
+            DestroyImage(context, image);
             if (memory != VK_NULL_HANDLE) MemoryAccounting::Free(context, memory);
             throw;
         }
@@ -2452,14 +2361,13 @@ private:
             info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             try {
-                Check(NativeFunction<PFN_vkCreateImage>(context, "vkCreateImage")(context.device, &info, nullptr, &stencilCopy.image), "vkCreateImage stencil copy");
-                VkMemoryRequirements requirements{};
-                NativeFunction<PFN_vkGetImageMemoryRequirements>(context, "vkGetImageMemoryRequirements")(context.device, stencilCopy.image, &requirements);
+                stencilCopy.image = MakeImage(context, info, "vkCreateImage stencil copy");
+                const auto requirements = ImageRequirements(context, stencilCopy.image);
                 VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
                 allocation.allocationSize = requirements.size;
                 allocation.memoryTypeIndex = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
                 stencilCopy.memory = AllocateImageMemory(context, allocation, requirements.memoryTypeBits, "vkAllocateMemory stencil copy");
-                Check(NativeFunction<PFN_vkBindImageMemory>(context, "vkBindImageMemory")(context.device, stencilCopy.image, stencilCopy.memory, 0), "vkBindImageMemory stencil copy");
+                BindImage(context, stencilCopy.image, stencilCopy.memory, 0, "vkBindImageMemory stencil copy");
                 stencilCopy.staging = std::make_unique<DeviceBuffer>(context, static_cast<std::size_t>(target.extent.width) * target.extent.height, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
             } catch (...) {
                 releaseStencilCopy();
@@ -2514,7 +2422,7 @@ private:
     void releaseStencilCopy() noexcept {
         stencilCopy.textures.clear();
         stencilCopy.staging.reset();
-        if (stencilCopy.image) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, stencilCopy.image, nullptr);
+        DestroyImage(context, stencilCopy.image);
         if (stencilCopy.memory) MemoryAccounting::Free(context, stencilCopy.memory);
         stencilCopy = {};
     }
@@ -2766,7 +2674,7 @@ private:
         info.viewType = VK_IMAGE_VIEW_TYPE_2D;
         info.format = hostFormat;
         info.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
-        Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &info, nullptr, &transferView), "vkCreateImageView depth to storage");
+        transferView = MakeImageView(context, info, "vkCreateImageView depth to storage");
         return transferView;
     }
 
@@ -2778,12 +2686,12 @@ private:
         mirrorPlane = {};
         stencilMirror = {};
         textures.clear();
-        if (transferView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, transferView, nullptr);
+        DestroyImageView(context, transferView);
         transferView = VK_NULL_HANDLE;
-        if (view) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, view, nullptr);
+        DestroyImageView(context, view);
         if (owned != nullptr) owned.reset();
         else {
-            if (image) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, image, nullptr);
+            DestroyImage(context, image);
             if (memory) MemoryAccounting::Free(context, memory);
         }
         view = VK_NULL_HANDLE;
@@ -2820,11 +2728,11 @@ public:
         info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         try {
-            Check(NativeFunction<PFN_vkCreateImage>(context, "vkCreateImage")(context.device, &info, nullptr, &image), "vkCreateImage depth plane copy");
+            image = MakeImage(context, info, "vkCreateImage depth plane copy");
             owned = std::make_shared<OwnedImage>(context, image, VK_NULL_HANDLE);
             owned->Allocate(context, info, "vkAllocateMemory depth plane copy");
             memory = owned->allocation.Memory();
-            Check(NativeFunction<PFN_vkBindImageMemory>(context, "vkBindImageMemory")(context.device, image, memory, owned->allocation.Offset()), "vkBindImageMemory depth plane copy");
+            BindImage(context, image, memory, owned->allocation.Offset(), "vkBindImageMemory depth plane copy");
             imageBytes = owned->memoryBytes;
         } catch (...) {
             release();
@@ -3073,7 +2981,7 @@ private:
         conversion.reset();
         if (owned != nullptr) owned.reset();
         else {
-            if (image) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, image, nullptr);
+            DestroyImage(context, image);
             if (memory) MemoryAccounting::Free(context, memory);
         }
         image = VK_NULL_HANDLE;

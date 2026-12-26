@@ -38,7 +38,7 @@ final class StopGameTests: XCTestCase {
         XCTAssertEqual(ended, 0, "and is not ended at once")
         XCTAssertEqual(model.state(of: game), .stopping)
         XCTAssertTrue(model.stopping)
-        try await Task.sleep(for: .milliseconds(300))
+        for _ in 0..<6000 where ended == 0 { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(ended, 1, "a game that does not answer is stopped all the same")
     }
 
@@ -57,13 +57,16 @@ final class StopGameTests: XCTestCase {
         let (model, game) = try model()
         model.gameStopGrace = .milliseconds(300)
         answersAsk = true
+        var endedAt: ContinuousClock.Instant?
+        model.endGame = { [unowned self] _ in ended += 1; endedAt = .now }
+        let start = ContinuousClock.now
         let steps = model.quitSteps()
         XCTAssertEqual(steps.count, 1, "the game's close, no call to leave")
         XCTAssertEqual(asked, 1, "asked to close, as Close Game does")
         XCTAssertEqual(model.state(of: game), .stopping)
-        try await Task.sleep(for: .milliseconds(150))
-        XCTAssertEqual(ended, 0, "not ended within the grace")
+        XCTAssertEqual(ended, 0, "not ended at once")
         for step in steps { await step.value }
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(endedAt) - start, .milliseconds(300), "not ended within the grace")
         XCTAssertEqual(ended, 1, "a game that ignores the close is ended after the grace, once")
     }
 

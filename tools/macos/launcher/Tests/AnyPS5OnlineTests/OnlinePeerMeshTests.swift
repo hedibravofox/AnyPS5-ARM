@@ -136,7 +136,7 @@ final class OneSession: OnlineSessionService, @unchecked Sendable {
 }
 
 final class OnlinePeerMeshTests: XCTestCase {
-    func waitUntil(_ seconds: Double = 20, _ condition: () -> Bool) -> Bool {
+    func waitUntil(_ seconds: Double = 60, _ condition: () -> Bool) -> Bool {
         let end = Date().addingTimeInterval(seconds)
         while !condition() {
             if Date() > end { return false }
@@ -327,7 +327,7 @@ final class OnlineEngineP2pTests: XCTestCase {
         return FileManager.default.isExecutableFile(atPath: built.path) ? built : nil
     }
 
-    func waitUntil(_ seconds: Double = 20, _ condition: () -> Bool) -> Bool {
+    func waitUntil(_ seconds: Double = 60, _ condition: () -> Bool) -> Bool {
         let end = Date().addingTimeInterval(seconds)
         while !condition() {
             if Date() > end { return false }

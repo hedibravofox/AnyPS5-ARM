@@ -1632,7 +1632,10 @@ void multisampleRecipe(AgcDriver::VulkanDevice& device) {
         device.WaitIdle();
     }
     const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(device);
-    const auto samples = ReadMultisampleTargetSamples_nid_no_patch(context, color);
+    const auto samples = [&] {
+        const std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
+        return ReadMultisampleTargetSamples_nid_no_patch(context, color);
+    }();
     Require(samples.size() == Width * Height * color.samples * 4u, "multisample recipe readback size");
     for (unsigned pixel = 0; pixel < Width * Height; ++pixel) {
         for (unsigned sample = 0; sample < color.samples; ++sample) {
@@ -1648,7 +1651,10 @@ void multisampleRecipe(AgcDriver::VulkanDevice& device) {
     resolve.mode = ColorMetadataPass::Mode::Resolve;
     resolve.source = color;
     resolve.targets = {destination};
-    device.ColorMetadataPass(resolve);
+    {
+        const std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
+        device.ColorMetadataPass(resolve);
+    }
     expect(device, destination, [&](unsigned x) { return x < LeftWidth ? 16u * draws * 0x01010101u : 0u; }, "multisample recipe resolve");
 
     std::lock_guard lock(AgcDriver::GuestMemory::GpuMutex());
@@ -1766,6 +1772,7 @@ int main(int argc, char** argv) {
         Require(setenv("APS5_TEXTURE_CACHE_MIB", "16", 1) == 0, "cannot set the test cache budget");
         std::unique_ptr<AgcDriver::VulkanDevice> device;
         try {
+            const std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
             device = std::make_unique<AgcDriver::VulkanDevice>();
         } catch (const std::exception& error) {
             if (std::getenv("ANYPS5_REQUIRE_METAL") != nullptr) throw;
@@ -1803,7 +1810,10 @@ int main(int argc, char** argv) {
                 scenario(*device);
             }
         }
-        device->WaitIdle();
+        {
+            const std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
+            device->WaitIdle();
+        }
         device.reset();
         {
             GuestAllocations::Mutation mutation;

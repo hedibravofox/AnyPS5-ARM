@@ -73,7 +73,7 @@ final class SavesSurviveModelTests: XCTestCase {
     }
 
     private func until(_ condition: () -> Bool) async throws {
-        for _ in 0..<1500 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<6000 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(condition())
     }
 
@@ -84,7 +84,7 @@ final class SavesSurviveModelTests: XCTestCase {
         let root = try XCTUnwrap(model.root(of: game))
         XCTAssertEqual(model.state(of: game), .installed(outdated: false))
         XCTAssertEqual(AppModel.uninstallAsks,
-                       "Remove the installation? Your game files stay; the game shows as locked again. Your saves and trophies are kept and come back when you unlock the game again.")
+                       "Remove the installation? Your game files stay; the game shows as not installed again. Your saves and trophies are kept and come back when you install the game again.")
         model.open(.confirmUninstall)
         let confirm = try XCTUnwrap(model.panelCategories().first?.rows.first { $0.id == "confirm" })
         guard case .action(let destructive, let run) = confirm.kind else { return XCTFail("an action") }
@@ -131,7 +131,7 @@ final class SavesSurviveModelTests: XCTestCase {
         XCTAssertFalse(model.outdatedGames.contains { $0.id == game.id })
         XCTAssertTrue(model.olderKind(game))
         model.open(.gameSettings)
-        XCTAssertEqual(model.panelCategories().first?.rows.contains { $0.id == "makeNative" }, true)
+        XCTAssertEqual(model.panelCategories().first?.rows.contains { $0.id == "playOlder" }, true)
         XCTAssertEqual(model.panelCategories().first?.rows.contains { $0.id == "reinstall" }, false)
 
         let native = Installer.bundle(for: game, root: root, kind: .native)

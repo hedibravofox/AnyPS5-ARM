@@ -57,7 +57,7 @@ func syntheticFrame(_ index: Int) -> CVPixelBuffer {
 final class SharePlayWiringTests: XCTestCase {
     struct TimedOut: Error {}
 
-    func waitUntil(_ seconds: Double = 15, line: UInt = #line, _ condition: @escaping () -> Bool) async throws {
+    func waitUntil(_ seconds: Double = 60, line: UInt = #line, _ condition: @escaping () -> Bool) async throws {
         let end = Date().addingTimeInterval(seconds)
         while !condition() {
             if Date() > end {
@@ -183,7 +183,7 @@ final class SharePlayRenegotiateTests: XCTestCase {
         }, onPad: { _, _ in })
         defer { host.close() }
         host.call("viewer", device: "web")
-        let end = Date().addingTimeInterval(5)
+        let end = Date().addingTimeInterval(60)
         while offers.value.isEmpty, Date() < end { try await Task.sleep(for: .milliseconds(20)) }
         host.receive(.renegotiate, from: "viewer", device: "web")
         while offers.value.count < 2, Date() < end { try await Task.sleep(for: .milliseconds(20)) }

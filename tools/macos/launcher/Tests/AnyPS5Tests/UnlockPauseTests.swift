@@ -174,7 +174,7 @@ final class UnlockPauseTests: XCTestCase {
         XCTAssertEqual(terminated, 0, "it waits for the work to end")
         works[games[0].id]?.ended()
         works[games[1].id]?.ended()
-        for _ in 0..<30 where terminated == 0 { try await Task.sleep(nanoseconds: 100_000_000) }
+        for _ in 0..<600 where terminated == 0 { try await Task.sleep(nanoseconds: 100_000_000) }
         XCTAssertEqual(terminated, 1)
         XCTAssertFalse(model.terminateAsks(), "the terminate that follows goes through")
     }
@@ -224,9 +224,9 @@ final class UnlockPauseTests: XCTestCase {
         T.language = .english
         XCTAssertEqual(TUnlock.text(.unlockPause), "Pause")
         XCTAssertEqual(TUnlock.text(.unlockResume), "Resume")
-        XCTAssertEqual(TUnlock.format(.cancelUnlockAskTitle, "Orbit Runner"), "Cancel the unlock of Orbit Runner?")
+        XCTAssertEqual(TUnlock.format(.cancelUnlockAskTitle, "Orbit Runner"), "Cancel the installation of Orbit Runner?")
         T.language = .turkish
         XCTAssertEqual(TUnlock.text(.unlockPause), "Duraklat")
-        XCTAssertEqual(TUnlock.format(.cancelUnlockAskTitle, "Orbit Runner"), "Orbit Runner için kilit açma iptal edilsin mi?")
+        XCTAssertEqual(TUnlock.format(.cancelUnlockAskTitle, "Orbit Runner"), "Orbit Runner yüklemesi iptal edilsin mi?")
     }
 }

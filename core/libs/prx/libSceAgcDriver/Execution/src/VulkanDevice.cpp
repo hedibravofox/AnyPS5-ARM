@@ -1,5 +1,5 @@
 #include "prx/libSceAgcDriver/Graphics/include/SyncObjects.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/InternalCompute.hpp"
 #include "prx/libSceAgcDriver/Graphics/shaders/SplitSelect_msl.h"
 #include "prx/libSceAgcDriver/Graphics/include/BufferCommands.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
@@ -126,19 +126,6 @@ std::string ComputePipelineBuildDetails(std::uint64_t program, ComputeBuildOrigi
     char text[64];
     std::snprintf(text, sizeof(text), "program 0x%llx, %s", static_cast<unsigned long long>(program), built);
     return text;
-}
-
-DeviceQueuePlan PlanDeviceQueues(std::span<const VkQueueFamilyProperties> families, std::uint32_t family, bool presents) {
-    DeviceQueuePlan plan;
-    const auto count = static_cast<std::uint32_t>(families.size());
-    if (presents && family < count) {
-        if (const auto index = SelectPresentQueue(families[family].queueCount, plan.mainCount)) {
-            plan.present = true;
-            plan.presentIndex = *index;
-            plan.mainCount = *index + 1;
-        }
-    }
-    return plan;
 }
 
 APS5_RUN_REPORT_COMPONENT("libSceAgcDriver")
@@ -577,8 +564,6 @@ struct VulkanDevice::State {
     bool hostPointerImport = false;
     bool earlyLabelReapOwed = false;
     std::uint32_t queueFamily = 0;
-    VkQueue presentQueue = VK_NULL_HANDLE;
-    std::mutex presentQueueMutex;
     bool memoryBudget = false;
     bool depthRangeUnrestricted = false;
     bool samplerAnisotropy = false;
@@ -629,8 +614,7 @@ struct VulkanDevice::State {
     std::shared_ptr<WorkgroupMemory> workgroupMemory;
     std::shared_ptr<WorkgroupMemory> splitStateMemory;
     std::shared_ptr<WorkgroupMemory> splitSelectMemory;
-    VkPipelineLayout splitSelectLayout = VK_NULL_HANDLE;
-    VkPipeline splitSelectPipeline = VK_NULL_HANDLE;
+    std::optional<Graphics::InternalCompute> splitSelect;
     std::shared_ptr<Graphics::Buffer> splitTargets;
     std::uint64_t splitTargetBytes = 0;
     std::mutex scratchPoolsMutex;
@@ -1115,8 +1099,7 @@ struct VulkanDevice::State {
             workgroupMemory.reset();
             splitStateMemory.reset();
             splitSelectMemory.reset();
-            if (splitSelectPipeline != VK_NULL_HANDLE) reinterpret_cast<PFN_vkDestroyPipeline>(deviceProc(device, "vkDestroyPipeline"))(device, splitSelectPipeline, nullptr);
-            if (splitSelectLayout != VK_NULL_HANDLE) reinterpret_cast<PFN_vkDestroyPipelineLayout>(deviceProc(device, "vkDestroyPipelineLayout"))(device, splitSelectLayout, nullptr);
+            splitSelect.reset();
             splitTargets.reset();
             scratchPools.clear();
             if (workgroupMemoryLayout != VK_NULL_HANDLE) reinterpret_cast<PFN_vkDestroyDescriptorSetLayout>(deviceProc(device, "vkDestroyDescriptorSetLayout"))(device, workgroupMemoryLayout, nullptr);
@@ -1164,6 +1147,7 @@ struct VulkanDevice::State {
                 destroyPool(device, pool, nullptr);
             }
             Graphics::DestroyDeferredObjects(device);
+            Graphics::ForgetQueue(queue);
             destroyDevice(device, nullptr);
             Graphics::MemoryAccounting::ForgetDevice(device);
         }
@@ -1746,7 +1730,6 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window) : state(std::make_u
     queueInfo.queueFamilyIndex = family;
     queueInfo.queueCount = 1;
     queueInfo.pQueuePriorities = &priority;
-    const float priorities[2]{1.0f, 1.0f};
     std::vector<VkQueueFamilyProperties> queues;
     {
         std::uint32_t families = 0;
@@ -1792,9 +1775,6 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window) : state(std::make_u
     // Guest shaders routinely read past descriptor ranges; robust access turns that into zeros
     // instead of a GPU fault that loses the device.
     enabled.robustBufferAccess = available.robustBufferAccess;
-    const auto plan = PlanDeviceQueues(queues, family, window != nullptr);
-    queueInfo.queueCount = plan.mainCount;
-    queueInfo.pQueuePriorities = plan.mainCount > 1 ? priorities : &priority;
     deviceInfo.queueCreateInfoCount = 1;
     deviceInfo.pQueueCreateInfos = &queueInfo;
     // Indirect draw records with a non-zero first instance, and several records per call.
@@ -2106,10 +2086,6 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window) : state(std::make_u
     }
     state->DeviceFunction<PFN_vkGetDeviceQueue>("vkGetDeviceQueue")(state->device, family, 0, &state->queue);
     state->queueFamily = family;
-    if (plan.present && std::getenv("APS5_NO_PRESENT_QUEUE") == nullptr) {
-        state->DeviceFunction<PFN_vkGetDeviceQueue>("vkGetDeviceQueue")(state->device, family, plan.presentIndex, &state->presentQueue);
-        APS5_LOG_OUT("Presentation queue family=%u index=%u", family, plan.presentIndex);
-    }
     APS5_LOG_OUT("Vulkan device ready device=%p queue=%p family=%u", reinterpret_cast<void*>(state->device), reinterpret_cast<void*>(state->queue), family);
     Graphics::MetadataFillHook() = [this](std::uint64_t address, std::size_t bytes, std::uint32_t value) {
         const std::array<std::uint32_t, 4> pattern{value, value, value, value};
@@ -2544,8 +2520,6 @@ void VulkanDevice::WaitIdle() {
         state->recorder->Sync();
         Graphics::Recorder::AwaitReleases();
     }
-    std::unique_lock presentQueueLock(state->presentQueueMutex, std::defer_lock);
-    if (state->presentQueue != VK_NULL_HANDLE) presentQueueLock.lock();
     check(state->DeviceFunction<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(state->device), "vkDeviceWaitIdle");
     Graphics::CheckPixelFunctionLds(graphicsContext());
     APS5_LOG_CHARS_OUT_DEBUG("VulkanDevice::WaitIdle complete");
@@ -4453,19 +4427,13 @@ void VulkanDevice::QueuePresent() {
     present.swapchainCount = 1;
     present.pSwapchains = &state->swapchain;
     present.pImageIndices = &index;
-    std::unique_lock presentQueueLock(state->presentQueueMutex, std::defer_lock);
-    if (state->presentQueue != VK_NULL_HANDLE) presentQueueLock.lock();
-    const auto presented = state->DeviceFunction<PFN_vkQueuePresentKHR>("vkQueuePresentKHR")(state->presentQueue != VK_NULL_HANDLE ? state->presentQueue : state->queue, &present);
+    const auto presented = state->DeviceFunction<PFN_vkQueuePresentKHR>("vkQueuePresentKHR")(state->queue, &present);
     if (presented == VK_ERROR_OUT_OF_DATE_KHR) state->extent = {0, 0};
     else if (presented != VK_SUBOPTIMAL_KHR) check(presented, "vkQueuePresentKHR");
     if (state->queueGuestFrame && (presented == VK_SUCCESS || presented == VK_SUBOPTIMAL_KHR)) LibcRunReportFramePresented_nid_no_patch();
     state->queueGuestFrame = false;
     timing.Mark("queue_present");
     APS5_LOG_OUT_DEBUG("vkQueuePresentKHR queued imageIndex=%u", index);
-}
-
-bool VulkanDevice::PresentsOnOwnQueue() const {
-    return state->presentQueue != VK_NULL_HANDLE;
 }
 
 ShaderRecompiler::SpirvTarget VulkanDevice::ComputeTarget(std::uint32_t waveSize) const {
@@ -5794,29 +5762,13 @@ void VulkanDevice::decideIndirect(RecordedDispatch& record, IndirectOutcome& out
     std::snprintf(groupsText, 40, "%ux%ux%u", record.x, record.y, record.z);
 }
 
-void VulkanDevice::recordSplitSelect(const Graphics::Context& context, VkCommandBuffer commands, VkDescriptorSet stateSet, const SplitSlice& slice, std::uint64_t listBase) {
+void VulkanDevice::recordSplitSelect(const Graphics::Context& context, VkCommandBuffer commands, const Graphics::DeviceBuffer& stateWords, const SplitSlice& slice, std::uint64_t listBase) {
     constexpr std::uint32_t PushBytes = 32;
     Graphics::Require(slice.selectTargets.size() <= SplitSelectMaxTargets && slice.selectTargets.size() <= slice.listTargets, "Vulkan dispatch: a split table call round selects more callees than its group lists hold");
     Graphics::Require(listBase <= std::numeric_limits<std::uint32_t>::max() && slice.lanesPerGroup != 0u, "Vulkan dispatch: a split table call round's group lists start past 2^32 words");
-    if (state->splitSelectPipeline == VK_NULL_HANDLE) {
-        const std::array<VkDescriptorSetLayout, 2> layouts{state->workgroupMemoryLayout, state->workgroupMemoryLayout};
-        const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, PushBytes};
-        VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        layoutInfo.setLayoutCount = static_cast<std::uint32_t>(layouts.size());
-        layoutInfo.pSetLayouts = layouts.data();
-        layoutInfo.pushConstantRangeCount = 1;
-        layoutInfo.pPushConstantRanges = &push;
-        Graphics::Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &state->splitSelectLayout), "vkCreatePipelineLayout split select");
-        const auto module = Graphics::CreateInternalShader(context, SPLIT_SELECT_MSL, {64, 1, 1}, "vkCreateShaderModule split select");
-        VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        pipelineInfo.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-        pipelineInfo.stage.module = module;
-        pipelineInfo.stage.pName = "main";
-        pipelineInfo.layout = state->splitSelectLayout;
-        const auto created = context.Function<PFN_vkCreateComputePipelines>("vkCreateComputePipelines")(context.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &state->splitSelectPipeline);
-        context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, module, nullptr);
-        Graphics::Check(created, "vkCreateComputePipelines split select");
+    if (!state->splitSelect) {
+        constexpr std::array kinds{Graphics::InternalBindingKind::StorageBuffer, Graphics::InternalBindingKind::StorageBuffer};
+        state->splitSelect.emplace(context, Graphics::InternalComputeProgram{.name = "split select", .msl = SPLIT_SELECT_MSL, .workgroup = {64, 1, 1}, .bindings = kinds, .pushBytes = PushBytes});
     }
     if (state->splitSelectMemory == nullptr) state->splitSelectMemory = state->StorageMemory(context, SplitSelectWords * sizeof(std::uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     const auto selectBuffer = state->splitSelectMemory->buffer->Handle();
@@ -5832,18 +5784,15 @@ void VulkanDevice::recordSplitSelect(const Graphics::Context& context, VkCommand
         Graphics::UpdateBuffer(context, commands, selectBuffer, SplitSelectTargetWords * sizeof(std::uint32_t), targets.size() * sizeof(std::uint32_t), targets.data());
         Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     }
-    context.BindComputePipeline(commands, state->splitSelectPipeline);
-    const std::array<VkDescriptorSet, 2> sets{stateSet, state->splitSelectMemory->set};
-    Metal::BindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, 0, sets);
+    const auto& selectWords = *state->splitSelectMemory->buffer;
+    state->splitSelect->Bind(commands, std::array{Graphics::InternalBinding::Storage(stateWords.Handle(), 0, stateWords.Size()), Graphics::InternalBinding::Storage(selectBuffer, 0, selectWords.Size())});
     const auto targets = static_cast<std::uint32_t>(slice.selectTargets.size());
     std::array<std::uint32_t, 8> parameters{slice.lanesPerGroup, ShaderRecompiler::SplitStateAbi::HeaderDwords + slice.targetSlot * slice.capacity, slice.capacity, targets, static_cast<std::uint32_t>(listBase), slice.groups, slice.groupBase, 0u};
     static_assert(sizeof(parameters) == PushBytes);
-    Metal::PushConstants(commands, 0, std::as_bytes(std::span(parameters)));
-    if (slice.groups != 0u) Metal::Dispatch(commands, 0, 0, 0, (slice.groups + 63u) / 64u, 1, 1);
+    if (slice.groups != 0u) state->splitSelect->Dispatch(commands, std::as_bytes(std::span(parameters)), (slice.groups + 63u) / 64u, 1, 1);
     Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     parameters[7] = 1u;
-    Metal::PushConstants(commands, 0, std::as_bytes(std::span(parameters)));
-    Metal::Dispatch(commands, 0, 0, 0, (targets + 1u + 63u) / 64u, 1, 1);
+    state->splitSelect->Dispatch(commands, std::as_bytes(std::span(parameters)), (targets + 1u + 63u) / 64u, 1, 1);
     Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     state->recorder->Keep(state->splitSelectMemory);
 }
@@ -6036,7 +5985,7 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
         const std::uint64_t bytes = (listBase + (slice.listTargets != 0u ? (slice.listTargets + 1ull) * slice.groups : 0ull)) * sizeof(std::uint32_t);
         auto memory = state->SplitStateFor(context, bytes);
         splitStateBuffer = memory->buffer->Handle();
-        if (!slice.selectTargets.empty()) recordSplitSelect(context, commands, memory->set, slice, listBase);
+        if (!slice.selectTargets.empty()) recordSplitSelect(context, commands, *memory->buffer, slice, listBase);
         const auto listed = slice.listed >= 0;
         const std::array<std::uint32_t, 7> header{slice.capacity, slice.groupBase, record.x, record.y, record.z, listed ? 1u : 0u, static_cast<std::uint32_t>(listed ? listBase + static_cast<std::uint64_t>(slice.listed) * slice.groups : 0u)};
         Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);

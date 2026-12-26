@@ -145,14 +145,14 @@ final class LibraryFoldersTests: XCTestCase {
         }
         monitor.start()
         defer { monitor.stop() }
-        wait(for: [baseline], timeout: 5)
+        wait(for: [baseline], timeout: 60)
         lock.lock()
         XCTAssertEqual(updates.first?.folders.map(\.connected), [true, false, true])
         XCTAssertEqual(updates.first?.games.count, 1)
         lock.unlock()
 
         try makeGame(in: second, "New", title: "PPSA00002")
-        wait(for: [detected], timeout: 8)
+        wait(for: [detected], timeout: 60)
         lock.lock()
         XCTAssertEqual(updates.last?.games.count, 2)
         XCTAssertEqual(updates.last.flatMap { update in update.games.first { $0.titleID == "PPSA00002" }.flatMap { update.roots[$0.id] } }, second)

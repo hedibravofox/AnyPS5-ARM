@@ -113,6 +113,49 @@ class Imports(unittest.TestCase):
         self.assertEqual(tool.import_libraries(elf(b"x")[0]), {})
 
 
+def guest(symbols, relocations=(), exports=(), imports=()):
+    """A guest ELF with the given (name, info, section, value) symbols and (address, type, symbol, addend) relocations."""
+    strings, names = bytearray(b"\0"), {}
+    for name in [*exports, *imports, *(symbol[0] for symbol in symbols)]:
+        names[name] = len(strings)
+        strings += name.encode() + b"\0"
+    entries = 7 + len(exports) + len(imports)
+    _, address = elf(b"", bytes(16 * entries))
+    table = struct.pack("<IBBHQQ", 0, 0, 0, 0, 0, 0) + b"".join(struct.pack("<IBBHQQ", names[name], info, 0, section, value, 0) for name, info, section, value in symbols)
+    slots = b"".join(struct.pack("<QIIq", *relocation) for relocation in relocations)
+    tags = [(6, address), (0x6100003F, len(table)), (7, address + len(table)), (8, len(slots)), (5, address + len(table) + len(slots)),
+            *((0x61000047, number << 48 | names[name]) for number, name in enumerate(exports)), *((0x61000049, number << 48 | names[name]) for number, name in enumerate(imports)), (0, 0), (0, 0)]
+    return bytes(elf(table + slots + strings, b"".join(struct.pack("<qQ", *tag) for tag in tags))[0])
+
+
+class ProgramImports(unittest.TestCase):
+    PROGRAM = guest([("AAAAAAAAAAA#A#A", 0x12, 1, 0x1100), ("BBBBBBBBBBB#A#A", 0x11, 2, 0x1200), ("CCCCCCCCCCC#A#A", 0x16, 3, 0x10), ("DDDDDDDDDDD#A#A", 0x02, 1, 0x1300)], exports=["Game"])
+
+    def bound(self, symbols, relocations, imports=("Game", "libc"), unprovided=()):
+        return tool.program_imports(self.PROGRAM, {"m": guest(symbols, relocations, imports=imports)}, set(unprovided))
+
+    def test_binds_functions_and_data_the_module_names_the_program_for(self):
+        found = self.bound([("AAAAAAAAAAA#A#A", 0x12, 0, 0), ("BBBBBBBBBBB#A#A", 0x11, 0, 0)], [(0x1500, 7, 1, 0), (0x1508, 1, 2, 16), (0x1510, 6, 1, 0)])
+        self.assertEqual(found, [("m", 0x1500, 0x1100), ("m", 0x1508, 0x1210), ("m", 0x1510, 0x1100)])
+
+    def test_leaves_a_name_imported_from_another_library(self):
+        self.assertEqual(self.bound([("AAAAAAAAAAA#B#A", 0x12, 0, 0)], [(0x1500, 7, 1, 0)], unprovided=["_AAAAAAAAAAA"]), [])
+
+    def test_leaves_a_name_the_module_defines_itself(self):
+        self.assertEqual(self.bound([("AAAAAAAAAAA#A#A", 0x12, 1, 0x1400)], [(0x1500, 7, 1, 0)]), [])
+
+    def test_leaves_thread_local_and_private_symbols_of_the_program(self):
+        self.assertEqual(self.bound([("CCCCCCCCCCC#A#A", 0x16, 0, 0), ("DDDDDDDDDDD#A#A", 0x12, 0, 0)], [(0x1500, 7, 1, 0), (0x1508, 7, 2, 0)]), [])
+
+    def test_a_name_without_a_library_binds_only_when_nothing_else_has_it(self):
+        program, module = guest([("AAAAAAAAAAA", 0x12, 1, 0x1100)]), guest([("AAAAAAAAAAA", 0x12, 0, 0)], [(0x1500, 7, 1, 0)])
+        self.assertEqual(tool.program_imports(program, {"m": module}, set()), [])
+        self.assertEqual(tool.program_imports(program, {"m": module}, {"_AAAAAAAAAAA"}), [("m", 0x1500, 0x1100)])
+
+    def test_a_program_without_imports_from_modules_gets_no_table(self):
+        self.assertEqual(tool.program_import_table([]), "")
+
+
 class Providers(unittest.TestCase):
     def test_binds_to_the_named_library_through_a_thunk_when_an_earlier_one_exports_the_name(self):
         first, second, unused = Path("libA.prx"), Path("libB.prx"), Path("libC.prx")

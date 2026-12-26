@@ -138,6 +138,7 @@ bool ReadsFrontFacing(std::span<const CompiledShader> shaders);
 bool LastVertexPatches(const State& state, std::span<const CompiledShader> shaders, bool provokingVertexLast, bool tessellation, bool primitiveListRestart, bool indexed);
 bool RewritesLastVertex(const State& state, std::span<const CompiledShader> shaders, bool provokingVertexLast);
 std::optional<ShaderRecompiler::RecompileResult> LastVertexFirstPixel(const State& state, const ShaderRecompiler::RecompileResult& pixel);
+std::optional<ShaderRecompiler::RecompileResult> RectListPixel(const ShaderRecompiler::RecompileResult& pixel);
 std::string_view RectListRefusal(const State& state, const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel);
 void RequireRectListText(const State& state, const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, std::uint64_t vertexAddress, std::uint64_t pixelAddress);
 void RequireBarycentricText(const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, std::uint64_t vertexAddress, std::uint64_t pixelAddress);

@@ -73,6 +73,9 @@ MODULE_SHARD_CODE = 2 << 20
 TRANSLATOR_ARGUMENTS = "-enable-machine-outliner=never"
 GUEST_WINDOW = (0x7000000000, 0x8C00000000)
 IMPORT_LIBRARY = 0x61000049
+SYMBOL_TABLE_SIZE = 0x6100003F
+SYMBOL_RELOCATIONS = (1, 6, 7)
+THREAD_LOCAL = 6
 
 LAUNCH = """#!/bin/sh
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -410,6 +413,13 @@ def translate(arguments):
     return 0 if good else 1
 
 
+def library_id(text):
+    identifier = 0
+    for character in text:
+        identifier = identifier * 64 + NID_ALPHABET.index(character)
+    return identifier
+
+
 def library_names(data, wanted):
     """Library id -> name for a guest ELF's dynamic entries with the tag `wanted`."""
     headers = program_headers(data)
@@ -439,12 +449,77 @@ def import_libraries(data):
     names = library_names(data, IMPORT_LIBRARY)
     imports = collections.defaultdict(set)
     for match in re.finditer(rb"([A-Za-z0-9+-]{11})#([A-Za-z0-9+-]+)#([A-Za-z0-9+-]+)", data):
-        identifier = 0
-        for character in match.group(2).decode():
-            identifier = identifier * 64 + NID_ALPHABET.index(character)
+        identifier = library_id(match.group(2).decode())
         if identifier in names:
             imports[match.group(1).decode()].add(names[identifier])
     return imports
+
+
+def guest_symbols(data):
+    """The dynamic symbols of a guest ELF as (NID, library or None, info, section, value), and its
+    relocations as (address, type, symbol, addend). Only a console executable names libraries."""
+    headers = program_headers(data)
+    dynamic = next((header for header in headers if header[0] == 2), None)
+    if dynamic is None:
+        return [], []
+    tags = {}
+    for offset in range(dynamic[2], dynamic[2] + dynamic[5], 16):
+        tag, value = struct.unpack_from("<qQ", data, offset)
+        if tag == 0:
+            break
+        tags.setdefault(tag, value)
+    if 5 not in tags or 6 not in tags:
+        return [], []
+    strings, table = elf_file_offset(headers, tags[5]), elf_file_offset(headers, tags[6])
+    libraries = {True: library_names(data, IMPORT_LIBRARY), False: library_names(data, IMPORT_LIBRARY - 2)}
+    symbols = []
+    for place in range(table, table + tags.get(SYMBOL_TABLE_SIZE, strings - table) // 24 * 24, 24):
+        name, info, _, section, value, _ = struct.unpack_from("<IBBHQQ", data, place)
+        parts = data[strings + name:data.index(b"\0", strings + name)].decode("latin-1").split("#")
+        library = libraries[section == 0].get(library_id(parts[1]), "") if len(parts) == 3 else None
+        symbols.append((parts[0], library, info, section, value))
+    relocations = []
+    for start, size in ((7, 8), (23, 2)):
+        if start in tags and tags.get(size, 0):
+            place = elf_file_offset(headers, tags[start])
+            for offset, kind, symbol, addend in struct.iter_unpack("<QIIq", data[place:place + tags[size] // 24 * 24]):
+                relocations.append((offset, kind, symbol, addend))
+    return symbols, relocations
+
+
+def image_begin(data):
+    return min(vaddr for kind, flags, _, vaddr, _, _, _, _ in program_headers(data) if kind == 1 and flags) & ~0x3FFF
+
+
+def program_imports(program, modules, unprovided):
+    """What the modules import from the program itself: (module, offset of the slot in its image, offset
+    in the program's image). An import that names its library binds to the program when the program
+    exports the name under that library; one that names none, when nothing else has it."""
+    symbols, _ = guest_symbols(program)
+    exported = {}
+    for name, library, info, section, value in symbols:
+        if NID.fullmatch("_" + name) and 0 < section < 0xFF00 and info >> 4 in (1, 2) and info & 15 != THREAD_LOCAL:
+            exported.setdefault((name, library), value - image_begin(program))
+    bound = []
+    for module, data in modules.items():
+        symbols, relocations = guest_symbols(data) if exported else ([], [])
+        for address, kind, index, addend in relocations:
+            if kind not in SYMBOL_RELOCATIONS or not 0 < index < len(symbols):
+                continue
+            name, library, _, section, _ = symbols[index]
+            if section == 0 and (name, library) in exported and (library is not None or "_" + name in unprovided):
+                bound.append((module, address - image_begin(data), exported[name, library] + addend))
+    return bound
+
+
+def program_import_table(bound):
+    """C source of the table from which the runtime fills the modules' slots for the program's exports."""
+    if not bound:
+        return ""
+    images = [f"extern unsigned char aps5_module_{module}_image[];" for module in sorted({module for module, _, _ in bound})]
+    rows = [f"    {{aps5_module_{module}_image + {slot:#x}, aps5_guest_image + {target:#x}}}," for module, slot, target in bound]
+    return "\n".join(["extern unsigned char aps5_guest_image[];", *images, "const struct { void* slot; const void* value; } aps5_guest_program_imports[] = {", *rows, "};",
+                      f"const unsigned long long aps5_guest_program_import_count = {len(bound)};", ""])
 
 
 def exports_trie(library):
@@ -559,9 +634,9 @@ def link(arguments):
     out = work / "link"
     out.mkdir(exist_ok=True)
     title = json.loads((work / "title.json").read_text())
-    expected, own_libraries = collections.defaultdict(set), {}
+    expected, own_libraries, inputs = collections.defaultdict(set), {}, {}
     for module in title["modules"]:
-        data = (work / "inputs" / module["elf"]).read_bytes()
+        data = inputs[module["name"]] = (work / "inputs" / module["elf"]).read_bytes()
         own_libraries[module["name"]] = exported_libraries(data)
         for nid, libraries in import_libraries(data).items():
             expected[nid] |= libraries
@@ -581,6 +656,7 @@ def link(arguments):
     wanted = {name for name in undefined - defined if NID.fullmatch(name)}
     exported = {library: exports_trie(library) & wanted for library in sorted(arguments.libs.resolve().glob("*.prx"))}
     providers, remaining, thunks = choose_providers(wanted, exported, expected)
+    bound = program_imports(inputs[program], {name: inputs[name] for name in groups if name != program}, remaining)
     print(f"{len(wanted)} imported NIDs: {len(wanted) - len(remaining)} from {len(providers)} libraries, {len(remaining)} stubbed, {len(thunks)} through thunks to the library the guest names")
     (out / "stubbed.txt").write_text("".join(name[1:] + "\n" for name in sorted(remaining)))
     with (out / "stubs.c").open("w") as source:
@@ -591,7 +667,8 @@ def link(arguments):
     (out / "thunks.s").write_text("\t.text\n" + "".join(THUNK.format(index=index, name=name[1:], symbol=name, library=library) for index, (name, library) in enumerate(sorted(thunks.items()))))
     (out / "resolver.c").write_text(RESOLVER)
     records = sorted(name[1:] for name in defined if name.startswith("_aps5_record_"))
-    (out / "modules.c").write_text(link_native.module_table(records))
+    (out / "modules.c").write_text(link_native.module_table(records) + program_import_table(bound))
+    print(f"{len(bound)} imports of the modules bound to the program's own exports")
     print(f"{len(records)} guest modules beside the program: {' '.join(name[len('aps5_record_'):] for name in records) or 'none'}")
     if build is None:
         shutil.copyfile(arguments.host_abi, out / "host_abi.c")

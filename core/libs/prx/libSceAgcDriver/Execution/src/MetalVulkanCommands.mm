@@ -942,7 +942,7 @@ id<MTLDepthStencilState> Encoding::SharedDepthStencil(const DepthStencilKey& key
 }
 
 struct PipelineRecord {
-    Pipeline* pipeline = nullptr;
+    std::shared_ptr<Pipeline> pipeline;
     VkPipelineBindPoint point = VK_PIPELINE_BIND_POINT_GRAPHICS;
 };
 
@@ -953,6 +953,7 @@ struct SetsRecord {
     std::uint32_t first = 0;
     std::uint32_t count = 0;
     std::array<std::pair<id<MTLBuffer>, NSUInteger>, InlineSets> bound{};
+    std::shared_ptr<ArgumentChunk> chunk;
 };
 
 constexpr std::uint32_t InlineVertexBuffers = 4;
@@ -1058,15 +1059,37 @@ struct ScissorRecord {
 
 using Command = std::variant<std::function<void(Encoding&)>, PipelineRecord, SetsRecord, VertexBuffersRecord, IndexBufferRecord, PushRecord, LargePushRecord, DrawRecord, DrawIndexedRecord, PassBeginRecord, PassEndRecord, BarrierRecord, ClearRecord, QueryResetRecord, QueryBeginRecord, QueryEndRecord, StencilRecord, BlendConstantsRecord, DepthBoundsRecord, DepthBiasRecord, ViewportRecord, ScissorRecord>;
 
+constexpr NSUInteger ChunkBytes = 65536;
+
+struct ScratchChunk {
+    id<MTLBuffer> buffer = nil;
+    std::byte* contents = nullptr;
+};
+
+struct ScratchSlice {
+    id<MTLBuffer> buffer = nil;
+    NSUInteger offset = 0;
+    std::byte* contents = nullptr;
+};
+
 struct CommandBuffer {
+    CommandBuffer() = default;
+    CommandBuffer(const CommandBuffer&) = delete;
+    CommandBuffer& operator=(const CommandBuffer&) = delete;
+    ~CommandBuffer() {
+        if (scratch != nullptr) scratch->fetch_sub(chunks.size() * ChunkBytes, std::memory_order_relaxed);
+    }
     Device* device = nullptr;
+    std::shared_ptr<std::atomic<std::uint64_t>> scratch;
     CommandPool* pool = nullptr;
     std::shared_ptr<std::vector<Command>> commands = std::make_shared<std::vector<Command>>();
     std::vector<QueryPool*> pools;
     std::vector<id<MTLBuffer>> uploads;
-    std::vector<id<MTLBuffer>> chunks;
+    std::vector<ScratchChunk> chunks;
     std::size_t chunk = 0;
     NSUInteger chunkUsed = 0;
+    bool oneTime = false;
+    bool spent = false;
     MTLRenderPassDescriptor* openPass = nil;
     bool openPassBare = false;
     std::uint32_t barePassSamples = 0;
@@ -1084,10 +1107,10 @@ void Apply(Encoding& encoding, const std::function<void(Encoding&)>& command) {
 
 void Apply(Encoding& encoding, const PipelineRecord& record) {
     if (record.point == VK_PIPELINE_BIND_POINT_COMPUTE) {
-        encoding.computePipeline = record.pipeline;
+        encoding.computePipeline = record.pipeline.get();
         encoding.computeBindings.dirty = true;
     } else {
-        encoding.graphicsPipeline = record.pipeline;
+        encoding.graphicsPipeline = record.pipeline.get();
         encoding.graphicsDirty = true;
     }
 }
@@ -1266,7 +1289,7 @@ void HoistPassKernels(Encoding& encoding, const std::vector<Command>& commands, 
     for (std::size_t index = begin + 1; index < commands.size() && !tessellated; ++index) {
         const auto& command = commands[index];
         if (std::holds_alternative<PassEndRecord>(command) || std::holds_alternative<PassBeginRecord>(command) || std::holds_alternative<std::function<void(Encoding&)>>(command)) break;
-        if (const auto* bound = std::get_if<PipelineRecord>(&command); bound != nullptr && bound->point == VK_PIPELINE_BIND_POINT_GRAPHICS) pipeline = bound->pipeline;
+        if (const auto* bound = std::get_if<PipelineRecord>(&command); bound != nullptr && bound->point == VK_PIPELINE_BIND_POINT_GRAPHICS) pipeline = bound->pipeline.get();
         if ((std::holds_alternative<DrawRecord>(command) || std::holds_alternative<DrawIndexedRecord>(command)) && pipeline != nullptr && pipeline->tessellation) tessellated = true;
     }
     if (!tessellated) return;
@@ -1326,27 +1349,33 @@ void ResetBuffer(CommandBuffer& buffer) {
     buffer.activeQuery = nullptr;
 }
 
-std::pair<id<MTLBuffer>, NSUInteger> Scratch(CommandBuffer& buffer, NSUInteger bytes) {
-    constexpr NSUInteger ChunkBytes = 65536;
+ScratchChunk MakeScratch(Device& device, NSUInteger bytes) {
+    const AutoreleaseScope released;
+    id<MTLBuffer> made = [device.metal newBufferWithLength:bytes options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+    if (made == nil) throw std::runtime_error("Metal backend: cannot allocate command scratch memory");
+    return {made, static_cast<std::byte*>(made.contents)};
+}
+
+ScratchSlice Scratch(CommandBuffer& buffer, NSUInteger bytes) {
     bytes = (bytes + 15u) & ~NSUInteger{15u};
     if (bytes > ChunkBytes) {
-        id<MTLBuffer> large = [buffer.device->metal newBufferWithLength:bytes options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
-        if (large == nil) throw std::runtime_error("Metal backend: cannot allocate command scratch memory");
-        buffer.uploads.push_back(large);
-        return {large, 0};
+        const auto large = MakeScratch(*buffer.device, bytes);
+        buffer.uploads.push_back(large.buffer);
+        return {large.buffer, 0, large.contents};
     }
     if (buffer.chunk < buffer.chunks.size() && buffer.chunkUsed + bytes > ChunkBytes) {
         ++buffer.chunk;
         buffer.chunkUsed = 0;
     }
     if (buffer.chunk == buffer.chunks.size()) {
-        id<MTLBuffer> created = [buffer.device->metal newBufferWithLength:ChunkBytes options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
-        if (created == nil) throw std::runtime_error("Metal backend: cannot allocate command scratch memory");
-        buffer.chunks.push_back(created);
+        buffer.chunks.push_back(MakeScratch(*buffer.device, ChunkBytes));
+        if (buffer.scratch == nullptr) buffer.scratch = buffer.device->commandScratch;
+        buffer.scratch->fetch_add(ChunkBytes, std::memory_order_relaxed);
     }
     const auto offset = buffer.chunkUsed;
     buffer.chunkUsed += bytes;
-    return {buffer.chunks[buffer.chunk], offset};
+    const auto& chunk = buffer.chunks[buffer.chunk];
+    return {chunk.buffer, offset, chunk.contents + offset};
 }
 
 void MatchBarePassSamples(VkCommandBuffer buffer) {
@@ -1405,8 +1434,10 @@ void VKAPI_CALL FreeCommandBuffers(VkDevice, VkCommandPool pool, std::uint32_t c
     }
 }
 
-VkResult VKAPI_CALL BeginCommandBuffer(VkCommandBuffer buffer, const VkCommandBufferBeginInfo*) {
-    ResetBuffer(*As<CommandBuffer>(buffer));
+VkResult VKAPI_CALL BeginCommandBuffer(VkCommandBuffer buffer, const VkCommandBufferBeginInfo* info) {
+    auto& recording = *As<CommandBuffer>(buffer);
+    ResetBuffer(recording);
+    recording.oneTime = (info->flags & VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT) != 0;
     return VK_SUCCESS;
 }
 
@@ -2231,7 +2262,32 @@ struct SubmitPart {
     std::vector<id<MTLBuffer>> uploads;
 };
 
-void EncodeSubmission(Queue& owner, const std::vector<SubmitPart>& parts, Fence* signaled) {
+struct SubmitJob {
+    std::vector<SubmitPart> parts;
+    std::vector<QueryPool*> pools;
+    std::uint64_t serial = 0;
+};
+
+struct Landing {
+    std::shared_ptr<SubmitProgress> progress;
+    std::uint64_t serial = 0;
+    std::atomic<std::size_t> left{0};
+    std::atomic<bool> failed{false};
+};
+
+void TrackLanding(id<MTLCommandBuffer> commands, const std::shared_ptr<Landing> landing) {
+    landing->left.fetch_add(1);
+    [commands addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        if (done.status == MTLCommandBufferStatusError) {
+            landing->failed.store(true);
+            const char* description = done.error.localizedDescription.UTF8String;
+            landing->progress->Fail(description != nullptr ? description : "a command buffer failed without a description");
+        }
+        if (landing->left.fetch_sub(1) == 1 && !landing->failed.load()) landing->progress->Land(landing->serial);
+    }];
+}
+
+void EncodeSubmission(Queue& owner, const std::vector<SubmitPart>& parts, Fence* signaled, std::uint64_t serial) {
     auto& device = *owner.device;
     if (owner.flight->lost.load()) throw std::runtime_error("Metal backend: the device is lost");
     device.CommitResidency();
@@ -2298,6 +2354,13 @@ void EncodeSubmission(Queue& owner, const std::vector<SubmitPart>& parts, Fence*
             [last addCompletedHandler:^(id<MTLCommandBuffer>) { SignalFence(signaled); }];
         }
     }
+    const auto landing = std::make_shared<Landing>();
+    landing->progress = owner.progress;
+    landing->serial = serial;
+    for (const auto& submission : pending) {
+        for (id<MTLCommandBuffer> part : submission.parts) TrackLanding(part, landing);
+        TrackLanding(submission.commands, landing);
+    }
     for (auto& submission : pending) {
         const auto parts = submission.parts.size();
         owner.Submit(std::move(submission));
@@ -2309,33 +2372,59 @@ void EncodeSubmission(Queue& owner, const std::vector<SubmitPart>& parts, Fence*
     if (HostOrder::Counted() && std::chrono::steady_clock::now() - host.reported >= std::chrono::seconds(5)) host.Report();
 }
 
+std::uint64_t ValueAt(const std::uint64_t* values, std::uint32_t index, VkSemaphore semaphore) {
+    if (values != nullptr) return values[index];
+    if (As<Semaphore>(semaphore)->timeline) throw std::runtime_error("Metal backend: a submission names a timeline semaphore without its value");
+    return 0;
+}
+
+SemaphorePoint WaitPoint(VkSemaphore handle, std::uint64_t value) {
+    auto& semaphore = *As<Semaphore>(handle);
+    return {&semaphore, semaphore.timeline ? value : semaphore.binaryValue};
+}
+
+SemaphorePoint SignalPoint(VkSemaphore handle, std::uint64_t value) {
+    auto& semaphore = *As<Semaphore>(handle);
+    return {&semaphore, semaphore.timeline ? value : ++semaphore.binaryValue};
+}
+
+void AddList(SubmitJob& job, SubmitPart& part, VkCommandBuffer list) {
+    auto& buffer = *As<CommandBuffer>(list);
+    part.lists.push_back(buffer.oneTime ? std::exchange(buffer.commands, std::make_shared<std::vector<Command>>()) : buffer.commands);
+    job.pools.insert(job.pools.end(), buffer.pools.begin(), buffer.pools.end());
+    part.uploads.insert(part.uploads.end(), buffer.uploads.begin(), buffer.uploads.end());
+}
+
+void EnqueueSubmission(Queue& owner, const std::shared_ptr<SubmitJob>& job, Fence* signaled) {
+    const bool numbered = !job->parts.empty() || signaled != nullptr;
+    const auto encode = [&owner, job, signaled] {
+        try {
+            EncodeSubmission(owner, job->parts, signaled, job->serial);
+        } catch (const std::exception& error) {
+            owner.progress->Fail(error.what());
+            throw;
+        }
+    };
+    const auto order = owner.Enqueue({encode, signaled, numbered ? &job->serial : nullptr});
+    for (auto* pool : job->pools) pool->queued.store(order, std::memory_order_release);
+}
+
 VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubmitInfo* submits, VkFence fence) {
     const AutoreleaseScope released;
     auto& owner = *As<Queue>(queue);
     owner.RethrowFailure();
     if (owner.flight->lost.load()) return VK_ERROR_DEVICE_LOST;
-    auto parts = std::make_shared<std::vector<SubmitPart>>(count);
-    std::vector<QueryPool*> pools;
+    auto job = std::make_shared<SubmitJob>();
+    job->parts.resize(count);
     {
         std::lock_guard lock(owner.resolveMutex);
         for (std::uint32_t i = 0; i < count; ++i) {
             const auto& submit = submits[i];
-            auto& part = (*parts)[i];
+            auto& part = job->parts[i];
             const auto* timeline = FindIn<VkTimelineSemaphoreSubmitInfo>(submit.pNext, VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO);
-            for (std::uint32_t w = 0; w < submit.waitSemaphoreCount; ++w) {
-                auto& semaphore = *As<Semaphore>(submit.pWaitSemaphores[w]);
-                part.waits.push_back({&semaphore, semaphore.timeline ? timeline->pWaitSemaphoreValues[w] : semaphore.binaryValue});
-            }
-            for (std::uint32_t b = 0; b < submit.commandBufferCount; ++b) {
-                const auto& buffer = *As<CommandBuffer>(submit.pCommandBuffers[b]);
-                part.lists.push_back(buffer.commands);
-                pools.insert(pools.end(), buffer.pools.begin(), buffer.pools.end());
-                part.uploads.insert(part.uploads.end(), buffer.uploads.begin(), buffer.uploads.end());
-            }
-            for (std::uint32_t s = 0; s < submit.signalSemaphoreCount; ++s) {
-                auto& semaphore = *As<Semaphore>(submit.pSignalSemaphores[s]);
-                part.signals.push_back({&semaphore, semaphore.timeline ? timeline->pSignalSemaphoreValues[s] : ++semaphore.binaryValue});
-            }
+            for (std::uint32_t w = 0; w < submit.waitSemaphoreCount; ++w) part.waits.push_back(WaitPoint(submit.pWaitSemaphores[w], ValueAt(timeline != nullptr ? timeline->pWaitSemaphoreValues : nullptr, w, submit.pWaitSemaphores[w])));
+            for (std::uint32_t b = 0; b < submit.commandBufferCount; ++b) AddList(*job, part, submit.pCommandBuffers[b]);
+            for (std::uint32_t s = 0; s < submit.signalSemaphoreCount; ++s) part.signals.push_back(SignalPoint(submit.pSignalSemaphores[s], ValueAt(timeline != nullptr ? timeline->pSignalSemaphoreValues : nullptr, s, submit.pSignalSemaphores[s])));
         }
     }
     Fence* signaled = fence != VK_NULL_HANDLE ? As<Fence>(fence) : nullptr;
@@ -2344,8 +2433,7 @@ VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubm
         signaled->signaled = false;
         ++signaled->pending;
     }
-    const auto order = owner.Enqueue({[&owner, parts, signaled] { EncodeSubmission(owner, *parts, signaled); }, signaled});
-    for (auto* pool : pools) pool->queued.store(order, std::memory_order_release);
+    EnqueueSubmission(owner, job, signaled);
     return VK_SUCCESS;
 }
 
@@ -2407,6 +2495,7 @@ void Queue::RunEncoder() {
 
 std::uint64_t Queue::Enqueue(Job job) {
     if (EncodesInline()) {
+        if (job.serial != nullptr) *job.serial = progress->Take();
         job.run();
         return 0;
     }
@@ -2415,6 +2504,7 @@ std::uint64_t Queue::Enqueue(Job job) {
         std::unique_lock lock(jobsMutex);
         if (!encoder.joinable()) encoder = std::thread([this] { RunEncoder(); });
         jobsSpace.wait(lock, [&] { return jobs.size() < QueuedSubmissions || failed.load(); });
+        if (job.serial != nullptr) *job.serial = progress->Take();
         jobs.push_back(std::move(job));
         order = ++enqueued;
     }
@@ -2643,6 +2733,41 @@ void Queue::CommitReady() {
     }
 }
 
+VkCommandBuffer MakeCommandList(VkDevice device) {
+    if (VkCommandBuffer commands = VK_NULL_HANDLE; Hooked<&TestHooks::makeCommandList>(device, commands)) return commands;
+    auto list = std::make_unique<CommandBuffer>();
+    list->device = As<Device>(device);
+    list->oneTime = true;
+    return To<VkCommandBuffer>(list.release());
+}
+
+void DestroyCommandList(VkCommandBuffer commands) {
+    if (commands == VK_NULL_HANDLE || Hooked<&TestHooks::destroyCommandList>(commands)) return;
+    if (As<CommandBuffer>(commands)->pool != nullptr) throw std::invalid_argument("Metal submit queue: a command buffer of a pool is not a command list");
+    delete As<CommandBuffer>(commands);
+}
+
+QueueSerial SubmitLists(VkQueue queue, std::span<const VkCommandBuffer> lists, std::span<const SubmitPoint> waits, std::span<const SubmitPoint> signals) {
+    if (QueueSerial serial; Hooked<&TestHooks::submitLists>(queue, lists, waits, signals, serial)) return serial;
+    const AutoreleaseScope released;
+    auto& owner = *As<Queue>(queue);
+    if (QueueLost(queue)) throw std::runtime_error("Metal submit queue: the device is lost: " + QueueLossReason(queue));
+    for (const VkCommandBuffer list : lists) {
+        auto& buffer = *As<CommandBuffer>(list);
+        if (buffer.pool == nullptr && std::exchange(buffer.spent, true)) throw std::invalid_argument("Metal submit queue: a command list is submitted a second time");
+    }
+    auto job = std::make_shared<SubmitJob>();
+    auto& part = job->parts.emplace_back();
+    {
+        std::lock_guard lock(owner.resolveMutex);
+        for (const auto& wait : waits) part.waits.push_back(WaitPoint(wait.semaphore, wait.value));
+        for (const VkCommandBuffer list : lists) AddList(*job, part, list);
+        for (const auto& signal : signals) part.signals.push_back(SignalPoint(signal.semaphore, signal.value));
+    }
+    EnqueueSubmission(owner, job, nullptr);
+    return {job->serial};
+}
+
 VkResult SettleQueue(Queue& queue) {
     return Settle(queue);
 }
@@ -2696,7 +2821,7 @@ void BindPipeline(VkCommandBuffer commands, VkPipelineBindPoint point, VkPipelin
         auto& recording = *As<CommandBuffer>(commands);
         recording.graphicsPipeline = bound;
     }
-    Record(commands, PipelineRecord{bound, point});
+    Record(commands, PipelineRecord{bound != nullptr ? bound->self : nullptr, point});
 }
 
 void BindDescriptorSets(VkCommandBuffer commands, VkPipelineBindPoint point, std::uint32_t first, std::span<const VkDescriptorSet> sets) {
@@ -2737,10 +2862,10 @@ void PushDescriptorSet(VkCommandBuffer commands, VkPipelineBindPoint point, VkPi
     for (const auto& write : writes) WriteDescriptors(setLayout, slots.data(), setLayout.buffers ? sizes.data() : nullptr, write);
     id<MTLBuffer> sizeBuffer = nil;
     if (setLayout.buffers) {
-        const auto [scratch, offset] = Scratch(*As<CommandBuffer>(commands), sizes.size() * sizeof(std::uint32_t));
-        std::memcpy(static_cast<std::byte*>(scratch.contents) + offset, sizes.data(), sizes.size() * sizeof(std::uint32_t));
-        slots[setLayout.sizesSlot] = scratch.gpuAddress + offset;
-        sizeBuffer = scratch;
+        const auto scratch = Scratch(*As<CommandBuffer>(commands), sizes.size() * sizeof(std::uint32_t));
+        std::memcpy(scratch.contents, sizes.data(), sizes.size() * sizeof(std::uint32_t));
+        slots[setLayout.sizesSlot] = scratch.buffer.gpuAddress + scratch.offset;
+        sizeBuffer = scratch.buffer;
     }
     Record(commands, [point, set, slots = std::move(slots), sizeBuffer](Encoding& encoding) {
         auto& bindings = BindingsOf(encoding, point);
@@ -3219,6 +3344,7 @@ void BindArguments(VkCommandBuffer commands, VkPipelineBindPoint point, std::uin
     CheckBindPoint(point);
     if (index >= MaxDescriptorSets) throw std::runtime_error("Metal backend: an argument slice is bound past the last set");
     SetsRecord record{point, index, 1};
+    record.chunk = slice.chunk;
     record.bound[0] = slice ? std::pair<id<MTLBuffer>, NSUInteger>{slice.chunk->buffer, slice.offset} : std::pair<id<MTLBuffer>, NSUInteger>{nil, 0};
     Record(commands, std::move(record));
 }

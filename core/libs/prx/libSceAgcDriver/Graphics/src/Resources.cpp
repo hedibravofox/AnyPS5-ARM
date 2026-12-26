@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/ImageHandles.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/SyncObjects.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
@@ -8,6 +9,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestWorkMark.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceTimer.hpp"
@@ -274,21 +276,20 @@ RenderTarget::RenderTarget(const Context& context, const ColorTarget& target, bo
         info.usage = usage;
         info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        Check(NativeFunction<PFN_vkCreateImage>(context, "vkCreateImage")(context.device, &info, nullptr, &image), "vkCreateImage");
-        VkMemoryRequirements requirements{};
-        NativeFunction<PFN_vkGetImageMemoryRequirements>(context, "vkGetImageMemoryRequirements")(context.device, image, &requirements);
+        image = MakeImage(context, info, "vkCreateImage");
+        const auto requirements = ImageRequirements(context, image);
         VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         allocation.allocationSize = requirements.size;
         allocation.memoryTypeIndex = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         memory = AllocateImageMemory(context, allocation, requirements.memoryTypeBits, "vkAllocateMemory render target", &memoryType);
         memoryBytes = allocation.allocationSize;
-        Check(NativeFunction<PFN_vkBindImageMemory>(context, "vkBindImageMemory")(context.device, image, memory, 0), "vkBindImageMemory");
+        BindImage(context, image, memory, 0, "vkBindImageMemory");
         VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         viewInfo.image = image;
         viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
         viewInfo.format = target.format;
         viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView");
+        view = MakeImageView(context, viewInfo, "vkCreateImageView");
     } catch (...) {
         release();
         throw;
@@ -300,8 +301,8 @@ RenderTarget::~RenderTarget() {
 }
 
 void RenderTarget::release() noexcept {
-    if (view) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, view, nullptr);
-    if (image) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, image, nullptr);
+    DestroyImageView(context, view);
+    DestroyImage(context, image);
     ReleaseImageMemory(context, memory, memoryBytes, memoryType);
 }
 
@@ -321,17 +322,7 @@ CommandBatch::CommandBatch(const Context& context) : context(context) {
     // Records into the device's one command pool and submits to its queue: device-lock work only.
     GuestMemory::AssertGpuLockHeld("CommandBatch");
     try {
-        VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        allocation.commandPool = context.pool;
-        allocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        allocation.commandBufferCount = 1;
-        Check(NativeFunction<PFN_vkAllocateCommandBuffers>(context, "vkAllocateCommandBuffers")(context.device, &allocation, &commands), "vkAllocateCommandBuffers");
-        VkFence created = VK_NULL_HANDLE;
-        Check(CreateFence(context, false, created), "vkCreateFence");
-        fence = created;
-        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        Check(NativeFunction<PFN_vkBeginCommandBuffer>(context, "vkBeginCommandBuffer")(commands, &begin), "vkBeginCommandBuffer");
+        commands = Metal::MakeCommandList(context.device);
         // Work recorded so far goes first in queue order, so this batch sees its results.
         if (auto* recorder = Recorder::Active(); recorder != nullptr && recorder->Recording()) recorder->Submit();
         if (context.detiler != nullptr) {
@@ -350,13 +341,8 @@ CommandBatch::~CommandBatch() {
 
 void CommandBatch::release() noexcept {
     GuestWorkMark::Forget(commands);
-    if (pending) {
-        auto result = FenceStatus(context, fence);
-        if (result == VK_NOT_READY) result = NativeFunction<PFN_vkQueueWaitIdle>(context, "vkQueueWaitIdle")(context.queue);
-        if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) std::terminate();
-    }
-    if (commands) NativeFunction<PFN_vkFreeCommandBuffers>(context, "vkFreeCommandBuffers")(context.device, context.pool, 1, &commands);
-    if (fence) DestroyFence(context, fence);
+    if (pending && Metal::ReachedSerial(context.queue) < serial && Metal::WaitUntilIdle(context.queue) == Metal::QueueWait::TimedOut) std::terminate();
+    if (commands) Metal::DestroyCommandList(commands);
     ReleaseStandalone();
 }
 
@@ -387,13 +373,9 @@ void CommandBatch::ReleaseStandalone() noexcept {
 void CommandBatch::Submit() {
     PerformanceTimer timing("Graphics.Submit");
     Require(!submitted, "command batch has already been submitted");
-    Check(NativeFunction<PFN_vkEndCommandBuffer>(context, "vkEndCommandBuffer")(commands), "vkEndCommandBuffer");
-    VkSubmitInfo submission{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    submission.commandBufferCount = 1;
-    submission.pCommandBuffers = &commands;
-    timing.Mark("command_end");
+    TraceMetalMemory(context);
     DestroyDeferredAtIdle(context);
-    Check(NativeFunction<PFN_vkQueueSubmit>(context, "vkQueueSubmit")(context.queue, 1, &submission, fence), "vkQueueSubmit graphics");
+    serial = SubmitTracked(context.queue, std::span<const VkCommandBuffer>(&commands, 1));
     pending = true;
     submitted = true;
     timing.Mark("queue_submit");
@@ -407,16 +389,16 @@ void CommandBatch::Wait() {
         return;
     }
     PerformanceTimer timing("Graphics.Wait");
-    auto result = WaitForFence(context, fence, 5'000'000'000ULL);
-    if (result == VK_TIMEOUT) stalledWaits.fetch_add(1, std::memory_order_relaxed);
-    for (int waited = 5; result == VK_TIMEOUT; waited += 5) {
+    auto result = Metal::WaitForSerial(context.queue, serial, 5'000'000'000ULL);
+    if (result == Metal::QueueWait::TimedOut) stalledWaits.fetch_add(1, std::memory_order_relaxed);
+    for (int waited = 5; result == Metal::QueueWait::TimedOut; waited += 5) {
         stalledSlices.fetch_add(1, std::memory_order_relaxed);
         std::fprintf(stderr, "[gpu] command batch still running on the GPU after %d s\n", waited);
-        result = WaitForFence(context, fence, 5'000'000'000ULL);
+        result = Metal::WaitForSerial(context.queue, serial, 5'000'000'000ULL);
     }
     timing.Mark("fence_wait");
-    if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST) pending = false;
-    Check(result, "vkWaitForFences graphics");
+    pending = false;
+    if (result == Metal::QueueWait::Lost) Check(VK_ERROR_DEVICE_LOST, "waiting for a command batch");
     ReleaseStandalone();
     if (!validationChecked) {
         validationChecked = true;

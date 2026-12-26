@@ -1660,6 +1660,12 @@ std::vector<LocatedInput> metalInputs(const ShaderRecompiler::RecompileResult& p
     std::getline(lines, line);
     constexpr std::string_view attribute = " [[user(locn";
     while (std::getline(lines, line)) {
+        if (line == "#ifdef APS5_MSL_RECT_BARYCENTRIC") {
+            std::string weight;
+            std::string end;
+            Require(std::getline(lines, weight) && weight == "    float2 rect_weight [[user(aps5_rect_weight), center_no_perspective]];" && std::getline(lines, end) && end == "#endif" && !std::getline(lines, line), "the weights of a rect list are not the last pixel input in the Metal text: " + weight);
+            break;
+        }
         const auto at = line.find(attribute);
         const auto close = line.find("), ", at);
         Require(line.starts_with("    float4 p") && at != std::string::npos && close != std::string::npos && line.ends_with("]];"), "unexpected pixel input in the Metal text: " + line);
@@ -7059,119 +7065,6 @@ AgcDriver::Graphics::Context mockContext() {
     return context;
 }
 
-struct CommandBatchFailureProbe {
-    VkResult allocation = VK_SUCCESS;
-    VkResult creation = VK_SUCCESS;
-    VkResult begin = VK_SUCCESS;
-    VkFence failedFence = VK_NULL_HANDLE;
-    std::uint32_t freed = 0;
-    std::uint32_t creates = 0;
-    std::uint32_t destroys = 0;
-    std::uint32_t invalidDestroys = 0;
-    std::uint32_t begins = 0;
-};
-
-CommandBatchFailureProbe batchProbe;
-
-VKAPI_ATTR VkResult VKAPI_CALL batchAllocateCommands(VkDevice device, const VkCommandBufferAllocateInfo* info, VkCommandBuffer* commands) {
-    if (batchProbe.allocation != VK_SUCCESS) {
-        std::fill_n(commands, info->commandBufferCount, VK_NULL_HANDLE);
-        return batchProbe.allocation;
-    }
-    return mockAllocateCommandBuffers(device, info, commands);
-}
-
-VKAPI_ATTR VkResult VKAPI_CALL batchCreateFence(VkDevice device, const VkFenceCreateInfo* info, const VkAllocationCallbacks* allocator, VkFence* fence) {
-    ++batchProbe.creates;
-    if (batchProbe.creation != VK_SUCCESS) {
-        *fence = batchProbe.failedFence;
-        return batchProbe.creation;
-    }
-    return mockCreateFence(device, info, allocator, fence);
-}
-
-VKAPI_ATTR void VKAPI_CALL batchFreeCommands(VkDevice device, VkCommandPool pool, std::uint32_t count, const VkCommandBuffer* commands) {
-    batchProbe.freed += count;
-    mockFreeCommandBuffers(device, pool, count, commands);
-}
-
-VKAPI_ATTR void VKAPI_CALL batchDestroyFence(VkDevice device, VkFence fence, const VkAllocationCallbacks* allocator) {
-    ++batchProbe.destroys;
-    if (fence != VK_NULL_HANDLE && fence == batchProbe.failedFence) {
-        ++batchProbe.invalidDestroys;
-        return;
-    }
-    mockDestroyFence(device, fence, allocator);
-}
-
-VKAPI_ATTR VkResult VKAPI_CALL batchBeginCommands(VkCommandBuffer commands, const VkCommandBufferBeginInfo* info) {
-    ++batchProbe.begins;
-    if (batchProbe.begin != VK_SUCCESS) return batchProbe.begin;
-    return mockBeginCommandBuffer(commands, info);
-}
-
-VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL batchFailureProc(VkDevice device, const char* name) {
-    if (std::strcmp(name, "vkAllocateCommandBuffers") == 0) return reinterpret_cast<PFN_vkVoidFunction>(batchAllocateCommands);
-    if (std::strcmp(name, "vkCreateFence") == 0) return reinterpret_cast<PFN_vkVoidFunction>(batchCreateFence);
-    if (std::strcmp(name, "vkFreeCommandBuffers") == 0) return reinterpret_cast<PFN_vkVoidFunction>(batchFreeCommands);
-    if (std::strcmp(name, "vkDestroyFence") == 0) return reinterpret_cast<PFN_vkVoidFunction>(batchDestroyFence);
-    if (std::strcmp(name, "vkBeginCommandBuffer") == 0) return reinterpret_cast<PFN_vkVoidFunction>(batchBeginCommands);
-    return mockProc(device, name);
-}
-
-void commandBatchFenceFailureTests() {
-    using namespace AgcDriver::Graphics;
-    const std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
-    std::uint32_t invalidDestroys = 0;
-    for (const auto result : {VK_ERROR_OUT_OF_HOST_MEMORY, VK_ERROR_OUT_OF_DEVICE_MEMORY}) {
-        for (const bool nonnull : {false, true}) {
-            mock = MockVulkan{};
-            batchProbe = {};
-            batchProbe.creation = result;
-            batchProbe.failedFence = nonnull ? reinterpret_cast<VkFence>(std::uintptr_t{0xdeadbeef}) : VK_NULL_HANDLE;
-            auto context = mockContext();
-            context.deviceProc = batchFailureProc;
-            const MockCommandProcScope commandsThrough7185(batchFailureProc);
-            bool failed = false;
-            try {
-                CommandBatch batch(context);
-            } catch (const std::runtime_error& error) {
-                const std::string message = error.what();
-                failed = message.find("vkCreateFence") != std::string::npos && message.find("Vulkan result " + std::to_string(result)) != std::string::npos;
-            }
-            Require(failed && batchProbe.creates == 1 && batchProbe.begins == 0, "fence creation failure lost its error or continued construction");
-            Require(mock.live == 0 && batchProbe.freed == 1, "fence creation failure leaked the allocated command buffer");
-            invalidDestroys += batchProbe.invalidDestroys;
-            std::printf("command batch fence result=%d nonnull=%d invalid destroys=%u\n", result, nonnull, batchProbe.invalidDestroys);
-            const auto destroyed = batchProbe.destroys;
-            const auto invalid = batchProbe.invalidDestroys;
-            batchProbe.creation = VK_SUCCESS;
-            {
-                CommandBatch recovered(context);
-                Require(recovered.Handle() != VK_NULL_HANDLE, "command batch did not recover after fence creation failed");
-            }
-            Require(mock.live == 0 && batchProbe.freed == 2 && batchProbe.destroys == destroyed + 1 && batchProbe.invalidDestroys == invalid, "recovered command batch mishandled its owned objects");
-        }
-    }
-    for (const bool allocated : {false, true}) {
-        mock = MockVulkan{};
-        batchProbe = {};
-        batchProbe.allocation = allocated ? VK_SUCCESS : VK_ERROR_OUT_OF_HOST_MEMORY;
-        batchProbe.begin = VK_ERROR_OUT_OF_HOST_MEMORY;
-        auto context = mockContext();
-        context.deviceProc = batchFailureProc;
-        const MockCommandProcScope commandsThrough7213(batchFailureProc);
-        bool failed = false;
-        try {
-            CommandBatch batch(context);
-        } catch (const std::runtime_error& error) {
-            failed = std::string(error.what()).find(allocated ? "vkBeginCommandBuffer" : "vkAllocateCommandBuffers") != std::string::npos;
-        }
-        Require(failed && mock.live == 0 && batchProbe.freed == (allocated ? 1u : 0u) && batchProbe.destroys == (allocated ? 1u : 0u) && batchProbe.invalidDestroys == 0, "command batch constructor failure mishandled its owned objects");
-    }
-    Require(invalidDestroys == 0, "command batch destroyed undefined failed fence outputs");
-}
-
 void addressSpaceTeardownTests() {
     setenv("APS5_NO_LEASE_MIRROR", "1", 1);
     auto context = mockContext();
@@ -10155,6 +10048,18 @@ void tessellationTextTests(bool onText) {
     };
     if (onText) {
         Require(textModules("a tessellated pipeline whose tessellation stages all have Metal text was not built") == 4, "a tessellated pipeline did not take the Metal text of its four stages");
+        control.facts.tessellationControlStride = 64u;
+        evaluation.facts.tessellationControlStrideLimit = 64u;
+        static_cast<void>(ValidateShaders(shaders, state));
+        evaluation.facts.tessellationControlStrideLimit = 60u;
+        std::string overlap;
+        try {
+            static_cast<void>(ValidateShaders(shaders, state));
+        } catch (const std::runtime_error& error) {
+            overlap = error.what();
+        }
+        Require(overlap.ends_with("the domain shader reads patch constants inside the hull shader's control points"), "a domain shader whose patch constants overlap the hull shader's control points was accepted");
+        evaluation.facts.tessellationControlStrideLimit = 0u;
         control.msl = std::vector<std::uint32_t>{};
         Require(refusal().ends_with("cannot run on Metal: in a tessellated pipeline whose other tessellation stages have no Metal text"), "a tessellated pipeline whose control stage has no Metal text does not stop with that reason");
     } else {
@@ -10212,7 +10117,29 @@ void refusedWithoutTextTests() {
     untranslated.mslRefusal = "opcode ShaderClock";
     const auto rectList = [&](const RecompileResult& vertex, const RecompileResult& pixel) { return errorOf([&] { RequireRectListText(state, vertex, pixel, 0x1000u, 0x2000u); }); };
     refused(rectList(layered, plain), "vertex", layered, "in a rect-list pipeline: its vertex function writes the layer", " at 0x1000");
-    refused(rectList(layered, barycentric), "pixel", barycentric, "in a rect-list pipeline: its pixel program reads barycentrics", " at 0x2000");
+    refused(rectList(layered, barycentric), "vertex", layered, "in a rect-list pipeline: its vertex function writes the layer", " at 0x1000");
+    ShaderRecompiler::MslProgram expandingProgram;
+    expandingProgram.source = "expanding";
+    expandingProgram.entryPoint = "expanding";
+    expandingProgram.storesMemory = false;
+    expandingProgram.expandsRectLists = true;
+    RecompileResult expanding;
+    expanding.msl = ShaderRecompiler::PackMslModuleWords(expandingProgram);
+    Require(rectList(expanding, plain).empty() && rectList(expanding, barycentric).empty() && ExpandsRectList(state, expanding, barycentric), "a rect list whose pixel program reads barycentrics is refused");
+    auto perSample = barycentric;
+    perSample.facts.perSampleShading = true;
+    refused(rectList(expanding, perSample), "pixel", perSample, "in a rect-list pipeline: its pixel program runs per sample and reads barycentrics", " at 0x2000");
+    auto emulated = barycentric;
+    emulated.barycentricEmulation.active = true;
+    refused(rectList(expanding, emulated), "pixel", emulated, "in a rect-list pipeline: its pixel program reads emulated barycentrics", " at 0x2000");
+    const auto sourceOf = [](const RecompileResult& program) { return ShaderRecompiler::UnpackMslModuleWords(program.msl.Words()).source; };
+    const std::string weights = "#define APS5_MSL_RECT_BARYCENTRIC 1\n";
+    Require(!RectListPixel(plain), "a pixel program that reads no barycentrics was rewritten for a rect list");
+    const auto weighted = RectListPixel(barycentric);
+    Require(weighted && sourceOf(*weighted) == weights + "barycentric" && ShaderRecompiler::MslModuleReadsBarycentrics(weighted->msl.Words()), "the pixel program of a rect list does not take its weights from the vertex function");
+    Require(sourceOf(RectListVertex(expanding, barycentric, false)).find(weights) != std::string::npos && sourceOf(RectListVertex(expanding, plain, false)).find(weights) == std::string::npos, "the vertex function of a rect list hands on weights exactly when its pixel program reads them");
+    const auto turned = LastVertexFirstPixel(state, barycentric);
+    Require(turned && sourceOf(*turned) == "#define APS5_MSL_LAST_VERTEX_FIRST 1\nbarycentric", "the two rewrites of a pixel program that reads barycentrics share their result");
     refused(rectList(untranslated, plain), "vertex", untranslated, "opcode ShaderClock", " at 0x1000");
     refused(rectList(layered, untranslated), "pixel", untranslated, "opcode ShaderClock", " at 0x2000");
     const auto patches = [&](const RecompileResult& vertex, const RecompileResult& pixel) { return errorOf([&] { RequireBarycentricText(vertex, pixel, 0x1000u, 0x2000u); }); };
@@ -15228,10 +15155,6 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--command-state") {
             commandStateTests();
             std::cout << "graphics command state suppression tests passed\n";
-            return 0;
-        }
-        if (argc == 2 && std::string_view(argv[1]) == "--command-batch-fence-failure") {
-            commandBatchFenceFailureTests();
             return 0;
         }
         if (argc == 2 && (std::string_view(argv[1]) == "--pipeline-journal" || std::string_view(argv[1]) == "--pipeline-journal-long-paths" || std::string_view(argv[1]) == "--pipeline-journal-extended-paths")) {

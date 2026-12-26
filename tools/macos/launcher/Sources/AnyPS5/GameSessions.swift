@@ -83,7 +83,7 @@ extension AppModel {
         if let playing = playingGame {
             return show(T.format(.gameCloseFirst, playing.name), symbol: "xmark.app")
         }
-        guard case .installed = state(of: game) else { return show(T.format(.gameUnlockFirst, game.name), symbol: "lock.fill") }
+        guard case .installed = state(of: game) else { return show(T.format(.gameUnlockFirst, game.name), symbol: "arrow.down.circle") }
         Task {
             do {
                 let session = try await together.gameSession(sessionId)
@@ -99,7 +99,7 @@ extension AppModel {
                     guard !rebuilt, let stale = games.first(where: { $0.id == id }) else { return show(PT.text(.startFailed), symbol: "exclamationmark.triangle.fill") }
                     return rebuildFirst(stale, then: again)
                 case .unlockAndPlay(let id):
-                    return show(T.format(.gameUnlockFirst, games.first { $0.id == id }?.name ?? game.name), symbol: "lock.fill")
+                    return show(T.format(.gameUnlockFirst, games.first { $0.id == id }?.name ?? game.name), symbol: "arrow.down.circle")
                 case .gameVersion(let have, let need, let youUpdate):
                     return tell(JoinBlock(kind: .gameVersion(youUpdate: youUpdate), hostName: offer.hostName, gameName: game.name, host: need, yours: have))
                 case .engine(let have, let need, _):

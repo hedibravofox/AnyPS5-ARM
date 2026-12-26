@@ -9,7 +9,8 @@
     python3 tools/package_native_title.py host-abi --libs <arm64 prx dir> [--build <dir>] [--jobs 4] <host_abi.c>
 
 prepare finds the title's own code: eboot.bin and every .prx or .sprx module anywhere in the dump,
-whatever their number and wherever they lie. Two folders are never read: `fakelib`, the console's own
+whatever their number and wherever they lie; of a module that lies in several folders it takes one copy
+and names the others. Two folders are never read: `fakelib`, the console's own
 system libraries a dump carries to start on an older firmware, which the engine's libraries replace, and
 `sce_sys`, the title's metadata. Each module is unwrapped to an ELF in <work>/inputs, the title's patches
 in tools/macos/patches are applied to the eboot's ELF, and <work>/title.json lists the modules. The dump
@@ -63,6 +64,7 @@ import package_macos_app
 
 SKIPPED_FOLDERS = {"fakelib", "sce_sys"}
 MODULE_SUFFIXES = {".prx", ".sprx"}
+STANDARD_MODULE_FOLDERS = ("sce_module", "sce_modules", "prx")
 ELF_MAGIC = b"\x7fELF"
 NID = re.compile(r"_[A-Za-z0-9+-]{11}")
 NID_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-"
@@ -183,6 +185,23 @@ def find_modules(dump):
     return [(eboot, True), *((path, False) for path in found)]
 
 
+def module_copies(paths):
+    """The copies of a module to leave out, each with the copy used in its place: a module is known by its
+    file name, as when the program loads it. The copy in a standard folder is used, else the one nearest to
+    the eboot, the first by path among equals. The launcher has the same rule (Installer.duplicateModules);
+    Fixtures/module-copies.json among its tests holds the cases both are tested with."""
+    def rank(path):
+        folder = path.parent.as_posix()
+        standard = folder.lower() in STANDARD_MODULE_FOLDERS
+        return (STANDARD_MODULE_FOLDERS.index(folder.lower()) if standard else len(STANDARD_MODULE_FOLDERS) + len(path.parent.parts), path.as_posix())
+    used, copies = {}, {}
+    for path in sorted(paths, key=rank):
+        first = used.setdefault(path.name, path)
+        if first is not path:
+            copies[path] = first
+    return copies
+
+
 def module_names(paths):
     """A name for each module that can be part of a symbol: its file name without the ending, other
     characters replaced, made different from the names before it."""
@@ -248,7 +267,9 @@ def prepare(arguments):
     dump, work = arguments.dump.resolve(), arguments.work.resolve()
     inputs = work / "inputs"
     inputs.mkdir(parents=True, exist_ok=True)
-    modules = find_modules(dump)
+    found = find_modules(dump)
+    copies = module_copies([path.relative_to(dump) for path, _ in found[1:]])
+    modules = [(path, is_eboot) for path, is_eboot in found if path.relative_to(dump) not in copies]
     names = ["eboot", *module_names([path for path, _ in modules[1:]])]
     listed = []
     for (path, _), name in zip(modules, names):
@@ -259,6 +280,8 @@ def prepare(arguments):
             run(sys.executable, TOOLS / "unwrap_self.py", path, elf, capture_output=True)
         listed.append({"name": name, "source": str(path.relative_to(dump)), "elf": elf.name})
         print(f"{name}: {path.relative_to(dump)}")
+    for copy, used in sorted(copies.items()):
+        print(f"left out: {copy}, a copy of {used}")
     title_id = title_id_of(dump)
     eboot = inputs / "eboot.elf"
     data = bytearray(eboot.read_bytes())

@@ -10042,6 +10042,18 @@ void tessellationTextTests(bool onText) {
     };
     if (onText) {
         Require(textModules("a tessellated pipeline whose tessellation stages all have Metal text was not built") == 4, "a tessellated pipeline did not take the Metal text of its four stages");
+        control.facts.tessellationControlStride = 64u;
+        evaluation.facts.tessellationControlStrideLimit = 64u;
+        static_cast<void>(ValidateShaders(shaders, state));
+        evaluation.facts.tessellationControlStrideLimit = 60u;
+        std::string overlap;
+        try {
+            static_cast<void>(ValidateShaders(shaders, state));
+        } catch (const std::runtime_error& error) {
+            overlap = error.what();
+        }
+        Require(overlap.ends_with("the domain shader reads patch constants inside the hull shader's control points"), "a domain shader whose patch constants overlap the hull shader's control points was accepted");
+        evaluation.facts.tessellationControlStrideLimit = 0u;
         control.msl = std::vector<std::uint32_t>{};
         Require(refusal().ends_with("cannot run on Metal: in a tessellated pipeline whose other tessellation stages have no Metal text"), "a tessellated pipeline whose control stage has no Metal text does not stop with that reason");
     } else {

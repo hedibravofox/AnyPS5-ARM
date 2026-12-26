@@ -906,6 +906,7 @@ public:
         if (stage == IrShaderStage::Local && tessellation.drawParameters) writeInstance();
         program.Metadata().tessellationLocalStride = localStride;
         program.Metadata().tessellationControlStride = controlStride;
+        program.Metadata().tessellationControlStrideLimit = controlStrideLimit;
         program.Metadata().tessellationPatchStride = patchStride;
         program.Metadata().tessellationSharedStride = sharedStride;
         if (merged) requireMergedLimits();
@@ -1114,6 +1115,12 @@ private:
         stride = static_cast<std::uint32_t>(value);
     }
 
+    void limitControlStride(std::int64_t bytes, std::uint32_t pc) {
+        const auto limit = static_cast<std::uint32_t>(std::min<std::int64_t>(bytes, 0xffff)) & ~3u;
+        if (limit == 0u) Fail("the domain shader reads patch constants where its patches' control points start", pc);
+        controlStrideLimit = controlStrideLimit == 0u ? limit : std::min(controlStrideLimit, limit);
+    }
+
     void derive() {
         const auto inputs = static_cast<std::int64_t>(tessellation.inputControlPoints);
         const auto outputs = static_cast<std::int64_t>(tessellation.outputControlPoints);
@@ -1190,8 +1197,8 @@ private:
                 break;
             }
             case TessellationAttribute::PatchInput:
-                if (controlStride == 0u) Fail("the domain shader reads patch constants but no control point, so their locations are unknown", access.pc);
                 if (address.relative == 0) Fail("the domain shader reads off-chip memory that is not indexed by its relative patch", access.pc);
+                if (controlStride == 0u) limitControlStride(evaluator.Lowest(address) / (static_cast<std::int64_t>(tessellation.patchesPerGroup) * outputs), access.pc);
                 if (evaluator.Lowest(address) < static_cast<std::int64_t>(tessellation.patchesPerGroup) * outputs * controlStride) Fail("the domain shader reads off-chip memory that is neither its patch's control points nor a patch-constant record", access.pc);
                 record(access, end);
                 break;
@@ -1711,6 +1718,7 @@ private:
 
     std::uint32_t localStride;
     std::uint32_t controlStride = 0;
+    std::uint32_t controlStrideLimit = 0;
     std::uint32_t patchStride = 0;
     std::uint32_t sharedStride = 0;
     std::map<std::pair<const IrValue*, const IrValue*>, Dependence> dependence;

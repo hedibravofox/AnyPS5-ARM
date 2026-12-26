@@ -6683,6 +6683,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         facts.declaresAtomicLockTable = dispatchSpecs.contains(PipelineSpecialization::AtomicLockTableBase);
         facts.writesLayerOrViewport = writesLayer || writesViewport;
         facts.exportsPosition = exportsPosition;
+        facts.tessellationControlStride = program.Metadata().tessellationControlStride;
+        facts.tessellationControlStrideLimit = program.Metadata().tessellationControlStrideLimit;
         if (vertexStage) {
             std::set<std::uint32_t> locations;
             for (const auto& [index, location] : parameterOutputs) locations.insert(location);

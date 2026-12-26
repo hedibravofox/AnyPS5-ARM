@@ -596,6 +596,8 @@ void encodeArtifact(Writer& writer, const CompiledShaderArtifact& result, WordSt
     writer.Module(result.msl, storage);
     writer.Text(result.mslRefusal);
     for (const bool fact : {result.facts.fragmentInterlock, result.facts.earlyFragmentTests, result.facts.perSampleShading, result.facts.readsFrontFacing, result.facts.readsProvokingVertex, result.facts.writesLayerOrViewport, result.facts.storesThroughAddresses, result.facts.faultReportOnly, result.facts.declaresStorePages, result.facts.declaresAtomicLockTable, result.facts.exportsPosition}) writer.Value(fact);
+    writer.Value(result.facts.tessellationControlStride);
+    writer.Value(result.facts.tessellationControlStrideLimit);
     writer.Values(std::span<const std::uint32_t>(result.facts.inputs));
     writer.Values(std::span<const std::uint32_t>(result.facts.outputs));
     writer.Values(std::span<const std::uint32_t>(result.facts.uintOutputs));
@@ -664,6 +666,8 @@ void decodeArtifact(Reader& reader, CompiledShaderArtifact& result, WordStorage 
     result.msl = reader.Module(storage);
     reader.Text(result.mslRefusal);
     for (bool* fact : {&result.facts.fragmentInterlock, &result.facts.earlyFragmentTests, &result.facts.perSampleShading, &result.facts.readsFrontFacing, &result.facts.readsProvokingVertex, &result.facts.writesLayerOrViewport, &result.facts.storesThroughAddresses, &result.facts.faultReportOnly, &result.facts.declaresStorePages, &result.facts.declaresAtomicLockTable, &result.facts.exportsPosition}) reader.Value(*fact);
+    reader.Value(result.facts.tessellationControlStride);
+    reader.Value(result.facts.tessellationControlStrideLimit);
     reader.Values(result.facts.inputs);
     reader.Values(result.facts.outputs);
     reader.Values(result.facts.uintOutputs);

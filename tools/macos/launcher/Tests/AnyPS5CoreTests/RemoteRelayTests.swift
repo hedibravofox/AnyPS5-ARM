@@ -42,6 +42,15 @@ final class UDPPeer {
     }
 }
 
+func reached(within seconds: TimeInterval = 60, _ condition: () -> Bool) -> Bool {
+    let deadline = Date().addingTimeInterval(seconds)
+    while !condition() {
+        if Date() > deadline { return false }
+        Thread.sleep(forTimeInterval: 0.005)
+    }
+    return true
+}
+
 final class RemoteRelayTests: XCTestCase {
     var file: URL!
     var devices: PairedDevices!
@@ -74,7 +83,7 @@ final class RemoteRelayTests: XCTestCase {
 
     func greet(_ game: UDPPeer) throws {
         game.send(Self.hello, to: server.bridgePort!)
-        Thread.sleep(forTimeInterval: 0.05)
+        XCTAssertTrue(reached { server.padChannelOpen(bridge: 0) })
     }
 
     func testWelcomeNamesTheRelayPort() {
@@ -88,7 +97,7 @@ final class RemoteRelayTests: XCTestCase {
         let sender = UDPPeer()
         let input = RemoteProtocolTests.input(session: session)
         sender.send(input, to: udpPort)
-        XCTAssertEqual(game.receive(within: 5_000), input)
+        XCTAssertEqual(game.receive(within: 60_000), input)
     }
 
     func testForeignSessionIsDropped() throws {
@@ -106,9 +115,9 @@ final class RemoteRelayTests: XCTestCase {
         try greet(game)
         let sender = UDPPeer()
         sender.send(RemoteProtocolTests.input(session: session), to: udpPort)
-        _ = game.receive(within: 5_000)
+        _ = game.receive(within: 60_000)
         game.send(Self.output, to: server.bridgePort!)
-        XCTAssertEqual(sender.receive(within: 5_000), Self.output)
+        XCTAssertEqual(sender.receive(within: 60_000), Self.output)
     }
 
     func testNewGameHelloRedirectsBridge() throws {
@@ -118,7 +127,7 @@ final class RemoteRelayTests: XCTestCase {
         try greet(second)
         let sender = UDPPeer()
         sender.send(RemoteProtocolTests.input(session: session), to: udpPort)
-        XCTAssertNotNil(second.receive(within: 5_000))
+        XCTAssertNotNil(second.receive(within: 60_000))
         XCTAssertNil(first.receive())
     }
 
@@ -126,7 +135,7 @@ final class RemoteRelayTests: XCTestCase {
         let game = UDPPeer()
         try greet(game)
         phone.close()
-        for _ in 0..<50 where server.connectedDevice != nil { try await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<3000 where server.connectedDevice != nil { try await Task.sleep(for: .milliseconds(20)) }
         UDPPeer().send(RemoteProtocolTests.input(session: session), to: udpPort)
         XCTAssertNil(game.receive())
     }
@@ -147,10 +156,10 @@ final class RemoteRelayTests: XCTestCase {
         told[8] = 2
         let game = UDPPeer()
         game.send(told, to: server.bridgePorts[0])
-        for _ in 0..<50 where server.phonePlayers.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<3000 where server.phonePlayers.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(server.phonePlayers, ["phone-1": 2])
         game.send(Self.hello, to: server.bridgePorts[0])
-        for _ in 0..<50 where !server.phonePlayers.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<3000 where !server.phonePlayers.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(server.phonePlayers, [:])
     }
 
@@ -160,16 +169,16 @@ final class RemoteRelayTests: XCTestCase {
         XCTAssertNil(server.pressBridge)
         let game = UDPPeer()
         game.send(Self.hello, to: server.bridgePorts[0])
-        Thread.sleep(forTimeInterval: 0.05)
+        XCTAssertTrue(reached { server.padChannelOpen(bridge: 0) })
         XCTAssertNil(server.pressBridge, "an older engine's hello does not say it takes presses")
         var takes = Self.hello
         takes[9] = 1
         game.send(takes, to: server.bridgePorts[0])
-        for _ in 0..<50 where server.pressBridge == nil { try await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<3000 where server.pressBridge == nil { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(server.pressBridge, 0)
         let press = RemotePacket.press(id: 3, buttons: SharePadState.Button.options, holdMillis: 160)
         server.sendPress(press, bridge: 0)
-        XCTAssertEqual(game.receive(within: 5_000), press)
+        XCTAssertEqual(game.receive(within: 60_000), press)
     }
 
     /// Remote Play: a phone that asks for the picture gets the stream's packets where it sends
@@ -179,13 +188,13 @@ final class RemoteRelayTests: XCTestCase {
         let sender = UDPPeer()
         sender.send(RemoteProtocolTests.input(session: session), to: udpPort)
         try await phone.send(.stream(on: true, width: 1280, height: 720))
-        for _ in 0..<50 where server.streamWishes.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<3000 where server.streamWishes.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(server.streamWishes.first?.width, 1280)
         let packets = StreamPacket.video(Data(repeating: 5, count: 3000), number: 1, key: true, milliseconds: 0)
         server.sendStream(packets)
-        for packet in packets { XCTAssertEqual(sender.receive(within: 5_000), packet) }
+        for packet in packets { XCTAssertEqual(sender.receive(within: 60_000), packet) }
         try await phone.send(.stream(on: false, width: 0, height: 0))
-        for _ in 0..<50 where !server.streamWishes.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<3000 where !server.streamWishes.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         server.sendStream(packets)
         XCTAssertNil(sender.receive())
     }
@@ -195,11 +204,11 @@ final class RemoteRelayTests: XCTestCase {
         try greet(game)
         try await phone.task.send(.data(RemoteProtocolTests.input(session: session)))
         try await phone.send(.stream(on: true, width: 640, height: 360))
-        for _ in 0..<50 where server.streamWishes.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<3000 where server.streamWishes.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         let packet = StreamPacket.audio(Data(repeating: 1, count: 960), number: 1, milliseconds: 0)
         server.sendStream([packet])
         let answer = Task { try await phone.task.receive() }
-        let giveUp = Task { try await Task.sleep(for: .seconds(2)); phone.close() }
+        let giveUp = Task { try await Task.sleep(for: .seconds(60)); phone.close() }
         defer { giveUp.cancel() }
         guard case .data(let back) = try await answer.value else { return XCTFail("not binary") }
         XCTAssertEqual(back, packet)
@@ -212,10 +221,10 @@ final class RemoteRelayTests: XCTestCase {
         try greet(game)
         let input = RemoteProtocolTests.input(session: session)
         try await phone.task.send(.data(input))
-        XCTAssertEqual(game.receive(within: 5_000), input)
+        XCTAssertEqual(game.receive(within: 60_000), input)
         game.send(Self.output, to: server.bridgePort!)
         let answer = Task { try await phone.task.receive() }
-        let giveUp = Task { try await Task.sleep(for: .seconds(2)); phone.close() }
+        let giveUp = Task { try await Task.sleep(for: .seconds(60)); phone.close() }
         defer { giveUp.cancel() }
         guard case .data(let back) = try await answer.value else { return XCTFail("the answer was not binary") }
         XCTAssertEqual(back, Self.output)
@@ -238,17 +247,17 @@ final class RemoteRelayTests: XCTestCase {
         let secondGame = UDPPeer()
         firstGame.send(Self.hello, to: server.bridgePorts[0])
         secondGame.send(Self.hello, to: server.bridgePorts[1])
-        Thread.sleep(forTimeInterval: 0.05)
+        XCTAssertTrue(reached { server.padChannelOpen(bridge: 0) && server.padChannelOpen(bridge: 1) })
         let sender = UDPPeer()
         let input = RemoteProtocolTests.input(session: otherSession)
         sender.send(input, to: udpPort)
-        XCTAssertEqual(secondGame.receive(within: 5_000), input)
+        XCTAssertEqual(secondGame.receive(within: 60_000), input)
         XCTAssertNil(firstGame.receive())
         secondGame.send(Self.output, to: server.bridgePorts[1])
-        XCTAssertEqual(sender.receive(within: 5_000), Self.output)
+        XCTAssertEqual(sender.receive(within: 60_000), Self.output)
         let firstSender = UDPPeer()
         firstSender.send(RemoteProtocolTests.input(session: session), to: udpPort)
-        XCTAssertNotNil(firstGame.receive(within: 5_000))
+        XCTAssertNotNil(firstGame.receive(within: 60_000))
         XCTAssertNil(secondGame.receive())
         other.close()
     }

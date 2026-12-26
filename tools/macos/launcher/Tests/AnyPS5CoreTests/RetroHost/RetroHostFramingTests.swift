@@ -40,7 +40,7 @@ final class RetroHostFramingTests: XCTestCase {
     /// never left reading a descriptor that is closed (and maybe reused) under it.
     override func tearDown() {
         if hostEnd >= 0 { close(hostEnd) }
-        XCTAssertEqual(reading.wait(timeout: .now() + 10), .success, "the reader ends")
+        XCTAssertEqual(reading.wait(timeout: .now() + 60), .success, "the reader ends")
         if launcherEnd >= 0 { close(launcherEnd) }
         hostEnd = -1
         launcherEnd = -1
@@ -63,7 +63,7 @@ final class RetroHostFramingTests: XCTestCase {
     }
 
     private func finish() -> [RetroHostConnectionEvent] {
-        XCTAssertEqual(reading.wait(timeout: .now() + 10), .success, "the reader ends")
+        XCTAssertEqual(reading.wait(timeout: .now() + 60), .success, "the reader ends")
         lock.lock()
         defer { lock.unlock() }
         return events

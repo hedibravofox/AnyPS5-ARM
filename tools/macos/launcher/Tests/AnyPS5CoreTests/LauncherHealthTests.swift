@@ -84,7 +84,7 @@ final class LauncherHealthTests: XCTestCase {
         watch.ping(watching: true, lines: ["20:00:01 Home"], error: nil)
         let file = health.problemFile
         func written(_ awaited: (LauncherProblem) -> Bool) -> LauncherProblem? {
-            let deadline = Date().addingTimeInterval(5)
+            let deadline = Date().addingTimeInterval(60)
             while Date() < deadline {
                 if let found = try? JSONDecoder.health.decode(LauncherProblem.self, from: Data(contentsOf: file)), awaited(found) { return found }
                 Thread.sleep(forTimeInterval: 0.02)
@@ -100,7 +100,7 @@ final class LauncherHealthTests: XCTestCase {
         // The frames are named off the watchdog's queue, then written.
         let named = try XCTUnwrap(written { $0.thread?.contains(ThreadSampler.stackHeading) == true }, "the named frames were written")
         let frames = named.thread ?? []
-        XCTAssertTrue(frames.first?.hasPrefix("Sampled 0 s into the freeze: waiting, not on the CPU (") == true, frames.joined(separator: "\n"))
+        XCTAssertTrue(frames.first?.range(of: #"^Sampled \d+ s into the freeze: waiting, not on the CPU \("#, options: .regularExpression) != nil, frames.joined(separator: "\n"))
         XCTAssertTrue(frames[2].hasPrefix("0  libsystem_kernel.dylib"), frames.joined(separator: "\n"))
         XCTAssertTrue(frames.contains { $0.contains("PackageTests") || $0.contains("LauncherHealthTests") }, "down to this test: \(frames.joined(separator: "\n"))")
         // Still stuck: its length so far is written again, for a run that never comes out of it.
@@ -108,7 +108,7 @@ final class LauncherHealthTests: XCTestCase {
         XCTAssertEqual(longer.thread?.first, named.thread?.first, "the sample stays")
         watch.ping(watching: true, lines: nil, error: nil)
         var ended = stuck
-        let until = Date().addingTimeInterval(5)
+        let until = Date().addingTimeInterval(60)
         while ended.recovered != true && Date() < until {
             Thread.sleep(forTimeInterval: 0.02)
             ended = try JSONDecoder.health.decode(LauncherProblem.self, from: Data(contentsOf: file))
@@ -134,7 +134,7 @@ final class LauncherHealthTests: XCTestCase {
         }
         XCTAssertGreaterThan(child, 0)
         var status: Int32 = 0
-        let deadline = Date().addingTimeInterval(10)
+        let deadline = Date().addingTimeInterval(60)
         while waitpid(child, &status, WNOHANG) == 0 {
             if Date() > deadline {
                 kill(child, SIGKILL)

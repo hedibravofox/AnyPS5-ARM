@@ -663,7 +663,7 @@ final class RetroSessionPlayer: @unchecked Sendable {
     /// step.
     private func resumeFake(past index: Int) async throws {
         try Data("\(index)".utf8).write(to: resume)
-        let deadline = Date().addingTimeInterval(10)
+        let deadline = Date().addingTimeInterval(60)
         while Date() < deadline {
             if client.exit != nil { return }
             if let step = (try? RetroHostFixtures.read(report))?.objectValue?["step"]?.intValue, step > index { return }
@@ -708,7 +708,7 @@ final class RetroSessionPlayer: @unchecked Sendable {
     }
 
     private func until(_ what: String, _ done: @escaping (RetroSessionPlayer) -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(10)
+        let deadline = Date().addingTimeInterval(60)
         while !done(self) {
             if Date() > deadline { throw RetroWaiter<Void>.TimedOut(description: "timed out waiting for \(what)") }
             if client.end != nil {

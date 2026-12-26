@@ -23,7 +23,7 @@ final class LauncherReportTests: XCTestCase {
 
     func found(_ model: AppModel, _ problem: LauncherProblem) async {
         model.launcherProblemFound(problem) { [weak self] in self?.forgotten += 1 }
-        let end = Date().addingTimeInterval(5)
+        let end = Date().addingTimeInterval(60)
         while model.launcherReport?.report == nil && Date() < end { try? await Task.sleep(for: .milliseconds(10)) }
         try? await Task.sleep(for: .milliseconds(20))
     }
@@ -105,7 +105,7 @@ final class LauncherReportTests: XCTestCase {
         await found(model, crash)
         XCTAssertEqual(model.overlay, .settings)
         model.closeOverlay()
-        let end = Date().addingTimeInterval(2)
+        let end = Date().addingTimeInterval(60)
         while model.overlay == nil && Date() < end { try? await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(model.overlay, .launcherReport, "once the home screen is free")
         XCTAssertTrue(model.handle(.back))

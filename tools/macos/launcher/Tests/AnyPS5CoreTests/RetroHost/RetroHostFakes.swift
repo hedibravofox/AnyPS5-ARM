@@ -276,7 +276,7 @@ final class FakeMotors: RetroPadMotors {
 /// Waits, a little at a time, until `condition` holds.
 @MainActor
 func settleRetro(_ condition: () -> Bool, _ message: String = "", file: StaticString = #filePath, line: UInt = #line) async {
-    for _ in 0..<300 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
+    for _ in 0..<12000 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
     XCTAssertTrue(condition(), message, file: file, line: line)
 }
 

@@ -219,9 +219,9 @@ void CpuLabelWake(Slot& slot) {
     };
     Require(submit(1) == 0, "CPU label wake warmup submit failed");
     AgcDriverWaitIdle_nid_postfix();
+    const auto began = std::chrono::steady_clock::now();
     bool woke = false;
-    for (std::uint32_t attempt = 0; attempt < 20 && !woke; ++attempt) {
-        const auto value = 1000 + attempt;
+    for (std::uint32_t value = 1000; !woke && std::chrono::steady_clock::now() - began < std::chrono::seconds(10); ++value) {
         std::atomic<bool> ready{false};
         int result = -1;
         std::jthread worker([&] {
@@ -229,16 +229,16 @@ void CpuLabelWake(Slot& slot) {
             Idle(std::chrono::microseconds(100));
             result = submit(value);
         });
-        KernelNoteGpuSubmit_nid_no_patch();
-        const auto began = std::chrono::steady_clock::now();
         ready.store(true, std::memory_order_release);
-        SleepWake::Sleep(1000000);
-        const auto elapsed = std::chrono::steady_clock::now() - began;
-        const bool landed = slot.done == value;
+        while (slot.done != value) {
+            Require(std::chrono::steady_clock::now() - began < std::chrono::seconds(20), "the CPU label did not reach guest memory");
+            KernelNoteGpuSubmit_nid_no_patch();
+            const bool early = SleepWake::Sleep(SleepWake::MAX_WAKEABLE_NANOS);
+            woke = early && slot.done == value;
+        }
         worker.join();
         AgcDriverWaitIdle_nid_postfix();
         Require(result == 0 && slot.done == value, "the CPU label did not reach guest memory");
-        woke = landed && elapsed < std::chrono::microseconds(900);
     }
     Require(woke, "a completed CPU label did not wake the guest short sleep");
     std::cout << "CPU label wakes the guest only after its bytes landed\n";

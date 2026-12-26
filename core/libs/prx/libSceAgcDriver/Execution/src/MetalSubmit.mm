@@ -55,8 +55,8 @@ QueueSerial ReachedSerial(VkQueue queue) {
     return {progress.reached};
 }
 
-QueueWait WaitForSerial(VkQueue queue, QueueSerial serial, std::uint64_t timeout) {
-    if (auto outcome = QueueWait::Lost; Hooked<&TestHooks::waitForSerial>(queue, serial, timeout, outcome)) return outcome;
+QueueWait WatchSerial(VkQueue queue, QueueSerial serial, std::uint64_t timeout) {
+    if (auto outcome = QueueWait::Lost; Hooked<&TestHooks::watchSerial>(queue, serial, timeout, outcome) || Hooked<&TestHooks::waitForSerial>(queue, serial, timeout, outcome)) return outcome;
     constexpr auto Slice = std::chrono::milliseconds(100);
     auto& owner = *As<Queue>(queue);
     auto& progress = *owner.progress;
@@ -70,8 +70,13 @@ QueueWait WaitForSerial(VkQueue queue, QueueSerial serial, std::uint64_t timeout
         if (now >= deadline) return QueueWait::TimedOut;
         progress.changed.wait_until(lock, std::min(deadline, now + Slice), [&] { return progress.reached >= serial.value || lost(); });
     }
-    lock.unlock();
-    return Finished(owner);
+    return QueueWait::Reached;
+}
+
+QueueWait WaitForSerial(VkQueue queue, QueueSerial serial, std::uint64_t timeout) {
+    if (auto outcome = QueueWait::Lost; Hooked<&TestHooks::waitForSerial>(queue, serial, timeout, outcome)) return outcome;
+    const auto outcome = WatchSerial(queue, serial, timeout);
+    return outcome == QueueWait::Reached ? Finished(*As<Queue>(queue)) : outcome;
 }
 
 QueueWait WaitUntilIdle(VkQueue queue) {
@@ -89,11 +94,17 @@ bool QueueLost(VkQueue queue) {
 }
 
 std::string QueueLossReason(VkQueue queue) {
-    if (!QueueLost(queue)) return {};
-    if (ActiveTestHooks() != nullptr && ActiveTestHooks()->queueLost != nullptr) return "a test hook reports the queue as lost";
-    auto& progress = *As<Queue>(queue)->progress;
-    std::lock_guard lock(progress.mutex);
-    return progress.failure.value_or("a command buffer outside the numbered submissions failed");
+    const bool lost = QueueLost(queue);
+    if (ActiveTestHooks() != nullptr && ActiveTestHooks()->queueLost != nullptr) return lost ? "a test hook reports the queue as lost" : "";
+    auto& owner = *As<Queue>(queue);
+    if (!lost) return owner.device->loopGuard.raised.load() ? "the Metal loop guard gave up a shader loop earlier" : "";
+    std::lock_guard lock(owner.progress->mutex);
+    return owner.progress->failure.value_or("a command buffer outside the numbered submissions failed");
+}
+
+void ThrowLost(VkQueue queue, const std::string& during) {
+    const auto reason = QueueLossReason(queue);
+    throw std::runtime_error(during + ": the device is lost: " + (reason.empty() ? "no reason was reported" : reason));
 }
 
 }

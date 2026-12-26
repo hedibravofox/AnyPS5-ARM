@@ -29,9 +29,11 @@ QueueSerial SubmitLists(VkQueue queue, std::span<const VkCommandBuffer> lists, s
 QueueSerial LastSubmitted(VkQueue queue);
 QueueSerial ReachedSerial(VkQueue queue);
 QueueWait WaitForSerial(VkQueue queue, QueueSerial serial, std::uint64_t timeout);
+QueueWait WatchSerial(VkQueue queue, QueueSerial serial, std::uint64_t timeout);
 QueueWait WaitUntilIdle(VkQueue queue);
 bool QueueLost(VkQueue queue);
 std::string QueueLossReason(VkQueue queue);
+[[noreturn]] void ThrowLost(VkQueue queue, const std::string& during);
 
 }
 

@@ -398,7 +398,7 @@ void CommandBatch::Wait() {
     }
     timing.Mark("fence_wait");
     pending = false;
-    if (result == Metal::QueueWait::Lost) Check(VK_ERROR_DEVICE_LOST, "waiting for a command batch");
+    if (result == Metal::QueueWait::Lost) Metal::ThrowLost(context.queue, "waiting for a command batch");
     ReleaseStandalone();
     if (!validationChecked) {
         validationChecked = true;

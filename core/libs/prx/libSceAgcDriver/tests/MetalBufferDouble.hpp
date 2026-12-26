@@ -428,6 +428,7 @@ struct RoutedSubmission {
 struct RoutedQueue {
     std::uint64_t submitted = 0;
     std::uint64_t reached = 0;
+    bool lost = false;
     std::vector<RoutedSubmission> pending;
     void Reach(std::uint64_t serial) {
         reached = std::max(reached, serial);
@@ -504,18 +505,36 @@ struct RoutedSubmitCalls {
 
     static bool Submit(VkQueue queue, std::span<const VkCommandBuffer> lists, std::span<const AgcDriver::Metal::SubmitPoint> waits, std::span<const AgcDriver::Metal::SubmitPoint> signals, AgcDriver::Metal::QueueSerial& serial) {
         if (!IsMockHandle(queue)) return false;
-        if (lists.size() != 1 || !waits.empty() || !signals.empty()) throw std::logic_error("the mock submit queue takes one list without waits or signals");
+        if (lists.empty() || !signals.empty()) throw std::logic_error("the mock submit queue takes at least one list and no signals");
         auto& state = RoutedSubmitState();
         std::lock_guard lock(state.mutex);
-        const auto list = state.lists.at(lists.front());
-        CheckRoutedSubmit(Of<PFN_vkEndCommandBuffer>(list.device, "vkEndCommandBuffer")(lists.front()), "vkEndCommandBuffer");
+        const auto list = state.lists.at(lists.back());
+        for (const auto commands : lists) CheckRoutedSubmit(Of<PFN_vkEndCommandBuffer>(list.device, "vkEndCommandBuffer")(commands), "vkEndCommandBuffer");
         VkSubmitInfo submission{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-        submission.commandBufferCount = 1;
+        submission.commandBufferCount = static_cast<std::uint32_t>(lists.size());
         submission.pCommandBuffers = lists.data();
-        CheckRoutedSubmit(Of<PFN_vkQueueSubmit>(list.device, "vkQueueSubmit")(queue, 1, &submission, list.fence), "vkQueueSubmit");
+        std::vector<VkSemaphore> semaphores;
+        std::vector<std::uint64_t> values;
+        for (const auto& wait : waits) {
+            semaphores.push_back(wait.semaphore);
+            values.push_back(wait.value);
+        }
+        const std::vector<VkPipelineStageFlags> stages(waits.size(), VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
+        VkTimelineSemaphoreSubmitInfo timeline{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
+        timeline.waitSemaphoreValueCount = static_cast<std::uint32_t>(values.size());
+        timeline.pWaitSemaphoreValues = values.data();
+        if (!waits.empty()) {
+            submission.pNext = &timeline;
+            submission.waitSemaphoreCount = static_cast<std::uint32_t>(semaphores.size());
+            submission.pWaitSemaphores = semaphores.data();
+            submission.pWaitDstStageMask = stages.data();
+        }
         auto& routed = state.queues[queue];
+        const auto result = Of<PFN_vkQueueSubmit>(list.device, "vkQueueSubmit")(queue, 1, &submission, list.fence);
+        routed.lost = result == VK_ERROR_DEVICE_LOST;
+        CheckRoutedSubmit(result, "vkQueueSubmit");
         serial = {++routed.submitted};
-        routed.pending.push_back({serial.value, lists.front(), list});
+        routed.pending.push_back({serial.value, lists.back(), list});
         return true;
     }
 
@@ -889,7 +908,9 @@ const AgcDriver::Metal::TestHooks* MockBufferHooks() {
         .queueLost = +[](VkQueue queue, bool& lost) {
             if (ObserveSubmit<&AgcDriver::Metal::TestHooks::queueLost>(queue, lost)) return true;
             if (InObservedSubmit() || !IsMockHandle(queue)) return false;
-            lost = false;
+            auto& state = RoutedSubmitState();
+            std::lock_guard lock(state.mutex);
+            lost = state.queues[queue].lost;
             return true;
         },
     };

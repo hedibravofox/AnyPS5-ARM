@@ -54,18 +54,7 @@ struct Tracking {
     std::atomic<bool> failQueueSubmit{false};
     std::atomic<unsigned> rejectedSubmissions{0};
     std::atomic<unsigned> acceptedSubmissions{0};
-    std::vector<VkFence> rejectedFences;
     std::shared_ptr<ImportState> lastAllocated;
-
-    void CleanupRejectedFences() {
-        std::vector<VkFence> fences;
-        {
-            std::lock_guard lock(mutex);
-            fences.swap(rejectedFences);
-        }
-        const auto destroy = reinterpret_cast<PFN_vkDestroyFence>(resolve(device, "vkDestroyFence"));
-        for (const auto fence : fences) destroy(device, fence, nullptr);
-    }
 
     std::shared_ptr<ImportState> Add(const HostImport& import) {
         auto state = std::make_shared<ImportState>();
@@ -145,33 +134,21 @@ VKAPI_ATTR VkResult VKAPI_CALL bindBufferMemory(VkDevice device, VkBuffer buffer
     return original(device, buffer, memory, offset);
 }
 
-VKAPI_ATTR void VKAPI_CALL destroyFence(VkDevice device, VkFence fence, const VkAllocationCallbacks* allocator) {
-    const auto original = reinterpret_cast<PFN_vkDestroyFence>(tracking->resolve(device, "vkDestroyFence"));
-    original(device, fence, allocator);
-    std::lock_guard lock(tracking->mutex);
-    std::erase(tracking->rejectedFences, fence);
+bool submitLists(VkQueue queue, std::span<const VkCommandBuffer> lists, std::span<const AgcDriver::Metal::SubmitPoint> waits, std::span<const AgcDriver::Metal::SubmitPoint> signals, AgcDriver::Metal::QueueSerial& serial) {
+    if (tracking == nullptr) return false;
+    if (tracking->failQueueSubmit.exchange(false)) {
+        tracking->rejectedSubmissions.fetch_add(1);
+        throw std::runtime_error("injected queue submission failure");
+    }
+    const ObservedSubmitGuard inside;
+    serial = AgcDriver::Metal::SubmitLists(queue, lists, waits, signals);
+    tracking->acceptedSubmissions.fetch_add(1);
+    return true;
 }
 
-VKAPI_ATTR VkResult VKAPI_CALL queueSubmit(VkQueue queue, std::uint32_t count, const VkSubmitInfo* submissions, VkFence fence) {
-    if (tracking->failQueueSubmit.exchange(false)) {
-        std::lock_guard lock(tracking->mutex);
-        tracking->rejectedFences.push_back(fence);
-        tracking->rejectedSubmissions.fetch_add(1);
-        return VK_ERROR_OUT_OF_HOST_MEMORY;
-    }
-    const auto original = reinterpret_cast<PFN_vkQueueSubmit>(tracking->resolve(tracking->device, "vkQueueSubmit"));
-    const auto result = original(queue, count, submissions, fence);
-    if (result == VK_SUCCESS) {
-        std::lock_guard lock(tracking->mutex);
-        std::erase(tracking->rejectedFences, fence);
-        tracking->acceptedSubmissions.fetch_add(1);
-    }
-    return result;
-}
+const AgcDriver::Metal::TestHooks submitHooks{.submitLists = submitLists};
 
 PFN_vkVoidFunction VKAPI_CALL deviceProc(VkDevice device, const char* name) {
-    if (std::strcmp(name, "vkDestroyFence") == 0) return reinterpret_cast<PFN_vkVoidFunction>(destroyFence);
-    if (std::strcmp(name, "vkQueueSubmit") == 0) return reinterpret_cast<PFN_vkVoidFunction>(queueSubmit);
     if (std::strcmp(name, "vkDestroyBuffer") == 0) return reinterpret_cast<PFN_vkVoidFunction>(destroyBuffer);
     if (std::strcmp(name, "vkFreeMemory") == 0) return reinterpret_cast<PFN_vkVoidFunction>(freeMemory);
     if (std::strcmp(name, "vkAllocateMemory") == 0) return reinterpret_cast<PFN_vkVoidFunction>(allocateMemory);
@@ -200,7 +177,6 @@ public:
     ~Fixture() {
         std::lock_guard gpu(GpuMutex());
         recorder.reset();
-        calls.CleanupRejectedFences();
         ClearHostImports(context.device);
         context.bufferPool.reset();
         tracking = nullptr;
@@ -226,6 +202,7 @@ public:
 
     Context context;
     Tracking calls;
+    const SubmitObserverScope observedSubmits{submitHooks};
     MockDeviceProcScope observed{deviceProc};
     std::unique_ptr<Recorder> recorder;
 };
@@ -488,7 +465,7 @@ void productionWaiterFailure(Fixture& fixture) {
     }
     Require(!fixture.calls.failQueueSubmit.load() && fixture.calls.rejectedSubmissions.load() == rejectedBefore + 1, "production pin waiter did not reach the injected queue submission failure");
     Require(fixture.calls.acceptedSubmissions.load() == acceptedBefore, "failed production waiter accepted GPU work before reporting failure");
-    Require(failure == "AGC graphics: vkQueueSubmit recorder: Vulkan result -1" && !applied, "production pin waiter did not propagate the original Vulkan error before host apply");
+    Require(failure == "injected queue submission failure" && !applied, "production pin waiter did not propagate the original submission error before host apply");
     Require(!imported->destroyed.load() && !imported->freed.load(), "failed production waiter retired its host import");
     Require(HostImportCovers(fixture.context, allocation.Address(), allocation.bytes), "failed production waiter removed the live import");
     {

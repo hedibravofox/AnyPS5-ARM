@@ -102,7 +102,7 @@ VKAPI_ATTR VkResult VKAPI_CALL mockQueueSubmit(VkQueue, std::uint32_t, const VkS
     return mock.submitResult;
 }
 
-VKAPI_ATTR VkResult VKAPI_CALL mockDeviceWaitIdle(VkDevice) {
+VKAPI_ATTR VkResult VKAPI_CALL mockQueueWaitIdle(VkQueue) {
     ++mock.idleWaits;
     mock.lostSubmissionPending = false;
     return mock.idleResult;
@@ -133,7 +133,7 @@ PFN_vkVoidFunction VKAPI_CALL mockProc(VkDevice, const char* name) {
         {"vkBeginCommandBuffer", reinterpret_cast<PFN_vkVoidFunction>(mockBeginCommandBuffer)},
         {"vkEndCommandBuffer", reinterpret_cast<PFN_vkVoidFunction>(mockEndCommandBuffer)},
         {"vkQueueSubmit", reinterpret_cast<PFN_vkVoidFunction>(mockQueueSubmit)},
-        {"vkDeviceWaitIdle", reinterpret_cast<PFN_vkVoidFunction>(mockDeviceWaitIdle)},
+        {"vkQueueWaitIdle", reinterpret_cast<PFN_vkVoidFunction>(mockQueueWaitIdle)},
         {"vkCmdUpdateBuffer", reinterpret_cast<PFN_vkVoidFunction>(mockCmdUpdateBuffer)},
         {"vkCmdPipelineBarrier", reinterpret_cast<PFN_vkVoidFunction>(mockCmdPipelineBarrier)},
         {"vkCmdBeginQuery", reinterpret_cast<PFN_vkVoidFunction>(mockCmdBeginQuery)},
@@ -238,14 +238,10 @@ void SubmittedWorkRunningFollowsTheLastBatch() {
     recorder.Keep(std::make_shared<int>(1));
     recorder.Submit();
     Expect(recorder.InFlightBatches() == 2 && recorder.SubmittedWorkRunning(), "two unfinished submitted batches did not count as running GPU work");
-    auto last = mock.signaled.end();
-    --last;
-    last->second = true;
-    Expect(!recorder.SubmittedWorkRunning(), "finished last batch still counted as running GPU work");
-    last->second = false;
     mock.signaled.begin()->second = true;
     Expect(recorder.SubmittedWorkRunning(), "a finished first batch hid the unfinished last one");
     for (auto& [fence, signaled] : mock.signaled) signaled = true;
+    Expect(!recorder.SubmittedWorkRunning(), "finished last batch still counted as running GPU work");
     recorder.Sync();
     Expect(!recorder.SubmittedWorkRunning(), "a synced recorder reported running GPU work");
 }
@@ -400,7 +396,7 @@ void FailedSubmission(VkResult endResult, VkResult submitResult, VkResult idleRe
         try {
             recorder.Submit();
         } catch (const std::exception& error) {
-            const auto operation = endResult != VK_SUCCESS ? "vkEndCommandBuffer recorder" : "vkQueueSubmit recorder";
+            const auto operation = endResult != VK_SUCCESS ? "vkEndCommandBuffer" : "vkQueueSubmit";
             failed = std::string_view(error.what()).find(operation) != std::string_view::npos;
         }
         Expect(failed, "submission did not report its Vulkan failure");

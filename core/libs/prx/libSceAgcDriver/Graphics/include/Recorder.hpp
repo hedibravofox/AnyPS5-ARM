@@ -6,6 +6,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/InternalCompute.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PassHazards.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/SyncObjects.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalSubmit.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
 #include <unordered_map>
 #include <exception>
@@ -95,18 +96,11 @@ private:
 // below. The noted ranges are also published as an immutable snapshot (rebuilt under the mutex at
 // every note and after a batch's completions ran) that the flush hook reads without the mutex, so
 // accesses overlapping nothing never wait behind device work.
-//
-// Submissions are numbered (serials) and, when the device has timeline semaphores, every Submit
-// signals a timeline semaphore with its serial: a thread can then wait for "everything submitted
-// up to serial S" WITHOUT the mutex (WaitSerial), because the monotonic value cannot be reset or
-// recycled the way the pooled batch fences are, and afterwards run the completions under the mutex
-// (FinishUpTo). Without timeline semaphores callers use the locked Sync as before.
 inline constexpr std::uint32_t TimestampPoolLimit = 32u;
 
 class Recorder {
 public:
-    // `timelineSemaphores`: the device enabled VK_KHR_timeline_semaphore (WaitSerial is usable).
-    explicit Recorder(const Context& context, bool timelineSemaphores = false);
+    explicit Recorder(const Context& context, bool canWaitUnlocked = false);
     ~Recorder();
     Recorder(const Recorder&) = delete;
     Recorder& operator=(const Recorder&) = delete;
@@ -380,13 +374,10 @@ public:
     // ever submitted); WaitSerial(serial) then covers all recorded work.
     std::uint64_t SubmitAndEpoch();
     std::uint64_t OpenBatchSerial();
-    bool HasTimeline() const { return timeline != VK_NULL_HANDLE; }
+    bool HasTimeline() const { return canWaitUnlocked; }
     bool RecordDispatchArguments(VkCommandBuffer commands, VkDeviceAddress source, VkDeviceAddress arguments, const std::array<std::uint32_t, 3>* threadGroup = nullptr);
     std::unique_ptr<Buffer> TakeStorePagePool(std::size_t bytes);
     void KeepStorePagePool(std::unique_ptr<Buffer> pool);
-    // Waits until every batch up to `serial` completed on the GPU. Called WITHOUT GuestMemory::GpuMutex:
-    // it touches only the immutable timeline semaphore (the caller keeps the device alive). Requires
-    // HasTimeline(); the debug switch APS5_NO_TIMELINE makes the device create the recorder without one.
     void WaitSerial(std::uint64_t serial);
     bool WaitSerialFor(std::uint64_t serial, std::uint64_t timeoutNanos);
     // Under the mutex: finishes (completions, release) the in-flight batches up to `serial`, from the
@@ -799,7 +790,7 @@ private:
         // of `commands` behind one barrier, so that recording them leaves an open render pass open.
         VkCommandBuffer prologue = VK_NULL_HANDLE;
         CommandState graphicsState;
-        VkFence fence = VK_NULL_HANDLE;
+        Metal::QueueSerial queueSerial;
         std::vector<std::shared_ptr<void>> kept;
         std::size_t keptBytes = 0;
         std::unordered_set<const void*> keptOwners;
@@ -1001,20 +992,10 @@ private:
     // BeginGpuTiming on the open batch without Commands() (RecordStore times its own run, which
     // Commands() would close).
     std::uint32_t beginTiming(std::uint64_t key);
-    // Vulkan entry points resolved once (constructor): the loader's vkGetDeviceProcAddr is a name
-    // lookup per call, paid by every reap, store and submit otherwise. APS5_NO_PROC_TABLE=1 leaves
-    // them null and resolves per call as before; vkWaitSemaphoresKHR stays a lazy lookup (timeline
-    // semaphores are optional).
-    PFN_vkBeginCommandBuffer beginCommandBuffer = nullptr;
-    PFN_vkEndCommandBuffer endCommandBuffer = nullptr;
-    PFN_vkQueueSubmit queueSubmit = nullptr;
-    template<typename TFunction>
-    TFunction function(TFunction resolved, FunctionName name) const {
-        return resolved != nullptr ? resolved : context.Function<TFunction>(name);
-    }
-    VkResult fenceStatus(VkFence fence) const { return FenceStatus(context, fence); }
     bool gpuDone(const Batch& batch) const;
-    std::uint64_t readTimeline() const;
+    Metal::QueueSerial readReached() const;
+    Metal::QueueSerial queueSerialOf(std::uint64_t serial) const;
+    std::optional<Metal::QueueSerial> nextQueueSerial(Metal::QueueSerial after) const;
     void recordBarrier(VkCommandBuffer commands, VkPipelineStageFlags sourceStage, VkPipelineStageFlags destinationStage, VkAccessFlags sourceAccess, VkAccessFlags destinationAccess) const;
     // Opens a batch when none is open, without closing a store run (Commands() does both).
     void ensureOpen();
@@ -1086,11 +1067,9 @@ private:
     bool unsignaled(std::uint64_t serial) const;
 
     Context context;
-    VkSemaphore timeline = VK_NULL_HANDLE;
-    bool fenceless = false;
-    mutable std::uint64_t reachedSerial = 0;
-    VkSemaphore submitHold = VK_NULL_HANDLE;
-    std::uint64_t submitHoldValue = 0;
+    bool canWaitUnlocked = false;
+    mutable Metal::QueueSerial reached;
+    std::optional<Metal::SubmitPoint> submitHold;
     std::uint64_t heldSerial = 0;
     struct ProgressWatcher;
     std::unique_ptr<ProgressWatcher> progressWatcher;
@@ -1140,11 +1119,10 @@ private:
     std::uint64_t writeNoteCount = 0;
     std::shared_ptr<Buffer> drawUpload;
     VkDeviceSize drawUploadUsed = 0;
-    std::vector<VkFence> spare;
-    std::vector<VkCommandBuffer> sparePrologues;
     std::vector<VkQueryPool> sparePools;
     mutable AgcDriver::Mutex completedMutex;
     std::array<Completed, CompletedRingSize> completed;
+    std::deque<std::pair<std::uint64_t, Metal::QueueSerial>> queueSerials;
     std::uint64_t newestSubmitted = 0;
     std::chrono::steady_clock::time_point newestSubmittedAt{};
     using DrawSnapshotKey = std::tuple<std::uint64_t, SnapshotUse, std::size_t>;

@@ -64,40 +64,6 @@ inline void DestroySemaphore(const Context& context, VkSemaphore semaphore) {
     Metal::DestroySemaphore(context.device, semaphore);
 }
 
-inline VkResult SemaphoreValue(const Context& context, VkSemaphore semaphore, std::uint64_t& value) {
-    return Metal::SemaphoreValue(context.device, semaphore, value);
-}
-
-inline VkResult WaitSemaphores(const Context& context, std::span<const VkSemaphore> semaphores, std::span<const std::uint64_t> values, bool any, std::uint64_t timeout) {
-    return Metal::WaitSemaphores(context.device, semaphores, values, any, timeout);
-}
-
-inline VkResult WaitSemaphore(const Context& context, VkSemaphore semaphore, std::uint64_t value, std::uint64_t timeout) {
-    return WaitSemaphores(context, std::span(&semaphore, 1), std::span(&value, 1), false, timeout);
-}
-
-inline VkResult WatchSemaphore(const Context& context, VkSemaphore semaphore, std::uint64_t value, std::uint64_t timeout, std::uint64_t& reached) {
-#ifdef __APPLE__
-    return Metal::WatchSemaphore(context.device, semaphore, value, timeout, reached);
-#else
-    const auto waited = WaitSemaphore(context, semaphore, value, timeout);
-    if (waited != VK_SUCCESS) return waited;
-    if (SemaphoreValue(context, semaphore, reached) != VK_SUCCESS) reached = value;
-    return VK_SUCCESS;
-#endif
-}
-
-struct SemaphoreWaiter {
-    VkDevice device = VK_NULL_HANDLE;
-    VkResult operator()(VkSemaphore semaphore, std::uint64_t value, std::uint64_t timeout) const {
-        return Metal::WaitSemaphores(device, std::span(&semaphore, 1), std::span(&value, 1), false, timeout);
-    }
-};
-
-inline SemaphoreWaiter WaiterOf(const Context& context) {
-    return {context.device};
-}
-
 inline VkResult CreateQueryPool(const Context& context, VkQueryType type, std::uint32_t count, VkQueryPool& pool) {
     return Metal::CreateQueryPool(context.device, type, count, pool);
 }

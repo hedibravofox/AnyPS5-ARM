@@ -1,4 +1,4 @@
-#include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/ImageHandles.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PresentationScaler.hpp"
@@ -21,12 +21,12 @@ PresentationScaler::PresentationScaler(const Graphics::Context& context, VkForma
 
 PresentationScaler::~PresentationScaler() {
     release();
-    if (blackImage != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, blackImage, nullptr);
+    Graphics::DestroyImage(context, blackImage);
     if (blackMemory != VK_NULL_HANDLE) Graphics::MemoryAccounting::Free(context, blackMemory);
 }
 
 void PresentationScaler::release() noexcept {
-    if (sourceImage != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, sourceImage, nullptr);
+    Graphics::DestroyImage(context, sourceImage);
     if (sourceMemory != VK_NULL_HANDLE) Graphics::ReleaseImageMemory(context, sourceMemory, sourceBytes, sourceMemoryType);
     sourceImage = VK_NULL_HANDLE;
     sourceMemory = VK_NULL_HANDLE;
@@ -51,15 +51,14 @@ void PresentationScaler::EnsureSourceImage(std::uint32_t width, std::uint32_t he
     imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) != 0 ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0u);
     imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    Graphics::Check(NativeFunction<PFN_vkCreateImage>(context, "vkCreateImage")(context.device, &imageInfo, nullptr, &sourceImage), "vkCreateImage presentation source");
-    VkMemoryRequirements requirements{};
-    NativeFunction<PFN_vkGetImageMemoryRequirements>(context, "vkGetImageMemoryRequirements")(context.device, sourceImage, &requirements);
+    sourceImage = Graphics::MakeImage(context, imageInfo, "vkCreateImage presentation source");
+    const auto requirements = Graphics::ImageRequirements(context, sourceImage);
     VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     allocation.allocationSize = requirements.size;
     allocation.memoryTypeIndex = context.DeviceMemoryType(requirements.memoryTypeBits, requirements.size, "presentation source");
     sourceMemory = Graphics::AllocateImageMemory(context, allocation, requirements.memoryTypeBits, "vkAllocateMemory presentation source", &sourceMemoryType, true);
     sourceBytes = requirements.size;
-    Graphics::Check(NativeFunction<PFN_vkBindImageMemory>(context, "vkBindImageMemory")(context.device, sourceImage, sourceMemory, 0), "vkBindImageMemory presentation source");
+    Graphics::BindImage(context, sourceImage, sourceMemory, 0, "vkBindImageMemory presentation source");
     sourceWidth = width;
     sourceHeight = height;
 }
@@ -202,19 +201,17 @@ void PresentationScaler::RecordLetterbox(VkCommandBuffer commands, std::uint32_t
         imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
         imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        VkImage image = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
-        Graphics::Check(NativeFunction<PFN_vkCreateImage>(context, "vkCreateImage")(context.device, &imageInfo, nullptr, &image), "vkCreateImage letterbox");
+        const auto image = Graphics::MakeImage(context, imageInfo, "vkCreateImage letterbox");
         try {
-            VkMemoryRequirements requirements{};
-            NativeFunction<PFN_vkGetImageMemoryRequirements>(context, "vkGetImageMemoryRequirements")(context.device, image, &requirements);
+            const auto requirements = Graphics::ImageRequirements(context, image);
             VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
             allocation.allocationSize = requirements.size;
             allocation.memoryTypeIndex = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
             Graphics::Check(Graphics::MemoryAccounting::Allocate(context, allocation, "presentation image", &memory), "vkAllocateMemory letterbox");
-            Graphics::Check(NativeFunction<PFN_vkBindImageMemory>(context, "vkBindImageMemory")(context.device, image, memory, 0), "vkBindImageMemory letterbox");
+            Graphics::BindImage(context, image, memory, 0, "vkBindImageMemory letterbox");
         } catch (...) {
-            NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, image, nullptr);
+            Graphics::DestroyImage(context, image);
             if (memory != VK_NULL_HANDLE) Graphics::MemoryAccounting::Free(context, memory);
             throw;
         }

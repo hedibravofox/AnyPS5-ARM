@@ -62,6 +62,13 @@ struct GuestFixup {
 [[gnu::weak]] extern const GuestFixup aps5_guest_fixups[1] = {};
 [[gnu::weak]] extern const std::uint64_t aps5_guest_fixup_count = 0;
 
+struct ProgramImport {
+    std::uint8_t* slot;
+    const void* value;
+};
+[[gnu::weak]] extern const ProgramImport aps5_guest_program_imports[1] = {};
+[[gnu::weak]] extern const std::uint64_t aps5_guest_program_import_count = 0;
+
 struct GuestModule {
     std::uint8_t* image;
     std::uint64_t size;
@@ -1465,6 +1472,7 @@ void ApplyFixups(std::uint8_t* image, const GuestFixup* fixups, std::uint64_t co
 void ApplyAllFixups() {
     ApplyFixups(aps5_guest_image, aps5_guest_fixups, aps5_guest_fixup_count);
     for (std::uint64_t i = 0; i < ModuleCount(); ++i) ApplyFixups(aps5_guest_modules[i]->image, aps5_guest_modules[i]->fixups, aps5_guest_modules[i]->fixupCount);
+    for (std::uint64_t i = 0; i < aps5_guest_program_import_count; ++i) std::memcpy(aps5_guest_program_imports[i].slot, &aps5_guest_program_imports[i].value, sizeof(aps5_guest_program_imports[i].value));
 }
 
 enum class ModuleStart { Waiting, Running, Done, Failed };

@@ -223,10 +223,14 @@ jobs:
           fi
       - name: Run the tests
         if: github.event_name != 'push'
-        run: python3 tools/select_tests.py ctest build --output-on-failure --timeout 120 --parallel "${TEST_PARALLEL:-3}" --repeat until-pass:3 -E "$CTEST_EXCLUDE" --output-junit ctest.xml
+        run: |
+          set -o pipefail
+          python3 tools/select_tests.py ctest build --output-on-failure --timeout 120 --parallel "${TEST_PARALLEL:-3}" --repeat until-pass:3 -E "$CTEST_EXCLUDE" --output-junit ctest.xml | tee build/ctest.log
       - name: Run the core set
         if: github.event_name == 'pull_request' && hashFiles('build/select.tests') != ''
-        run: ctest --test-dir build --output-on-failure --timeout 120 --parallel "${TEST_PARALLEL:-3}" --no-tests=error --repeat until-pass:3 -R "$CORE_TESTS" -E "$CTEST_EXCLUDE" --output-junit ctest-core.xml
+        run: |
+          set -o pipefail
+          ctest --test-dir build --output-on-failure --timeout 120 --parallel "${TEST_PARALLEL:-3}" --no-tests=error --repeat until-pass:3 -R "$CORE_TESTS" -E "$CTEST_EXCLUDE" --output-junit ctest-core.xml | tee build/ctest-core.log
       - name: Take the Mac's run lock
         if: ${{ !cancelled() && github.event_name != 'push' && runner.environment != 'github-hosted' && env.GPU_SET != 'none' && hashFiles('build/CTestTestfile.cmake') != '' }}
         run: |
@@ -295,10 +299,10 @@ jobs:
               for reason, count in reasons.most_common(60):
                   print(f"{count:5d}  {reason}")
           P
-      - name: Show every failed GPU try and the tests that passed on a retry
-        if: ${{ !cancelled() && hashFiles('build/ctest-metal.log', 'build/ctest-metal-once.log', 'build/ctest-window.log') != '' }}
+      - name: Show every failed GPU try and all tests that passed on a retry
+        if: ${{ !cancelled() && hashFiles('build/ctest.log', 'build/ctest-core.log', 'build/ctest-metal.log', 'build/ctest-metal-once.log', 'build/ctest-window.log') != '' }}
         continue-on-error: true
-        run: python3 .github/mac-ci/failed_tries.py --summary "$GITHUB_STEP_SUMMARY" build/ctest-metal.log build/ctest-metal-once.log build/ctest-window.log
+        run: python3 .github/mac-ci/failed_tries.py --summary "$GITHUB_STEP_SUMMARY" --names-only build/ctest.log --names-only build/ctest-core.log build/ctest-metal.log build/ctest-metal-once.log build/ctest-window.log
       - name: List the failed tests
         if: ${{ failure() && github.event_name != 'push' }}
         run: |

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Reads what ctest printed with --output-on-failure and shows every failed try with its full output, then the
-tests that passed only on a retry and those that had not ended when ctest stopped.
+tests that passed only on a retry and those that had not ended when ctest stopped. A log given with --names-only
+counts only for the two lists.
 
-    python3 .github/mac-ci/failed_tries.py [--summary <file>] <ctest log>..."""
+    python3 .github/mac-ci/failed_tries.py [--summary <file>] [--names-only <ctest log>]... [<ctest log>...]"""
 import argparse
 import re
 import sys
@@ -62,22 +63,24 @@ def report(tries):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--summary", type=Path, help="file that also gets the lists, without the output")
-    parser.add_argument("logs", type=Path, nargs="+")
+    parser.add_argument("--names-only", type=Path, action="append", default=[], help="log whose failed tries are already shown elsewhere")
+    parser.add_argument("logs", type=Path, nargs="*")
     arguments = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     retried, unfinished = set(), set()
-    for log in arguments.logs:
+    for log in [*arguments.names_only, *arguments.logs]:
         if not log.exists():
             continue
         tries, running = read(log.read_text(encoding="utf-8", errors="replace"))
         text, passed_later = report(tries)
-        print(f"{log}: " + ("every failed try\n\n" + text if text else "no failed try"))
+        if log not in arguments.names_only:
+            print(f"{log}: " + ("every failed try\n\n" + text if text else "no failed try"))
         retried.update(passed_later)
         unfinished.update(running)
     lists = []
     for title, names in (("passed only on a retry", retried), ("had not ended when ctest stopped", unfinished)):
         if names:
-            lists += [f"### {len(names)} GPU or window tests {title}", *(f"- `{name}`" for name in sorted(names))]
+            lists += [f"### {len(names)} tests {title}", *(f"- `{name}`" for name in sorted(names))]
     print("\n".join(lists) if lists else "No test needed a retry to pass")
     if lists and arguments.summary:
         with arguments.summary.open("a", encoding="utf-8") as out:

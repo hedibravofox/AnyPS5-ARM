@@ -1,0 +1,5 @@
+# shader
+
+## change [Split table calls]
+
+- [Split table calls](../../../core/shader/recompiler/ControlFlow/src/GraphBuilder.cpp) - with `APS5_SPLIT_TABLE_CALLS`, a compute table call in a waterfall loop runs as an entry part, one part per callee and a resume part, in slices whose saved state fits in `APS5_SPLIT_STATE_BYTES`, with compute barriers between parts that the console does not have. An indirect dispatch runs `APS5_SPLIT_SLICES` slices, so its groups past them are not run. Not handled: a callee that writes a register the loop reads (the replay runs without the other callees, so its picks can differ), and code after the loop that reads a scalar register a callee wrote (it sees the value from before the loop). Goto variables are not saved. Every part stops with a reported fault after 2^12 loop exits per invocation, so a longer console loop is cut short. A part that uses scratch, whose LDS is in device memory, or whose state exceeds `maxStorageBufferRange`, throws. Split dispatches use no recipes and no dispatch cache.

@@ -1963,14 +1963,6 @@ void VKAPI_CALL CmdSetStencilReference(VkCommandBuffer buffer, VkStencilFaceFlag
     SetStencilReference(buffer, faces, reference);
 }
 
-void VKAPI_CALL CmdSetStencilCompareMask(VkCommandBuffer buffer, VkStencilFaceFlags faces, std::uint32_t mask) {
-    SetStencilCompareMask(buffer, faces, mask);
-}
-
-void VKAPI_CALL CmdSetStencilWriteMask(VkCommandBuffer buffer, VkStencilFaceFlags faces, std::uint32_t mask) {
-    SetStencilWriteMask(buffer, faces, mask);
-}
-
 void VKAPI_CALL CmdSetDepthBias(VkCommandBuffer buffer, float constant, float clamp, float slope) {
     SetDepthBias(buffer, constant, clamp, slope);
 }
@@ -2608,8 +2600,6 @@ void RegisterCommandFunctions(const Register& use) {
     use("vkCmdSetViewport", reinterpret_cast<PFN_vkVoidFunction>(&CmdSetViewport));
     use("vkCmdSetScissor", reinterpret_cast<PFN_vkVoidFunction>(&CmdSetScissor));
     use("vkCmdSetStencilReference", reinterpret_cast<PFN_vkVoidFunction>(&CmdSetStencilReference));
-    use("vkCmdSetStencilCompareMask", reinterpret_cast<PFN_vkVoidFunction>(&CmdSetStencilCompareMask));
-    use("vkCmdSetStencilWriteMask", reinterpret_cast<PFN_vkVoidFunction>(&CmdSetStencilWriteMask));
     use("vkCmdSetDepthBias", reinterpret_cast<PFN_vkVoidFunction>(&CmdSetDepthBias));
     use("vkCmdSetDepthBounds", reinterpret_cast<PFN_vkVoidFunction>(&CmdSetDepthBounds));
     use("vkCmdSetBlendConstants", reinterpret_cast<PFN_vkVoidFunction>(&CmdSetBlendConstants));
@@ -2882,7 +2872,6 @@ void Dispatch(VkCommandBuffer commands, std::uint32_t baseX, std::uint32_t baseY
 }
 
 void DispatchIndirect(VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset) {
-    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->dispatchIndirect != nullptr && hooks->dispatchIndirect(commands, arguments, offset)) return;
     const auto located = Located(arguments, offset);
     Record(commands, [located](Encoding& encoding) {
         encoding.PrepareDispatch();
@@ -3014,7 +3003,6 @@ void DrawIndexed(VkCommandBuffer buffer, std::uint32_t indices, std::uint32_t in
 }
 
 void DrawIndirect(VkCommandBuffer buffer, VkBuffer arguments, std::uint64_t offset, std::uint32_t count, std::uint32_t stride) {
-    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->drawIndirect != nullptr && hooks->drawIndirect(buffer, arguments, offset, count, stride)) return;
     MatchBarePassSamples(buffer);
     const auto located = Located(arguments, offset);
     Record(buffer, [=](Encoding& encoding) {
@@ -3033,7 +3021,6 @@ void DrawIndirect(VkCommandBuffer buffer, VkBuffer arguments, std::uint64_t offs
 }
 
 void DrawIndexedIndirect(VkCommandBuffer buffer, VkBuffer arguments, std::uint64_t offset, std::uint32_t count, std::uint32_t stride) {
-    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->drawIndexedIndirect != nullptr && hooks->drawIndexedIndirect(buffer, arguments, offset, count, stride)) return;
     MatchBarePassSamples(buffer);
     const auto located = Located(arguments, offset);
     Record(buffer, [=](Encoding& encoding) {
@@ -3064,16 +3051,6 @@ void SetScissors(VkCommandBuffer buffer, std::uint32_t first, std::span<const Vk
 void SetStencilReference(VkCommandBuffer buffer, VkStencilFaceFlags faces, std::uint32_t reference) {
     if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setStencilReference != nullptr && hooks->setStencilReference(buffer, faces, reference)) return;
     Record(buffer, StencilRecord{StencilRecord::Reference, faces, reference});
-}
-
-void SetStencilCompareMask(VkCommandBuffer buffer, VkStencilFaceFlags faces, std::uint32_t mask) {
-    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setStencilCompareMask != nullptr && hooks->setStencilCompareMask(buffer, faces, mask)) return;
-    Record(buffer, StencilRecord{StencilRecord::Compare, faces, mask});
-}
-
-void SetStencilWriteMask(VkCommandBuffer buffer, VkStencilFaceFlags faces, std::uint32_t mask) {
-    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setStencilWriteMask != nullptr && hooks->setStencilWriteMask(buffer, faces, mask)) return;
-    Record(buffer, StencilRecord{StencilRecord::Write, faces, mask});
 }
 
 void SetDepthBias(VkCommandBuffer buffer, float constant, float clamp, float slope) {
@@ -3152,68 +3129,19 @@ void ClearAttachments(VkCommandBuffer buffer, std::span<const VkClearAttachment>
 }
 
 void DrawMeshTasks(VkCommandBuffer commands, std::uint32_t x, std::uint32_t y, std::uint32_t z) {
-    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->drawMeshTasks != nullptr && hooks->drawMeshTasks(commands, x, y, z)) return;
     throw MetalUnsupported("Metal backend: vkCmdDrawMeshTasksEXT is not implemented");
 }
 
 void DrawMeshTasksIndirect(VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset, std::uint32_t count, std::uint32_t stride) {
-    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->drawMeshTasksIndirect != nullptr && hooks->drawMeshTasksIndirect(commands, arguments, offset, count, stride)) return;
     throw MetalUnsupported("Metal backend: vkCmdDrawMeshTasksIndirectEXT is not implemented");
 }
 
 void DrawIndirectCount(VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset, VkBuffer counts, std::uint64_t countOffset, std::uint32_t maximum, std::uint32_t stride) {
-    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->drawIndirectCount != nullptr && hooks->drawIndirectCount(commands, arguments, offset, counts, countOffset, maximum, stride)) return;
     throw MetalUnsupported("Metal backend: vkCmdDrawIndirectCountKHR is not implemented");
 }
 
 void DrawIndexedIndirectCount(VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset, VkBuffer counts, std::uint64_t countOffset, std::uint32_t maximum, std::uint32_t stride) {
-    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->drawIndexedIndirectCount != nullptr && hooks->drawIndexedIndirectCount(commands, arguments, offset, counts, countOffset, maximum, stride)) return;
     throw MetalUnsupported("Metal backend: vkCmdDrawIndexedIndirectCountKHR is not implemented");
-}
-
-void SetCullMode(VkCommandBuffer commands, VkCullModeFlags mode) {
-    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setCullMode != nullptr && hooks->setCullMode(commands, mode)) return;
-    throw MetalUnsupported("Metal backend: vkCmdSetCullModeEXT is not implemented");
-}
-
-void SetFrontFace(VkCommandBuffer commands, VkFrontFace face) {
-    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setFrontFace != nullptr && hooks->setFrontFace(commands, face)) return;
-    throw MetalUnsupported("Metal backend: vkCmdSetFrontFaceEXT is not implemented");
-}
-
-void SetDepthTestEnable(VkCommandBuffer commands, VkBool32 enable) {
-    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setDepthTestEnable != nullptr && hooks->setDepthTestEnable(commands, enable)) return;
-    throw MetalUnsupported("Metal backend: vkCmdSetDepthTestEnableEXT is not implemented");
-}
-
-void SetDepthBiasEnable(VkCommandBuffer commands, VkBool32 enable) {
-    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setDepthBiasEnable != nullptr && hooks->setDepthBiasEnable(commands, enable)) return;
-    throw MetalUnsupported("Metal backend: vkCmdSetDepthBiasEnableEXT is not implemented");
-}
-
-void SetDepthWriteEnable(VkCommandBuffer commands, VkBool32 enable) {
-    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setDepthWriteEnable != nullptr && hooks->setDepthWriteEnable(commands, enable)) return;
-    throw MetalUnsupported("Metal backend: vkCmdSetDepthWriteEnableEXT is not implemented");
-}
-
-void SetDepthCompareOp(VkCommandBuffer commands, VkCompareOp compare) {
-    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setDepthCompareOp != nullptr && hooks->setDepthCompareOp(commands, compare)) return;
-    throw MetalUnsupported("Metal backend: vkCmdSetDepthCompareOpEXT is not implemented");
-}
-
-void SetDepthBoundsTestEnable(VkCommandBuffer commands, VkBool32 enable) {
-    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setDepthBoundsTestEnable != nullptr && hooks->setDepthBoundsTestEnable(commands, enable)) return;
-    throw MetalUnsupported("Metal backend: vkCmdSetDepthBoundsTestEnableEXT is not implemented");
-}
-
-void SetStencilTestEnable(VkCommandBuffer commands, VkBool32 enable) {
-    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setStencilTestEnable != nullptr && hooks->setStencilTestEnable(commands, enable)) return;
-    throw MetalUnsupported("Metal backend: vkCmdSetStencilTestEnableEXT is not implemented");
-}
-
-void SetStencilOp(VkCommandBuffer commands, VkStencilFaceFlags faces, VkStencilOp failOp, VkStencilOp passOp, VkStencilOp depthFailOp, VkCompareOp compareOp) {
-    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setStencilOp != nullptr && hooks->setStencilOp(commands, faces, failOp, passOp, depthFailOp, compareOp)) return;
-    throw MetalUnsupported("Metal backend: vkCmdSetStencilOpEXT is not implemented");
 }
 
 void MemoryBarrier(VkCommandBuffer commands, VkPipelineStageFlags sourceStages, VkPipelineStageFlags destinationStages, VkAccessFlags sourceAccess, VkAccessFlags destinationAccess) {

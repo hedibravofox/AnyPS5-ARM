@@ -63,16 +63,6 @@ inline void RecordSetStencilReference(const Context& context, VkCommandBuffer co
     Metal::SetStencilReference(commands, faces, reference);
 }
 
-inline void RecordSetStencilCompareMask(const Context& context, VkCommandBuffer commands, VkStencilFaceFlags faces, std::uint32_t mask) {
-    static_cast<void>(context);
-    Metal::SetStencilCompareMask(commands, faces, mask);
-}
-
-inline void RecordSetStencilWriteMask(const Context& context, VkCommandBuffer commands, VkStencilFaceFlags faces, std::uint32_t mask) {
-    static_cast<void>(context);
-    Metal::SetStencilWriteMask(commands, faces, mask);
-}
-
 inline void RecordSetDepthBias(const Context& context, VkCommandBuffer commands, float constant, float clamp, float slope) {
     static_cast<void>(context);
     Metal::SetDepthBias(commands, constant, clamp, slope);
@@ -111,51 +101,6 @@ inline void RecordDrawIndirectCount(const Context& context, VkCommandBuffer comm
 inline void RecordDrawIndexedIndirectCount(const Context& context, VkCommandBuffer commands, VkBuffer arguments, VkDeviceSize offset, VkBuffer counts, VkDeviceSize countOffset, std::uint32_t maximum, std::uint32_t stride) {
     static_cast<void>(context);
     Metal::DrawIndexedIndirectCount(commands, arguments, offset, counts, countOffset, maximum, stride);
-}
-
-inline void RecordSetCullMode(const Context& context, VkCommandBuffer commands, VkCullModeFlags mode) {
-    static_cast<void>(context);
-    Metal::SetCullMode(commands, mode);
-}
-
-inline void RecordSetFrontFace(const Context& context, VkCommandBuffer commands, VkFrontFace face) {
-    static_cast<void>(context);
-    Metal::SetFrontFace(commands, face);
-}
-
-inline void RecordSetDepthTestEnable(const Context& context, VkCommandBuffer commands, VkBool32 enable) {
-    static_cast<void>(context);
-    Metal::SetDepthTestEnable(commands, enable);
-}
-
-inline void RecordSetDepthBiasEnable(const Context& context, VkCommandBuffer commands, VkBool32 enable) {
-    static_cast<void>(context);
-    Metal::SetDepthBiasEnable(commands, enable);
-}
-
-inline void RecordSetDepthWriteEnable(const Context& context, VkCommandBuffer commands, VkBool32 enable) {
-    static_cast<void>(context);
-    Metal::SetDepthWriteEnable(commands, enable);
-}
-
-inline void RecordSetDepthCompareOp(const Context& context, VkCommandBuffer commands, VkCompareOp compare) {
-    static_cast<void>(context);
-    Metal::SetDepthCompareOp(commands, compare);
-}
-
-inline void RecordSetDepthBoundsTestEnable(const Context& context, VkCommandBuffer commands, VkBool32 enable) {
-    static_cast<void>(context);
-    Metal::SetDepthBoundsTestEnable(commands, enable);
-}
-
-inline void RecordSetStencilTestEnable(const Context& context, VkCommandBuffer commands, VkBool32 enable) {
-    static_cast<void>(context);
-    Metal::SetStencilTestEnable(commands, enable);
-}
-
-inline void RecordSetStencilOp(const Context& context, VkCommandBuffer commands, VkStencilFaceFlags faces, VkStencilOp failOp, VkStencilOp passOp, VkStencilOp depthFailOp, VkCompareOp compareOp) {
-    static_cast<void>(context);
-    Metal::SetStencilOp(commands, faces, failOp, passOp, depthFailOp, compareOp);
 }
 
 }

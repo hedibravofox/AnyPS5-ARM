@@ -58,8 +58,8 @@ class FailedTriesTests(unittest.TestCase):
                 self.assertIn(f"line 899 of {name} {number}\n", text)
         self.assertNotIn("passes", text)
         self.assertNotIn("===== skips", text)
-        self.assertIn("### 1 GPU or window tests passed only on a retry\n- `second_try`", text)
-        self.assertEqual(summary, "### 1 GPU or window tests passed only on a retry\n- `second_try`\n")
+        self.assertIn("### 1 tests passed only on a retry\n- `second_try`", text)
+        self.assertEqual(summary, "### 1 tests passed only on a retry\n- `second_try`\n")
 
     def test_what_a_test_prints_is_not_taken_for_a_result(self):
         text, _ = self.run_tool(self.write("""Test project /build
@@ -88,8 +88,18 @@ after
 
     def test_tests_that_never_ended(self):
         text, summary = self.run_tool(self.write("    Start 1: hangs (run 1/3)\n    Start 2: ends (run 1/3)\n1/2 Test #2: ends ....   Passed    0.01 sec\n"))
-        self.assertIn("### 1 GPU or window tests had not ended when ctest stopped\n- `hangs`", text)
+        self.assertIn("### 1 tests had not ended when ctest stopped\n- `hangs`", text)
         self.assertIn("`hangs`", summary)
+
+    def test_a_log_that_only_gives_names(self):
+        ordinary = self.write("    Start 1: ordinary (run 1/3)\n1/1 Test #1: ordinary ....***Failed    0.01 sec\nits output\n    Start 1: ordinary (run 2/3)\n    Test #1: ordinary ....   Passed    0.01 sec\n")
+        gpu = self.folder / "gpu.log"
+        gpu.write_text(ordinary.read_text().replace("ordinary", "gpu"))
+        text, summary = self.run_tool("--names-only", ordinary, "--names-only", self.folder / "missing.log", gpu)
+        self.assertEqual(text.count("its output"), 1)
+        self.assertNotIn("===== ordinary", text)
+        self.assertIn("===== gpu, try 1", text)
+        self.assertEqual(summary, "### 2 tests passed only on a retry\n- `gpu`\n- `ordinary`\n")
 
     def test_nothing_to_say(self):
         text, summary = self.run_tool(self.write("    Start 1: good\n1/1 Test #1: good ....   Passed    0.01 sec\n"), self.folder / "missing.log")

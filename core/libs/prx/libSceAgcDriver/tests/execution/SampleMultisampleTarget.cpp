@@ -1364,6 +1364,7 @@ alignas(256) constexpr std::array<std::uint32_t, 51> HtileHiZPatchCode{
 
 void HtileHiZPatch(AgcDriver::VulkanDevice& device) {
     using namespace AgcDriver::Graphics;
+    const std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
     const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(device);
     constexpr std::uint32_t records = 64u;
     constexpr std::uint32_t value = 0x12345678u;
@@ -2769,6 +2770,7 @@ int ColdNativeFmask(AgcDriver::VulkanDevice& device, std::uint32_t samples) {
 }
 
 int ImageStore(AgcDriver::VulkanDevice& device) {
+    const std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
     const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(device);
     if ((context.limits.sampledImageColorSampleCounts & Samples) == 0u) return VulkanTestSkipped;
     const auto leftHalf = [](std::uint32_t x, std::uint32_t, std::uint32_t sample) { return x < Side / 2u && sample != 0u; };

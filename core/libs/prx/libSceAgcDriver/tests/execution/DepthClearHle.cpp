@@ -165,6 +165,7 @@ void RunClear(AgcDriver::VulkanDevice& device, const GuestBlock& code, const Gue
     const auto program = ShaderRecompiler::Recompile(request);
     std::optional<Graphics::DepthPlaneClear> scope;
     if (const auto clear = Graphics::MatchStorageImageClear(kernel, userData, compute, {groupsX, groupsY, 1u})) scope.emplace(*clear);
+    const std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
     device.Dispatch(program, groupsX, groupsY, 1, {}, static_cast<std::uintptr_t>(code.Address()));
     scope.reset();
     device.WaitIdle();
@@ -257,11 +258,8 @@ std::vector<std::uint32_t> DepthImageTexels(AgcDriver::VulkanDevice& device, con
     const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(device);
     const auto words = TextureDescriptor(plane.Address(), format);
     const auto resource = Graphics::DecodeTextureResource(words);
-    std::shared_ptr<Graphics::StorageTexture> mirror;
-    {
-        std::lock_guard lock(AgcDriver::GuestMemory::GpuMutex());
-        mirror = Graphics::DepthSurfaceStorage(context, words, resource, 0);
-    }
+    const std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
+    const auto mirror = Graphics::DepthSurfaceStorage(context, words, resource, 0);
     Require(mirror != nullptr, "the plane has no mirror");
     mirror->MarkDirty();
     const std::size_t pitch = std::max<std::size_t>(Width, 256u / texelBytes);

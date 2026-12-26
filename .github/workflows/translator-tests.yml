@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'tools/translator/**'
+      - '3rdparty/capstone'
       - '.gitmodules'
       - 'docs/dev/TechnicalDebt.md'
       - '.github/workflows/translator-tests.yml'
@@ -28,6 +29,7 @@ on:
     branches: [main]
     paths:
       - 'tools/translator/**'
+      - '3rdparty/capstone'
       - '.gitmodules'
       - '.github/workflows/translator-tests.yml'
       - 'tools/package_native_title.py'
@@ -100,7 +102,7 @@ jobs:
           fixtures=true
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             git diff --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt"
-            grep -Eq '^(tools/translator/|tools/package_(native_title|macos_app)\.py$|tools/macos/(game_patches|minimum_macos)\.py$|\.github/workflows/translator-tests\.yml$|core/relinker/relinker/tests/macos/|CMakeLists\.txt$|cmake/|core/libs/[^/]+$|core/libs/nid/|core/libs/prx/(libc|libkernel|libkernel_sys|libSceLibcInternal|libSceFiber|libpng16)/)' "$RUNNER_TEMP/changed.txt" || fixtures=false
+            grep -Eq '^(tools/translator/|3rdparty/capstone$|tools/package_(native_title|macos_app)\.py$|tools/macos/(game_patches|minimum_macos)\.py$|\.github/workflows/translator-tests\.yml$|core/relinker/relinker/tests/macos/|CMakeLists\.txt$|cmake/|core/libs/[^/]+$|core/libs/nid/|core/libs/prx/(libc|libkernel|libkernel_sys|libSceLibcInternal|libSceFiber|libpng16)/)' "$RUNNER_TEMP/changed.txt" || fixtures=false
           fi
           echo "NATIVE_FIXTURES=$fixtures" | tee -a "$GITHUB_ENV"
       - name: Fetch the FEX tests and Capstone at their pinned commits
@@ -135,9 +137,30 @@ jobs:
         run: |
           set -o pipefail
           python3 -u tools/translator/tests/run_native_fixtures.py build-translator build/core/libs/libs "$RUNNER_TEMP/native-fixtures" | tee "$RUNNER_TEMP/native-fixtures.txt"
+      - name: Output version
+        id: output
+        if: ${{ !cancelled() && runner.environment == 'self-hosted' && hashFiles('build-translator/aps5-translator') != '' }}
+        run: |
+          set -o pipefail
+          python3 tools/translator/output_version.py check --build build-translator | tee "$RUNNER_TEMP/output-version.txt"
+          [ "$GITHUB_EVENT_NAME" = pull_request ] || exit 0
+          git worktree prune
+          git worktree add --force --detach "$RUNNER_TEMP/base" HEAD^1
+          decision="$(python3 tools/translator/output_version.py decide --build build-translator --base "$RUNNER_TEMP/base")"
+          echo "decision=$decision" | tee -a "$GITHUB_OUTPUT" "$RUNNER_TEMP/output-version.txt"
+      - name: Compare the output with the base commit's translator
+        if: ${{ !cancelled() && steps.output.outputs.decision == 'compare' }}
+        run: |
+          set -o pipefail
+          test -f "$RUNNER_TEMP/native-fixtures.txt" || { echo "::error::the native fixtures did not run, so nothing shows that the output is the same"; exit 1; }
+          git -C "$RUNNER_TEMP/base" submodule update --init --depth 1 3rdparty/capstone
+          cmake -S "$RUNNER_TEMP/base/tools/translator" -B "$RUNNER_TEMP/base-translator" -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$(brew --prefix llvm)/lib/cmake/llvm"
+          cmake --build "$RUNNER_TEMP/base-translator" --target aps5-translator
+          python3 -u tools/translator/output_version.py compare --build build-translator --base "$RUNNER_TEMP/base" --base-build "$RUNNER_TEMP/base-translator" --jobs 3 "$RUNNER_TEMP/fex-asm" "$RUNNER_TEMP/native-fixtures" | tee -a "$RUNNER_TEMP/output-version.txt"
       - name: Summary
         if: always()
         run: |
+          if [ -f "$RUNNER_TEMP/output-version.txt" ]; then grep -E '^(output version|decision=|Translator output: )' "$RUNNER_TEMP/output-version.txt" | tee -a "$GITHUB_STEP_SUMMARY"; fi
           if [ -f "$RUNNER_TEMP/fex-asm.txt" ]; then grep '^FEX asm: ' "$RUNNER_TEMP/fex-asm.txt" | tee -a "$GITHUB_STEP_SUMMARY"; fi
           if [ -f "$RUNNER_TEMP/native-fixtures.txt" ]; then grep '^Native fixtures: ' "$RUNNER_TEMP/native-fixtures.txt" | tee -a "$GITHUB_STEP_SUMMARY"; fi
       - uses: actions/upload-artifact@v7.0.2

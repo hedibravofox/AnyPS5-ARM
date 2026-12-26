@@ -171,6 +171,7 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
+        const std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
         struct Case {
             const char* name;
             Masks mask;

@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/ImageHandles.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RenderCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ComputeCommands.hpp"
@@ -21,7 +22,7 @@ struct ColorUpload {
         if (pipeline) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, pipeline, nullptr);
         if (fragment) NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, fragment, nullptr);
         if (vertex) NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, vertex, nullptr);
-        if (view) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, view, nullptr);
+        DestroyImageView(context, view);
         if (layout) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, layout, nullptr);
         if (pool) NativeFunction<PFN_vkDestroyDescriptorPool>(context, "vkDestroyDescriptorPool")(context.device, pool, nullptr);
         if (setLayout) NativeFunction<PFN_vkDestroyDescriptorSetLayout>(context, "vkDestroyDescriptorSetLayout")(context.device, setLayout, nullptr);
@@ -47,7 +48,7 @@ void createColorUploadView(ColorUpload& upload, VkImage image, VkFormat format) 
     view.viewType = VK_IMAGE_VIEW_TYPE_2D;
     view.format = format;
     view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &view, nullptr, &upload.view), "vkCreateImageView multisample color upload");
+    upload.view = MakeImageView(context, view, "vkCreateImageView multisample color upload");
 }
 
 std::vector<VkDescriptorSet> createColorUploadSets(ColorUpload& upload, const Buffer& source, VkDeviceSize bytes, VkDeviceSize stride) {

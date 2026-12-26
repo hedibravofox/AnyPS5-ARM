@@ -228,15 +228,14 @@ VkResult VKAPI_CALL CreateComputePipelines(VkDevice device, VkPipelineCache, std
         const auto threads = workgroup.width * workgroup.height * workgroup.depth;
         if (threads == 0 || pipeline->compute.maxTotalThreadsPerThreadgroup < threads) throw std::runtime_error("Metal backend: a compute pipeline runs " + std::to_string(pipeline->compute.maxTotalThreadsPerThreadgroup) + " threads per threadgroup, not its workgroup of " + std::to_string(threads));
         pipeline->workgroup = workgroup;
-        pipelines[i] = To<VkPipeline>(pipeline.release());
+        pipelines[i] = PublishPipeline(std::move(pipeline));
     }
     return VK_SUCCESS;
 }
 
-void VKAPI_CALL DestroyPipeline(VkDevice device, VkPipeline pipeline, const VkAllocationCallbacks*) {
+void VKAPI_CALL DestroyPipeline(VkDevice, VkPipeline pipeline, const VkAllocationCallbacks*) {
     if (pipeline == VK_NULL_HANDLE) return;
-    auto* owned = As<Pipeline>(pipeline);
-    As<Device>(device)->queue->Enqueue({[owned] { delete owned; }, nullptr});
+    const auto last = std::move(As<Pipeline>(pipeline)->self);
 }
 
 VkResult VKAPI_CALL CreateDescriptorPool(VkDevice device, const VkDescriptorPoolCreateInfo* info, const VkAllocationCallbacks*, VkDescriptorPool* result) {

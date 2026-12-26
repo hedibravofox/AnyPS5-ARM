@@ -147,6 +147,7 @@ inline std::uint32_t Draw(AgcDriver::VulkanDevice& device, const Shaders& compil
     state.blends = {state.blend};
     state.blendConstants = {};
     const AgcDriver::Pm4::DrawParameters draw{0, static_cast<std::uint32_t>(Triangles().size()), 0, 1, 0, false};
+    const std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
     device.Draw(state, draw, shaders);
     device.WaitIdle();
     std::uint32_t covered = 0;

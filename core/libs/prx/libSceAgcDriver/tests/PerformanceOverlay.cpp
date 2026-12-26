@@ -1,6 +1,7 @@
 #include "PortabilitySubset.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceOverlay.hpp"
 #include "prx/libSceAgcDriver/Execution/include/KeyboardOverlay.hpp"
+#include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PresentationPass.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PresentationScaler.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PresentationUpscaler.hpp"
@@ -20,6 +21,7 @@
 #include <cstring>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -1142,6 +1144,7 @@ int main(int argc, char** argv) {
         }
         setEnvironment("ANYPS5_OVERLAY", "");
         setEnvironment("ANYPS5_OVERLAY_POS", "");
+        const std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
         std::unique_ptr<Device> device;
         try {
             device = std::make_unique<Device>();

@@ -122,7 +122,6 @@ struct Preferences: Codable, Equatable {
     /// Settings › Engine › Update from Git Before Playing: the checkout's remote asked before each
     /// game starts; nil is off, as on Windows and Linux.
     var engineGitBeforePlay: Bool?
-    var olderEngineTold: String?
     /// Settings → Game Library: new games unlocked in the background (PrepareQueue); nil means on.
     var prepareNewGames: Bool?
     /// Settings › Library › Emulator games: the games folders' PS1, PS2 and PS3 discs are listed
@@ -186,8 +185,30 @@ struct Preferences: Codable, Equatable {
     static let version = DisplayDefaults.preferencesVersion
 
     static func load() -> Preferences {
-        guard let data = UserDefaults.standard.data(forKey: key), let saved = read(data) else { return firstStart() }
-        return saved
+        load(UserDefaults.standard.data(forKey: key), copy: copyFile)
+    }
+
+    static func load(_ data: Data?, copy: URL) -> Preferences {
+        if let data {
+            if let saved = read(data) {
+                if !FileManager.default.fileExists(atPath: copy.path) { write(data, to: copy) }
+                return saved
+            }
+            write(data, to: copy.deletingPathExtension().appendingPathExtension("unreadable.json"))
+        }
+        return (try? Data(contentsOf: copy)).flatMap(read) ?? firstStart()
+    }
+
+    static var copyFile: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("AnyPS5/Settings/\(Bundle.main.bundleIdentifier ?? "launcher").json")
+    }
+
+    static func write(_ data: Data, to file: URL) {
+        let fileManager = FileManager.default
+        try? fileManager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard (try? data.write(to: file, options: .atomic)) != nil else { return }
+        try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }
 
     /// A saved file as the launcher uses it, nil when it does not decode.
@@ -224,7 +245,9 @@ struct Preferences: Codable, Equatable {
     }
 
     func save() {
-        if let data = encoded() { UserDefaults.standard.set(data, forKey: Preferences.key) }
+        guard let data = encoded() else { return }
+        UserDefaults.standard.set(data, forKey: Preferences.key)
+        Preferences.write(data, to: Preferences.copyFile)
     }
 }
 
@@ -1931,7 +1954,7 @@ final class AppModel: ObservableObject {
         switch result {
         case .success:
             Sounds.shared.play(.unlocked)
-            show(game.name + " · " + T.text(.ready), symbol: "lock.open.fill")
+            show(game.name + " · " + T.text(.ready), symbol: "checkmark.circle.fill")
             if playAfterUnlock == id {
                 playAfterUnlock = nil
                 play(game)
@@ -2629,6 +2652,8 @@ final class AppModel: ObservableObject {
             if let platform = game.retro?.platform { chooseStandaloneEmulator(platform) }
         case .installed where game.retro != nil:
             play(game)
+        case .installed where canMakeNative(game), .failed where canMakeNative(game):
+            makeNative(game)
         case .installed:
             // A copy made by another engine is rebuilt on the way (play); a game someone the
             // user knows already plays asks first whether to join theirs.

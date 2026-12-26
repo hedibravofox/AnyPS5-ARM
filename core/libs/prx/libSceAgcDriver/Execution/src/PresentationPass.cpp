@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/ImageHandles.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
@@ -38,7 +39,7 @@ PresentationPass::PresentationPass(const Graphics::Context& context, std::size_t
         samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        Graphics::Check(NativeFunction<PFN_vkCreateSampler>(context, "vkCreateSampler")(context.device, &samplerInfo, nullptr, &sampler), "vkCreateSampler presentation pass");
+        sampler = Graphics::MakeSampler(context, samplerInfo, "vkCreateSampler presentation pass");
         const std::array<VkDescriptorSetLayoutBinding, 2> bindings{{{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, &sampler}, {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}}};
         VkDescriptorSetLayoutCreateInfo descriptorInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         descriptorInfo.bindingCount = static_cast<std::uint32_t>(bindings.size());
@@ -102,7 +103,7 @@ void PresentationPass::release() noexcept {
     if (descriptorPool) context.Function<PFN_vkDestroyDescriptorPool>("vkDestroyDescriptorPool")(context.device, descriptorPool, nullptr);
     if (pipelineLayout) context.Function<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout")(context.device, pipelineLayout, nullptr);
     if (descriptorLayout) context.Function<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout")(context.device, descriptorLayout, nullptr);
-    if (sampler) NativeFunction<PFN_vkDestroySampler>(context, "vkDestroySampler")(context.device, sampler, nullptr);
+    Graphics::DestroySampler(context, sampler);
     pqNits.reset();
     fragment = vertex = VK_NULL_HANDLE;
     descriptorPool = VK_NULL_HANDLE;
@@ -123,9 +124,9 @@ VkExtent2D PresentationPass::DumpExtent(std::uint32_t width, std::uint32_t heigh
 void PresentationPass::Release(std::size_t index) noexcept {
     if (index >= slots.size()) return;
     auto& slot = slots[index];
-    for (const auto view : slot.transient) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, view, nullptr);
+    for (const auto view : slot.transient) Graphics::DestroyImageView(context, view);
     slot.transient.clear();
-    if (slot.source) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, slot.source, nullptr);
+    Graphics::DestroyImageView(context, slot.source);
     slot.source = VK_NULL_HANDLE;
 }
 
@@ -139,8 +140,7 @@ VkImageView PresentationPass::createView(VkImage image, VkFormat format, VkImage
     viewInfo.format = format;
     viewInfo.components = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
     viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, layer, 1};
-    VkImageView view = VK_NULL_HANDLE;
-    Graphics::Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView presentation pass");
+    const auto view = Graphics::MakeImageView(context, viewInfo, "vkCreateImageView presentation pass");
     return view;
 }
 
@@ -232,7 +232,7 @@ void PresentationPass::Bind(std::size_t index, VkImage image, std::uint32_t widt
 }
 
 void PresentationPass::releaseUploadImage(Slot& slot) noexcept {
-    if (slot.uploadImage) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, slot.uploadImage, nullptr);
+    Graphics::DestroyImage(context, slot.uploadImage);
     if (slot.uploadMemory) Graphics::MemoryAccounting::Free(context, slot.uploadMemory);
     slot.uploadImage = VK_NULL_HANDLE;
     slot.uploadMemory = VK_NULL_HANDLE;
@@ -255,14 +255,13 @@ void PresentationPass::ensureUploadImage(Slot& slot, VkExtent2D extent) {
         imageInfo.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        Graphics::Check(NativeFunction<PFN_vkCreateImage>(context, "vkCreateImage")(context.device, &imageInfo, nullptr, &slot.uploadImage), "vkCreateImage presentation upload");
-        VkMemoryRequirements requirements{};
-        NativeFunction<PFN_vkGetImageMemoryRequirements>(context, "vkGetImageMemoryRequirements")(context.device, slot.uploadImage, &requirements);
+        slot.uploadImage = Graphics::MakeImage(context, imageInfo, "vkCreateImage presentation upload");
+        const auto requirements = Graphics::ImageRequirements(context, slot.uploadImage);
         VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         allocation.allocationSize = requirements.size;
         allocation.memoryTypeIndex = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         Graphics::Check(Graphics::MemoryAccounting::Allocate(context, allocation, "presentation upload", &slot.uploadMemory), "vkAllocateMemory presentation upload");
-        Graphics::Check(NativeFunction<PFN_vkBindImageMemory>(context, "vkBindImageMemory")(context.device, slot.uploadImage, slot.uploadMemory, 0), "vkBindImageMemory presentation upload");
+        Graphics::BindImage(context, slot.uploadImage, slot.uploadMemory, 0, "vkBindImageMemory presentation upload");
         slot.uploadTexels = std::make_unique<Graphics::Buffer>(context, static_cast<std::size_t>(extent.width) * extent.height * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
         slot.uploadExtent = extent;
     } catch (...) {
@@ -362,8 +361,8 @@ void PresentationPass::RecordOverlay(VkCommandBuffer commands, std::size_t index
 }
 
 void PresentationPass::releaseDumpTarget(Slot& slot) noexcept {
-    if (slot.dumpView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, slot.dumpView, nullptr);
-    if (slot.dumpImage) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, slot.dumpImage, nullptr);
+    Graphics::DestroyImageView(context, slot.dumpView);
+    Graphics::DestroyImage(context, slot.dumpImage);
     if (slot.dumpMemory) Graphics::MemoryAccounting::Free(context, slot.dumpMemory);
     slot.dumpView = VK_NULL_HANDLE;
     slot.dumpImage = VK_NULL_HANDLE;
@@ -386,14 +385,13 @@ void PresentationPass::ensureDumpTarget(Slot& slot, VkExtent2D extent) {
         imageInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
         imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        Graphics::Check(NativeFunction<PFN_vkCreateImage>(context, "vkCreateImage")(context.device, &imageInfo, nullptr, &slot.dumpImage), "vkCreateImage presentation dump");
-        VkMemoryRequirements requirements{};
-        NativeFunction<PFN_vkGetImageMemoryRequirements>(context, "vkGetImageMemoryRequirements")(context.device, slot.dumpImage, &requirements);
+        slot.dumpImage = Graphics::MakeImage(context, imageInfo, "vkCreateImage presentation dump");
+        const auto requirements = Graphics::ImageRequirements(context, slot.dumpImage);
         VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         allocation.allocationSize = requirements.size;
         allocation.memoryTypeIndex = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         Graphics::Check(Graphics::MemoryAccounting::Allocate(context, allocation, "presentation dump", &slot.dumpMemory), "vkAllocateMemory presentation dump");
-        Graphics::Check(NativeFunction<PFN_vkBindImageMemory>(context, "vkBindImageMemory")(context.device, slot.dumpImage, slot.dumpMemory, 0), "vkBindImageMemory presentation dump");
+        Graphics::BindImage(context, slot.dumpImage, slot.dumpMemory, 0, "vkBindImageMemory presentation dump");
         slot.dumpView = createView(slot.dumpImage, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
         slot.dumpExtent = extent;
     } catch (...) {

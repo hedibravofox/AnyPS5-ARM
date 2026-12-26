@@ -1191,12 +1191,18 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
     if (recordQueuedLabelsAfterCapture(submission.queue, memory)) return draw(*tail.queue, packet, submission, packetOffset, rejected, *tail.split);
 
     std::size_t rectIndex = 0;
+    std::optional<std::size_t> rectPixelIndex;
     if (graphics.rectList) {
         try {
             phaseTiming.Phase(DrawRowVectors);
             require(programs.size() == 2 && stages.size() == 2 && programResults[0] != nullptr && programResults[1] != nullptr, "rect-list requires vertex and fragment programs");
             Graphics::RequireRectListText(graphics, *programResults[0], *programResults[1], programs[0].binary.codeAddress, programs[1].binary.codeAddress);
             results.reserve(programs.size() + 2u);
+            if (auto expanded = Graphics::RectListPixel(*programResults[1])) {
+                rectPixelIndex = results.size();
+                results.push_back(std::move(*expanded));
+                stages[1].program = &results.back();
+            }
             rectIndex = results.size();
             results.push_back(Graphics::RectListVertex(*programResults[0], *programResults[1], graphics.provokingVertexMode == VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT));
             stages[0].program = &results.back();
@@ -1455,6 +1461,10 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
             if (graphics.rectList && patched.contains(0)) {
                 results[rectIndex] = Graphics::RectListVertex(*programResults[0], *programResults[1], graphics.provokingVertexMode == VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT);
                 stages[0].registeredImageViews = stageCaptures[0].registeredViews.get();
+            }
+            if (rectPixelIndex && patched.contains(1)) {
+                results[*rectPixelIndex] = Graphics::RectListPixel(*programResults[1]).value();
+                stages[1].registeredImageViews = stageCaptures[1].registeredViews.get();
             }
             snapshot();
             if (auto known = localDevice->KnownDrawRejection(graphics, stages)) {

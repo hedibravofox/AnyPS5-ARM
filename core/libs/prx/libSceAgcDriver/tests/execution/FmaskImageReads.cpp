@@ -238,6 +238,7 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
+        const std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
         for (const bool layered : {false, true}) {
             for (const auto pipeXor : {0u, 0xf00u}) Run(*device, layered, pipeXor);
             for (const auto& fmask : NarrowFormats) RunNarrow(*device, fmask, layered);

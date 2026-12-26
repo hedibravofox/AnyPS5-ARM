@@ -93,6 +93,7 @@ void RecordDispatch(AgcDriver::VulkanDevice& device, std::uint64_t record) {
     };
     request.useCache = false;
     const auto result = ShaderRecompiler::Recompile(request);
+    const std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
     device.Dispatch(result, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));
 }
 

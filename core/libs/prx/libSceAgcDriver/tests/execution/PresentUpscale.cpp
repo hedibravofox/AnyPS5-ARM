@@ -195,10 +195,18 @@ void setUpscale(const char* value) {
     setEnvironment("ANYPS5_UPSCALE", value);
 }
 
+std::unique_ptr<VulkanDevice> openDevice(const AgcDriver::PresentationWindow& window) {
+    const std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
+    return std::make_unique<VulkanDevice>(&window);
+}
+
 void expectUpscaled(VulkanDevice& device, std::uint32_t width, std::uint32_t height, bool upscaled, const std::string& failure) {
     const auto before = VulkanDevice::UpscaledPresents();
     const std::vector<std::byte> pixels(static_cast<std::size_t>(width) * height * 4, std::byte{0x40});
-    device.PresentPixels(width, height, pixels);
+    {
+        const std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
+        device.PresentPixels(width, height, pixels);
+    }
     Require(VulkanDevice::UpscaledPresents() - before == (upscaled ? 1u : 0u), failure);
 }
 
@@ -207,7 +215,8 @@ void presentWithOverlay(const AgcDriver::PresentationWindow& window, bool fsr, b
     if (overlay) AgcDriver::PerformanceOverlay::Toggle();
     Require(AgcDriver::PerformanceOverlay::Visible() == overlay, "the performance overlay did not toggle");
     {
-        VulkanDevice device(&window);
+        const auto opened = openDevice(window);
+        auto& device = *opened;
         const std::string combination = std::string(fsr ? "FSR" : "no FSR") + (overlay ? " with the overlay" : " without the overlay");
         for (int frame = 0; frame < 3; ++frame) expectUpscaled(device, 960, 540, fsr, combination + ": a 960x540 display buffer in a 1084x610 window was " + (fsr ? "not upscaled" : "upscaled"));
     }
@@ -224,7 +233,8 @@ void presentWithPlane(const AgcDriver::PresentationWindow& window) {
     std::memset(block.Data(), 0x40, PlaneOffset);
     std::memset(block.Data() + PlaneOffset, 0x80, AgcDriver::DisplayBufferSize(plane));
     AgcDriver::GuestMemory::BumpCollectEpoch();
-    VulkanDevice device(&window);
+    const auto opened = openDevice(window);
+    auto& device = *opened;
     const auto upscaled = VulkanDevice::UpscaledPresents();
     const auto planes = VulkanDevice::PresentCounts().planes;
     {
@@ -246,7 +256,8 @@ void runChecks(const AgcDriver::PresentationWindow& window) {
     }
     setUpscale("fsr");
     {
-        VulkanDevice device(&window);
+        const auto opened = openDevice(window);
+        auto& device = *opened;
         expectUpscaled(device, 3840, 2160, false, "FSR ran on a 3840x2160 display buffer in a 1084x610 window, where it cannot upscale");
         expectUpscaled(device, 1084, 610, false, "FSR ran on a display buffer the size of its window");
         expectUpscaled(device, 960, 540, true, "FSR did not upscale a 960x540 display buffer into a 1084x610 window");
@@ -255,7 +266,8 @@ void runChecks(const AgcDriver::PresentationWindow& window) {
     presentWithPlane(window);
     setUpscale("");
     {
-        VulkanDevice device(&window);
+        const auto opened = openDevice(window);
+        auto& device = *opened;
         expectUpscaled(device, 960, 540, false, "FSR ran with ANYPS5_UPSCALE empty");
     }
 }

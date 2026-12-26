@@ -5,6 +5,7 @@
 #include <vulkan/vulkan.h>
 #include "prx/libSceAgcDriver/Execution/include/AspectFit.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/InternalDraw.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -42,7 +43,6 @@ public:
 
 private:
     struct Slot {
-        VkDescriptorSet set = VK_NULL_HANDLE;
         VkImageView source = VK_NULL_HANDLE;
         std::uint32_t width = 0;
         std::uint32_t height = 0;
@@ -59,7 +59,7 @@ private:
         std::unique_ptr<Graphics::Buffer> uploadTexels;
     };
 
-    VkPipeline pipeline(VkFormat format, bool blended);
+    const Graphics::InternalDraw& pipeline(VkFormat format, bool blended);
     VkImageView createView(VkImage image, VkFormat format, VkImageUsageFlags usage, std::uint32_t layer = 0) const;
     VkImageView destinationView(Slot& slot, VkImage destination, VkFormat format, VkImageLayout initialLayout, VkImageLayout finalLayout);
     void ensureDumpTarget(Slot& slot, VkExtent2D extent);
@@ -72,13 +72,8 @@ private:
 
     Graphics::Context context;
     VkSampler sampler = VK_NULL_HANDLE;
-    VkDescriptorSetLayout descriptorLayout = VK_NULL_HANDLE;
-    VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
-    VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
-    VkShaderModule vertex = VK_NULL_HANDLE;
-    VkShaderModule fragment = VK_NULL_HANDLE;
     std::unique_ptr<Graphics::Buffer> pqNits;
-    std::map<std::pair<VkFormat, bool>, VkPipeline> pipelines;
+    std::map<std::pair<VkFormat, bool>, Graphics::InternalDraw> pipelines;
     std::vector<Slot> slots;
 };
 

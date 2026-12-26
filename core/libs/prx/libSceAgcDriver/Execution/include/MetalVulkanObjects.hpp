@@ -6,6 +6,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalLibraryStore.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalLoopGuard.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalPipelineArchive.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalSubmit.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanShaders.hpp"
 
@@ -22,6 +23,8 @@
 #include <memory>
 #include <map>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -63,6 +66,7 @@ struct ArgumentArena {
     static constexpr NSUInteger ChunkBytes = 4u << 20u;
     std::mutex mutex;
     std::vector<id<MTLBuffer>> free;
+    std::uint64_t bytes = 0;
     std::shared_ptr<ArgumentChunk> current;
 };
 
@@ -99,6 +103,10 @@ struct LoopGuard {
 };
 
 struct Device {
+    std::shared_ptr<std::atomic<std::uint64_t>> commandScratch = std::make_shared<std::atomic<std::uint64_t>>(0);
+    std::shared_ptr<std::atomic<std::uint64_t>> livePipelines = std::make_shared<std::atomic<std::uint64_t>>(0);
+    std::atomic<std::uint64_t> sourceLibraries{0};
+    std::atomic<std::uint64_t> librarySourceBytes{0};
     PhysicalDevice* physical = nullptr;
     id<MTLDevice> metal = nil;
     id<MTLCommandQueue> commands = nil;
@@ -173,6 +181,18 @@ struct HostOrder {
     ~HostOrder();
 };
 
+struct SubmitProgress {
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::uint64_t submitted = 0;
+    std::uint64_t reached = 0;
+    std::set<std::uint64_t> early;
+    std::optional<std::string> failure;
+    std::uint64_t Take();
+    void Land(std::uint64_t serial);
+    void Fail(const std::string& reason);
+};
+
 struct Queue {
     Device* device = nullptr;
     std::mutex mutex;
@@ -187,9 +207,11 @@ struct Queue {
         std::atomic<bool> lost{false};
     };
     std::shared_ptr<Flight> flight = std::make_shared<Flight>();
+    std::shared_ptr<SubmitProgress> progress = std::make_shared<SubmitProgress>();
     struct Job {
         std::function<void()> run;
         Fence* fence = nullptr;
+        std::uint64_t* serial = nullptr;
     };
     std::mutex resolveMutex;
     std::mutex jobsMutex;
@@ -325,6 +347,18 @@ constexpr std::uint32_t MaxVertexBindings = 21;
 constexpr std::uint32_t TessellatedVertexBindings = 14;
 
 struct Pipeline {
+    std::shared_ptr<Pipeline> self;
+    std::shared_ptr<std::atomic<std::uint64_t>> live;
+    Pipeline() = default;
+    Pipeline(const Pipeline&) = delete;
+    Pipeline& operator=(const Pipeline&) = delete;
+    ~Pipeline() {
+        if (live != nullptr) live->fetch_sub(1, std::memory_order_relaxed);
+    }
+    void CountIn(const std::shared_ptr<std::atomic<std::uint64_t>>& counter) {
+        counter->fetch_add(1, std::memory_order_relaxed);
+        live = counter;
+    }
     VkPipelineBindPoint bindPoint = VK_PIPELINE_BIND_POINT_COMPUTE;
     id<MTLComputePipelineState> compute = nil;
     MTLSize workgroup{1, 1, 1};
@@ -410,6 +444,12 @@ Object* As(Handle handle) {
 template <typename Handle, typename Object>
 Handle To(Object* object) {
     return reinterpret_cast<Handle>(object);
+}
+
+inline VkPipeline PublishPipeline(std::unique_ptr<Pipeline> pipeline) {
+    auto* published = pipeline.get();
+    published->self = std::move(pipeline);
+    return To<VkPipeline>(published);
 }
 
 template <typename Struct>

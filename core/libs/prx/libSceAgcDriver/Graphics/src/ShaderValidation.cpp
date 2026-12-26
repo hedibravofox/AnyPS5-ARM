@@ -45,6 +45,11 @@ void CheckTessellationModes(const CompiledShader& compiled, const State& state) 
     Require(modes->domain == expected.domain && modes->partitioning == expected.partitioning && modes->outputTopology == expected.outputTopology, "the Metal text of a tessellation stage disagrees with the pipeline's domain, partitioning or output topology");
 }
 
+void CheckPatchConstantReads(const ShaderRecompiler::RecompileResult& hull, const ShaderRecompiler::RecompileResult& domain) {
+    const auto limit = domain.facts.tessellationControlStrideLimit;
+    Require(limit == 0u || hull.facts.tessellationControlStride <= limit, "the domain shader reads patch constants inside the hull shader's control points");
+}
+
 Interface InterfaceOf(const CompiledShader& compiled, const State& state) {
     const auto& shader = *compiled.program;
     const auto& facts = shader.facts;
@@ -106,6 +111,7 @@ std::set<std::uint32_t> ValidateShaders(std::span<const CompiledShader> shaders,
         Require(shaders[i].stage == expected, "graphics stage order disagrees");
         for (const auto& binding : shaders[i].program->bindings) Require(binding.descriptorSet == ShaderRecompiler::RuntimeAbi::DescriptorSet || (shaders[i].stage == ShaderRecompiler::ShaderStage::Fragment && binding.descriptorSet == ShaderRecompiler::RuntimeAbi::FragmentDescriptorSet), "graphics resource uses a descriptor set other than its stage's");
     }
+    if (tessellation) CheckPatchConstantReads(*shaders[1].program, *shaders[2].program);
     RequirePipelineText(state, shaders);
     for (std::size_t i = 0; i < shaders.size(); ++i) {
         PipelineSpecialization::Validate(*shaders[i].program);

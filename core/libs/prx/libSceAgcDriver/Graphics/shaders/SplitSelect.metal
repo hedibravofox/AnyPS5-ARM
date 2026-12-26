@@ -79,8 +79,8 @@ struct Selection {
     }
 };
 
-kernel void main0(SET_PARAMETER(0), SET_PARAMETER(1), PUSH_PARAMETER, uint3 position [[thread_position_in_grid]]) {
-    Selection selection{SET_BUFFER(uint, 0, 0), SET_BUFFER(uint, 1, 0), PUSH_UINT(0), PUSH_UINT(1), PUSH_UINT(2), PUSH_UINT(3), PUSH_UINT(4), PUSH_UINT(5), PUSH_UINT(6)};
+kernel void main0(SET_PARAMETER(0), PUSH_PARAMETER, uint3 position [[thread_position_in_grid]]) {
+    Selection selection{SET_BUFFER(uint, 0, 0), SET_BUFFER(uint, 0, 1), PUSH_UINT(0), PUSH_UINT(1), PUSH_UINT(2), PUSH_UINT(3), PUSH_UINT(4), PUSH_UINT(5), PUSH_UINT(6)};
     if (PUSH_UINT(7) == 0u) selection.selectGroups(position.x);
     else selection.finishArguments(position.x);
 }

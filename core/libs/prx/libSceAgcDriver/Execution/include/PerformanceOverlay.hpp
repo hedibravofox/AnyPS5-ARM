@@ -4,6 +4,7 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/InternalDraw.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceTrace.hpp"
 #include <array>
 #include <atomic>
@@ -302,7 +303,7 @@ private:
         std::vector<VkImageView> transient;
     };
 
-    VkPipeline pipeline(VkFormat format);
+    const Graphics::InternalDraw& pipeline(VkFormat format);
     void releaseTransient(Slot& slot) noexcept;
     void release() noexcept;
     struct DetailCounters {
@@ -330,10 +331,7 @@ private:
     void sampleTrace(OverlayStatistics::Clock::time_point at);
 
     Graphics::Context context;
-    VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
-    VkShaderModule vertex = VK_NULL_HANDLE;
-    VkShaderModule fragment = VK_NULL_HANDLE;
-    std::map<VkFormat, VkPipeline> pipelines;
+    std::map<VkFormat, Graphics::InternalDraw> pipelines;
     std::vector<Slot> slots;
     OverlayStatistics statistics;
     OverlayDetails details;

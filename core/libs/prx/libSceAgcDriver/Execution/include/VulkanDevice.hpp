@@ -39,14 +39,6 @@ struct DispatchCompletion;
 // The module, layout and pipeline a compute dispatch binds (VulkanDevice::createComputePipeline).
 struct ComputePipelineObjects;
 
-struct DeviceQueuePlan {
-    std::uint32_t mainCount = 1;
-    bool present = false;
-    std::uint32_t presentIndex = 0;
-};
-
-DeviceQueuePlan PlanDeviceQueues(std::span<const VkQueueFamilyProperties> families, std::uint32_t family, bool presents);
-
 enum class PresentationRejection { None, MissingSwapchain, NoSurfaceQueue };
 
 std::string SoftwareFallbackWarning(VkPhysicalDeviceType selectedType, std::string_view selectedName, std::string_view hardwareName, PresentationRejection rejection, bool requested);
@@ -291,7 +283,6 @@ public:
     bool PresentDisplayBuffer(const DisplayBuffer& buffer, const DisplayBuffer* plane = nullptr);
     double FinishPresent();
     void QueuePresent();
-    bool PresentsOnOwnQueue() const;
     // At the flip packet (under the mutex): the recorder's submissions so far and, under
     // APS5_PROFILE_DRAW, how many in flight have not signaled (the frame record's batches_at_flip).
     void FlipBatches(std::uint64_t& submissions, std::uint64_t& unsignaled) const;

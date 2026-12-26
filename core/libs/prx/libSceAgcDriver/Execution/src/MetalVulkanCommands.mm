@@ -2270,18 +2270,30 @@ struct SubmitJob {
 
 struct Landing {
     std::shared_ptr<SubmitProgress> progress;
+    std::shared_ptr<Queue::Flight> flight;
     std::uint64_t serial = 0;
     std::atomic<std::size_t> left{0};
     std::atomic<bool> failed{false};
 };
 
-void TrackLanding(id<MTLCommandBuffer> commands, const std::shared_ptr<Landing> landing) {
+bool MarkLost(Queue::Flight& flight) {
+    bool first = false;
+    {
+        std::lock_guard lock(flight.mutex);
+        first = !flight.lost.exchange(true);
+    }
+    flight.landed.notify_all();
+    return first;
+}
+
+void TrackLanding(id<MTLCommandBuffer> commands, const std::shared_ptr<Landing> landing, bool split) {
     landing->left.fetch_add(1);
     [commands addCompletedHandler:^(id<MTLCommandBuffer> done) {
         if (done.status == MTLCommandBufferStatusError) {
             landing->failed.store(true);
             const char* description = done.error.localizedDescription.UTF8String;
             landing->progress->Fail(description != nullptr ? description : "a command buffer failed without a description");
+            if (split && MarkLost(*landing->flight)) ReportFailure(done, 0);
         }
         if (landing->left.fetch_sub(1) == 1 && !landing->failed.load()) landing->progress->Land(landing->serial);
     }];
@@ -2356,10 +2368,11 @@ void EncodeSubmission(Queue& owner, const std::vector<SubmitPart>& parts, Fence*
     }
     const auto landing = std::make_shared<Landing>();
     landing->progress = owner.progress;
+    landing->flight = owner.flight;
     landing->serial = serial;
     for (const auto& submission : pending) {
-        for (id<MTLCommandBuffer> part : submission.parts) TrackLanding(part, landing);
-        TrackLanding(submission.commands, landing);
+        for (id<MTLCommandBuffer> part : submission.parts) TrackLanding(part, landing, true);
+        TrackLanding(submission.commands, landing, false);
     }
     for (auto& submission : pending) {
         const auto parts = submission.parts.size();
@@ -2477,9 +2490,8 @@ void Queue::RunEncoder() {
                         failure = std::current_exception();
                     }
                     failed.store(true);
-                    flight->lost.store(true);
+                    MarkLost(*flight);
                     if (job.fence != nullptr) SignalFence(job.fence);
-                    flight->landed.notify_all();
                 }
             }
         }
@@ -2495,8 +2507,14 @@ void Queue::RunEncoder() {
 
 std::uint64_t Queue::Enqueue(Job job) {
     if (EncodesInline()) {
+        std::lock_guard lock(inlineMutex);
         if (job.serial != nullptr) *job.serial = progress->Take();
-        job.run();
+        try {
+            job.run();
+        } catch (...) {
+            MarkLost(*flight);
+            throw;
+        }
         return 0;
     }
     std::uint64_t order = 0;
@@ -2553,7 +2571,10 @@ VkResult Settle(Queue& queue) {
     queue.Drain();
     auto& flight = *queue.flight;
     std::unique_lock lock(flight.mutex);
-    flight.landed.wait(lock, [&] { return flight.count == 0 || (flight.lost.load() && flight.count == flight.held); });
+    const auto settled = [&] { return flight.count == 0 || (flight.lost.load() && flight.count == flight.held); };
+    for (int waited = 5; !flight.landed.wait_for(lock, std::chrono::seconds(5), settled); waited += 5) {
+        std::fprintf(stderr, "[metal] still waiting for the queue to become idle after %d s: %llu command buffers in flight, %llu of them held back%s\n", waited, static_cast<unsigned long long>(flight.count), static_cast<unsigned long long>(flight.held), flight.lost.load() ? ", the device is lost" : "");
+    }
     return flight.lost.load() ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
 }
 

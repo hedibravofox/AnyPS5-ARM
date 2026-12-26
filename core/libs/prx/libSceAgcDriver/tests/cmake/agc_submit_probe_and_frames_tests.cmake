@@ -1,0 +1,9 @@
+add_test_executable(agc_submit_probe_and_frames_tests EXCLUDE_FROM_ALL tests/SubmitProbeAndFrames.cpp)
+target_include_directories(agc_submit_probe_and_frames_tests PRIVATE ${LIBS_INCLUDE_DIR} ${CMAKE_SOURCE_DIR}/core/shader/recompiler ${ANYPS5_VULKAN_HEADERS_INCLUDE_DIR})
+target_link_libraries(agc_submit_probe_and_frames_tests PRIVATE libSceAgcDriver libc)
+set_target_properties(agc_submit_probe_and_frames_tests PROPERTIES CXX_EXTENSIONS OFF)
+
+if(BUILD_TESTING)
+    set_target_properties(agc_submit_probe_and_frames_tests PROPERTIES EXCLUDE_FROM_ALL OFF)
+    add_test(NAME agc_submit_probe_and_frames COMMAND agc_submit_probe_and_frames_tests)
+endif()

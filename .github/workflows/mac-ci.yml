@@ -259,8 +259,8 @@ jobs:
           empty=error
           if [ "${GPU_SET:-all}" = selected ]; then run=(python3 tools/select_tests.py ctest build) empty=ignore; fi
           status=0
-          "${run[@]}" --timeout 120 --parallel 3 --no-tests=$empty --repeat until-pass:3 -LE '^no_repeat$' -R "$GPU_TESTS" -E "$METAL_EXCLUDE" --output-on-failure --output-junit ctest-metal.xml | tail -400 || status=$?
-          "${run[@]}" --timeout 120 --no-tests=$empty --stop-on-failure -L '^no_repeat$' -R "$GPU_TESTS" -E "$METAL_EXCLUDE" --output-on-failure --output-junit ctest-metal-once.xml | tail -100 || status=$?
+          "${run[@]}" --timeout 120 --parallel 3 --no-tests=$empty --repeat until-pass:3 -LE '^no_repeat$' -R "$GPU_TESTS" -E "$METAL_EXCLUDE" --output-on-failure --output-junit ctest-metal.xml | tee build/ctest-metal.log | tail -400 || status=$?
+          "${run[@]}" --timeout 120 --no-tests=$empty --stop-on-failure -L '^no_repeat$' -R "$GPU_TESTS" -E "$METAL_EXCLUDE" --output-on-failure --output-junit ctest-metal-once.xml | tee build/ctest-metal-once.log | tail -100 || status=$?
           exit $status
         env:
           ANYPS5_REQUIRE_METAL: 1
@@ -270,7 +270,7 @@ jobs:
         run: |
           set -o pipefail
           [ -n "${WINDOW_EXCLUDE:-}" ] || { echo "::error::The list of left-out tests was not read"; exit 1; }
-          ctest --test-dir build --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -R "$WINDOW_TESTS" -E "$WINDOW_EXCLUDE" --output-on-failure --output-junit ctest-window.xml | tail -400
+          ctest --test-dir build --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -R "$WINDOW_TESTS" -E "$WINDOW_EXCLUDE" --output-on-failure --output-junit ctest-window.xml | tee build/ctest-window.log | tail -400
         env:
           ANYPS5_REQUIRE_METAL: 1
       - name: Release the Mac's run lock
@@ -295,6 +295,10 @@ jobs:
               for reason, count in reasons.most_common(60):
                   print(f"{count:5d}  {reason}")
           P
+      - name: Show every failed GPU try and the tests that passed on a retry
+        if: ${{ !cancelled() && hashFiles('build/ctest-metal.log', 'build/ctest-metal-once.log', 'build/ctest-window.log') != '' }}
+        continue-on-error: true
+        run: python3 .github/mac-ci/failed_tries.py --summary "$GITHUB_STEP_SUMMARY" build/ctest-metal.log build/ctest-metal-once.log build/ctest-window.log
       - name: List the failed tests
         if: ${{ failure() && github.event_name != 'push' }}
         run: |

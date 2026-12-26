@@ -9,6 +9,7 @@ enum TNative {
 
     enum Key: String, CaseIterable {
         case installDetail = "nativeInstallDetail"
+        case stepTranslate = "nativeStepTranslate", stepLink = "nativeStepLink"
         case playOlder = "nativePlayOlder", playOlderDetail = "nativePlayOlderDetail"
         case savesStay = "nativeSavesStay", savesStayDetail = "nativeSavesStayDetail"
         case closeFirst = "nativeCloseFirst", toolsMissing = "nativeToolsMissing"

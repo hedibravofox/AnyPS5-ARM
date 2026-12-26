@@ -2352,6 +2352,8 @@
   "settingsResetSection": "Restore All",
   "settingsResetSectionDetail": "Put every setting in this section back to its default.",
   "settingsResetSectionDone": "Settings restored to defaults",
+  "nativeStepTranslate": "Translating the whole game",
+  "nativeStepLink": "Linking again, translation kept",
   "nativeInstallDetail": "Installing makes the native version once for this Mac, which can take about an hour for a large game. Your saves are copied; the older version and its saves stay as they are.",
   "nativePlayOlder": "Play the older version",
   "nativePlayOlderDetail": "Starts the copy made with the older engine, with its own saves. It needs Rosetta.",

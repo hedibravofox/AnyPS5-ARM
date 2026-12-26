@@ -2334,6 +2334,8 @@
   "settingsResetSection": "Przywróć wszystko",
   "settingsResetSectionDetail": "Przywraca domyślne wartości wszystkich ustawień w tej sekcji.",
   "settingsResetSectionDone": "Przywrócono ustawienia domyślne",
+  "nativeStepTranslate": "Tłumaczenie całej gry",
+  "nativeStepLink": "Ponowne łączenie, tłumaczenie zachowane",
   "nativeInstallDetail": "Instalacja jednorazowo tworzy wersję natywną dla tego Maca, co przy dużej grze może zająć około godziny. Twoje zapisy są kopiowane; starsza wersja i jej zapisy pozostają bez zmian.",
   "nativePlayOlder": "Graj w starszą wersję",
   "nativePlayOlderDetail": "Uruchamia kopię utworzoną starszym silnikiem, z jej własnymi zapisami. Wymaga Rosetty."

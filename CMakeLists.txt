@@ -437,6 +437,9 @@ if(BUILD_TESTING)
         add_test(NAME test_script_registration COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_test_registration.py --scripts)
         set_tests_properties(test_script_registration PROPERTIES TIMEOUT 60)
+        add_test(NAME ci_failed_tries COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_ci_failed_tries.py)
+        set_tests_properties(ci_failed_tries PROPERTIES TIMEOUT 60)
         add_test(NAME check_skips_ctest COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_check_skips_ctest.py)
         set_tests_properties(check_skips_ctest PROPERTIES TIMEOUT 60)

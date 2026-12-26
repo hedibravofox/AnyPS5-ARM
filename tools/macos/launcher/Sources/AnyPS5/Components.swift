@@ -479,6 +479,8 @@ extension Installer.Step {
         switch self {
         case .unwrap: return T.text(.stepUnwrap)
         case .relink: return T.text(.stepRelink)
+        case .translate: return TNative.text(.stepTranslate)
+        case .link: return TNative.text(.stepLink)
         case .copy: return T.text(.stepCopy)
         case .bundle: return T.text(.stepBundle)
         case .finish: return T.text(.stepFinish)
@@ -489,7 +491,7 @@ extension Installer.Step {
     var span: (start: Double, length: Double) {
         switch self {
         case .unwrap: return (0, 0.12)
-        case .relink: return (0.12, 0.5)
+        case .relink, .translate, .link: return (0.12, 0.5)
         case .copy: return (0.62, 0.26)
         case .bundle: return (0.88, 0.08)
         case .finish: return (0.96, 0.04)

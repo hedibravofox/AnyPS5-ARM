@@ -2347,6 +2347,8 @@
   "settingsResetSection": "Restaurar tudo",
   "settingsResetSectionDetail": "Volta cada configuração desta seção ao padrão.",
   "settingsResetSectionDone": "Configurações restauradas para o padrão",
+  "nativeStepTranslate": "Traduzindo o jogo inteiro",
+  "nativeStepLink": "Vinculando de novo, tradução mantida",
   "nativeInstallDetail": "A instalação cria a versão nativa uma única vez para este Mac, o que pode levar cerca de uma hora em um jogo grande. Seus dados salvos são copiados; a versão antiga e os dados salvos dela ficam como estão.",
   "nativePlayOlder": "Jogar a versão antiga",
   "nativePlayOlderDetail": "Inicia a cópia criada com o motor antigo, com seus próprios dados salvos. Ela precisa do Rosetta."

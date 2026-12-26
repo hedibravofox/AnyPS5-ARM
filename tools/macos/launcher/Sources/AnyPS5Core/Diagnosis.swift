@@ -9,6 +9,8 @@ public enum Diagnosis: Equatable, Sendable {
     case unsupported(String)
     /// The GPU device was lost.
     case gpuLost
+    case loopGuard(String)
+    case graphicsProgram(String)
     /// The engine or the GPU ran out of memory.
     case outOfMemory
     /// Any other error the engine stopped on, with its message.
@@ -38,14 +40,30 @@ public enum Diagnosis: Equatable, Sendable {
         }
         if let message = firstMatch(#"uncaught C\+\+ exception \S+ of type [^\n,]+, what\(\): ([^\n]+)"#, in: session)
             ?? firstMatch(#"terminating (?:due to|with) uncaught exception of type \S+?: ([^\n]+)"#, in: session) {
+            return stopReason(session) ?? classify(message)
+        }
+        if let reason = stopReason(session) { return reason }
+        if !endedNormally(session, crashReport: crashReport), session.contains("VK_ERROR_OUT_OF_DEVICE_MEMORY") || session.contains("std::bad_alloc") { return .outOfMemory }
+        if let message = firstMatch(#"^terminate called after throwing an instance of '[^\n]*'\n\s*what\(\):\s+([^\n]+)"#, in: session) {
             return classify(message)
         }
-        if session.contains("VK_ERROR_DEVICE_LOST") { return .gpuLost }
-        if !endedNormally(session, crashReport: crashReport), session.contains("VK_ERROR_OUT_OF_DEVICE_MEMORY") || session.contains("std::bad_alloc") { return .outOfMemory }
         if session.contains("[libc] abort() called") { return .aborted }
         if let crashReport, let exception = crashException(crashReport) { return .crashed(exception) }
         if let code = lastMatch(#"^\[libc\] (?:exit|_Exit)\((-?\d+)\) called"#, in: session).flatMap(Int.init), code != 0 { return .exited(code) }
         return nil
+    }
+
+    static func stopReason(_ session: String) -> Diagnosis? {
+        if let message = firstMatch(#"((?:Metal loop guard: a shader loop passed|loop guard: the loop exit at)[^\n]* was given up[^\n]*)"#, in: session) { return .loopGuard(shortened(message)) }
+        return lostDevice(session) ? .gpuLost : nil
+    }
+
+    static func lostDevice(_ text: String) -> Bool {
+        text.contains("VK_ERROR_DEVICE_LOST") || firstMatch(#"(Vulkan result -4(?!\d)|Metal backend: the device is lost|^\[metal\] [^\n]* failed and the device is lost)"#, in: text) != nil
+    }
+
+    static func shortened(_ message: String) -> String {
+        message.count > 200 ? String(message.prefix(200)) + "…" : message
     }
 
     static func endedNormally(_ session: String, crashReport: String?) -> Bool {
@@ -60,6 +78,8 @@ public enum Diagnosis: Equatable, Sendable {
         case .missingModule(let name): return "Missing module: \(name)"
         case .unsupported(let function): return "Unsupported system function: \(function)"
         case .gpuLost: return "The GPU device was lost (VK_ERROR_DEVICE_LOST)"
+        case .loopGuard(let message): return "Stopped by the loop guard: \(message)"
+        case .graphicsProgram(let program): return "Unsupported graphics program: \(program)"
         case .outOfMemory: return "Out of memory"
         case .engineError(let message): return "Engine error: \(message)"
         case .crashed(let exception): return "The game crashed: \(exception)"
@@ -97,9 +117,10 @@ public enum Diagnosis: Equatable, Sendable {
     static func classify(_ message: String) -> Diagnosis {
         let trimmed = message.trimmingCharacters(in: .whitespaces)
         if let function = firstMatch(#"^(\S+) not implemented"#, in: trimmed) { return .unsupported(function) }
-        if trimmed.contains("VK_ERROR_DEVICE_LOST") || trimmed.localizedCaseInsensitiveContains("device lost") { return .gpuLost }
+        if let program = firstMatch(#"cannot run one of the game's graphics programs yet: (.+)"#, in: trimmed) { return .graphicsProgram(shortened(program)) }
+        if lostDevice(trimmed) || trimmed.localizedCaseInsensitiveContains("device lost") { return .gpuLost }
         if trimmed.contains("VK_ERROR_OUT_OF_DEVICE_MEMORY") || trimmed.localizedCaseInsensitiveContains("out of memory") { return .outOfMemory }
-        return .engineError(trimmed.count > 200 ? String(trimmed.prefix(200)) + "…" : trimmed)
+        return .engineError(shortened(trimmed))
     }
 
     /// "EXC_BAD_ACCESS (SIGSEGV)" from an .ips crash report: a JSON header line, then the report.

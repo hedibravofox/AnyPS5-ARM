@@ -646,6 +646,8 @@
   "diagnosisMissingModule": "Módulo ausente: %@. Instalar o jogo novamente pode resolver o problema.",
   "diagnosisUnsupported": "O jogo solicitou uma função do sistema que ainda não é compatível: %@",
   "diagnosisGpuLost": "A GPU parou de responder.",
+  "diagnosisLoopGuard": "Um dos programas gráficos do jogo demorou demais, por isso o AnyPS5 parou o jogo.",
+  "diagnosisGraphicsProgram": "O AnyPS5 ainda não consegue executar um dos programas gráficos do jogo.",
   "diagnosisOutOfMemory": "O jogo ficou sem memória.",
   "diagnosisEngineError": "Erro do mecanismo: %@",
   "diagnosisCrashed": "O jogo travou (%@).",

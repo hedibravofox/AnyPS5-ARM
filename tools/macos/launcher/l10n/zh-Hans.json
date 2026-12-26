@@ -646,6 +646,8 @@
   "diagnosisMissingModule": "缺少模块：%@。重新安装游戏可能会修复此问题。",
   "diagnosisUnsupported": "游戏请求了尚不支持的系统功能：%@",
   "diagnosisGpuLost": "GPU 停止响应。",
+  "diagnosisLoopGuard": "游戏的一个图形程序运行时间过长，因此 AnyPS5 停止了游戏。",
+  "diagnosisGraphicsProgram": "AnyPS5 暂时无法运行游戏的一个图形程序。",
   "diagnosisOutOfMemory": "游戏内存不足。",
   "diagnosisEngineError": "引擎错误：%@",
   "diagnosisCrashed": "游戏崩溃（%@）。",

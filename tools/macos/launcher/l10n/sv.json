@@ -646,6 +646,8 @@
   "diagnosisMissingModule": "Saknad modul: %@. Att installera spelet på nytt kan lösa problemet.",
   "diagnosisUnsupported": "Spelet anropade en systemfunktion som ännu inte stöds: %@",
   "diagnosisGpuLost": "GPU slutade svara.",
+  "diagnosisLoopGuard": "Ett av spelets grafikprogram kördes för länge, så AnyPS5 stoppade spelet.",
+  "diagnosisGraphicsProgram": "AnyPS5 kan ännu inte köra ett av spelets grafikprogram.",
   "diagnosisOutOfMemory": "Spelet fick slut på minne.",
   "diagnosisEngineError": "Motorfel: %@",
   "diagnosisCrashed": "Spelet kraschade (%@).",

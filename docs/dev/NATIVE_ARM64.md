@@ -82,6 +82,8 @@ An installed game keeps its finished translation while the translator's output s
 
 LLVM, the compiler and the macOS SDK count too, so an update of Homebrew's LLVM or of Xcode needs the same decision. CI cannot show that the objects stay the same then, because it builds both translators with the new tools: raise, or compare with the translator of a toolkit made before the update. CI makes the check only on the fork's own Mac; other runners have other tools.
 
+The launcher reads the toolkit's `translator/output.txt`. The same `output` line keeps the translated parts, and so does a translator listed as `formerly`; the game is then only linked again. `formerly` takes the SHA-256 that the launcher makes of a released toolkit's signed `aps5-translator` and the files in `translator/lib`. Without a readable `output.txt`, every other translator program translates the game again. Parts of an earlier translator are kept only when the set is complete: each part has the checksum listed in the game's `parts.txt`, or, for games installed before that list existed, is a whole Mach-O object. Anything else is translated in full, and so is a stopped translation of another translator. The launcher shows which of the two it does.
+
 A wrong "same" keeps faulty code in installed games; a needless raise costs one new translation. When in doubt, raise.
 
 ## State

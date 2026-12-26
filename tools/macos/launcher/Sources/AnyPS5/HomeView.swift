@@ -695,7 +695,7 @@ struct HeroInfo: View {
                             Text("\(Int(step.overall(fraction) * 100))%").font(.display(15 * scale, .semibold)).monospacedDigit()
                         }
                         .foregroundStyle(.white.opacity(0.85))
-                        if step == .relink && fraction == 0 && model.unlockControl(game).map({ $0 == .running }) ?? true {
+                        if [.relink, .translate, .link].contains(step) && fraction == 0 && model.unlockControl(game).map({ $0 == .running }) ?? true {
                             IndeterminateLine(color: model.accent)
                         } else {
                             ProgressLine(fraction: step.overall(fraction), color: model.accent)

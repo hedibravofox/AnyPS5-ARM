@@ -2347,6 +2347,8 @@
   "settingsResetSection": "すべて元に戻す",
   "settingsResetSectionDetail": "このセクションのすべての設定をデフォルトに戻します。",
   "settingsResetSectionDone": "設定をデフォルトに戻しました",
+  "nativeStepTranslate": "ゲーム全体を翻訳中",
+  "nativeStepLink": "再リンク中（翻訳は保持）",
   "nativeInstallDetail": "インストールすると、この Mac 用のネイティブ版が一度だけ作成されます。大きなゲームでは 1 時間ほどかかることがあります。セーブデータはコピーされ、古いバージョンとそのセーブデータはそのまま残ります。",
   "nativePlayOlder": "古いバージョンをプレイ",
   "nativePlayOlderDetail": "古いエンジンで作成されたコピーを、専用のセーブデータで起動します。Rosetta が必要です。"

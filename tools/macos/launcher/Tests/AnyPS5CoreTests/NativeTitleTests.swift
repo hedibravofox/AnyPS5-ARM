@@ -13,7 +13,7 @@ final class NativeTitleTests: XCTestCase {
     override func tearDownWithError() throws { try? fm.removeItem(at: scratch) }
 
     static let script = """
-    import json, os, pathlib, sys, time
+    import json, os, pathlib, struct, sys, time
     step, rest = sys.argv[1], sys.argv[2:]
     value = lambda name: pathlib.Path(rest[rest.index(name) + 1])
     here = pathlib.Path(__file__).resolve().parents[1]
@@ -29,13 +29,20 @@ final class NativeTitleTests: XCTestCase {
     if step == "translate":
         objects = work / "objects"
         objects.mkdir(exist_ok=True)
-        left = [name for name in ("discovery", "shard0", "shard1") if not (objects / name).exists()]
+        (work / "translation.json").write_text(json.dumps({"shards": 2, "modules": {}}))
+        output = lambda name: objects / (name + (".bin" if name == "discovery" else ".o"))
+        code = (value("--translator") / "aps5-translator").read_bytes().ljust(64)
+        machine = struct.pack("<8I", 0xfeedfacf, 0x100000c, 0, 1, 2, 176, 0, 0)
+        segment = struct.pack("<2I16s4Q4I", 0x19, 152, b"", 0, 64, 208, 64, 7, 7, 1, 0)
+        section = struct.pack("<16s16s2Q8I", b"__text", b"__TEXT", 0, 64, 208, 0, 0, 0, 0, 0, 0, 0)
+        whole = machine + segment + section + struct.pack("<6I", 2, 24, 272, 1, 288, 8) + code + bytes(24)
+        left = [name for name in ("discovery", "shard0", "shard1") if not output(name).exists()]
         print("started now, at most 4 at once: " + (" ".join(left) or "nothing left"), flush=True)
         for name in left:
             if name == "shard1" and (here / "stop").exists():
                 print("shard1 exit 1 | 1 s real", flush=True)
                 sys.exit(1)
-            (objects / name).write_text(name)
+            output(name).write_bytes(whole)
             with (here / "made.txt").open("a") as made:
                 made.write(name + "\\n")
             print(name + " exit 0 | 1 s real", flush=True)
@@ -192,6 +199,173 @@ final class NativeTitleTests: XCTestCase {
         _ = try dump("\u{7F}ELF another executable")
         _ = try installer(game, update).run(root: root)
         XCTAssertEqual(lines(update, "made.txt"), ["discovery", "shard0", "shard1"])
+    }
+
+    func update(_ number: Int, translator: String? = nil, output: String?) throws -> Toolkit {
+        let toolkit = try native("native-toolkit-\(number)", version: "0.3.\(number)-bbbbbbbbbbbb")
+        try Data((translator ?? "translator \(number)").utf8).write(to: toolkit.translator.appendingPathComponent("aps5-translator"))
+        if let output { try Data(output.utf8).write(to: toolkit.translator.appendingPathComponent("output.txt")) }
+        return toolkit
+    }
+
+    func keys(_ game: Game, _ root: URL) throws -> [Substring] {
+        try String(contentsOf: Installer.translation(for: game, root: root).appendingPathComponent(Installer.translationKey), encoding: .utf8).split(separator: " ", maxSplits: 1)
+    }
+
+    static let everyPart = ["discovery", "shard0", "shard1"]
+
+    func testOnlyAWellFormedOutputIsRead() {
+        let (first, second) = (String(repeating: "a", count: 64), String(repeating: "0", count: 64))
+        XCTAssertEqual(TranslatorOutput("output 1\n")?.version, "output 1")
+        XCTAssertEqual(TranslatorOutput("output 1\n")?.formerly, [])
+        XCTAssertEqual(TranslatorOutput("output 12\nformerly \(first)\nformerly \(second)\n")?.formerly, [first, second])
+        XCTAssertEqual(TranslatorOutput("output 1+\(first)\n")?.version, "output 1+\(first)")
+        XCTAssertEqual(TranslatorOutput("output 0+\(first)\n")?.version, "output 0+\(first)")
+        for text in ["", "\n", "output 1", "output\n", "output 0\n", "output 01\n", "output -1\n", "output 1 \n", "output 1\n\n", "output 1\r\n", " output 1\n", "output 1+\n",
+                     "output 1+\(first)0\n", "output 1+\(first.uppercased())\n", "output 1\nformerly\n", "output 1\nformerly \(first.dropLast())\n", "output 1\noutput 2\n",
+                     "output 1+\(first)\nformerly \(second)\n", "formerly \(first)\noutput 1\n"] {
+            XCTAssertNil(TranslatorOutput(text), text.debugDescription)
+        }
+    }
+
+    func testTheSameOutputKeepsThePartsAndAnotherOneDoesNot() throws {
+        let (game, root) = try dump()
+        let checksum = String(repeating: "c", count: 64)
+        func made(_ toolkit: Toolkit) throws -> [String] {
+            _ = try installer(game, toolkit).run(root: root)
+            XCTAssertEqual(lines(toolkit, "steps.txt"), ["prepare", "translate", "link"])
+            return lines(toolkit, "made.txt")
+        }
+        XCTAssertEqual(try made(update(1, output: "output 1\n")), NativeTitleTests.everyPart)
+        XCTAssertEqual(try keys(game, root).last, "output 1")
+        XCTAssertEqual(try made(update(2, output: "output 1\n")), [])
+        XCTAssertEqual(try made(update(3, output: "output 2\n")), NativeTitleTests.everyPart)
+        XCTAssertEqual(try made(update(4, output: "output 2+\(checksum)\n")), NativeTitleTests.everyPart)
+        XCTAssertEqual(try made(update(5, output: "output 2+\(checksum)\n")), [])
+        XCTAssertEqual(try made(update(6, output: "output 2+\(checksum.dropLast())d\n")), NativeTitleTests.everyPart)
+        XCTAssertEqual(try made(update(7, output: "output 2\n")), NativeTitleTests.everyPart)
+        XCTAssertEqual(try made(update(8, translator: "same", output: nil)), NativeTitleTests.everyPart)
+        XCTAssertEqual(try made(update(9, translator: "same", output: "another form\n")), [])
+        XCTAssertEqual(try made(update(10, output: "another form\n")), NativeTitleTests.everyPart)
+    }
+
+    func run(_ game: Game, _ toolkit: Toolkit, _ root: URL, stopped: Bool = false) throws -> [Installer.Step] {
+        let stop = toolkit.root.appendingPathComponent("stop")
+        if stopped { try Data().write(to: stop) } else { try? fm.removeItem(at: stop) }
+        for name in ["made.txt", "steps.txt"] { try? fm.removeItem(at: toolkit.root.appendingPathComponent(name)) }
+        let steps = Locked<[Installer.Step]>([])
+        let installer = try installer(game, toolkit) { step, _ in steps.withLock { if $0.last != step { $0.append(step) } } }
+        if stopped { XCTAssertThrowsError(try installer.run(root: root)) } else { _ = try installer.run(root: root) }
+        return steps.withLock { $0 }.filter { $0 == .translate || $0 == .link }
+    }
+
+    func parts(_ game: Game, _ root: URL) -> URL { Installer.translation(for: game, root: root).appendingPathComponent("objects") }
+
+    func formerly(_ old: Toolkit) throws -> String {
+        "output 1\nformerly \(String(repeating: "e", count: 64))\nformerly \(try old.translatorDigest())\n"
+    }
+
+    func makeOlder(_ game: Game, _ root: URL) throws {
+        for name in [TranslatedParts.listName, Installer.translatorKey] {
+            try fm.removeItem(at: Installer.translation(for: game, root: root).appendingPathComponent(name))
+        }
+    }
+
+    func testAFormerTranslatorsPartsAreKeptAndLinkedAgain() throws {
+        let (game, root) = try dump()
+        let old = try update(1, output: nil)
+        XCTAssertEqual(try run(game, old, root), [.translate])
+        XCTAssertEqual(try keys(game, root).last.map(String.init), try old.translatorDigest())
+        try makeOlder(game, root)
+        let before = try contents(of: parts(game, root))
+
+        let new = try update(2, output: formerly(old))
+        let linker = new.nativeScript
+        try Data(try String(contentsOf: linker, encoding: .utf8).replacingOccurrences(of: "native program", with: "linked by the new packager").utf8).write(to: linker)
+        XCTAssertEqual(try run(game, new, root), [.link])
+        XCTAssertEqual(lines(new, "steps.txt"), ["prepare", "translate", "link"])
+        XCTAssertEqual(lines(new, "made.txt"), [])
+        XCTAssertEqual(try contents(of: parts(game, root)), before)
+        XCTAssertEqual(try String(contentsOf: Installer.bundle(for: game, root: root).appendingPathComponent("Contents/MacOS/eboot"), encoding: .utf8), "linked by the new packager")
+        XCTAssertEqual(try keys(game, root).last, "output 1")
+
+        let later = try update(3, output: "output 1\n")
+        XCTAssertEqual(try run(game, later, root), [.link])
+        XCTAssertEqual(lines(later, "made.txt"), [])
+        XCTAssertEqual(try run(game, later, root), [], "nothing changed")
+        XCTAssertEqual(lines(later, "steps.txt"), ["prepare"])
+    }
+
+    func testAnUnlistedTranslatorsPartsOrThoseOfOtherCodeAreTranslatedInFull() throws {
+        let (game, root) = try dump()
+        let (listed, unlisted) = (try update(1, output: nil), try update(2, output: nil))
+        let new = try update(3, output: formerly(listed))
+        _ = try run(game, unlisted, root)
+        XCTAssertEqual(try run(game, new, root), [.translate])
+        XCTAssertEqual(lines(new, "made.txt"), NativeTitleTests.everyPart)
+
+        _ = try run(game, listed, root)
+        _ = try dump("\u{7F}ELF another executable")
+        XCTAssertEqual(try run(game, new, root), [.translate])
+        XCTAssertEqual(lines(new, "made.txt"), NativeTitleTests.everyPart)
+    }
+
+    func testADamagedOrIncompleteSetIsNeverKept() throws {
+        let (game, root) = try dump()
+        let work = Installer.translation(for: game, root: root)
+        let damages: [(String, Bool, (URL) throws -> Void)] = [
+            ("missing", false, { try FileManager.default.removeItem(at: $0) }),
+            ("empty", false, { try Data().write(to: $0) }),
+            ("cut", false, { try Data(try Data(contentsOf: $0).dropLast(8)).write(to: $0) }),
+            ("not an object", false, { try Data(repeating: 1, count: 400).write(to: $0) }),
+            ("a changed byte", true, { var data = try Data(contentsOf: $0); data[210] ^= 1; try data.write(to: $0) }),
+            ("never linked", false, { _ in try FileManager.default.removeItem(at: work.appendingPathComponent(Installer.linkKey)) }),
+            ("no split", false, { _ in try FileManager.default.removeItem(at: work.appendingPathComponent("translation.json")) })
+        ]
+        for (index, (name, needsList, damage)) in damages.enumerated() {
+            for listed in [false, true] where listed || !needsList {
+                if name == "never linked" && listed { continue }
+                let number = 10 + index * 4 + (listed ? 2 : 0)
+                let old = try update(number, output: nil)
+                _ = try run(game, old, root)
+                if !listed { try makeOlder(game, root) }
+                try damage(parts(game, root).appendingPathComponent("shard1.o"))
+                let new = try update(number + 1, output: formerly(old))
+                XCTAssertEqual(try run(game, new, root), [.translate], "\(name), listed: \(listed)")
+                XCTAssertEqual(lines(new, "made.txt"), NativeTitleTests.everyPart, "\(name), listed: \(listed)")
+            }
+        }
+    }
+
+    func testOnlyTheSameTranslatorGoesOnWithAStoppedTranslation() throws {
+        let (game, root) = try dump()
+        let first = try update(1, output: "output 1\n")
+        XCTAssertEqual(try run(game, first, root, stopped: true), [.translate])
+        try Data("cut".utf8).write(to: parts(game, root).appendingPathComponent("shard0.o"))
+        _ = try run(game, first, root, stopped: true)
+        XCTAssertEqual(lines(first, "made.txt"), ["shard0"], "a damaged part is made again")
+
+        let second = try update(2, output: "output 1\n")
+        _ = try run(game, second, root, stopped: true)
+        XCTAssertEqual(lines(second, "made.txt"), ["discovery", "shard0"], "another program starts anew")
+
+        let old = try update(3, output: nil)
+        _ = try run(game, old, root, stopped: true)
+        let new = try update(4, output: formerly(old))
+        XCTAssertEqual(try run(game, new, root), [.translate])
+        XCTAssertEqual(lines(new, "made.txt"), NativeTitleTests.everyPart)
+    }
+
+    func testAStoppedLinkKeepsTheFinishedParts() throws {
+        let (game, root) = try dump()
+        let first = try update(1, output: "output 1\n")
+        try fm.removeItem(at: first.callingTables)
+        try Data("damaged".utf8).write(to: first.callingTables)
+        let installer = try installer(game, first)
+        XCTAssertThrowsError(try installer.run(root: root))
+        let second = try update(2, output: "output 1\n")
+        XCTAssertEqual(try run(game, second, root), [.link])
+        XCTAssertEqual(lines(second, "made.txt"), [])
     }
 
     func testTheUpdatesFilesAreTranslatedAndAPatchThatDoesNotFitIsLeftOut() throws {

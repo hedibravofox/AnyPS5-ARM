@@ -18,7 +18,8 @@ Mac says in its own words (Mac where Desktop says PC) matches nothing and shows 
 a translator wrote it here: a text the Mac's file has for a key only the Mac has stays in the
 file (the Mac's own words get a key of their own, phoneServerDetailMac beside Desktop's
 phoneServerDetail). LEFT_OUT names Desktop translations that read wrong for the Mac (a
-mistranslation) and are never carried over. With codes (cs zh-Hant) only those languages are
+mistranslation) and are never carried over. MAC_WORDING names the texts where the Mac says install and
+Desktop says unlock: they stay as they are here. With codes (cs zh-Hant) only those languages are
 written; without, every one Desktop has. Turkish is kept by hand in this repository and is not
 touched. Every file is written in en.json's key order.
 """
@@ -49,6 +50,17 @@ SAME_MEANING = {
     "preparingPaused", "reportOpenIssue", "sharePlayWatchDetail", "challengeGone", "challengeJoined",
     "challengeTrophiesValue", "challengeEntrants", "steamRunningDetail", "steamCloseAndAdd", "steamCloseAndRemove",
     "steamClosing", "steamWouldNotClose", "engineGitRunning", "engineGitBuiltAt", "engineGitRelinkAll",
+}
+
+MAC_WORDING = {
+    "unlock", "unlocking", "locked", "failed", "unlockFailed", "reinstall", "uninstallConfirm", "uninstallKeeps",
+    "gameUnlockFirst", "playNowDetail", "diagnosisMissingModule", "updateToApply", "engineDefaultDetail",
+    "engineGameDetail", "engineUnlockedWith", "engineNotUnlocked", "engineHint", "togetherUnlockAndPlay",
+    "togetherUnlockingFirst", "prepareNewGamesDetail", "noSpaceSubtitle", "noSpaceNothingWritten", "noSpaceWhy",
+    "unlockError", "steamGamesDetail", "engineGitWaitUnlock", "cancelUnlock", "cancelUnlockAskTitle",
+    "quitUnlocksTitle", "relinkerTraceImportsDetail", "relinkerCustomOptionsDetail", "noSpaceFolderDetail",
+    "addUpdateAbout", "unpackUpdateAbout", "addUpdateMoved", "addUpdateCopied", "unpackUpdateDone",
+    "engineGameNeedsNewerMac",
 }
 
 # A final full stop in the scripts the files use.
@@ -131,7 +143,9 @@ def main():
         merged = OrderedDict()
         for key, english in mac_english.items():
             text = None
-            if key in shared:
+            if key in MAC_WORDING:
+                text = own.get(key)
+            elif key in shared:
                 text = theirs.get(key) if key not in left_out else None
             elif key in SAME_MEANING and isinstance(theirs.get(key), str) and key not in left_out:
                 text = retyped(fitted(theirs[key], english, port_english[key]), english)

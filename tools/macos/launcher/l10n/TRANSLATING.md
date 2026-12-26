@@ -21,7 +21,8 @@ another one (a final full stop aside), and the few keys the two word differently
 by, carried over by `python3 -I scripts/import-port-translations.py <AnyPS5-Desktop checkout>
 [code ...]`. A text the Mac says in its own words (Mac where the Windows/Linux launcher says PC) is
 left out and shows in English until someone translates it here, under a key only the Mac has
-(`phoneServerDetailMac`). Run the script again after AnyPS5 Desktop's files change. Name the codes
+(`phoneServerDetailMac`). Where the other launcher unlocks
+a game, the Mac installs it: the script leaves those texts (`MAC_WORDING` in it) as they are here. Run the script again after AnyPS5 Desktop's files change. Name the codes
 to write only those languages.
 
 The launcher starts in the Mac's language the first time when it has a file for it. Chinese

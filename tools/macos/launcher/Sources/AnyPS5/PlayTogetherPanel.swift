@@ -38,7 +38,7 @@ extension AppModel {
     func startPlayTogether(_ game: Game) {
         guard togetherUser != nil, party != nil, game.retro == nil else { return }
         if let playing = playingGame { return show(PT.format(.closeFirst, playing.name), symbol: "xmark.app") }
-        guard case .installed = state(of: game) else { return show(T.format(.gameUnlockFirst, game.name), symbol: "lock.fill") }
+        guard case .installed = state(of: game) else { return show(T.format(.gameUnlockFirst, game.name), symbol: "arrow.down.circle") }
         rebuildFirst(game) { [weak self] in self?.hostPlayTogether(game) }
     }
 
@@ -95,7 +95,7 @@ extension AppModel {
                 return show(PT.text(.startFailed), symbol: "exclamationmark.triangle.fill")
             }
             togetherAfterUnlock = (id, offer)
-            if case .unlockAndPlay = verdict { show(PT.format(.unlockingFirst, game.name), symbol: "lock.open") } else { show(PT.format(.updatingFirst, game.name), symbol: "arrow.triangle.2.circlepath") }
+            if case .unlockAndPlay = verdict { show(PT.format(.unlockingFirst, game.name), symbol: "arrow.down.circle") } else { show(PT.format(.updatingFirst, game.name), symbol: "arrow.triangle.2.circlepath") }
             unlock(game)
         case .gameVersion(let have, let need, let youUpdate):
             let anyway = canTryAnyway(offer)

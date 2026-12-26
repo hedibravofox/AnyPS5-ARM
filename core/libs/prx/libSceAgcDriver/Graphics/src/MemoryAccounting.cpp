@@ -2,12 +2,14 @@
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <map>
 #include <mutex>
 
@@ -28,6 +30,48 @@ struct Accounting {
 Accounting& accounting() {
     static Accounting value;
     return value;
+}
+
+bool reportDue(VkDevice device) {
+    auto& state = accounting();
+    std::lock_guard lock(state.mutex);
+    auto& last = state.devices[device].reported;
+    const auto now = std::chrono::steady_clock::now();
+    if (last != std::chrono::steady_clock::time_point{} && now - last < std::chrono::seconds(10)) return false;
+    last = now;
+    return true;
+}
+
+MemoryAccounting::Snapshot reportHeaps(const Context& context, const VkPhysicalDeviceMemoryBudgetPropertiesEXT& reported) {
+    const auto snapshot = MemoryAccounting::Read(context.device);
+    std::map<std::pair<std::uint32_t, std::string>, std::array<VkDeviceSize, 2>> categories;
+    std::array<std::array<VkDeviceSize, 2>, VK_MAX_MEMORY_HEAPS> totals{};
+    for (const auto& allocation : snapshot.allocations) {
+        auto& category = categories[{allocation.heap, allocation.category}];
+        category[0] += allocation.bytes - allocation.retained;
+        category[1] += allocation.retained;
+        if (allocation.heap >= VK_MAX_MEMORY_HEAPS) continue;
+        totals[allocation.heap][0] += allocation.bytes;
+        totals[allocation.heap][1] += allocation.retained;
+    }
+    for (std::uint32_t heap = 0; heap < context.memory.memoryHeapCount && heap < VK_MAX_MEMORY_HEAPS; ++heap) {
+        const auto allocated = totals[heap][0];
+        const auto retained = totals[heap][1];
+        const auto usage = reported.heapUsage[heap];
+        std::fprintf(stderr, "[gpu-memory] heap=%u budget=%llu usage=%llu allocated=%llu active=%llu retained=%llu unattributed_usage=%llu tracked_above_usage=%llu complete=%u\n", heap,
+            static_cast<unsigned long long>(reported.heapBudget[heap]), static_cast<unsigned long long>(usage), static_cast<unsigned long long>(allocated),
+            static_cast<unsigned long long>(allocated - retained), static_cast<unsigned long long>(retained), static_cast<unsigned long long>(usage - std::min(usage, allocated)),
+            static_cast<unsigned long long>(allocated - std::min(usage, allocated)), snapshot.complete ? 1u : 0u);
+    }
+    for (const auto& [key, bytes] : categories) {
+        std::fprintf(stderr, "[gpu-memory] heap=%u category=\"%s\" active=%llu retained=%llu\n", key.first, key.second.c_str(), static_cast<unsigned long long>(bytes[0]), static_cast<unsigned long long>(bytes[1]));
+    }
+    return snapshot;
+}
+
+void reportUnavailable() noexcept {
+    accounting().complete = false;
+    std::fprintf(stderr, "[gpu-memory] allocation report unavailable\n");
 }
 
 }
@@ -157,45 +201,42 @@ MemoryAccounting::Snapshot MemoryAccounting::Read(VkDevice device) {
 void MemoryAccounting::Report(const Context& context, const VkPhysicalDeviceMemoryBudgetPropertiesEXT& reported, const StorageTextureBudgetSnapshot& storage) noexcept {
     if (!Enabled()) return;
     try {
-        auto& state = accounting();
-        {
-            std::lock_guard lock(state.mutex);
-            auto& last = state.devices[context.device].reported;
-            const auto now = std::chrono::steady_clock::now();
-            if (last != std::chrono::steady_clock::time_point{} && now - last < std::chrono::seconds(10)) return;
-            last = now;
-        }
-        const auto snapshot = Read(context.device);
-        std::map<std::pair<std::uint32_t, std::string>, std::array<VkDeviceSize, 2>> categories;
-        std::array<std::array<VkDeviceSize, 2>, VK_MAX_MEMORY_HEAPS> totals{};
-        for (const auto& allocation : snapshot.allocations) {
-            auto& category = categories[{allocation.heap, allocation.category}];
-            category[0] += allocation.bytes - allocation.retained;
-            category[1] += allocation.retained;
-            if (allocation.heap >= VK_MAX_MEMORY_HEAPS) continue;
-            totals[allocation.heap][0] += allocation.bytes;
-            totals[allocation.heap][1] += allocation.retained;
-        }
-        for (std::uint32_t heap = 0; heap < context.memory.memoryHeapCount && heap < VK_MAX_MEMORY_HEAPS; ++heap) {
-            const auto allocated = totals[heap][0];
-            const auto retained = totals[heap][1];
-            const auto usage = reported.heapUsage[heap];
-            std::fprintf(stderr, "[gpu-memory] heap=%u budget=%llu usage=%llu allocated=%llu active=%llu retained=%llu unattributed_usage=%llu tracked_above_usage=%llu complete=%u\n", heap,
-                static_cast<unsigned long long>(reported.heapBudget[heap]), static_cast<unsigned long long>(usage), static_cast<unsigned long long>(allocated),
-                static_cast<unsigned long long>(allocated - retained), static_cast<unsigned long long>(retained), static_cast<unsigned long long>(usage - std::min(usage, allocated)),
-                static_cast<unsigned long long>(allocated - std::min(usage, allocated)), snapshot.complete ? 1u : 0u);
-        }
-        for (const auto& [key, bytes] : categories) {
-            std::fprintf(stderr, "[gpu-memory] heap=%u category=\"%s\" active=%llu retained=%llu\n", key.first, key.second.c_str(), static_cast<unsigned long long>(bytes[0]), static_cast<unsigned long long>(bytes[1]));
-        }
+        if (!reportDue(context.device)) return;
+        reportHeaps(context, reported);
         if (storage.heap) {
             std::fprintf(stderr, "[gpu-memory] storage heap=%u sampled_live=%llu storage_cached=%llu reserved=%llu available=%llu cap=%llu selected=%llu\n", *storage.heap,
                 static_cast<unsigned long long>(storage.sampledBytes), static_cast<unsigned long long>(storage.storageBytes), static_cast<unsigned long long>(storage.reserved),
                 static_cast<unsigned long long>(storage.available), static_cast<unsigned long long>(storage.ceiling), static_cast<unsigned long long>(storage.selectedBudget));
         }
     } catch (...) {
-        accounting().complete = false;
-        std::fprintf(stderr, "[gpu-memory] allocation report unavailable\n");
+        reportUnavailable();
+    }
+}
+
+void MemoryAccounting::ReportMetal(const Context& context, const CacheUse& caches) noexcept {
+    if (!Enabled()) return;
+    try {
+        if (!reportDue(context.device)) return;
+        const auto use = Metal::ReadMemoryUse(context.device);
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT reported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+        reported.heapBudget[0] = use.recommended;
+        reported.heapUsage[0] = use.allocated;
+        const auto snapshot = reportHeaps(context, reported);
+        std::fprintf(stderr, "[gpu-memory] caches sampled_live=%llu storage_cached=%llu limit_each=%llu\n", static_cast<unsigned long long>(caches.sampledBytes),
+            static_cast<unsigned long long>(caches.storageBytes), static_cast<unsigned long long>(caches.limitEach));
+        const auto deferred = DeferredObjectList(context.device);
+        VkDeviceSize bytes = 0;
+        std::size_t untracked = 0;
+        for (const auto memory : deferred.memory) {
+            const auto found = std::lower_bound(snapshot.allocations.begin(), snapshot.allocations.end(), memory, [](const Allocation& allocation, VkDeviceMemory value) { return std::less<>{}(allocation.memory, value); });
+            if (found != snapshot.allocations.end() && found->memory == memory) bytes += found->bytes;
+            else ++untracked;
+        }
+        const auto age = deferred.buffers + deferred.images + deferred.views + deferred.samplers + deferred.memory.size() == 0 ? std::chrono::milliseconds{0} : std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - deferred.oldest);
+        std::fprintf(stderr, "[gpu-memory] late-free buffers=%zu images=%zu views=%zu samplers=%zu memory=%zu bytes=%llu untracked=%zu oldest_ms=%lld\n", deferred.buffers, deferred.images, deferred.views, deferred.samplers, deferred.memory.size(),
+            static_cast<unsigned long long>(bytes), untracked, static_cast<long long>(age.count()));
+    } catch (...) {
+        reportUnavailable();
     }
 }
 

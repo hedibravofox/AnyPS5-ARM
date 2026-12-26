@@ -93,6 +93,7 @@ struct TestHooks {
     bool (*endQuery)(VkCommandBuffer commands, VkQueryPool pool, std::uint32_t query) = nullptr;
     bool (*writeTimestamp)(VkCommandBuffer commands, VkQueryPool pool, std::uint32_t query) = nullptr;
     bool (*copyQueryPoolResults)(VkCommandBuffer commands, VkQueryPool pool, std::uint32_t first, std::uint32_t count, VkBuffer destination, std::uint64_t offset, std::uint64_t stride, VkQueryResultFlags flags) = nullptr;
+    bool (*readMemoryUse)(VkDevice device, MemoryUse& use) = nullptr;
 };
 
 inline constexpr const char* TestHooksSymbol = "aps5_metal_test_hooks";

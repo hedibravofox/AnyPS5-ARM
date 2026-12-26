@@ -4,8 +4,18 @@
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
 #include <chrono>
 #include <cstddef>
+#include <vector>
 
 namespace AgcDriver::Graphics {
+
+struct DeferredList {
+    std::size_t buffers = 0;
+    std::size_t images = 0;
+    std::size_t views = 0;
+    std::size_t samplers = 0;
+    std::vector<VkDeviceMemory> memory;
+    std::chrono::steady_clock::time_point oldest{};
+};
 
 PFN_vkGetDeviceProcAddr DeferDestructionToIdle(VkDevice device, PFN_vkGetDeviceProcAddr resolver);
 PFN_vkGetDeviceProcAddr TrackSubmissionsForDeferredDestruction();
@@ -21,6 +31,7 @@ PFN_vkFreeMemory DeferringNativeFreeMemory();
 PFN_vkQueueSubmit TrackedNativeQueueSubmit();
 void ForgetSubmittedFence(VkFence fence);
 std::size_t DeferredObjects(VkDevice device);
+DeferredList DeferredObjectList(VkDevice device);
 
 }
 

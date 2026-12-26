@@ -313,7 +313,11 @@ Repeat `--replay-arg` once for each argument. Use the equals form for flags, for
 
 Set `APS5_TRACE_MEMORY_BUDGET=1` to track Vulkan allocations by device, heap and allocation category. Dynamic storage-cache budget queries print `[gpu-memory]` reports at most once every 10 seconds. Reports contain byte counts for active and retained memory, the driver's heap budget and usage, and the storage budget's sampled, cached, reserved, available and cap terms. Image reuse changes the category without counting another allocation; slab free slots and pooled buffers count as retained memory. Host fallback allocations count against the heap actually used.
 
-`unattributed_usage` is reported heap usage above tracked allocations; `tracked_above_usage` is the reverse difference. Vulkan heap usage is an estimate and includes driver allocations, so neither difference identifies a specific allocation class. `complete=0` means accounting metadata could not be recorded consistently. The switch records allocation lifetimes and leaves cache limits and eviction unchanged. A forced `APS5_TEXTURE_CACHE_MIB` bypasses dynamic budget queries and their reports.
+`unattributed_usage` is reported heap usage above tracked allocations; `tracked_above_usage` is the reverse difference. Vulkan heap usage is an estimate and includes driver allocations, so neither difference identifies a specific allocation class. `complete=0` means accounting metadata could not be recorded consistently. The switch records allocation lifetimes and leaves cache limits and eviction unchanged.
+
+On Metal, submissions print the report. `budget` is `recommendedMaxWorkingSetSize` and `usage` is `currentAllocatedSize` of the Metal device, which counts what this process allocated through that device. The `caches` line gives the sampled and storage texture bytes and `limit_each`, the fixed limit that applies to each of the two caches. The `late-free` line gives the buffers, images, views, samplers and memory blocks that wait for the queue to go idle, the bytes of those blocks, the blocks the ledger does not know (`untracked`) and the age of the oldest object; it is taken before the submission frees the list. These numbers feed no limit.
+
+With a heap budget extension, a forced `APS5_TEXTURE_CACHE_MIB` bypasses dynamic budget queries and their reports.
 
 ## Worker sampler
 

@@ -392,6 +392,12 @@ void FreeMemory(VkDevice device, VkDeviceMemory memory) {
     FreeMemory(device, memory, nullptr);
 }
 
+MemoryUse ReadMemoryUse(VkDevice device) {
+    if (MemoryUse use; Hooked<&TestHooks::readMemoryUse>(device, use)) return use;
+    id<MTLDevice> metal = As<Device>(device)->metal;
+    return {metal.currentAllocatedSize, metal.recommendedMaxWorkingSetSize};
+}
+
 VkResult CreateFence(VkDevice device, bool signaled, VkFence& fence) {
     if (VkResult result = VK_SUCCESS; Hooked<&TestHooks::createFence>(device, signaled, fence, result)) return result;
     const VkFenceCreateInfo info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, signaled ? static_cast<VkFenceCreateFlags>(VK_FENCE_CREATE_SIGNALED_BIT) : 0u};

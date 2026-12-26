@@ -2058,6 +2058,12 @@ std::uint64_t StorageTextureCacheBudget(const Context& context) {
     return storageBudget(context);
 }
 
+void TraceMetalMemory(const Context& context) noexcept {
+    if (!MemoryAccounting::Enabled() || context.memoryProperties2 != nullptr) return;
+    const auto forced = forcedCacheBudget();
+    MemoryAccounting::ReportMetal(context, {SampledTextureMemory(), storageCacheBytes(), forced != 0 ? forced : TextureCacheBudget(context.BudgetMemory())});
+}
+
 void SampledFromStorageForTest(bool enabled) {
     sampledFromStorageForTest.store(enabled, std::memory_order_relaxed);
 }

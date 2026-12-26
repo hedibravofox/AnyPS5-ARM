@@ -23,6 +23,12 @@ public:
         bool complete = true;
     };
 
+    struct CacheUse {
+        std::uint64_t sampledBytes = 0;
+        std::uint64_t storageBytes = 0;
+        std::uint64_t limitEach = 0;
+    };
+
     static bool Enabled();
     static void Record(VkDevice device, VkDeviceMemory memory, const VkMemoryAllocateInfo& allocation, const VkPhysicalDeviceMemoryProperties& properties, const char* category) noexcept;
     static VkResult Allocate(const Context& context, const VkMemoryAllocateInfo& allocation, const char* category, VkDeviceMemory* memory);
@@ -35,6 +41,7 @@ public:
     static void ForgetDevice(VkDevice device) noexcept;
     static Snapshot Read(VkDevice device);
     static void Report(const Context& context, const VkPhysicalDeviceMemoryBudgetPropertiesEXT& reported, const StorageTextureBudgetSnapshot& storage) noexcept;
+    static void ReportMetal(const Context& context, const CacheUse& caches) noexcept;
 };
 
 }

@@ -73,6 +73,17 @@ python3 tools/translator/tests/run_native_fixtures.py build-translator build-arm
 
 `aps5-translator <eboot.elf> <guest.o>` writes one arm64 object with the lifted functions, the guest image and the function table. The image's relocated slots are symbolic, so the host linker binds the guest's imports to the NID exports of the arm64 prx libraries. Linking it with `libaps5-translator-runtime.a` and the needed `.prx` files gives a native executable.
 
+### Output version
+
+An installed game keeps its finished translation while the translator's output stays the same. `tools/translator/output_version.json` holds a version of that output and a checksum of everything that decides it. After each change to the translator, build it and run `tools/translator/output_version.py record --build <build>`:
+
+- with `--raise` when the objects change, or may change. That includes every fix of the generated code, a new Capstone, and a change of the runtime that needs new objects
+- without it only when they stay the same. CI then compares the test programs with the base commit's translator, and the pull request lists parts of at least two real games compared with `compare-title`
+
+LLVM, the compiler and the macOS SDK count too, so an update of Homebrew's LLVM or of Xcode needs the same decision. CI cannot show that the objects stay the same then, because it builds both translators with the new tools: raise, or compare with the translator of a toolkit made before the update. CI makes the check only on the fork's own Mac; other runners have other tools.
+
+A wrong "same" keeps faulty code in installed games; a needless raise costs one new translation. When in doubt, raise.
+
 ## State
 
 The homebrew DOOM and the games in the [compatibility list](../user/COMPATIBILITY.md) reach gameplay as arm64 processes, with no Rosetta in the process. Open points are in [TechnicalDebt.md](TechnicalDebt.md).

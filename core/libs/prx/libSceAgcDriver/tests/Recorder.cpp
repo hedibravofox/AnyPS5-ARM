@@ -10305,49 +10305,44 @@ void singlePassTests(const Device& device, Recorder& recorder, bool watched) {
     std::cout << "single-pass storage moves" << (watched ? " (watched)" : "") << ": ok (" << tested << " surfaces)\n";
 }
 
-class CommandBufferProbe {
+class CommandListProbe {
 public:
-    explicit CommandBufferProbe(Context& context) : context(context), resolver(context.deviceProc) {
-        Require(active == nullptr, "nested command buffer probe");
+    CommandListProbe() {
+        Require(active == nullptr, "nested command list probe");
         active = this;
-        context.deviceProc = resolve;
     }
-    ~CommandBufferProbe() {
-        context.deviceProc = resolver;
+    ~CommandListProbe() {
         active = nullptr;
     }
-    CommandBufferProbe(const CommandBufferProbe&) = delete;
-    CommandBufferProbe& operator=(const CommandBufferProbe&) = delete;
-    std::uint32_t Allocated() const { return allocated; }
-    std::uint32_t Freed() const { return freed; }
+    CommandListProbe(const CommandListProbe&) = delete;
+    CommandListProbe& operator=(const CommandListProbe&) = delete;
+    std::uint32_t Made() const { return made; }
+    std::uint32_t Destroyed() const { return destroyed; }
 
 private:
-    static VKAPI_ATTR VkResult VKAPI_CALL allocateBuffers(VkDevice device, const VkCommandBufferAllocateInfo* info, VkCommandBuffer* buffers) {
-        const auto result = reinterpret_cast<PFN_vkAllocateCommandBuffers>(active->resolver(device, "vkAllocateCommandBuffers"))(device, info, buffers);
-        if (result == VK_SUCCESS) active->allocated += info->commandBufferCount;
-        return result;
+    static bool make(VkDevice device, VkCommandBuffer& commands) {
+        const ObservedSubmitGuard inside;
+        commands = AgcDriver::Metal::MakeCommandList(device);
+        ++active->made;
+        return true;
     }
-    static VKAPI_ATTR void VKAPI_CALL freeBuffers(VkDevice device, VkCommandPool pool, std::uint32_t count, const VkCommandBuffer* buffers) {
-        active->freed += count;
-        reinterpret_cast<PFN_vkFreeCommandBuffers>(active->resolver(device, "vkFreeCommandBuffers"))(device, pool, count, buffers);
+    static bool destroy(VkCommandBuffer commands) {
+        const ObservedSubmitGuard inside;
+        ++active->destroyed;
+        AgcDriver::Metal::DestroyCommandList(commands);
+        return true;
     }
-    static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL resolve(VkDevice device, const char* name) {
-        if (std::strcmp(name, "vkAllocateCommandBuffers") == 0) return reinterpret_cast<PFN_vkVoidFunction>(allocateBuffers);
-        if (std::strcmp(name, "vkFreeCommandBuffers") == 0) return reinterpret_cast<PFN_vkVoidFunction>(freeBuffers);
-        return active->resolver(device, name);
-    }
-    Context& context;
-    PFN_vkGetDeviceProcAddr resolver;
-    std::uint32_t allocated = 0;
-    std::uint32_t freed = 0;
-    const MockNativeProcScope natives{resolve};
-    static inline CommandBufferProbe* active = nullptr;
+    static inline const AgcDriver::Metal::TestHooks hooks{.makeCommandList = make, .destroyCommandList = destroy};
+    static inline CommandListProbe* active = nullptr;
+    std::uint32_t made = 0;
+    std::uint32_t destroyed = 0;
+    const SubmitObserverScope observed{hooks};
 };
 
 void commandBufferReleaseTests(const Device& device, Recorder& previous) {
     auto context = device.GetContext();
     previous.Sync();
-    CommandBufferProbe probe(context);
+    const CommandListProbe probe;
     {
         Recorder recorder(context);
         recorder.Activate();
@@ -10355,7 +10350,7 @@ void commandBufferReleaseTests(const Device& device, Recorder& previous) {
             Require(recorder.Commands() != VK_NULL_HANDLE, "command buffer release: no batch opened");
             recorder.Submit();
             recorder.Sync();
-            Require(recorder.Idle() && probe.Allocated() == batch && probe.Freed() == batch, "command buffer release: after " + std::to_string(batch) + " completed batches " + std::to_string(probe.Allocated()) + " command buffers were allocated and " + std::to_string(probe.Freed()) + " freed (a completed batch kept its command buffer)");
+            Require(recorder.Idle() && probe.Made() == batch && probe.Destroyed() == batch, "command list release: after " + std::to_string(batch) + " completed batches " + std::to_string(probe.Made()) + " command lists were made and " + std::to_string(probe.Destroyed()) + " destroyed (a completed batch kept its command list)");
         }
     }
     previous.Activate();
@@ -12875,50 +12870,6 @@ void uncountedPassTests(const Device& device) {
     firstSampleCopyTrackingTest(device);
 }
 
-class CommandBufferReuse {
-public:
-    explicit CommandBufferReuse(Context& context) : context(context), resolver(context.deviceProc) {
-        Require(active == nullptr, "nested command buffer reuse");
-        active = this;
-        context.deviceProc = resolve;
-    }
-    ~CommandBufferReuse() {
-        context.deviceProc = resolver;
-        if (!retained.empty()) reinterpret_cast<PFN_vkFreeCommandBuffers>(resolver(context.device, "vkFreeCommandBuffers"))(context.device, pool, static_cast<std::uint32_t>(retained.size()), retained.data());
-        active = nullptr;
-    }
-    CommandBufferReuse(const CommandBufferReuse&) = delete;
-    CommandBufferReuse& operator=(const CommandBufferReuse&) = delete;
-    std::uint32_t Reused() const { return reused; }
-
-private:
-    static VKAPI_ATTR VkResult VKAPI_CALL allocateBuffers(VkDevice device, const VkCommandBufferAllocateInfo* info, VkCommandBuffer* buffers) {
-        if (info->commandBufferCount == 1 && !active->retained.empty()) {
-            *buffers = active->retained.back();
-            active->retained.pop_back();
-            ++active->reused;
-            return VK_SUCCESS;
-        }
-        return reinterpret_cast<PFN_vkAllocateCommandBuffers>(active->resolver(device, "vkAllocateCommandBuffers"))(device, info, buffers);
-    }
-    static VKAPI_ATTR void VKAPI_CALL freeBuffers(VkDevice, VkCommandPool pool, std::uint32_t count, const VkCommandBuffer* buffers) {
-        active->pool = pool;
-        active->retained.insert(active->retained.end(), buffers, buffers + count);
-    }
-    static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL resolve(VkDevice device, const char* name) {
-        if (std::strcmp(name, "vkAllocateCommandBuffers") == 0) return reinterpret_cast<PFN_vkVoidFunction>(allocateBuffers);
-        if (std::strcmp(name, "vkFreeCommandBuffers") == 0) return reinterpret_cast<PFN_vkVoidFunction>(freeBuffers);
-        return active->resolver(device, name);
-    }
-    Context& context;
-    PFN_vkGetDeviceProcAddr resolver;
-    VkCommandPool pool = VK_NULL_HANDLE;
-    std::vector<VkCommandBuffer> retained;
-    std::uint32_t reused = 0;
-    const MockNativeProcScope natives{resolve};
-    static inline CommandBufferReuse* active = nullptr;
-};
-
 void graphicsStateTests(const Device& device) {
     using namespace CommandStateLog;
     const bool suppressing = std::getenv("APS5_NO_STATE_SUPPRESSION") == nullptr;
@@ -12936,15 +12887,11 @@ void graphicsStateTests(const Device& device) {
     const auto full = stateTrackedDrawLines(first);
     const auto none = [&](VkPipeline pipeline) { return suppressing ? std::vector<std::string>{} : stateTrackedDrawLines(pipeline); };
     {
-        CommandBufferReuse reuse(context);
         Recorder recorder(context);
-        VkCommandBuffer previous = VK_NULL_HANDLE;
         for (std::uint32_t round = 0; round < 3; ++round) {
             drawn(recorder, first);
             const auto commands = recorder.Commands();
             Require(recorder.GraphicsState().Commands() == commands, "the recorder's graphics state records into another command buffer");
-            if (round != 0) Require(commands == previous && reuse.Reused() == round, "the reopened batch did not reuse its command buffer handle");
-            previous = commands;
             expectStateLog(full, "the first draw of batch " + std::to_string(round));
             drawn(recorder, first);
             expectStateLog(none(first), "an identical second draw of batch " + std::to_string(round));
@@ -12953,10 +12900,8 @@ void graphicsStateTests(const Device& device) {
         }
     }
     {
-        CommandBufferReuse reuse(context);
         Recorder recorder(context);
         drawn(recorder, first);
-        const auto abandoned = recorder.Commands();
         expectStateLog(full, "the draw before a failed submit");
         recorder.FailNextSubmitsForTest(1);
         bool failed = false;
@@ -12968,8 +12913,7 @@ void graphicsStateTests(const Device& device) {
         recorder.FailNextSubmitsForTest(0);
         Require(failed, "the injected submit failure did not surface");
         drawn(recorder, first);
-        Require(recorder.Commands() == abandoned && reuse.Reused() == 1, "the batch opened after the failed submit did not recycle the abandoned command buffer handle");
-        expectStateLog(full, "the first draw after a failed submit on a recycled command buffer handle");
+        expectStateLog(full, "the first draw after a failed submit");
         recorder.Submit();
         recorder.Sync();
     }

@@ -646,6 +646,8 @@
   "diagnosisMissingModule": "Modul lipsă: %@. Instalarea din nou a jocului ar putea remedia problema.",
   "diagnosisUnsupported": "Jocul a solicitat o funcție de sistem care nu este încă acceptată: %@",
   "diagnosisGpuLost": "GPU a încetat să mai răspundă.",
+  "diagnosisLoopGuard": "Unul dintre programele grafice ale jocului a rulat prea mult, așa că AnyPS5 a oprit jocul.",
+  "diagnosisGraphicsProgram": "AnyPS5 nu poate rula încă unul dintre programele grafice ale jocului.",
   "diagnosisOutOfMemory": "Jocului i s-a terminat memoria disponibilă.",
   "diagnosisEngineError": "Eroare de motor (engine): %@",
   "diagnosisCrashed": "Jocul s-a blocat (%@).",

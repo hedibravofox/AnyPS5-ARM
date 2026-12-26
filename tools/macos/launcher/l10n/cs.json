@@ -646,6 +646,8 @@
   "diagnosisMissingModule": "Chybějící modul: %@. Problém může vyřešit opětovná instalace hry.",
   "diagnosisUnsupported": "Hra vyžadovala systémovou funkci, která zatím není podporována: %@",
   "diagnosisGpuLost": "Aplikace GPU přestala reagovat.",
+  "diagnosisLoopGuard": "Jeden z grafických programů hry běžel příliš dlouho, proto AnyPS5 hru zastavil.",
+  "diagnosisGraphicsProgram": "AnyPS5 zatím neumí spustit jeden z grafických programů hry.",
   "diagnosisOutOfMemory": "Hře došla paměť.",
   "diagnosisEngineError": "Chyba enginu: %@",
   "diagnosisCrashed": "Hra spadla (%@).",

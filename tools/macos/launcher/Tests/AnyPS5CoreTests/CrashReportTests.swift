@@ -90,6 +90,59 @@ final class CrashReportTests: XCTestCase {
         XCTAssertEqual(Diagnosis.read(session: memory + "[gpu] host imports at shutdown: 12 imports\n"), .outOfMemory, "the shutdown summary alone is no normal exit")
     }
 
+    func testEveryLineOfALostDeviceIsRead() {
+        let lines = ["[gpu] driver failure: AGC graphics: vkQueueSubmit graphics: Vulkan result -4",
+                     "vkQueueSubmit: Vulkan result -4: queue",
+                     "Metal backend: the device is lost",
+                     "Metal submit queue: the device is lost: a command buffer outside the numbered submissions failed",
+                     "waiting for a presentation: the device is lost: no reason was reported",
+                     "[metal] a command buffer failed and the device is lost: Caused GPU Hang Error; semaphore waits 1, started on the GPU; encoders not reported",
+                     "[metal] encoding a submission failed and the device is lost: Metal backend: a submission that waits for a semaphore value a later submission signals is not implemented"]
+        for line in lines {
+            XCTAssertEqual(Diagnosis.read(session: "booting\n" + line + "\n[libc] abort() called from 0x1\n", crashReport: ips(pid: 1, signal: "SIGABRT")), .gpuLost, line)
+            XCTAssertEqual(Diagnosis.read(session: terminated(line)), .gpuLost, line)
+        }
+        for other in ["-3", "-40", "-1000069000"] {
+            XCTAssertEqual(Diagnosis.read(session: terminated("vkCreateImage: Vulkan result " + other)), .engineError("vkCreateImage: Vulkan result " + other))
+        }
+    }
+
+    func testTheLoopGuardIsItsOwnReason() {
+        let metal = "Metal loop guard: a shader loop passed the limit of 999 rounds (APS5_METAL_LOOP_GUARD) and was given up: compute program 0x102e88400, text 6fe5371fc157a782, loop 10 at line 555 of its Metal text. This is the limit, not a compared value; all results after it are void"
+        let split = "loop guard: the loop exit at pc 0x40 of shader 0x102e88400 ran past the limit of 4096 evaluations and was given up. This is the limit, not a compared value; all results after it are void"
+        for message in [metal, split] {
+            for session in ["[loop-guard] " + message + "\n", terminated(message), "[loop-guard] " + message + "\n" + terminated("Metal backend: the device is lost")] {
+                guard case .loopGuard(let found) = Diagnosis.read(session: session) else { return XCTFail(session) }
+                XCTAssertTrue(message.hasPrefix(found.dropLast()))
+            }
+        }
+        let earlier = "the Metal loop guard gave up a shader loop earlier"
+        for during in ["Metal submit queue", "waiting for a presentation"] {
+            XCTAssertEqual(Diagnosis.read(session: terminated(during + ": the device is lost: " + earlier)), .loopGuard(earlier))
+            guard case .loopGuard = Diagnosis.read(session: terminated(during + ": the device is lost: " + metal)) else { return XCTFail(during) }
+        }
+        XCTAssertNil(Diagnosis.read(session: "[loop-guard] a thread used at least 20000 of the 65536 rounds allowed\n"))
+    }
+
+    func testAGraphicsProgramThatCannotRunIsItsOwnReason() {
+        let program = "pixel program 3554ae1445d7911d at 0x242d88200 cannot run on Metal: in a rect-list pipeline: its pixel program reads barycentrics"
+        let message = "AnyPS5 cannot run one of the game's graphics programs yet: " + program
+        let session = "[gpu] driver failure: " + message + "\n[videoout] presentation failed: " + message + "\n" + terminated(message)
+        XCTAssertEqual(Diagnosis.read(session: session, crashReport: ips(pid: 1, signal: "SIGABRT")), .graphicsProgram(program))
+        XCTAssertEqual(Diagnosis.graphicsProgram(program).report, "Unsupported graphics program: " + program)
+    }
+
+    func testTheEnginesOwnTerminateLinesNameTheError() {
+        XCTAssertEqual(Diagnosis.read(session: terminated("std::bad_alloc")), .outOfMemory)
+        XCTAssertEqual(Diagnosis.read(session: terminated("sceExampleCall not implemented")), .unsupported("sceExampleCall"))
+        XCTAssertEqual(Diagnosis.read(session: terminated("AGC graphics: boom"), crashReport: ips(pid: 1, signal: "SIGABRT")), .engineError("AGC graphics: boom"))
+        XCTAssertEqual(Diagnosis.read(session: "terminate called after throwing an instance of 'Failure'\n", crashReport: ips(pid: 1, signal: "SIGABRT")), .crashed("EXC_BAD_ACCESS (SIGABRT)"))
+    }
+
+    private func terminated(_ message: String) -> String {
+        "terminate called after throwing an instance of 'std::runtime_error'\n  what():  " + message + "\n[translator] SIGABRT, backtrace:\n"
+    }
+
     func testACrashOrALostGPUCountsEvenAfterANormalExit() {
         let memory = "VK_ERROR_OUT_OF_DEVICE_MEMORY\n"
         let quit = "[exit] the game window was closed or the launcher asked the game to quit (code 0)\n"

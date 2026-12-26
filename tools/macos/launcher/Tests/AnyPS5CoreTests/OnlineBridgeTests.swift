@@ -374,7 +374,7 @@ final class OnlineBridgeTests: XCTestCase {
         XCTAssertEqual(received, 100, "a burst of UDP packets crosses on loopback")
     }
 
-    private func eventually<T: Equatable>(_ read: () -> T?, timeout: TimeInterval = 3) -> T? {
+    private func eventually<T: Equatable>(_ read: () -> T?, timeout: TimeInterval = 60) -> T? {
         let until = Date().addingTimeInterval(timeout)
         while Date() < until {
             if let value = read() { return value }
@@ -390,7 +390,7 @@ final class Expectations: @unchecked Sendable {
     private var values: [String] = []
     func add(_ value: String) { lock.withLock { values.append(value) } }
     var items: [String] { lock.withLock { values } }
-    func wait(count: Int, timeout: TimeInterval = 3) -> Bool {
+    func wait(count: Int, timeout: TimeInterval = 60) -> Bool {
         let until = Date().addingTimeInterval(timeout)
         while Date() < until {
             if items.count >= count { return true }

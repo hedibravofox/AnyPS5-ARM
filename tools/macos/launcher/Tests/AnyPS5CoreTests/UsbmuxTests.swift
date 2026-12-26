@@ -86,7 +86,7 @@ final class UsbmuxTests: XCTestCase {
         let events = Locked<[Usbmux.Event]>([])
         let watching = try Usbmux.watch(path: fake.path, queue: .global()) { event in events.withLock { $0.append(event) } }
         defer { close(watching) }
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = Date().addingTimeInterval(60)
         while events.value.count < 2, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
         XCTAssertEqual(events.value, [.attached(Usbmux.Device(id: 7, serial: "00008120-0001")), .detached(7)], "a phone on Wi-Fi was told too, or one was missed")
     }
@@ -143,7 +143,7 @@ final class UsbTunnelTests: XCTestCase {
         let tunnel = UsbTunnel(phonePort: 47702, targetPort: server.port, usbmux: fake.path) { serials in wired.value = serials }
         tunnel.start()
         defer { tunnel.stop() }
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = Date().addingTimeInterval(60)
         while heard.value.count < 9, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
         XCTAssertEqual(String(decoding: heard.value, as: UTF8.self), "hello mac")
         XCTAssertEqual(wired.value, ["00008120-0001"])

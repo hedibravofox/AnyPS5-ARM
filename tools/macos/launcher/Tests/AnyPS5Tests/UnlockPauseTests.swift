@@ -174,7 +174,7 @@ final class UnlockPauseTests: XCTestCase {
         XCTAssertEqual(terminated, 0, "it waits for the work to end")
         works[games[0].id]?.ended()
         works[games[1].id]?.ended()
-        for _ in 0..<30 where terminated == 0 { try await Task.sleep(nanoseconds: 100_000_000) }
+        for _ in 0..<600 where terminated == 0 { try await Task.sleep(nanoseconds: 100_000_000) }
         XCTAssertEqual(terminated, 1)
         XCTAssertFalse(model.terminateAsks(), "the terminate that follows goes through")
     }

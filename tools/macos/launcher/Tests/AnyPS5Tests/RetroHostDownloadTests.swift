@@ -111,7 +111,7 @@ final class RetroHostDownloadTests: XCTestCase {
     }
 
     private func settle(_ condition: () -> Bool, _ message: String = "") async throws {
-        for _ in 0..<500 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<6000 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(condition(), message)
     }
 

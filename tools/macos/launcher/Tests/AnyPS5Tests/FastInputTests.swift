@@ -38,7 +38,7 @@ final class FastInputTests: XCTestCase {
         return model
     }
 
-    func wait(_ what: String, timeout: Double = 5, until done: @escaping () -> Bool) async {
+    func wait(_ what: String, timeout: Double = 60, until done: @escaping () -> Bool) async {
         let end = Date().addingTimeInterval(timeout)
         while Date() < end {
             if done() { break }

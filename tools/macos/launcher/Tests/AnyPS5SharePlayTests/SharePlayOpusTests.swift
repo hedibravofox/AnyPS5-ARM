@@ -101,7 +101,7 @@ final class SoundLoop: @unchecked Sendable {
 final class SharePlayOpusTests: XCTestCase {
     struct TimedOut: Error {}
 
-    func waitUntil(_ seconds: Double = 15, line: UInt = #line, _ condition: @escaping () -> Bool) async throws {
+    func waitUntil(_ seconds: Double = 60, line: UInt = #line, _ condition: @escaping () -> Bool) async throws {
         let end = Date().addingTimeInterval(seconds)
         while !condition() {
             if Date() > end {

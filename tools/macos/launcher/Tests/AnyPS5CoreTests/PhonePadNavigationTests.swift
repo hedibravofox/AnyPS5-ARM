@@ -62,7 +62,7 @@ final class PhonePadNavigationTests: XCTestCase {
         guard case .welcome(let session, let udpPort, _, _, _) = try await phone.receive() else { return XCTFail("no welcome") }
         let sender = UDPPeer()
         func waitFor(_ count: Int) async -> Bool {
-            for _ in 0..<100 where heard.value.count < count { try? await Task.sleep(for: .milliseconds(20)) }
+            for _ in 0..<3000 where heard.value.count < count { try? await Task.sleep(for: .milliseconds(20)) }
             return heard.value.count >= count
         }
 

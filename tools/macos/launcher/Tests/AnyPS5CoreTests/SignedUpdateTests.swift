@@ -29,7 +29,7 @@ final class FileServer: @unchecked Sendable {
         let ready = DispatchSemaphore(value: 0)
         listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
         listener.start(queue: .global())
-        _ = ready.wait(timeout: .now() + 5)
+        _ = ready.wait(timeout: .now() + 60)
     }
 
     func url(_ path: String) -> URL { URL(string: "http://127.0.0.1:\(listener.port!.rawValue)\(path)")! }

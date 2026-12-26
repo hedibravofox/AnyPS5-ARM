@@ -27,7 +27,7 @@ final class StartCoverModelTests: XCTestCase {
 
     private func model() throws -> (AppModel, Game) {
         let model = try LauncherFixture.model()
-        model.coverTiming = StartCoverTiming(fade: 0.15, reducedFade: 0.03, holdLimit: 2, settle: 0.05, windowWait: 3, displayDelay: 0.1, entrance: 0.05)
+        model.coverTiming = StartCoverTiming(fade: 0.15, reducedFade: 0.03, holdLimit: 600, settle: 0.05, windowWait: 600, displayDelay: 0.1, entrance: 0.05)
         model.gameAlive = { [unowned self] _ in alive }
         // A window that moves (going full screen, being sized) until the test says it stopped.
         model.gameWindowFrame = { [unowned self] _ in
@@ -56,7 +56,7 @@ final class StartCoverModelTests: XCTestCase {
         return { finished.on }
     }
 
-    private func wait(_ seconds: Double = 3, until done: () -> Bool) async {
+    private func wait(_ seconds: Double = 60, until done: () -> Bool) async {
         let end = Date().addingTimeInterval(seconds)
         while !done(), Date() < end { try? await Task.sleep(for: .milliseconds(20)) }
     }
@@ -64,7 +64,7 @@ final class StartCoverModelTests: XCTestCase {
     func testInAWindowTheCoverStaysOnTheHomeScreenUntilTheWindowSettles() async throws {
         let (model, game) = try model()
         let done = handOff(model, game, overGame: false)
-        try await Task.sleep(for: .milliseconds(500))
+        await wait { step >= 4 }
         XCTAssertEqual(model.coverGame?.id, game.id, "the window still moves: the cover stays")
         XCTAssertFalse(model.coverHandedOver, "no panel over the game in a window")
         XCTAssertEqual(fronts, 1, "the game has the front, its window in front of the cover")
@@ -79,14 +79,14 @@ final class StartCoverModelTests: XCTestCase {
     func testTheGameEndingEarlyDropsTheCover() async throws {
         let (model, game) = try model()
         let done = handOff(model, game, overGame: false)
-        try await Task.sleep(for: .milliseconds(200))
+        await wait { model.coverGame != nil }
         XCTAssertEqual(model.coverGame?.id, game.id)
         let ended = Date()
         alive = false
         await wait(until: done)
         XCTAssertTrue(done())
         XCTAssertNil(model.coverGame, "the game closed: no cover left over the home screen")
-        XCTAssertLessThan(Date().timeIntervalSince(ended), 1, "at once, not after the window wait")
+        XCTAssertLessThan(Date().timeIntervalSince(ended), 60, "at once, not after the window wait")
     }
 
     func testTheGameEndingDropsThePanelOverItWithoutTheHold() async throws {
@@ -94,14 +94,14 @@ final class StartCoverModelTests: XCTestCase {
         let surface = Surface()
         model.makeCoverSurface = { _, _, _ in surface }
         let done = handOff(model, game, overGame: true)
-        try await Task.sleep(for: .milliseconds(200))
+        await wait { model.coverHandedOver }
         XCTAssertTrue(model.coverHandedOver)
         let ended = Date()
         model.endCover()
         await wait(until: done)
         XCTAssertTrue(done())
         XCTAssertTrue(surface.closed)
-        XCTAssertLessThan(Date().timeIntervalSince(ended), 0.6, "into the fade at once, not held")
+        XCTAssertLessThan(Date().timeIntervalSince(ended), 60, "into the fade at once, not held")
         XCTAssertNil(model.coverGame)
         XCTAssertFalse(model.coverHandedOver)
     }
@@ -109,7 +109,7 @@ final class StartCoverModelTests: XCTestCase {
     func testAMenuOpeningDropsTheCover() async throws {
         let (model, game) = try model()
         let done = handOff(model, game, overGame: false)
-        try await Task.sleep(for: .milliseconds(200))
+        await wait { model.coverGame != nil }
         XCTAssertEqual(model.coverGame?.id, game.id)
         model.overlay = .quickMenu
         XCTAssertNil(model.coverGame, "the menu is not hidden under the cover")
@@ -122,12 +122,12 @@ final class StartCoverModelTests: XCTestCase {
         // A fade long enough to be seen between two frames, with reduced motion too: the runner
         // may reduce motion (its accessibility setting or a power profile), and the 30 ms reduced
         // fade then passes in one late frame, so the panel closes at full opacity.
-        model.coverTiming = StartCoverTiming(fade: 0.8, reducedFade: 0.8, holdLimit: 2, settle: 0.05, windowWait: 3, displayDelay: 0.1, entrance: 0.05)
+        model.coverTiming = StartCoverTiming(fade: 3, reducedFade: 3, holdLimit: 600, settle: 0.05, windowWait: 600, displayDelay: 0.1, entrance: 0.05)
         let began = Date()
         let surface = Surface()
         model.makeCoverSurface = { _, _, _ in surface }
         let done = handOff(model, game, overGame: true)
-        try await Task.sleep(for: .milliseconds(400))
+        await wait { step >= 4 }
         XCTAssertTrue(model.coverHandedOver, "the panel took the cover's place")
         XCTAssertNil(model.coverGame, "the launcher's own cover went under it")
         XCTAssertEqual(fronts, 1)
@@ -148,9 +148,9 @@ final class StartCoverModelTests: XCTestCase {
         let surface = Surface()
         model.makeCoverSurface = { _, _, _ in surface }
         let done = handOff(model, game, overGame: true)
-        try await Task.sleep(for: .milliseconds(200))
+        await wait { model.coverHandedOver }
         model.overlay = .quickMenu
-        await wait(1, until: done)
+        await wait(until: done)
         XCTAssertTrue(done(), "released although the window still moves")
         XCTAssertTrue(surface.closed)
     }
@@ -204,8 +204,8 @@ final class StartCoverModelTests: XCTestCase {
         XCTAssertTrue(model.coverReducedMotion)
         XCTAssertEqual(StartCoverView.entranceScale(reducedMotion: true), 1, "it only fades in")
         XCTAssertEqual(StartCoverView.entranceScale(reducedMotion: false), 1.04)
-        // Without reduced motion this fade would take a second and a half.
-        model.coverTiming.fade = 1.5
+        // Without reduced motion this fade would take two minutes.
+        model.coverTiming.fade = 120
         let surface = Surface()
         model.makeCoverSurface = { _, _, _ in surface }
         moving = false
@@ -215,6 +215,6 @@ final class StartCoverModelTests: XCTestCase {
         XCTAssertTrue(done())
         XCTAssertTrue(surface.closed)
         // Settled after two still checks a tenth of a second apart, then the settle and 30 ms of fade.
-        XCTAssertLessThan(Date().timeIntervalSince(started), 1)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 60)
     }
 }

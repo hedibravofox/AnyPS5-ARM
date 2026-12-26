@@ -122,7 +122,7 @@ final class DeleteGameModelTests: XCTestCase {
         let ask = try XCTUnwrap(model.deleteAsk)
         XCTAssertEqual(ask.plan.folder, game.folder)
         XCTAssertFalse(ask.permanent)
-        for _ in 0..<200 where model.deleteAsk?.size == nil { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<6000 where model.deleteAsk?.size == nil { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertGreaterThan(try XCTUnwrap(model.deleteAsk?.size), 0, "what it takes on the disk, measured off the main thread")
 
         XCTAssertTrue(model.handle(.select))

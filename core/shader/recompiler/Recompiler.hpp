@@ -1114,6 +1114,7 @@ struct RecompileResult : CompiledShaderArtifact, ShaderInvocation {
         };
         mix(MslModuleIdentity);
         mix(ModuleTraits());
+        if (facts.tessellationControlStride != 0u || facts.tessellationControlStrideLimit != 0u) mix(facts.tessellationControlStride | (static_cast<std::uint64_t>(facts.tessellationControlStrideLimit) << 32u));
         mix(specialization.size());
         for (const auto& constant : specialization) mix(constant.id | (static_cast<std::uint64_t>(constant.value) << 32u));
         mix(hostSubgroupSize | (fullSubgroups ? 0x10000u : 0u) | (functionLdsBuffer ? 0x20000u : 0u) | (meshWindowBuffer ? 0x40000u : 0u) | (splitStateLanes != 0u ? 0x80000u : 0u) | (static_cast<std::uint64_t>(workgroupMemoryDwords) << 32u));

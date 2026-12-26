@@ -2347,6 +2347,8 @@
   "settingsResetSection": "Pulihkan semua",
   "settingsResetSectionDetail": "Mengembalikan setiap tetapan dalam bahagian ini kepada lalainya.",
   "settingsResetSectionDone": "Tetapan dipulihkan kepada lalai",
+  "nativeStepTranslate": "Menterjemah seluruh permainan",
+  "nativeStepLink": "Memaut semula, terjemahan dikekalkan",
   "nativeInstallDetail": "Pemasangan membuat versi natif sekali sahaja untuk Mac ini, yang boleh mengambil masa kira-kira sejam bagi permainan besar. Simpanan anda disalin; versi lama dan simpanannya kekal seperti sedia ada.",
   "nativePlayOlder": "Main versi lama",
   "nativePlayOlderDetail": "Memulakan salinan yang dibuat dengan enjin lama, dengan simpanannya sendiri. Ia memerlukan Rosetta."

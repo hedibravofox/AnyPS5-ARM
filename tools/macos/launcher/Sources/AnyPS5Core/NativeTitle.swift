@@ -23,10 +23,31 @@ extension Toolkit {
 
     public static func isOlder(_ chosen: Toolkit?, than builtIn: Toolkit?) -> Bool { builtIn?.kind == .native && chosen?.kind == .rosetta }
 
+    var translatorOutput: TranslatorOutput? {
+        (try? String(contentsOf: translator.appendingPathComponent("output.txt"), encoding: .utf8)).flatMap(TranslatorOutput.init)
+    }
+
     func translatorDigest() throws -> String {
         let libraries = translator.appendingPathComponent("lib")
         let names = ((try? FileManager.default.contentsOfDirectory(atPath: libraries.path)) ?? []).sorted()
         return try FileDigest.of([translator.appendingPathComponent("aps5-translator")] + names.map { libraries.appendingPathComponent($0) })
+    }
+}
+
+struct TranslatorOutput: Equatable {
+    let version: String
+    let formerly: [String]
+
+    init?(_ text: String) {
+        var lines = text.components(separatedBy: "\n")
+        guard lines.popLast() == "", let version = lines.first else { return nil }
+        func matches(_ line: String, _ pattern: String) -> Bool { line.range(of: "\\A(?:\(pattern))\\z", options: .regularExpression) != nil }
+        let shared = matches(version, "output [1-9][0-9]*")
+        guard shared || (lines.count == 1 && matches(version, "output [0-9]+\\+[0-9a-f]{64}")) else { return nil }
+        let former = lines.dropFirst()
+        guard former.allSatisfy({ matches($0, "formerly [0-9a-f]{64}") }) else { return nil }
+        self.version = version
+        formerly = former.map { String($0.dropFirst("formerly ".count)) }
     }
 }
 
@@ -131,6 +152,7 @@ enum NativeSaves {
 
 extension Installer {
     static let translationKey = "translated-from.txt"
+    static let translatorKey = "translated-with.txt"
     static let linkKey = "linked-with.txt"
 
     public static func translation(for game: Game, root: URL) -> URL {
@@ -162,30 +184,54 @@ extension Installer {
 
         let inputs = work.appendingPathComponent("inputs")
         let elves = try fileManager.contentsOfDirectory(atPath: inputs.path).sorted().map { inputs.appendingPathComponent($0) }
-        let key = try FileDigest.of(elves) + " " + toolkit.translatorDigest()
+        let code = try FileDigest.of(elves)
+        let program = try toolkit.translatorDigest()
+        let output = toolkit.translatorOutput
+        let key = code + " " + (output?.version ?? program)
         let keyFile = work.appendingPathComponent(Installer.translationKey)
-        if (try? String(contentsOf: keyFile, encoding: .utf8)) != key {
-            for name in ["objects", "link", "logs", "translation.json", "translate-results.txt", Installer.linkKey] {
-                try? fileManager.removeItem(at: work.appendingPathComponent(name))
-            }
-            try key.write(to: keyFile, atomically: true, encoding: .utf8)
-        }
-
-        let linked = work.appendingPathComponent("link")
+        let programFile = work.appendingPathComponent(Installer.translatorKey)
         let linkKeyFile = work.appendingPathComponent(Installer.linkKey)
+        let partsFile = work.appendingPathComponent(TranslatedParts.listName)
+        let linked = work.appendingPathComponent("link")
         let linkKey = key + " " + toolkit.version
-        if (try? String(contentsOf: linkKeyFile, encoding: .utf8)) == linkKey, fileManager.fileExists(atPath: linked.appendingPathComponent("eboot").path) {
+        let earlier = try? String(contentsOf: keyFile, encoding: .utf8)
+        if earlier == key, (try? String(contentsOf: linkKeyFile, encoding: .utf8)) == linkKey, fileManager.fileExists(atPath: linked.appendingPathComponent("eboot").path) {
             log("\(game.titleID): the game's code and the engine are unchanged, the translated program is reused")
+            progress(.relink, 1)
             return linked
         }
-        try? fileManager.removeItem(at: linkKeyFile)
+
+        let finished = fileManager.fileExists(atPath: linkKeyFile.path) || fileManager.fileExists(atPath: partsFile.path)
+        let fits = earlier == key || (output?.formerly ?? []).contains { earlier == code + " " + $0 }
+        let sameProgram = earlier == key && (output == nil || (try? String(contentsOf: programFile, encoding: .utf8)) == program)
+        let kept = fits && finished && TranslatedParts.areWhole(in: work)
+        if kept {
+            log("\(game.titleID): the translated parts are kept, the game is only linked again")
+        } else if sameProgram && !finished {
+            log("\(game.titleID): the stopped translation goes on")
+            try TranslatedParts.removeDamaged(in: work)
+        } else {
+            log("\(game.titleID): " + (fits ? "the translated parts are incomplete or damaged, " : "") + "the game is translated in full")
+            for name in [Installer.linkKey, TranslatedParts.listName, "objects", "link", "logs", "translation.json", "translate-results.txt"] {
+                let item = work.appendingPathComponent(name)
+                if fileManager.fileExists(atPath: item.path) { try fileManager.removeItem(at: item) }
+            }
+        }
+        try program.write(to: programFile, atomically: true, encoding: .utf8)
+        if earlier != key { try key.write(to: keyFile, atomically: true, encoding: .utf8) }
+
+        let step = kept ? Step.link : .translate
+        progress(step, 0)
         let counted = Locked(TranslationProgress())
         try script(["translate", "--work", work.path, "--translator", toolkit.translator.path,
                     "--jobs", String(Installer.translationJobs(background: background)), "--min-free-gb", "5"]) { line in
-            if let fraction = counted.withLock({ $0.read(line) }) { self.progress(.relink, fraction * 0.95) }
+            if let fraction = counted.withLock({ $0.read(line) }), !kept { self.progress(step, fraction * 0.95) }
         }
+        if !kept || !fileManager.fileExists(atPath: partsFile.path) { try TranslatedParts.writeList(in: work) }
+        try? fileManager.removeItem(at: linkKeyFile)
         try script(["link", "--work", work.path, "--libs", toolkit.libraries.path, "--translator", toolkit.translator.path, "--host-abi", toolkit.callingTables.path])
         try linkKey.write(to: linkKeyFile, atomically: true, encoding: .utf8)
+        progress(step, 1)
         return linked
     }
 

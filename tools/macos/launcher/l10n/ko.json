@@ -2347,6 +2347,8 @@
   "settingsResetSection": "모두 복원",
   "settingsResetSectionDetail": "이 섹션의 모든 설정을 기본값으로 되돌립니다.",
   "settingsResetSectionDone": "설정을 기본값으로 복원했습니다",
+  "nativeStepTranslate": "게임 전체 번역 중",
+  "nativeStepLink": "다시 링크하는 중, 번역 유지",
   "nativeInstallDetail": "설치하면 이 Mac용 네이티브 버전을 한 번만 만들며, 큰 게임은 약 1시간이 걸릴 수 있습니다. 저장 데이터는 복사되고, 이전 버전과 그 저장 데이터는 그대로 유지됩니다.",
   "nativePlayOlder": "이전 버전 플레이",
   "nativePlayOlderDetail": "이전 엔진으로 만든 사본을 자체 저장 데이터로 시작합니다. Rosetta가 필요합니다."

@@ -2347,6 +2347,8 @@
   "settingsResetSection": "Återställ alla",
   "settingsResetSectionDetail": "Återställer varje inställning i det här avsnittet till standard.",
   "settingsResetSectionDone": "Inställningarna återställda till standard",
+  "nativeStepTranslate": "Översätter hela spelet",
+  "nativeStepLink": "Länkar igen, översättningen behålls",
   "nativeInstallDetail": "Installationen skapar den nativa versionen en gång för den här Mac-datorn, vilket kan ta ungefär en timme för ett stort spel. Dina sparfiler kopieras; den äldre versionen och dess sparfiler lämnas som de är.",
   "nativePlayOlder": "Spela den äldre versionen",
   "nativePlayOlderDetail": "Startar kopian som skapades med den äldre motorn, med dess egna sparfiler. Den behöver Rosetta."

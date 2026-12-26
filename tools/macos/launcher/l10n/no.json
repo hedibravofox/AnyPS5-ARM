@@ -2347,6 +2347,8 @@
   "settingsResetSection": "Gjenopprett alle",
   "settingsResetSectionDetail": "Setter alle innstillinger i denne delen tilbake til standard.",
   "settingsResetSectionDone": "Innstillinger gjenopprettet til standard",
+  "nativeStepTranslate": "Oversetter hele spillet",
+  "nativeStepLink": "Lenker på nytt, oversettelsen beholdes",
   "nativeInstallDetail": "Installasjonen lager den native versjonen én gang for denne Mac-en, noe som kan ta omtrent en time for et stort spill. Lagringene dine kopieres; den eldre versjonen og lagringene dens forblir som de er.",
   "nativePlayOlder": "Spill den eldre versjonen",
   "nativePlayOlderDetail": "Starter kopien som er laget med den eldre motoren, med sine egne lagringer. Den trenger Rosetta."

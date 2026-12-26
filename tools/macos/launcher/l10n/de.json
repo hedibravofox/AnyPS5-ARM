@@ -2347,6 +2347,8 @@
   "settingsResetSection": "Alle zurücksetzen",
   "settingsResetSectionDetail": "Setzt jede Einstellung in diesem Bereich auf ihren Standardwert zurück.",
   "settingsResetSectionDone": "Einstellungen auf Standardwerte zurückgesetzt",
+  "nativeStepTranslate": "Das ganze Spiel wird übersetzt",
+  "nativeStepLink": "Neu verknüpfen, Übersetzung bleibt",
   "nativeInstallDetail": "Beim Installieren wird die native Version einmalig für diesen Mac erstellt, was bei einem großen Spiel etwa eine Stunde dauern kann. Deine Spielstände werden kopiert; die ältere Version und ihre Spielstände bleiben unverändert.",
   "nativePlayOlder": "Ältere Version spielen",
   "nativePlayOlderDetail": "Startet die mit der älteren Engine erstellte Kopie mit ihren eigenen Spielständen. Sie braucht Rosetta."

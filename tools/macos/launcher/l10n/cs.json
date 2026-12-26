@@ -2347,6 +2347,8 @@
   "settingsResetSection": "Obnovit vše",
   "settingsResetSectionDetail": "Vrátí všechna nastavení v této části na výchozí hodnoty.",
   "settingsResetSectionDone": "Nastavení obnovena na výchozí",
+  "nativeStepTranslate": "Překládá se celá hra",
+  "nativeStepLink": "Nové sestavení, překlad zůstává",
   "nativeInstallDetail": "Instalace jednorázově vytvoří nativní verzi pro tento Mac, což může u velké hry trvat asi hodinu. Vaše uložené pozice se zkopírují; starší verze a její uložené pozice zůstanou beze změny.",
   "nativePlayOlder": "Hrát starší verzi",
   "nativePlayOlderDetail": "Spustí kopii vytvořenou starším enginem s jejími vlastními uloženými pozicemi. Potřebuje Rosettu."

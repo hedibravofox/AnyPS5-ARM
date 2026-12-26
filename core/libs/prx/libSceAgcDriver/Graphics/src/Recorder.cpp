@@ -26,7 +26,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
 #include "prx/libSceAgcDriver/Graphics/shaders/MeshArguments_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/StagingCopyBack_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/StagingCopyBackBound_msl.h"
@@ -1428,25 +1427,12 @@ Recorder::~Recorder() {
         std::lock_guard tableLock(labelTableMutex);
         if (labelTableOwner == this) labelTableOwner = nullptr;
     }
-    if (meshArgumentPipeline != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, meshArgumentPipeline, nullptr);
-    if (meshArgumentLayout != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, meshArgumentLayout, nullptr);
-    if (changedCopyPipeline != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, changedCopyPipeline, nullptr);
-    if (changedCopyLayout != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, changedCopyLayout, nullptr);
-    if (boundChangedCopyPipeline != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, boundChangedCopyPipeline, nullptr);
-    if (boundChangedCopyLayout != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, boundChangedCopyLayout, nullptr);
-    if (boundChangedCopySetLayout != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyDescriptorSetLayout>(context, "vkDestroyDescriptorSetLayout")(context.device, boundChangedCopySetLayout, nullptr);
     if (sampleCounterState > 0) {
         samplesPassed.store(SamplesTotal(), std::memory_order_release);
         if (samplePools != nullptr) std::static_pointer_cast<SamplePoolCache>(samplePools)->close();
         if (segmentPools != nullptr) std::static_pointer_cast<SamplePoolCache>(segmentPools)->close();
-        NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, samplePipeline, nullptr);
-        NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, sampleLayout, nullptr);
-        NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, dumpPipeline, nullptr);
-        NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, dumpLayout, nullptr);
         sampleCounter.reset();
     }
-    if (dispatchArgumentPipeline != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, dispatchArgumentPipeline, nullptr);
-    if (dispatchArgumentLayout != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, dispatchArgumentLayout, nullptr);
     for (const auto fence : spare) DestroyFence(context, fence);
     spare.clear();
     for (auto prologue : sparePrologues) NativeFunction<PFN_vkFreeCommandBuffers>(context, "vkFreeCommandBuffers")(context.device, context.pool, 1, &prologue);
@@ -2844,35 +2830,24 @@ void Recorder::EndGpuTiming(std::uint32_t index, std::uint64_t bytes) {
     WriteTimestamp(context, open->commands, open->queries, index * 2 + 1);
 }
 
-bool Recorder::RecordDispatchArguments(VkCommandBuffer commands, VkDeviceAddress source, VkDeviceAddress arguments, const std::array<std::uint32_t, 3>* threadGroup) {
-    constexpr std::uint32_t PushBytes = 48;
-    if (dispatchArgumentState == 0) {
-        dispatchArgumentState = -1;
-        VkShaderModule module = VK_NULL_HANDLE;
+const InternalCompute* Recorder::OptionalPass::For(const Context& context, const InternalComputeProgram& program, const char* fallback) {
+    if (!tried) {
+        tried = true;
         try {
-            const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, PushBytes};
-            VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-            layoutInfo.pushConstantRangeCount = 1;
-            layoutInfo.pPushConstantRanges = &push;
-            Check(NativeFunction<PFN_vkCreatePipelineLayout>(context, "vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &dispatchArgumentLayout), "vkCreatePipelineLayout dispatch arguments");
-            module = CreateInternalShader(context, DISPATCH_ARGUMENTS_MSL, {1, 1, 1}, "vkCreateShaderModule dispatch arguments");
-            VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-            pipelineInfo.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-            pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-            pipelineInfo.stage.module = module;
-            pipelineInfo.stage.pName = "main";
-            pipelineInfo.layout = dispatchArgumentLayout;
-            Check(NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &dispatchArgumentPipeline), "vkCreateComputePipelines dispatch arguments");
-            NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, module, nullptr);
-            dispatchArgumentState = 1;
+            pass.emplace(context, program);
         } catch (const std::exception& error) {
-            if (module != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, module, nullptr);
-            std::fprintf(stderr, "[gpu] indirect dispatches read their group counts unchecked: %s\n", error.what());
+            std::fprintf(stderr, "[gpu] %s: %s\n", fallback, error.what());
         }
     }
-    if (dispatchArgumentState < 0) return false;
+    return pass ? &*pass : nullptr;
+}
+
+bool Recorder::RecordDispatchArguments(VkCommandBuffer commands, VkDeviceAddress source, VkDeviceAddress arguments, const std::array<std::uint32_t, 3>* threadGroup) {
+    constexpr std::uint32_t PushBytes = 48;
+    const auto* pass = dispatchArgument.For(context, {.name = "dispatch arguments", .msl = DISPATCH_ARGUMENTS_MSL, .pushBytes = PushBytes}, "indirect dispatches read their group counts unchecked");
+    if (pass == nullptr) return false;
     recordBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-    context.BindComputePipeline(commands, dispatchArgumentPipeline);
+    pass->Bind(commands, {});
     const auto* limit = context.limits.maxComputeWorkGroupCount;
     struct {
         VkDeviceAddress source;
@@ -2882,8 +2857,7 @@ bool Recorder::RecordDispatchArguments(VkCommandBuffer commands, VkDeviceAddress
     } parameters{source, arguments, {limit[0], limit[1], limit[2], threadGroup != nullptr ? 1u : 0u}, {1u, 1u, 1u, 0u}};
     if (threadGroup != nullptr) std::copy(threadGroup->begin(), threadGroup->end(), parameters.group.begin());
     static_assert(sizeof(parameters) == PushBytes);
-    RecordPushConstants(context, commands, dispatchArgumentLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, PushBytes, &parameters);
-    RecordDispatch(context, commands, 1, 1, 1);
+    pass->Dispatch(commands, std::as_bytes(std::span(&parameters, 1)), 1, 1, 1);
     const VkPipelineStageFlags readers = VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | (threadGroup != nullptr ? VK_PIPELINE_STAGE_TRANSFER_BIT : 0u);
     const VkAccessFlags reads = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | (threadGroup != nullptr ? VK_ACCESS_TRANSFER_READ_BIT : 0u);
     recordBarrier(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, readers, VK_ACCESS_SHADER_WRITE_BIT, reads);
@@ -2961,44 +2935,15 @@ bool Recorder::gpuSampleCounter() {
     if (sampleCounterState != 0) return sampleCounterState > 0;
     sampleCounterState = -1;
     if (!context.bufferDeviceAddress) return false;
-    VkShaderModule module = VK_NULL_HANDLE;
     try {
         sampleCounter = std::make_unique<Buffer>(context, DumpListOffset + 16 * DumpFoldCapacity, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
         std::memset(sampleCounter->Bytes().data(), 0, sampleCounter->Bytes().size());
         const auto initial = samplesPassed.load(std::memory_order_acquire);
         std::memcpy(sampleCounter->Bytes().data(), &initial, sizeof(initial));
-        const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, SampleCounterPushBytes};
-        VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        layoutInfo.pushConstantRangeCount = 1;
-        layoutInfo.pPushConstantRanges = &push;
-        Check(NativeFunction<PFN_vkCreatePipelineLayout>(context, "vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &sampleLayout), "vkCreatePipelineLayout sample counter");
-        module = CreateInternalShader(context, SAMPLE_COUNTER_MSL, {1, 1, 1}, "vkCreateShaderModule sample counter");
-        VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        pipelineInfo.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-        pipelineInfo.stage.module = module;
-        pipelineInfo.stage.pName = "main";
-        pipelineInfo.layout = sampleLayout;
-        Check(NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &samplePipeline), "vkCreateComputePipelines sample counter");
-        NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, module, nullptr);
-        module = VK_NULL_HANDLE;
-        const VkPushConstantRange dumpPush{VK_SHADER_STAGE_COMPUTE_BIT, 0, SampleDumpPushBytes};
-        layoutInfo.pPushConstantRanges = &dumpPush;
-        Check(NativeFunction<PFN_vkCreatePipelineLayout>(context, "vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &dumpLayout), "vkCreatePipelineLayout sample dumps");
-        module = CreateInternalShader(context, SAMPLE_DUMPS_MSL, {1, 1, 1}, "vkCreateShaderModule sample dumps");
-        pipelineInfo.stage.module = module;
-        pipelineInfo.layout = dumpLayout;
-        Check(NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &dumpPipeline), "vkCreateComputePipelines sample dumps");
-        NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, module, nullptr);
-        module = VK_NULL_HANDLE;
+        InternalCompute counting(context, {.name = "sample counter", .msl = SAMPLE_COUNTER_MSL, .pushBytes = SampleCounterPushBytes});
+        sampleDumps.emplace(context, InternalComputeProgram{.name = "sample dumps", .msl = SAMPLE_DUMPS_MSL, .pushBytes = SampleDumpPushBytes});
+        sampleFold.emplace(std::move(counting));
     } catch (const std::exception& error) {
-        if (module != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, module, nullptr);
-        if (samplePipeline != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, samplePipeline, nullptr);
-        if (dumpLayout != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, dumpLayout, nullptr);
-        if (sampleLayout != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, sampleLayout, nullptr);
-        samplePipeline = VK_NULL_HANDLE;
-        dumpLayout = VK_NULL_HANDLE;
-        sampleLayout = VK_NULL_HANDLE;
         sampleCounter.reset();
         std::fprintf(stderr, "[gpu] occlusion counter dumps drain the device: %s\n", error.what());
         return false;
@@ -3196,7 +3141,7 @@ void Recorder::recordQueuedDumps(VkCommandBuffer commands, std::span<const Batch
 
 void Recorder::dispatchDumps(VkCommandBuffer commands, std::uint32_t firstDump, std::uint32_t dumps, std::uint32_t firstSegment, std::uint32_t lastSegment) {
     recordBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-    context.BindComputePipeline(commands, dumpPipeline);
+    sampleDumps->Bind(commands, {});
     struct {
         VkDeviceAddress counter;
         VkDeviceAddress list;
@@ -3207,14 +3152,12 @@ void Recorder::dispatchDumps(VkCommandBuffer commands, std::uint32_t firstDump, 
         std::uint32_t phase;
     } parameters{sampleCounter->DeviceAddress(), sampleCounter->DeviceAddress() + DumpListOffset, firstDump, dumps, firstSegment, lastSegment, 0u};
     static_assert(sizeof(parameters) == SampleDumpPushBytes);
-    RecordPushConstants(context, commands, dumpLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, SampleDumpPushBytes, &parameters);
-    RecordDispatch(context, commands, 1, 1, 1);
+    sampleDumps->Dispatch(commands, std::as_bytes(std::span(&parameters, 1)), 1, 1, 1);
     if (dumps == 0) return;
     const auto publish = [&](std::uint32_t phase) {
         recordBarrier(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT);
         parameters.phase = phase;
-        RecordPushConstants(context, commands, dumpLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, SampleDumpPushBytes, &parameters);
-        RecordDispatch(context, commands, 1, 1, 1);
+        sampleDumps->Dispatch(commands, std::as_bytes(std::span(&parameters, 1)), 1, 1, 1);
     };
     publish(1u);
     publish(2u);
@@ -3271,7 +3214,7 @@ void Recorder::foldSamples(Batch& batch, VkDeviceAddress target, std::uint32_t b
         done += count;
         const bool last = done == pendingSamples.size();
         recordBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-        context.BindComputePipeline(commands, samplePipeline);
+        sampleFold->Bind(commands, {});
         struct {
             VkDeviceAddress counter;
             VkDeviceAddress target;
@@ -3280,14 +3223,12 @@ void Recorder::foldSamples(Batch& batch, VkDeviceAddress target, std::uint32_t b
             std::uint32_t blocks;
         } parameters{sampleCounter->DeviceAddress(), target, count, last && target != 0 ? 1u : 0u, blocks};
         static_assert(offsetof(decltype(parameters), blocks) + sizeof(parameters.blocks) == SampleCounterPushBytes);
-        RecordPushConstants(context, commands, sampleLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, SampleCounterPushBytes, &parameters);
-        RecordDispatch(context, commands, 1, 1, 1);
+        sampleFold->Dispatch(commands, std::as_bytes(std::span(&parameters, 1)).first(SampleCounterPushBytes), 1, 1, 1);
         if (parameters.store == 1u) {
             const auto publish = [&](std::uint32_t store) {
                 recordBarrier(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT);
                 parameters.store = store;
-                RecordPushConstants(context, commands, sampleLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, SampleCounterPushBytes, &parameters);
-                RecordDispatch(context, commands, 1, 1, 1);
+                sampleFold->Dispatch(commands, std::as_bytes(std::span(&parameters, 1)).first(SampleCounterPushBytes), 1, 1, 1);
             };
             publish(3u);
             publish(2u);
@@ -3337,41 +3278,17 @@ bool Recorder::DumpSamples(VkDeviceAddress target, std::uint64_t address, std::u
 
 bool Recorder::RecordMeshArguments(VkCommandBuffer commands, VkDeviceAddress record, VkDeviceAddress arguments, std::span<const std::uint32_t, 8> rules) {
     constexpr std::uint32_t PushBytes = 48;
-    if (meshArgumentState == 0) {
-        meshArgumentState = -1;
-        VkShaderModule module = VK_NULL_HANDLE;
-        try {
-            const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, PushBytes};
-            VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-            layoutInfo.pushConstantRangeCount = 1;
-            layoutInfo.pPushConstantRanges = &push;
-            Check(NativeFunction<PFN_vkCreatePipelineLayout>(context, "vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &meshArgumentLayout), "vkCreatePipelineLayout mesh arguments");
-            module = CreateInternalShader(context, MESH_ARGUMENTS_MSL, {1, 1, 1}, "vkCreateShaderModule mesh arguments");
-            VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-            pipelineInfo.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-            pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-            pipelineInfo.stage.module = module;
-            pipelineInfo.stage.pName = "main";
-            pipelineInfo.layout = meshArgumentLayout;
-            Check(NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &meshArgumentPipeline), "vkCreateComputePipelines mesh arguments");
-            NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, module, nullptr);
-            meshArgumentState = 1;
-        } catch (const std::exception& error) {
-            if (module != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, module, nullptr);
-            std::fprintf(stderr, "[gpu] mesh indirect draws read their records on the CPU: %s\n", error.what());
-        }
-    }
-    if (meshArgumentState < 0) return false;
+    const auto* pass = meshArgument.For(context, {.name = "mesh arguments", .msl = MESH_ARGUMENTS_MSL, .pushBytes = PushBytes}, "mesh indirect draws read their records on the CPU");
+    if (pass == nullptr) return false;
     recordBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-    context.BindComputePipeline(commands, meshArgumentPipeline);
+    pass->Bind(commands, {});
     struct {
         VkDeviceAddress record;
         VkDeviceAddress arguments;
         std::array<std::uint32_t, 8> rules;
     } parameters{record, arguments, {rules[0], rules[1], rules[2], rules[3], rules[4], rules[5], rules[6], rules[7]}};
     static_assert(sizeof(parameters) == PushBytes);
-    RecordPushConstants(context, commands, meshArgumentLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, PushBytes, &parameters);
-    RecordDispatch(context, commands, 1, 1, 1);
+    pass->Dispatch(commands, std::as_bytes(std::span(&parameters, 1)), 1, 1, 1);
     recordBarrier(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_SHADER_READ_BIT);
     CountBarriers(CommandClass::Draw, 2);
     return true;
@@ -3380,33 +3297,10 @@ bool Recorder::RecordMeshArguments(VkCommandBuffer commands, VkDeviceAddress rec
 bool Recorder::RecordChangedCopy(VkCommandBuffer commands, VkDeviceAddress result, VkDeviceAddress snapshot, VkDeviceAddress target, std::uint32_t dwords, VkDeviceAddress counter) {
     constexpr std::uint32_t PushBytes = 40;
     constexpr std::uint32_t GroupSize = 64;
-    if (changedCopyState == 0) {
-        changedCopyState = -1;
-        VkShaderModule module = VK_NULL_HANDLE;
-        try {
-            const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, PushBytes};
-            VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-            layoutInfo.pushConstantRangeCount = 1;
-            layoutInfo.pPushConstantRanges = &push;
-            Check(NativeFunction<PFN_vkCreatePipelineLayout>(context, "vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &changedCopyLayout), "vkCreatePipelineLayout changed copy");
-            module = CreateInternalShader(context, STAGING_COPY_BACK_MSL, {64, 1, 1}, "vkCreateShaderModule changed copy");
-            VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-            pipelineInfo.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-            pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-            pipelineInfo.stage.module = module;
-            pipelineInfo.stage.pName = "main";
-            pipelineInfo.layout = changedCopyLayout;
-            Check(NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &changedCopyPipeline), "vkCreateComputePipelines changed copy");
-            NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, module, nullptr);
-            changedCopyState = 1;
-        } catch (const std::exception& error) {
-            if (module != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, module, nullptr);
-            std::fprintf(stderr, "[gpu] staged write-backs copy their whole ranges: %s\n", error.what());
-        }
-    }
-    if (changedCopyState < 0) return false;
+    const auto* pass = changedCopy.For(context, {.name = "changed copy", .msl = STAGING_COPY_BACK_MSL, .workgroup = {64, 1, 1}, .pushBytes = PushBytes}, "staged write-backs copy their whole ranges");
+    if (pass == nullptr) return false;
     static const bool alwaysCopy = std::getenv("APS5_CHANGED_COPY_ALWAYS") != nullptr;
-    context.BindComputePipeline(commands, changedCopyPipeline);
+    pass->Bind(commands, {});
     const auto dispatchLimit = static_cast<std::uint32_t>(std::min<std::uint64_t>(std::uint64_t{context.limits.maxComputeWorkGroupCount[0]} * GroupSize, std::numeric_limits<std::uint32_t>::max() - GroupSize));
     const auto perDispatch = dispatchLimit >= GroupSize ? dispatchLimit - dispatchLimit % GroupSize : dispatchLimit;
     for (std::uint32_t done = 0; done < dwords;) {
@@ -3420,8 +3314,7 @@ bool Recorder::RecordChangedCopy(VkCommandBuffer commands, VkDeviceAddress resul
             std::uint32_t always;
         } parameters{result + VkDeviceAddress{done} * 4u, snapshot + VkDeviceAddress{done} * 4u, target + VkDeviceAddress{done} * 4u, counter, count, alwaysCopy ? 1u : 0u};
         static_assert(sizeof(parameters) == PushBytes);
-        RecordPushConstants(context, commands, changedCopyLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, PushBytes, &parameters);
-        RecordDispatch(context, commands, (count + GroupSize - 1) / GroupSize, 1, 1);
+        pass->Dispatch(commands, std::as_bytes(std::span(&parameters, 1)), (count + GroupSize - 1) / GroupSize, 1, 1);
         done += count;
     }
     return true;
@@ -3438,71 +3331,30 @@ bool Recorder::RecordBoundChangedCopy(VkCommandBuffer commands, BoundWords resul
         std::uint32_t counting;
     };
     if (!context.pushDescriptors) return false;
-    if (boundChangedCopyState == 0) {
-        boundChangedCopyState = -1;
-        VkShaderModule module = VK_NULL_HANDLE;
-        try {
-            std::array<VkDescriptorSetLayoutBinding, 4> bindings{};
-            for (std::uint32_t binding = 0; binding < bindings.size(); ++binding) bindings[binding] = {binding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
-            VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-            setInfo.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-            setInfo.bindingCount = static_cast<std::uint32_t>(bindings.size());
-            setInfo.pBindings = bindings.data();
-            Check(NativeFunction<PFN_vkCreateDescriptorSetLayout>(context, "vkCreateDescriptorSetLayout")(context.device, &setInfo, nullptr, &boundChangedCopySetLayout), "vkCreateDescriptorSetLayout bound changed copy");
-            const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(Parameters)};
-            VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-            layoutInfo.setLayoutCount = 1;
-            layoutInfo.pSetLayouts = &boundChangedCopySetLayout;
-            layoutInfo.pushConstantRangeCount = 1;
-            layoutInfo.pPushConstantRanges = &push;
-            Check(NativeFunction<PFN_vkCreatePipelineLayout>(context, "vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &boundChangedCopyLayout), "vkCreatePipelineLayout bound changed copy");
-            module = CreateInternalShader(context, STAGING_COPY_BACK_BOUND_MSL, {64, 1, 1}, "vkCreateShaderModule bound changed copy");
-            VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-            pipelineInfo.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-            pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-            pipelineInfo.stage.module = module;
-            pipelineInfo.stage.pName = "main";
-            pipelineInfo.layout = boundChangedCopyLayout;
-            Check(NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &boundChangedCopyPipeline), "vkCreateComputePipelines bound changed copy");
-            NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, module, nullptr);
-            boundChangedCopyState = 1;
-        } catch (const std::exception& error) {
-            if (module != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, module, nullptr);
-            std::fprintf(stderr, "[gpu] staged write-backs do not bind their buffers: %s\n", error.what());
-        }
-    }
-    if (boundChangedCopyState < 0) return false;
+    constexpr std::array kinds{InternalBindingKind::StorageBuffer, InternalBindingKind::StorageBuffer, InternalBindingKind::StorageBuffer, InternalBindingKind::StorageBuffer};
+    const auto* pass = boundChangedCopy.For(context, {.name = "bound changed copy", .msl = STAGING_COPY_BACK_BOUND_MSL, .workgroup = {64, 1, 1}, .bindings = kinds, .pushBytes = sizeof(Parameters)}, "staged write-backs do not bind their buffers");
+    if (pass == nullptr) return false;
     const auto alignment = std::max<VkDeviceSize>(context.limits.minStorageBufferOffsetAlignment, sizeof(std::uint32_t));
     if (context.limits.maxStorageBufferRange <= alignment) return false;
     static const bool alwaysCopy = std::getenv("APS5_CHANGED_COPY_ALWAYS") != nullptr;
     const auto dispatchLimit = static_cast<std::uint32_t>(std::min<std::uint64_t>({std::uint64_t{context.limits.maxComputeWorkGroupCount[0]} * GroupSize, (context.limits.maxStorageBufferRange - alignment) / sizeof(std::uint32_t), std::numeric_limits<std::uint32_t>::max() - GroupSize}));
     const auto perDispatch = dispatchLimit >= GroupSize ? dispatchLimit - dispatchLimit % GroupSize : dispatchLimit;
-    context.BindComputePipeline(commands, boundChangedCopyPipeline);
     for (std::uint32_t done = 0; done < dwords;) {
         const auto count = std::min(dwords - done, perDispatch);
         const auto span = VkDeviceSize{count} * sizeof(std::uint32_t);
-        std::array<VkDescriptorBufferInfo, 4> infos{};
+        std::array<InternalBinding, 4> bound{};
         std::array<std::uint32_t, 3> bases{};
         const std::array<BoundWords, 3> words{result, snapshot, target};
         for (std::size_t index = 0; index < words.size(); ++index) {
             const auto offset = words[index].offset + VkDeviceSize{done} * sizeof(std::uint32_t);
-            const auto bound = offset / alignment * alignment;
-            infos[index] = {words[index].buffer, bound, offset - bound + span};
-            bases[index] = static_cast<std::uint32_t>((offset - bound) / sizeof(std::uint32_t));
+            const auto start = offset / alignment * alignment;
+            bound[index] = InternalBinding::Storage(words[index].buffer, start, offset - start + span);
+            bases[index] = static_cast<std::uint32_t>((offset - start) / sizeof(std::uint32_t));
         }
-        infos[3] = counter != VK_NULL_HANDLE ? VkDescriptorBufferInfo{counter, 0, sizeof(std::uint32_t)} : infos[0];
-        std::array<VkWriteDescriptorSet, 4> writes{};
-        for (std::uint32_t binding = 0; binding < writes.size(); ++binding) {
-            writes[binding] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            writes[binding].dstBinding = binding;
-            writes[binding].descriptorCount = 1;
-            writes[binding].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            writes[binding].pBufferInfo = &infos[binding];
-        }
-        RecordPushDescriptorSet(context, commands, VK_PIPELINE_BIND_POINT_COMPUTE, boundChangedCopyLayout, 0, static_cast<std::uint32_t>(writes.size()), writes.data());
+        bound[3] = counter != VK_NULL_HANDLE ? InternalBinding::Storage(counter, 0, sizeof(std::uint32_t)) : bound[0];
+        pass->Bind(commands, bound);
         const Parameters parameters{bases[0], bases[1], bases[2], count, alwaysCopy ? 1u : 0u, counter != VK_NULL_HANDLE ? 1u : 0u};
-        RecordPushConstants(context, commands, boundChangedCopyLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(parameters), &parameters);
-        RecordDispatch(context, commands, (count + GroupSize - 1) / GroupSize, 1, 1);
+        pass->Dispatch(commands, std::as_bytes(std::span(&parameters, 1)), (count + GroupSize - 1) / GroupSize, 1, 1);
         done += count;
     }
     return true;

@@ -4,8 +4,11 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/InternalDraw.hpp"
+#include <cstddef>
 #include <cstdint>
 #include <map>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -40,30 +43,21 @@ private:
     struct Slot {
         Surface stage;
         Surface upscaled;
-        VkDescriptorSet easuSet = VK_NULL_HANDLE;
-        VkDescriptorSet rcasSet = VK_NULL_HANDLE;
         std::vector<VkImageView> transient;
     };
 
-    VkPipeline pipeline(VkFormat format, Filter filter);
+    const Graphics::InternalDraw& pipeline(VkFormat format, Filter filter);
     void ensureSurface(Surface& surface, VkFormat format, VkExtent2D extent, VkImageUsageFlags usage);
     void releaseSurface(Surface& surface) noexcept;
     VkImageView createView(VkImage image, VkFormat format, VkImageUsageFlags usage) const;
     VkImageView transientView(Slot& slot, VkImage image, VkFormat format, VkImageLayout finalLayout);
-    void bindSource(VkDescriptorSet set, VkImageView view) const;
-    void draw(VkCommandBuffer commands, VkPipeline drawing, VkImageView destination, VkFormat format, VkExtent2D extent, VkDescriptorSet set, const void* parameters, std::uint32_t size) const;
+    void draw(VkCommandBuffer commands, const Graphics::InternalDraw& drawing, VkImageView destination, VkFormat format, VkExtent2D extent, VkImageView source, std::span<const std::byte> parameters) const;
     void release() noexcept;
 
     Graphics::Context context;
     float sharpness;
     VkSampler sampler = VK_NULL_HANDLE;
-    VkDescriptorSetLayout descriptorLayout = VK_NULL_HANDLE;
-    VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
-    VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
-    VkShaderModule vertex = VK_NULL_HANDLE;
-    VkShaderModule easu = VK_NULL_HANDLE;
-    VkShaderModule rcas = VK_NULL_HANDLE;
-    std::map<std::pair<VkFormat, Filter>, VkPipeline> pipelines;
+    std::map<std::pair<VkFormat, Filter>, Graphics::InternalDraw> pipelines;
     std::vector<Slot> slots;
 };
 

@@ -1,8 +1,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/ImageHandles.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/InternalDraw.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RenderCommands.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/ComputeCommands.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
@@ -16,149 +14,47 @@
 namespace AgcDriver::Graphics {
 namespace {
 
+constexpr std::array bindingKinds{InternalBindingKind::StorageBuffer};
+
 struct ColorUpload {
-    explicit ColorUpload(const Context& context) : context(context) {}
-    ~ColorUpload() {
-        if (pipeline) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, pipeline, nullptr);
-        if (fragment) NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, fragment, nullptr);
-        if (vertex) NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, vertex, nullptr);
-        DestroyImageView(context, view);
-        if (layout) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, layout, nullptr);
-        if (pool) NativeFunction<PFN_vkDestroyDescriptorPool>(context, "vkDestroyDescriptorPool")(context.device, pool, nullptr);
-        if (setLayout) NativeFunction<PFN_vkDestroyDescriptorSetLayout>(context, "vkDestroyDescriptorSetLayout")(context.device, setLayout, nullptr);
+    ColorUpload(const Context& context, VkImage image, VkFormat format, std::uint32_t samples, std::uint32_t elementBytes)
+        : context(context), drawing(context, {.name = "multisample color upload", .vertex = PRESENTATION_PASS_VERT_MSL, .fragment = MULTISAMPLE_UPLOAD_FRAG_MSL, .bindings = bindingKinds, .pushBytes = 4 * sizeof(std::uint32_t), .fragmentConstants = std::span(&elementBytes, 1), .color = format, .samples = samples, .perSample = true}) {
+        VkImageViewUsageCreateInfo usage{VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
+        usage.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        VkImageViewCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        info.pNext = &usage;
+        info.image = image;
+        info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        info.format = format;
+        info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        view = MakeImageView(context, info, "vkCreateImageView multisample color upload");
     }
+    ~ColorUpload() { DestroyImageView(context, view); }
+    ColorUpload(const ColorUpload&) = delete;
+    ColorUpload& operator=(const ColorUpload&) = delete;
 
     Context context;
+    InternalDraw drawing;
     VkImageView view = VK_NULL_HANDLE;
-    VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
-    VkDescriptorPool pool = VK_NULL_HANDLE;
-    VkPipelineLayout layout = VK_NULL_HANDLE;
-    VkShaderModule vertex = VK_NULL_HANDLE;
-    VkShaderModule fragment = VK_NULL_HANDLE;
-    VkPipeline pipeline = VK_NULL_HANDLE;
 };
-
-void createColorUploadView(ColorUpload& upload, VkImage image, VkFormat format) {
-    const auto& context = upload.context;
-    VkImageViewUsageCreateInfo usage{VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
-    usage.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-    VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    view.pNext = &usage;
-    view.image = image;
-    view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    view.format = format;
-    view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    upload.view = MakeImageView(context, view, "vkCreateImageView multisample color upload");
-}
-
-std::vector<VkDescriptorSet> createColorUploadSets(ColorUpload& upload, const Buffer& source, VkDeviceSize bytes, VkDeviceSize stride) {
-    const auto& context = upload.context;
-    const auto count = static_cast<std::uint32_t>((bytes + stride - 1) / stride);
-    const VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
-    VkDescriptorSetLayoutCreateInfo setLayout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    setLayout.bindingCount = 1;
-    setLayout.pBindings = &binding;
-    Check(NativeFunction<PFN_vkCreateDescriptorSetLayout>(context, "vkCreateDescriptorSetLayout")(context.device, &setLayout, nullptr, &upload.setLayout), "vkCreateDescriptorSetLayout multisample color upload");
-
-    const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, count};
-    VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pool.maxSets = count;
-    pool.poolSizeCount = 1;
-    pool.pPoolSizes = &size;
-    Check(NativeFunction<PFN_vkCreateDescriptorPool>(context, "vkCreateDescriptorPool")(context.device, &pool, nullptr, &upload.pool), "vkCreateDescriptorPool multisample color upload");
-    const std::vector<VkDescriptorSetLayout> layouts(count, upload.setLayout);
-    std::vector<VkDescriptorSet> sets(count);
-    VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    allocate.descriptorPool = upload.pool;
-    allocate.descriptorSetCount = count;
-    allocate.pSetLayouts = layouts.data();
-    Check(NativeFunction<PFN_vkAllocateDescriptorSets>(context, "vkAllocateDescriptorSets")(context.device, &allocate, sets.data()), "vkAllocateDescriptorSets multisample color upload");
-    for (std::uint32_t i = 0; i < count; ++i) {
-        const auto offset = VkDeviceSize{i} * stride;
-        const VkDescriptorBufferInfo buffer{source.Handle(), offset, (std::min(stride, bytes - offset) + 3u) & ~VkDeviceSize{3u}};
-        const VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sets[i], 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &buffer, nullptr};
-        NativeFunction<PFN_vkUpdateDescriptorSets>(context, "vkUpdateDescriptorSets")(context.device, 1, &write, 0, nullptr);
-    }
-    return sets;
-}
-
-void createColorUploadPipeline(ColorUpload& upload, VkFormat format, VkExtent2D extent, VkSampleCountFlagBits samples, std::uint32_t elementBytes) {
-    const auto& context = upload.context;
-    const VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4 * sizeof(std::uint32_t)};
-    VkPipelineLayoutCreateInfo layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    layout.setLayoutCount = 1;
-    layout.pSetLayouts = &upload.setLayout;
-    layout.pushConstantRangeCount = 1;
-    layout.pPushConstantRanges = &push;
-    Check(NativeFunction<PFN_vkCreatePipelineLayout>(context, "vkCreatePipelineLayout")(context.device, &layout, nullptr, &upload.layout), "vkCreatePipelineLayout multisample color upload");
-    upload.vertex = CreateInternalShader(context, PRESENTATION_PASS_VERT_MSL, {1, 1, 1}, "vkCreateShaderModule multisample color vertex", false);
-    upload.fragment = CreateInternalShader(context, MULTISAMPLE_UPLOAD_FRAG_MSL, {1, 1, 1}, "vkCreateShaderModule multisample color fragment", false);
-    const VkSpecializationMapEntry entry{0u, 0u, sizeof(elementBytes)};
-    const VkSpecializationInfo specialization{1u, &entry, sizeof(elementBytes), &elementBytes};
-    const std::array<VkPipelineShaderStageCreateInfo, 2> stages{{
-        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, upload.vertex, "main", nullptr},
-        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, upload.fragment, "main", &specialization},
-    }};
-    VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-    VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-    assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    const VkViewport rectangle{0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f};
-    VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-    viewport.viewportCount = 1;
-    viewport.pViewports = &rectangle;
-    viewport.scissorCount = 1;
-    const VkDynamicState scissor = VK_DYNAMIC_STATE_SCISSOR;
-    VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-    dynamic.dynamicStateCount = 1;
-    dynamic.pDynamicStates = &scissor;
-    VkPipelineRasterizationStateCreateInfo rasterization{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-    rasterization.lineWidth = 1.0f;
-    VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-    multisample.rasterizationSamples = samples;
-    multisample.sampleShadingEnable = VK_TRUE;
-    multisample.minSampleShading = 1.0f;
-    VkPipelineColorBlendAttachmentState color{};
-    color.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-    VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-    blend.attachmentCount = 1;
-    blend.pAttachments = &color;
-    VkPipelineRenderingCreateInfoKHR targets{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR};
-    targets.colorAttachmentCount = 1;
-    targets.pColorAttachmentFormats = &format;
-    VkGraphicsPipelineCreateInfo pipeline{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-    pipeline.pNext = &targets;
-    pipeline.stageCount = static_cast<std::uint32_t>(stages.size());
-    pipeline.pStages = stages.data();
-    pipeline.pVertexInputState = &input;
-    pipeline.pInputAssemblyState = &assembly;
-    pipeline.pViewportState = &viewport;
-    pipeline.pRasterizationState = &rasterization;
-    pipeline.pMultisampleState = &multisample;
-    pipeline.pColorBlendState = &blend;
-    pipeline.pDynamicState = &dynamic;
-    pipeline.layout = upload.layout;
-    Check(NativeFunction<PFN_vkCreateGraphicsPipelines>(context, "vkCreateGraphicsPipelines")(context.device, VK_NULL_HANDLE, 1, &pipeline, nullptr, &upload.pipeline), "vkCreateGraphicsPipelines multisample color upload");
-}
 
 }
 
 std::shared_ptr<void> RecordMultisampleColorUpload(const Context& context, VkCommandBuffer batchCommands, VkImage image, VkFormat format, VkExtent2D extent, std::uint32_t samples, std::uint32_t elementBytes, const Buffer& source, VkDeviceSize stride, Recorder* recorder) {
-    const auto sampleCount = static_cast<VkSampleCountFlagBits>(samples);
     const auto rowElements = std::uint64_t{extent.width} * samples;
     const auto elements = rowElements * extent.height;
     Require(elements <= std::numeric_limits<std::uint32_t>::max(), "multisample color upload exceeds the element limit");
     const auto bytes = elements * elementBytes;
-    auto upload = std::make_shared<ColorUpload>(context);
-    createColorUploadView(*upload, image, format);
-    const auto sets = createColorUploadSets(*upload, source, bytes, stride);
-    createColorUploadPipeline(*upload, format, extent, sampleCount, elementBytes);
+    const auto slices = (bytes + stride - 1) / stride;
+    const auto upload = std::make_shared<ColorUpload>(context, image, format, samples, elementBytes);
     const auto record = [&](CommandState& recording) {
         const auto commands = recording.Commands();
         RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_HOST_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
         const Metal::PassTarget color{upload->view, format, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE};
         RecordBeginPass(context, commands, {.width = extent.width, .height = extent.height, .samples = samples, .colors = std::span(&color, 1)});
-        recording.BindPipeline(context, upload->pipeline, CommandState::Mask(CommandState::Scissor));
-        for (std::size_t i = 0; i < sets.size(); ++i) {
+        upload->drawing.BindPipeline(context, recording);
+        recording.SetViewport(context, {0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f});
+        for (std::uint64_t i = 0; i < slices; ++i) {
             const auto first = i * stride / elementBytes;
             const auto count = std::min(stride / elementBytes, elements - first);
             const auto row = first / rowElements;
@@ -166,8 +62,9 @@ std::shared_ptr<void> RecordMultisampleColorUpload(const Context& context, VkCom
             const VkRect2D rect{{0, static_cast<std::int32_t>(row)}, {extent.width, static_cast<std::uint32_t>(lastRow - row)}};
             const std::array<std::uint32_t, 4> push{extent.width, samples, static_cast<std::uint32_t>(first), static_cast<std::uint32_t>(count)};
             recording.SetScissor(context, rect);
-            RecordBindDescriptorSets(context, commands, VK_PIPELINE_BIND_POINT_GRAPHICS, upload->layout, 0, 1, &sets[i], 0, nullptr);
-            RecordPushConstants(context, commands, upload->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), push.data());
+            const auto offset = i * stride;
+            upload->drawing.BindResources(commands, std::array{InternalBinding::Storage(source.Handle(), offset, (std::min(stride, bytes - offset) + 3u) & ~VkDeviceSize{3u})});
+            upload->drawing.Push(commands, std::as_bytes(std::span(push)));
             RecordDraw(context, commands, 3, 1, 0, 0);
         }
         RecordEndRenderPass(context, commands);

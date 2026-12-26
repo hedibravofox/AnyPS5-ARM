@@ -14770,17 +14770,10 @@ void commandStateTests() {
     stateLog.clear();
     statePipelines.clear();
     const auto commands = makeHandle<VkCommandBuffer>();
-    const auto pipeline = [&](std::size_t index) {
-        while (statePipelines.size() <= index) statePipelines.push_back(makeHandle<VkPipeline>());
-        return statePipelines[index];
-    };
     const auto tracked = CommandState::DynamicSlots(CommandStateLog::trackedDynamicStates);
     const std::array<VkDynamicState, 2> viewportScissor{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
     const auto fixed = CommandState::DynamicSlots(viewportScissor);
-    const std::array<VkDynamicState, 1> depthBiasEnable{VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE};
-    const auto biasEnableSlot = CommandState::DynamicSlots(depthBiasEnable);
-    Require(biasEnableSlot == CommandState::Mask(Slot::DepthBiasEnable), "the depth bias enable dynamic state mapped to another slot");
-    Require((tracked | biasEnableSlot) == (1u << CommandState::SlotCount) - 1u && (tracked & biasEnableSlot) == 0, "the tracked dynamic states and the depth bias enable do not cover every tracked slot");
+    Require(tracked == (1u << CommandState::SlotCount) - 1u, "the tracked dynamic states do not cover every tracked slot");
     Require(fixed == (CommandState::Mask(Slot::Viewport) | CommandState::Mask(Slot::Scissor)), "the viewport and scissor dynamic states mapped to other slots");
     const std::array<VkDynamicState, 2> unmodelled{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_LINE_WIDTH};
     bool rejected = false;
@@ -14790,6 +14783,18 @@ void commandStateTests() {
         rejected = true;
     }
     Require(rejected, "a dynamic state the tracker does not follow was accepted");
+    const std::array<VkDynamicState, 1> cullMode{VK_DYNAMIC_STATE_CULL_MODE};
+    rejected = false;
+    try {
+        CommandState::DynamicSlots(cullMode);
+    } catch (const std::runtime_error&) {
+        rejected = true;
+    }
+    Require(rejected, "a dynamic cull mode was accepted");
+    const auto pipeline = [&](std::size_t index) {
+        while (statePipelines.size() <= index) statePipelines.push_back(makeHandle<VkPipeline>());
+        return statePipelines[index];
+    };
     const auto pipelineA = pipeline(0);
     const auto pipelineB = pipeline(1);
     const auto pipelineC = pipeline(2);
@@ -14807,32 +14812,17 @@ void commandStateTests() {
     {
         CommandState tracker;
         tracker.Begin(commands);
-        for (const auto mode : {1u, 1u, 2u, 2u, 1u}) tracker.SetCullMode(context, mode);
-        expectStateLog({stateLine("cull", 1u), stateLine("cull", 2u), stateLine("cull", 1u)}, "unknown, unchanged and changed cull modes");
+        for (const auto maximum : {0.25f, 0.25f, 0.5f, 0.5f, 0.25f}) tracker.SetDepthBounds(context, 0.0f, maximum);
+        expectStateLog({stateLine("bounds", 0.0f, 0.25f), stateLine("bounds", 0.0f, 0.5f), stateLine("bounds", 0.0f, 0.25f)}, "unknown, unchanged and changed depth bounds");
         CommandState unsuppressed;
         unsuppressed.Begin(commands, false);
-        unsuppressed.SetCullMode(context, 1u);
-        unsuppressed.SetCullMode(context, 1u);
-        expectStateLog({stateLine("cull", 1u), stateLine("cull", 1u)}, "a tracker that does not suppress");
+        unsuppressed.SetDepthBounds(context, 0.0f, 0.25f);
+        unsuppressed.SetDepthBounds(context, 0.0f, 0.25f);
+        expectStateLog({stateLine("bounds", 0.0f, 0.25f), stateLine("bounds", 0.0f, 0.25f)}, "a tracker that does not suppress");
         tracker.Invalidate();
-        tracker.SetCullMode(context, 1u);
-        tracker.SetCullMode(context, 1u);
-        expectStateLog({stateLine("cull", 1u)}, "a cull mode after invalidation");
-    }
-
-    {
-        CommandState tracker;
-        tracker.Begin(commands);
-        tracker.BindPipeline(context, pipelineA, tracked | biasEnableSlot);
-        for (const auto enable : {1u, 1u, 0u, 0u}) tracker.SetDepthBiasEnable(context, enable);
-        tracker.BindPipeline(context, pipelineB, tracked | biasEnableSlot);
-        tracker.SetDepthBiasEnable(context, 0u);
-        Require(tracker.Known(Slot::DepthBiasEnable), "binding another pipeline with a dynamic depth bias enable forgot it");
-        tracker.BindPipeline(context, pipelineC, tracked);
-        Require(!tracker.Known(Slot::DepthBiasEnable), "binding a pipeline with a static depth bias enable kept it known");
-        tracker.BindPipeline(context, pipelineA, tracked | biasEnableSlot);
-        tracker.SetDepthBiasEnable(context, 0u);
-        expectStateLog({stateLine("bind", 0u, pipelineA), stateLine("biasenable", 1u), stateLine("biasenable", 0u), stateLine("bind", 0u, pipelineB), stateLine("bind", 0u, pipelineC), stateLine("bind", 0u, pipelineA), stateLine("biasenable", 0u)}, "depth bias enables across binds of pipelines that make it dynamic or static");
+        tracker.SetDepthBounds(context, 0.0f, 0.25f);
+        tracker.SetDepthBounds(context, 0.0f, 0.25f);
+        expectStateLog({stateLine("bounds", 0.0f, 0.25f)}, "depth bounds after invalidation");
     }
 
     {
@@ -14873,30 +14863,11 @@ void commandStateTests() {
         tracker.SetScissor(context, {{0, 0}, {640, 480}});
         tracker.SetScissor(context, {{0, 1}, {640, 480}});
         expectStateLog({stateLine("bounds", 0.0f, 1.0f), stateLine("bounds", -0.0f, 1.0f), stateLine("scissor", 0, 0, 640u, 480u), stateLine("scissor", 0, 1, 640u, 480u)}, "depth bounds and scissor rectangles");
-        tracker.SetFrontFace(context, VK_FRONT_FACE_CLOCKWISE);
-        tracker.SetFrontFace(context, VK_FRONT_FACE_CLOCKWISE);
-        tracker.SetFrontFace(context, VK_FRONT_FACE_COUNTER_CLOCKWISE);
-        for (const VkBool32 enable : {1u, 1u, 0u}) {
-            tracker.SetDepthTestEnable(context, enable);
-            tracker.SetDepthWriteEnable(context, enable);
-            tracker.SetDepthBoundsTestEnable(context, enable);
-            tracker.SetStencilTestEnable(context, enable);
-        }
-        tracker.SetDepthCompareOp(context, VK_COMPARE_OP_LESS);
-        tracker.SetDepthCompareOp(context, VK_COMPARE_OP_LESS);
-        tracker.SetDepthCompareOp(context, VK_COMPARE_OP_ALWAYS);
-        expectStateLog({stateLine("front", static_cast<std::uint32_t>(VK_FRONT_FACE_CLOCKWISE)), stateLine("front", static_cast<std::uint32_t>(VK_FRONT_FACE_COUNTER_CLOCKWISE)),
-                        stateLine("depthtest", 1u), stateLine("depthwrite", 1u), stateLine("boundstest", 1u), stateLine("stenciltest", 1u),
-                        stateLine("depthtest", 0u), stateLine("depthwrite", 0u), stateLine("boundstest", 0u), stateLine("stenciltest", 0u),
-                        stateLine("depthcompare", static_cast<std::uint32_t>(VK_COMPARE_OP_LESS)), stateLine("depthcompare", static_cast<std::uint32_t>(VK_COMPARE_OP_ALWAYS))}, "face, enable and compare state");
     }
 
     {
         CommandState tracker;
         tracker.Begin(commands);
-        const auto keep = static_cast<std::uint32_t>(VK_STENCIL_OP_KEEP);
-        const auto replace = static_cast<std::uint32_t>(VK_STENCIL_OP_REPLACE);
-        const auto always = static_cast<std::uint32_t>(VK_COMPARE_OP_ALWAYS);
         tracker.SetStencilReference(context, front, 4u);
         tracker.SetStencilReference(context, front, 4u);
         tracker.SetStencilReference(context, both, 4u);
@@ -14906,19 +14877,6 @@ void commandStateTests() {
         tracker.SetStencilReference(context, front, 4u);
         tracker.SetStencilReference(context, both, 4u);
         expectStateLog({stateLine("reference", static_cast<std::uint32_t>(front), 4u), stateLine("reference", static_cast<std::uint32_t>(back), 4u), stateLine("reference", static_cast<std::uint32_t>(both), 5u), stateLine("reference", static_cast<std::uint32_t>(front), 4u), stateLine("reference", static_cast<std::uint32_t>(back), 4u)}, "front and back stencil references");
-        tracker.SetStencilCompareMask(context, front, 0xffu);
-        tracker.SetStencilCompareMask(context, back, 0x0fu);
-        tracker.SetStencilCompareMask(context, both, 0x0fu);
-        tracker.SetStencilWriteMask(context, both, 0xffu);
-        tracker.SetStencilWriteMask(context, front, 0xffu);
-        tracker.SetStencilWriteMask(context, back, 0u);
-        expectStateLog({stateLine("comparemask", static_cast<std::uint32_t>(front), 0xffu), stateLine("comparemask", static_cast<std::uint32_t>(back), 0x0fu), stateLine("comparemask", static_cast<std::uint32_t>(front), 0x0fu), stateLine("writemask", static_cast<std::uint32_t>(both), 0xffu), stateLine("writemask", static_cast<std::uint32_t>(back), 0u)}, "front and back stencil masks");
-        tracker.SetStencilOp(context, front, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_REPLACE, VK_STENCIL_OP_KEEP, VK_COMPARE_OP_ALWAYS);
-        tracker.SetStencilOp(context, back, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_REPLACE, VK_STENCIL_OP_KEEP, VK_COMPARE_OP_ALWAYS);
-        tracker.SetStencilOp(context, both, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_REPLACE, VK_STENCIL_OP_KEEP, VK_COMPARE_OP_ALWAYS);
-        tracker.SetStencilOp(context, front, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_REPLACE, VK_STENCIL_OP_REPLACE, VK_COMPARE_OP_ALWAYS);
-        tracker.SetStencilOp(context, both, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_REPLACE, VK_STENCIL_OP_KEEP, VK_COMPARE_OP_ALWAYS);
-        expectStateLog({stateLine("stencilop", static_cast<std::uint32_t>(front), keep, replace, keep, always), stateLine("stencilop", static_cast<std::uint32_t>(back), keep, replace, keep, always), stateLine("stencilop", static_cast<std::uint32_t>(front), keep, replace, replace, always), stateLine("stencilop", static_cast<std::uint32_t>(front), keep, replace, keep, always)}, "front and back stencil operations");
     }
 
     {
@@ -14927,26 +14885,26 @@ void commandStateTests() {
         const VkViewport viewport{0.0f, 0.0f, 64.0f, 64.0f, 0.0f, 1.0f};
         tracker.BindPipeline(context, pipelineA, tracked);
         tracker.BindPipeline(context, pipelineA, tracked);
-        tracker.SetCullMode(context, 1u);
+        tracker.SetDepthBounds(context, 0.0f, 0.25f);
         tracker.SetViewport(context, viewport);
         tracker.BindPipeline(context, pipelineA, tracked);
-        expectStateLog({stateLine("bind", 0u, pipelineA), stateLine("cull", 1u), stateLine("viewport", 0.0f, 0.0f, 64.0f, 64.0f, 0.0f, 1.0f)}, "a repeated bind of a fully dynamic pipeline");
+        expectStateLog({stateLine("bind", 0u, pipelineA), stateLine("bounds", 0.0f, 0.25f), stateLine("viewport", 0.0f, 0.0f, 64.0f, 64.0f, 0.0f, 1.0f)}, "a repeated bind of a fully dynamic pipeline");
         tracker.BindPipeline(context, pipelineB, fixed);
         tracker.SetViewport(context, viewport);
-        Require(!tracker.Known(Slot::CullMode) && tracker.Known(Slot::Viewport) && tracker.BoundPipeline() == pipelineB, "binding a pipeline with static cull mode kept the cull mode known");
+        Require(!tracker.Known(Slot::DepthBounds) && tracker.Known(Slot::Viewport) && tracker.BoundPipeline() == pipelineB, "binding a pipeline with static depth bounds kept the depth bounds known");
         tracker.BindPipeline(context, pipelineA, tracked);
-        tracker.SetCullMode(context, 1u);
+        tracker.SetDepthBounds(context, 0.0f, 0.25f);
         tracker.SetViewport(context, viewport);
-        expectStateLog({stateLine("bind", 0u, pipelineB), stateLine("bind", 0u, pipelineA), stateLine("cull", 1u)}, "dynamic, static, dynamic pipelines");
+        expectStateLog({stateLine("bind", 0u, pipelineB), stateLine("bind", 0u, pipelineA), stateLine("bounds", 0.0f, 0.25f)}, "dynamic, static, dynamic pipelines");
         tracker.BindPipeline(context, pipelineC, fixed);
         tracker.BindPipeline(context, pipelineC, fixed);
         tracker.SetViewport(context, {0.0f, 0.0f, 32.0f, 64.0f, 0.0f, 1.0f});
         tracker.BindPipeline(context, pipelineC, fixed);
         expectStateLog({stateLine("bind", 0u, pipelineC), stateLine("viewport", 0.0f, 0.0f, 32.0f, 64.0f, 0.0f, 1.0f)}, "a static pipeline after a setter of its dynamic state");
-        tracker.SetCullMode(context, 2u);
+        tracker.SetDepthBounds(context, 0.0f, 0.5f);
         tracker.BindPipeline(context, pipelineC, fixed);
         tracker.BindPipeline(context, pipelineC, fixed);
-        expectStateLog({stateLine("cull", 2u), stateLine("bind", 0u, pipelineC)}, "a static pipeline after a setter of its static state");
+        expectStateLog({stateLine("bounds", 0.0f, 0.5f), stateLine("bind", 0u, pipelineC)}, "a static pipeline after a setter of its static state");
         tracker.BindPipeline(context, pipelineC, tracked);
         expectStateLog({stateLine("bind", 0u, pipelineC)}, "a handle bound with another dynamic state mask");
         tracker.Invalidate();
@@ -14964,18 +14922,18 @@ void commandStateTests() {
         CommandState tracker;
         tracker.Begin(commands);
         tracker.BindPipeline(context, pipelineA, tracked);
-        tracker.SetCullMode(context, 1u);
+        tracker.SetDepthBounds(context, 0.0f, 0.25f);
         tracker.Begin(commands);
-        Require(tracker.BoundPipeline() == VK_NULL_HANDLE && !tracker.Known(Slot::CullMode), "beginning the same command buffer again did not start a new recording");
+        Require(tracker.BoundPipeline() == VK_NULL_HANDLE && !tracker.Known(Slot::DepthBounds), "beginning the same command buffer again did not start a new recording");
         tracker.BindPipeline(context, pipelineA, tracked);
-        tracker.SetCullMode(context, 1u);
-        tracker.SetCullMode(context, 1u);
-        expectStateLog({stateLine("bind", 0u, pipelineA), stateLine("cull", 1u), stateLine("bind", 0u, pipelineA), stateLine("cull", 1u)}, "a reused command buffer handle");
+        tracker.SetDepthBounds(context, 0.0f, 0.25f);
+        tracker.SetDepthBounds(context, 0.0f, 0.25f);
+        expectStateLog({stateLine("bind", 0u, pipelineA), stateLine("bounds", 0.0f, 0.25f), stateLine("bind", 0u, pipelineA), stateLine("bounds", 0.0f, 0.25f)}, "a reused command buffer handle");
         const auto other = makeHandle<VkCommandBuffer>();
         tracker.Begin(other);
-        tracker.SetCullMode(context, 1u);
+        tracker.SetDepthBounds(context, 0.0f, 0.25f);
         Require(tracker.Commands() == other, "beginning another command buffer did not restart the tracker");
-        expectStateLog({stateLine("cull", 1u)}, "another command buffer");
+        expectStateLog({stateLine("bounds", 0.0f, 0.25f)}, "another command buffer");
     }
 
     {

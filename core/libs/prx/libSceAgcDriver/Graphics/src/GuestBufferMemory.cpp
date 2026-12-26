@@ -1,4 +1,3 @@
-#include "prx/libSceAgcDriver/Graphics/include/SyncObjects.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferCommands.hpp"
@@ -3520,8 +3519,6 @@ void runImportProbe(const Context& context, std::uint64_t base, std::uint64_t by
     HostImport import{base, bytes, VK_NULL_HANDLE, VK_NULL_HANDLE, 0};
     VkBuffer destination = VK_NULL_HANDLE;
     VkDeviceMemory destinationMemory = VK_NULL_HANDLE;
-    VkCommandBuffer commands[3]{};
-    VkFence fence = VK_NULL_HANDLE;
     bool submitted = false;
     const auto run = [&]() -> const char* {
         std::uint32_t quiet = 0;
@@ -3535,54 +3532,47 @@ void runImportProbe(const Context& context, std::uint64_t base, std::uint64_t by
         allocation.allocationSize = requirements.size;
         allocation.memoryTypeIndex = static_cast<std::uint32_t>(std::countr_zero(requirements.memoryTypeBits));
         if ((probe.result = AllocateBuffer(context, allocation, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, "host import probe", &destination, &destinationMemory)) != VK_SUCCESS) return "the destination buffer";
-        VkCommandBufferAllocateInfo allocate{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        allocate.commandPool = context.pool;
-        allocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        allocate.commandBufferCount = 3;
-        if ((probe.result = NativeFunction<PFN_vkAllocateCommandBuffers>(context, "vkAllocateCommandBuffers")(context.device, &allocate, commands)) != VK_SUCCESS) return "vkAllocateCommandBuffers";
-        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        if ((probe.result = NativeFunction<PFN_vkBeginCommandBuffer>(context, "vkBeginCommandBuffer")(commands[0], &begin)) != VK_SUCCESS) return "vkBeginCommandBuffer";
+        std::array<Metal::CommandList, 4> commands;
+        for (auto& list : commands) list.reset(Metal::MakeCommandList(context.device));
         const VkBufferCopy region{0, 0, bytes};
-        CopyBuffer(context, commands[0], import.buffer, destination, 1, &region);
-        if ((probe.result = NativeFunction<PFN_vkEndCommandBuffer>(context, "vkEndCommandBuffer")(commands[0])) != VK_SUCCESS) return "vkEndCommandBuffer";
-        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        if ((probe.result = NativeFunction<PFN_vkBeginCommandBuffer>(context, "vkBeginCommandBuffer")(commands[1], &begin)) != VK_SUCCESS) return "vkBeginCommandBuffer";
-        FillBuffer(context, commands[1], import.buffer, 0, bytes, 0x02020202u);
-        if ((probe.result = NativeFunction<PFN_vkEndCommandBuffer>(context, "vkEndCommandBuffer")(commands[1])) != VK_SUCCESS) return "vkEndCommandBuffer";
-        if ((probe.result = NativeFunction<PFN_vkBeginCommandBuffer>(context, "vkBeginCommandBuffer")(commands[2], &begin)) != VK_SUCCESS) return "vkBeginCommandBuffer";
-        FillBuffer(context, commands[2], import.buffer, 0, bytes, 0x05050505u);
-        if ((probe.result = NativeFunction<PFN_vkEndCommandBuffer>(context, "vkEndCommandBuffer")(commands[2])) != VK_SUCCESS) return "vkEndCommandBuffer";
-        if ((probe.result = CreateFence(context, false, fence)) != VK_SUCCESS) return "vkCreateFence";
-        const auto execute = [&](VkCommandBuffer buffer) -> const char* {
-            if ((probe.result = ResetFence(context, fence)) != VK_SUCCESS) return "vkResetFences";
-            VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-            submit.commandBufferCount = 1;
-            submit.pCommandBuffers = &buffer;
-            if ((probe.result = NativeFunction<PFN_vkQueueSubmit>(context, "vkQueueSubmit")(context.queue, 1, &submit, fence)) != VK_SUCCESS) return "vkQueueSubmit";
+        CopyBuffer(context, commands[0].get(), import.buffer, destination, 1, &region);
+        CopyBuffer(context, commands[1].get(), import.buffer, destination, 1, &region);
+        FillBuffer(context, commands[2].get(), import.buffer, 0, bytes, 0x02020202u);
+        FillBuffer(context, commands[3].get(), import.buffer, 0, bytes, 0x05050505u);
+        const auto execute = [&](const Metal::CommandList& list) -> const char* {
+            const VkCommandBuffer submission = list.get();
+            Metal::QueueSerial serial;
+            try {
+                serial = SubmitTracked(context.queue, std::span(&submission, 1));
+            } catch (const std::exception& error) {
+                std::fprintf(stderr, "[import] the import probe cannot submit: %s\n", error.what());
+                probe.result = VK_ERROR_DEVICE_LOST;
+                return "the submission";
+            }
             submitted = true;
-            if ((probe.result = WaitForFence(context, fence, 10'000'000'000ull)) != VK_SUCCESS) return "vkWaitForFences";
+            const auto outcome = Metal::WaitForSerial(context.queue, serial, 10'000'000'000ull);
+            probe.result = outcome == Metal::QueueWait::Reached ? VK_SUCCESS : outcome == Metal::QueueWait::TimedOut ? VK_TIMEOUT : VK_ERROR_DEVICE_LOST;
+            if (outcome != Metal::QueueWait::Reached) return "the wait for a submission";
             submitted = false;
             return nullptr;
         };
         if (const char* step = execute(commands[0])) return step;
         if (!collect(probe.writtenAfterSubmit)) return "the collect after the submission";
-        if (const char* step = execute(commands[0])) return step;
-        if (!collect(probe.writtenAfterSecondSubmit)) return "the collect after the second submission";
         if (const char* step = execute(commands[1])) return step;
+        if (!collect(probe.writtenAfterSecondSubmit)) return "the collect after the second submission";
+        if (const char* step = execute(commands[2])) return step;
         if (!collect(probe.writtenAfterFill)) return "the collect after the fill";
         *reinterpret_cast<volatile std::uint8_t*>(base) = 2;
         if (!collect(probe.writtenByCpu)) return "the collect after a CPU store";
         for (std::uint64_t offset = 0; offset < bytes; offset += 4096) reinterpret_cast<volatile std::uint8_t*>(base)[offset] = 4;
-        if (const char* step = execute(commands[2])) return step;
+        if (const char* step = execute(commands[3])) return step;
         for (std::uint64_t offset = 0; offset < bytes; offset += 4096) {
             if (reinterpret_cast<volatile std::uint8_t*>(base)[offset] != 5) ++probe.staleAfterFill;
         }
         return nullptr;
     };
     probe.failure = run();
-    if (submitted) NativeFunction<PFN_vkQueueWaitIdle>(context, "vkQueueWaitIdle")(context.queue);
-    if (fence != VK_NULL_HANDLE) DestroyFence(context, fence);
-    if (commands[0] != VK_NULL_HANDLE) NativeFunction<PFN_vkFreeCommandBuffers>(context, "vkFreeCommandBuffers")(context.device, context.pool, 3, commands);
+    if (submitted) Metal::WaitUntilIdle(context.queue);
     if (destination != VK_NULL_HANDLE) DestroyBuffer(context, destination);
     if (destinationMemory != VK_NULL_HANDLE) ReleaseMemory(context, destinationMemory);
     if (import.buffer != VK_NULL_HANDLE) destroyImport(context, import);

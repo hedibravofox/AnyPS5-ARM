@@ -41,22 +41,8 @@ public:
         Scissor,
         DepthBias,
         DepthBounds,
-        CullMode,
-        FrontFace,
-        DepthTest,
-        DepthWrite,
-        DepthCompare,
-        DepthBoundsTest,
-        StencilTest,
-        StencilOpFront,
-        StencilOpBack,
-        CompareMaskFront,
-        CompareMaskBack,
-        WriteMaskFront,
-        WriteMaskBack,
         ReferenceFront,
         ReferenceBack,
-        DepthBiasEnable,
         SlotCount
     };
     static constexpr std::uint32_t Mask(Slot slot) { return 1u << slot; }
@@ -77,27 +63,9 @@ public:
     void SetViewports(const Context& context, std::span<const VkViewport> viewports, std::span<const VkRect2D> scissors);
     void SetDepthBias(const Context& context, float constant, float clamp, float slope);
     void SetDepthBounds(const Context& context, float minimum, float maximum);
-    void SetCullMode(const Context& context, VkCullModeFlags mode);
-    void SetFrontFace(const Context& context, VkFrontFace face);
-    void SetDepthTestEnable(const Context& context, VkBool32 enable);
-    void SetDepthWriteEnable(const Context& context, VkBool32 enable);
-    void SetDepthCompareOp(const Context& context, VkCompareOp compare);
-    void SetDepthBoundsTestEnable(const Context& context, VkBool32 enable);
-    void SetStencilTestEnable(const Context& context, VkBool32 enable);
-    void SetStencilOp(const Context& context, VkStencilFaceFlags faces, VkStencilOp failOp, VkStencilOp passOp, VkStencilOp depthFailOp, VkCompareOp compareOp);
-    void SetStencilCompareMask(const Context& context, VkStencilFaceFlags faces, std::uint32_t mask);
-    void SetStencilWriteMask(const Context& context, VkStencilFaceFlags faces, std::uint32_t mask);
     void SetStencilReference(const Context& context, VkStencilFaceFlags faces, std::uint32_t reference);
-    void SetDepthBiasEnable(const Context& context, VkBool32 enable);
 
 private:
-    struct StencilOps {
-        VkStencilOp failOp;
-        VkStencilOp passOp;
-        VkStencilOp depthFailOp;
-        VkCompareOp compareOp;
-        bool operator==(const StencilOps&) const = default;
-    };
     void wrote(std::uint32_t slots) { valid |= slots & trackable; overwritten |= slots; }
     template<typename TValue, typename TEqual, typename TEmit>
     void apply(Slot slot, TValue CommandState::*field, const TValue& value, TEqual equal, TEmit emit);
@@ -115,18 +83,7 @@ private:
     VkRect2D scissor{};
     std::array<float, 3> depthBias{};
     std::array<float, 2> depthBounds{};
-    VkCullModeFlags cullMode = 0;
-    VkFrontFace frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-    VkBool32 depthTest = 0;
-    VkBool32 depthWrite = 0;
-    VkCompareOp depthCompare = VK_COMPARE_OP_NEVER;
-    VkBool32 depthBoundsTest = 0;
-    VkBool32 stencilTest = 0;
-    std::array<StencilOps, 2> stencilOps{};
-    std::array<std::uint32_t, 2> compareMasks{};
-    std::array<std::uint32_t, 2> writeMasks{};
     std::array<std::uint32_t, 2> references{};
-    VkBool32 depthBiasEnable = 0;
 };
 
 // Accumulates GPU work across guest commands so the CPU does not wait for each one. Dispatches and the

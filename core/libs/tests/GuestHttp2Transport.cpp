@@ -1,4 +1,5 @@
 #include <netinet/in.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <netdb.h>
@@ -41,6 +42,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -63,7 +65,7 @@ bool Throws(TCall call) {
     return false;
 }
 
-enum class Mode { Normal, Large, NoLength, Head, NotFound, Redirect, Auth, Reset, Truncate, Gzip, GzipSplit, GzipTruncated, GzipChecksum, GzipConcat, GzipLarge, GzipEmpty, GzipEmptyMembers, GzipLargeMembers, GzipHeaders, GzipHeaderChecksum, GzipSecondHeaderChecksum, GzipSecondChecksum, GzipSecondSize, GzipTrailingJunk, StallHandshake, StallHeaders, StallBody, NoAlpn, Informational, Trailers, StallUpload, Cookie, CookieFlood, RedirectOnce, GzipRedirectEmpty, GzipRedirectBody, CloseHandshake, AlertHandshake, Expired, GoAway, GoAwayLast, ResetCode, ResetBody, CloseHeaders, CloseBody, Http10, Http11, Http11Chunked, Http11Close, Http11Early, Http11Info, Http11Redirect, Http11StallHeaders, Http11StallBody, Http11BadLength, Http11Ambiguous, Http11Truncated, Http11TruncatedSplit, Http11BadChunk, Http11Gzip, Http11GzipChunked, Http11GzipClose, Http11GzipSplit, Http11GzipLarge, Http11GzipEmpty, Http11GzipMembers, Http11GzipHeaders, Http11GzipHeaderChecksum, Http11GzipSecondChecksum, Http11GzipTruncated, Http11GzipChecksum, Http11GzipStall, Http1GzipPlain, Http11HeadersClose, Http11ResponseClose, Http11ResponseReset, Http11StallRequest, Http11ChunkCut, Http11ChunkNoEnd, Http1Plain, EarlyFinal, EarlyReset, EarlyEmpty, EarlyLarge, EarlyResetIncomplete };
+enum class Mode { Normal, Large, NoLength, Head, NotFound, Redirect, Auth, Reset, Truncate, Gzip, GzipSplit, GzipTruncated, GzipChecksum, GzipConcat, GzipLarge, GzipEmpty, GzipEmptyMembers, GzipLargeMembers, GzipHeaders, GzipHeaderChecksum, GzipSecondHeaderChecksum, GzipSecondChecksum, GzipSecondSize, GzipTrailingJunk, StallHandshake, StallHeaders, StallBody, NoAlpn, Informational, Trailers, StallUpload, StallResponse, Cookie, CookieFlood, RedirectOnce, GzipRedirectEmpty, GzipRedirectBody, CloseHandshake, AlertHandshake, Expired, GoAway, GoAwayLast, ResetCode, ResetBody, CloseHeaders, CloseBody, Http10, Http11, Http11Chunked, Http11Close, Http11Early, Http11Info, Http11Redirect, Http11StallHeaders, Http11StallBody, Http11BadLength, Http11Ambiguous, Http11Truncated, Http11TruncatedSplit, Http11BadChunk, Http11Gzip, Http11GzipChunked, Http11GzipClose, Http11GzipSplit, Http11GzipLarge, Http11GzipEmpty, Http11GzipMembers, Http11GzipHeaders, Http11GzipHeaderChecksum, Http11GzipSecondChecksum, Http11GzipTruncated, Http11GzipChecksum, Http11GzipStall, Http1GzipPlain, Http11HeadersClose, Http11ResponseClose, Http11ResponseReset, Http11StallRequest, Http11ChunkCut, Http11ChunkNoEnd, Http1Plain, EarlyFinal, EarlyReset, EarlyEmpty, EarlyLarge, EarlyResetIncomplete };
 const char* Protocols[] = {"h2", nullptr};
 const char* Http1Protocols[] = {"http/1.1", nullptr};
 
@@ -300,6 +302,7 @@ private:
         Require(!responded, "one response per request");
         responded = true;
         if (mode == Mode::StallHeaders) { Stage(2); Stall(); return; }
+        if (mode == Mode::StallResponse) { Stage(2); Stall(); }
         if (mode == Mode::Reset) { Require(nghttp2_submit_rst_stream(session, 0, stream, NGHTTP2_REFUSED_STREAM) == 0, "server reset"); return; }
         if (mode == Mode::ResetCode) { Require(nghttp2_submit_rst_stream(session, 0, stream, configured.error) == 0, "server coded reset"); return; }
         if (mode == Mode::CloseHeaders) return;
@@ -1213,6 +1216,41 @@ void Http1ChunkWhitespace(int ssl) {
     Require(accepted == 9, "HTTP1 valid chunk extension whitespace rejected");
 }
 
+void StreamedUpload(int ssl) {
+    const std::pair<Mode, int> cases[] = {{Mode::Http11, 2}, {Mode::Normal, 3}};
+    std::string upload(8192 + 8192 + 412, 'u');
+    for (std::size_t index = 0; index < upload.size(); ++index) upload[index] = static_cast<char>('a' + index % 23);
+    for (const auto& [mode, version] : cases) {
+        for (const bool emptyFirst : {true, false}) {
+            std::fprintf(stderr, "streamed upload version %d empty first %d\n", version, emptyFirst ? 1 : 0);
+            Server server(mode);
+            Client client(ssl, 1, 0, version);
+            client.Create(server.Url(), "POST", upload.size());
+            if (emptyFirst) Require(sceHttp2SendRequest(client.request, nullptr, 0) == 0, "streamed upload empty first call");
+            std::array<char, 8192> piece{};
+            for (std::size_t done = 0; done < upload.size(); done += piece.size()) {
+                const std::size_t step = std::min(upload.size() - done, piece.size());
+                std::memcpy(piece.data(), upload.data() + done, step);
+                Require(sceHttp2SendRequest(client.request, piece.data(), step) == 0, "streamed upload piece");
+                piece.fill('?');
+            }
+            Response(client, 200);
+            server.Join();
+            Require(server.Upload() == upload, "streamed upload joined body");
+            Require(server.Headers().find("content-length")->second == std::to_string(upload.size()), "streamed upload declared length");
+        }
+    }
+    Client client(ssl);
+    client.Create("https://127.0.0.1:1/", "POST", 10);
+    Require(sceHttp2SendRequest(client.request, "abcd", 4) == 0, "piece before an abort");
+    Require(sceHttp2AbortRequest(client.request) == 0, "abort between pieces");
+    Require(sceHttp2SendRequest(client.request, "efgh", 4) == static_cast<int>(0x817b1080), "piece after an abort");
+    Client excess(ssl);
+    excess.Create("https://127.0.0.1:1/", "POST", 6);
+    Require(sceHttp2SendRequest(excess.request, "abcd", 4) == 0, "piece before an excess");
+    Require(Throws([&] { sceHttp2SendRequest(excess.request, "efgh", 4); }), "bytes past the declared length");
+}
+
 void Http1Transport(int ssl) {
     const std::pair<Mode, int> cases[] = {{Mode::Http10, 1}, {Mode::Http11, 2}, {Mode::Http11Chunked, 2}, {Mode::Http11Close, 2}, {Mode::Http1Plain, 2}, {Mode::Http1Plain, 3}};
     for (const auto& [mode, version] : cases) {
@@ -2007,6 +2045,672 @@ void GzipFailure(int ssl, Mode mode, const char* message) {
     server.Join();
 }
 
+using AsyncPhase = GuestSceHttp2Test::AsyncPhase;
+
+struct AsyncPhases {
+    int request;
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::array<bool, 12> blocked{};
+    std::array<unsigned, 12> seen{};
+    bool finished = false;
+
+    explicit AsyncPhases(int id) : request(id) {
+        GuestSceHttp2Test::SetAsyncPhaseHookForTests_nid_no_patch(Observe, this);
+    }
+    ~AsyncPhases() { GuestSceHttp2Test::SetAsyncPhaseHookForTests_nid_no_patch(nullptr, nullptr); }
+    static void Observe(int request, AsyncPhase phase, void* data) {
+        auto& self = *static_cast<AsyncPhases*>(data);
+        if (request != self.request) return;
+        const auto index = static_cast<std::size_t>(phase);
+        std::unique_lock lock(self.mutex);
+        ++self.seen[index];
+        self.changed.notify_all();
+        Require(self.changed.wait_for(lock, std::chrono::seconds(5), [&] { return !self.blocked[index]; }), "async phase release deadline");
+    }
+    void Block(AsyncPhase phase) {
+        std::lock_guard lock(mutex);
+        blocked[static_cast<std::size_t>(phase)] = true;
+    }
+    void Release(AsyncPhase phase) {
+        std::lock_guard lock(mutex);
+        blocked[static_cast<std::size_t>(phase)] = false;
+        changed.notify_all();
+    }
+    void Wait(AsyncPhase phase, unsigned count = 1) {
+        std::unique_lock lock(mutex);
+        Require(changed.wait_for(lock, std::chrono::seconds(5), [&] { return seen[static_cast<std::size_t>(phase)] >= count; }), "async phase entry deadline");
+    }
+    void Finish() {
+        std::lock_guard lock(mutex);
+        finished = true;
+        changed.notify_all();
+    }
+    void WaitPendingOrFinished() {
+        std::unique_lock lock(mutex);
+        Require(changed.wait_for(lock, std::chrono::seconds(5), [&] { return seen[static_cast<std::size_t>(AsyncPhase::WaitPending)] || finished; }), "resolved waiter decision deadline");
+        Require(!finished, "resolved waiter remains pending while deletion owes abort");
+    }
+};
+
+void AsyncDeletionPublicationRace(int ssl, AsyncPhase deletion = AsyncPhase::Deleting) {
+    std::fprintf(stderr, "HTTP2 resolved wait during deletion phase %d\n", static_cast<int>(deletion));
+    Server server(Mode::StallResponse);
+    Client client(ssl);
+    client.Create(server.Url());
+    Require(sceHttp2SendRequestAsync(client.request, nullptr, 0, nullptr, nullptr) == 0, "submit deletion-gap send");
+    server.WaitStage(2);
+    AsyncPhases phases(client.request);
+    phases.Block(AsyncPhase::WaitResolved);
+    phases.Block(deletion);
+    Http2AsyncResult completion{};
+    auto waiter = std::async(std::launch::async, [&] {
+        const int result = sceHttp2WaitAsync(client.request, &completion, nullptr, nullptr);
+        phases.Finish();
+        return result;
+    });
+    phases.Wait(AsyncPhase::WaitResolved);
+    auto deleting = std::async(std::launch::async, [&] { return sceHttp2DeleteRequest(client.request); });
+    phases.Wait(deletion);
+    server.Release();
+    phases.Wait(AsyncPhase::Completed);
+    phases.Release(AsyncPhase::WaitResolved);
+    phases.WaitPendingOrFinished();
+    phases.Release(deletion);
+    Require(deleting.wait_for(std::chrono::seconds(5)) == std::future_status::ready && deleting.get() == 0, "deletion publication completes");
+    Require(waiter.wait_for(std::chrono::seconds(5)) == std::future_status::ready && waiter.get() == 0, "resolved waiter receives deletion completion");
+    Require(completion.event_type == 0 && completion.req_id == client.request && completion.result == static_cast<int>(0x817b1080), "resolved waiter receives the send abort");
+    Require(sceHttp2WaitAsync(client.request, &completion, nullptr, nullptr) == static_cast<int>(0x817b1100), "deleted request stays invalid after the resolved wait");
+    server.Join();
+}
+
+void AsyncSubmissionDeletionRace(int ssl, std::string_view mode) {
+    std::fprintf(stderr, "HTTP2 submission registration after deletion: %.*s\n", static_cast<int>(mode.size()), mode.data());
+    Require(mode == "send" || mode == "read" || mode == "offline", "known submission race mode");
+    Client client(ssl);
+    std::unique_ptr<Server> server;
+    if (mode == "read") {
+        server = std::make_unique<Server>(Mode::Normal);
+        client.Create(server->Url());
+        Require(sceHttp2SendRequest(client.request, nullptr, 0) == 0, "prepare response before read registration race");
+        server->Join();
+    } else {
+        client.Create("https://127.0.0.1:1/");
+    }
+    const char* previous = std::getenv("APS5_NET_DISCONNECTED");
+    const bool hadPrevious = previous != nullptr;
+    const std::string saved = previous ? previous : "";
+    if (mode == "offline") {
+        Require(::setenv("APS5_NET_DISCONNECTED", "1", 1) == 0, "enable offline submission path");
+    }
+    AsyncPhases phases(client.request);
+    phases.Block(AsyncPhase::SubmissionResolved);
+    std::array<char, 8> buffer{};
+    auto submitting = std::async(std::launch::async, [&] {
+        return mode == "read" ? sceHttp2ReadDataAsync(client.request, buffer.data(), buffer.size(), nullptr, nullptr)
+            : sceHttp2SendRequestAsync(client.request, nullptr, 0, nullptr, nullptr);
+    });
+    phases.Wait(AsyncPhase::SubmissionResolved);
+    Require(sceHttp2DeleteRequest(client.request) == 0, "delete before async registration");
+    phases.Release(AsyncPhase::SubmissionResolved);
+    Require(submitting.wait_for(std::chrono::seconds(5)) == std::future_status::ready, "submission rejection deadline");
+    Require(submitting.get() == static_cast<int>(0x817b1100), "submission after deletion returns invalid ID");
+    Require(buffer == std::array<char, 8>{}, "rejected read leaves its buffer untouched");
+    if (mode == "offline") {
+        Require((hadPrevious ? ::setenv("APS5_NET_DISCONNECTED", saved.c_str(), 1) : ::unsetenv("APS5_NET_DISCONNECTED")) == 0, "restore offline state");
+    }
+}
+
+void AsyncWorkerStartFailure(int ssl, bool read) {
+    std::fprintf(stderr, "HTTP2 async worker start failure read %d\n", read ? 1 : 0);
+    Server server(Mode::Normal);
+    Client client(ssl);
+    client.Create(server.Url());
+    if (read) {
+        Require(sceHttp2SendRequest(client.request, nullptr, 0) == 0, "prepare response before read worker failure");
+        server.Join();
+    }
+    std::array<char, 64> buffer{};
+    std::pair<int, unsigned> starts{client.request, 0};
+    GuestSceHttp2Test::SetAsyncPhaseHookForTests_nid_no_patch([](int request, AsyncPhase phase, void* data) {
+        auto& starts = *static_cast<std::pair<int, unsigned>*>(data);
+        if (request == starts.first && phase == AsyncPhase::WorkerStarting) {
+            ++starts.second;
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        }
+    }, &starts);
+    bool failed = false;
+    try {
+        if (read) sceHttp2ReadDataAsync(client.request, buffer.data(), buffer.size(), nullptr, nullptr);
+        else sceHttp2SendRequestAsync(client.request, nullptr, 0, nullptr, nullptr);
+    } catch (const std::system_error& error) {
+        failed = error.code() == std::make_error_code(std::errc::resource_unavailable_try_again);
+    }
+    GuestSceHttp2Test::SetAsyncPhaseHookForTests_nid_no_patch(nullptr, nullptr);
+    Require(failed && starts.second == 1, "worker start failure reaches the submitting caller");
+    Require(buffer == std::array<char, 64>{}, "failed worker leaves its read buffer untouched");
+    Http2AsyncResult completion{};
+    completion.req_id = -1;
+    std::uint32_t timeout = 0;
+    Require(sceHttp2WaitAsync(client.request, &completion, &timeout, nullptr) == static_cast<int>(0x817b1065), "failed worker leaves no in-flight operation");
+    Require(timeout == 0 && completion.req_id == -1, "failed worker poll leaves its outputs untouched");
+    Require(sceHttp2WaitAsync(client.request, &completion, nullptr, nullptr) == static_cast<int>(0x817b1065), "failed worker leaves no blocking wait");
+    const int submitted = read ? sceHttp2ReadDataAsync(client.request, buffer.data(), buffer.size(), nullptr, nullptr)
+        : sceHttp2SendRequestAsync(client.request, nullptr, 0, nullptr, nullptr);
+    Require(submitted == 0, "submission succeeds after worker failure");
+    Require(sceHttp2WaitAsync(client.request, &completion, nullptr, nullptr) == 0, "completion after worker failure");
+    Require(completion.req_id == client.request && completion.event_type == (read ? 1 : 0) && completion.result == (read ? 13 : 0), "successful retry result after worker failure");
+    if (read) Require(std::string(buffer.data(), 13) == "response body", "successful read after worker failure");
+    else server.Join();
+}
+
+void Async(int ssl, bool zeroTimeout = false) {
+    std::fprintf(stderr, "HTTP2 async scenario zero timeout %d\n", zeroTimeout);
+    Server server(Mode::Normal);
+    Client client(ssl);
+    client.Create(server.Url());
+    KernelEqueue eq = 0;
+    Require(sceKernelCreateEqueue(&eq, "http2-async") == 0, "async equeue");
+    Require(sceKernelAddUserEventEdge(eq, client.request) == 0, "async user event");
+    int tag = 0;
+    Http2AsyncOption option{};
+    option.equeue = eq;
+    option.user_event_id = client.request;
+    option.user_data = &tag;
+    Require(sceHttp2SendRequestAsync(client.request, nullptr, 0, &option, nullptr) == 0, "async send submission");
+    KernelEvent event{};
+    int count = 0;
+    const KernelUseconds timeout = 10000000;
+    Require(sceKernelWaitEqueue(eq, &event, 1, &count, &timeout) == 0 && count == 1, "async send event");
+    Require(event.ident == static_cast<std::uintptr_t>(client.request) && event.udata == &tag, "async send event payload");
+    std::uint32_t remaining = 0;
+    auto* completionTimeout = zeroTimeout ? &remaining : nullptr;
+    Http2AsyncResult result{};
+    Require(sceHttp2WaitAsync(client.request, &result, completionTimeout, nullptr) == 0, "async send completion");
+    Require(result.req_id == client.request && result.result == 0 && result.event_type == 0, "async send result");
+    std::array<char, 64> buffer{};
+    Http2AsyncOption readOption = option;
+    Require(sceHttp2ReadDataAsync(client.request, buffer.data(), buffer.size(), &readOption, nullptr) == 0, "async read submission");
+    count = 0;
+    Require(sceKernelWaitEqueue(eq, &event, 1, &count, &timeout) == 0 && count == 1, "async read event");
+    Require(event.ident == static_cast<std::uintptr_t>(client.request) && event.udata == &tag, "async read event payload");
+    Http2AsyncResult readResult{};
+    Require(sceHttp2WaitAsync(client.request, &readResult, completionTimeout, nullptr) == 0, "async read completion");
+    Require(readResult.req_id == client.request && readResult.result == 13 && readResult.event_type == 1, "async read result");
+    Require(std::string(buffer.data(), 13) == "response body", "async read body");
+    if (zeroTimeout) {
+        Require(remaining == 0, "completed poll changed zero timeout");
+    }
+    server.Join();
+    Require(server.Negotiated(), "async h2 ALPN");
+    Require(sceKernelDeleteUserEvent(eq, client.request) == 0, "delete async user event");
+    Require(sceKernelDeleteEqueue(eq) == 0, "delete async equeue");
+}
+
+void AsyncWithoutQueue(int ssl) {
+    std::fprintf(stderr, "HTTP2 async without a kernel queue scenario\n");
+    Server server(Mode::Normal);
+    Client client(ssl);
+    client.Create(server.Url());
+    Require(sceHttp2SendRequestAsync(client.request, nullptr, 0, nullptr, nullptr) == 0, "queueless async send submission");
+    Http2AsyncResult result{};
+    Require(sceHttp2WaitAsync(client.request, &result, nullptr, nullptr) == 0, "queueless async send completion");
+    Require(result.req_id == client.request && result.result == 0 && result.event_type == 0, "queueless async send result");
+    std::array<char, 64> buffer{};
+    Require(sceHttp2ReadDataAsync(client.request, buffer.data(), buffer.size(), nullptr, nullptr) == 0, "queueless async read submission");
+    Http2AsyncResult readResult{};
+    Require(sceHttp2WaitAsync(client.request, &readResult, nullptr, nullptr) == 0, "queueless async read completion");
+    Require(readResult.req_id == client.request && readResult.result == 13 && readResult.event_type == 1, "queueless async read result");
+    Require(std::string(buffer.data(), 13) == "response body", "queueless async read body");
+    server.Join();
+    Require(server.Negotiated(), "queueless async h2 ALPN");
+}
+
+void AsyncUnregisteredEvent(int ssl) {
+    std::fprintf(stderr, "HTTP2 async unregistered event scenario\n");
+    Server server(Mode::Normal);
+    Client client(ssl);
+    client.Create(server.Url());
+    KernelEqueue eq = 0;
+    Require(sceKernelCreateEqueue(&eq, "http2-async") == 0, "unregistered event equeue");
+    int tag = 0;
+    Http2AsyncOption option{};
+    option.equeue = eq;
+    option.user_event_id = client.request;
+    option.user_data = &tag;
+    Require(sceHttp2SendRequestAsync(client.request, nullptr, 0, &option, nullptr) == 0, "unregistered event send submission");
+    Http2AsyncResult result{};
+    Require(sceHttp2WaitAsync(client.request, &result, nullptr, nullptr) == 0, "unregistered event send completion");
+    Require(result.req_id == client.request && result.result == 0 && result.event_type == 0, "unregistered event send result");
+    std::array<char, 64> buffer{};
+    Require(sceHttp2ReadDataAsync(client.request, buffer.data(), buffer.size(), &option, nullptr) == 0, "unregistered event read submission");
+    Http2AsyncResult readResult{};
+    Require(sceHttp2WaitAsync(client.request, &readResult, nullptr, nullptr) == 0, "unregistered event read completion");
+    Require(readResult.req_id == client.request && readResult.result == 13 && readResult.event_type == 1, "unregistered event read result");
+    server.Join();
+    Require(sceKernelDeleteEqueue(eq) == 0, "delete unregistered event equeue");
+}
+
+struct AsyncQueue {
+    KernelEqueue eq = 0;
+    int tag = 0;
+    Http2AsyncOption option{};
+    explicit AsyncQueue(int request) {
+        Require(sceKernelCreateEqueue(&eq, "http2-async") == 0, "async equeue");
+        Require(sceKernelAddUserEventEdge(eq, request) == 0, "async user event");
+        option.equeue = eq;
+        option.user_event_id = request;
+        option.user_data = &tag;
+    }
+    AsyncQueue(const AsyncQueue&) = delete;
+    AsyncQueue& operator=(const AsyncQueue&) = delete;
+    ~AsyncQueue() {
+        Require(sceKernelDeleteUserEvent(eq, option.user_event_id) == 0, "delete async user event");
+        Require(sceKernelDeleteEqueue(eq) == 0, "delete async equeue");
+    }
+    void ExpectEvent() {
+        KernelEvent event{};
+        int count = 0;
+        const KernelUseconds timeout = 10000000;
+        Require(sceKernelWaitEqueue(eq, &event, 1, &count, &timeout) == 0 && count == 1, "async event");
+        Require(event.ident == static_cast<std::uintptr_t>(option.user_event_id) && event.udata == option.user_data, "async event payload");
+    }
+    void ExpectNoEvent() {
+        KernelEvent event{};
+        int count = 0;
+        const KernelUseconds timeout = 200000;
+        Require(sceKernelWaitEqueue(eq, &event, 1, &count, &timeout) != 0, "deleted request drops completion");
+    }
+};
+
+char* GuestTestPages(bool readOnly) {
+    const long size = sysconf(_SC_PAGESIZE);
+    Require(size > 0, "get page size");
+    const std::size_t pageSize = static_cast<std::size_t>(size);
+    void* memory = mmap(nullptr, pageSize * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    Require(memory != MAP_FAILED, "allocate guest test pages");
+    auto* bytes = static_cast<char*>(memory);
+    Require(mprotect(bytes + pageSize, pageSize, readOnly ? PROT_READ : PROT_NONE) == 0, "protect guest test page");
+    return bytes + pageSize;
+}
+
+void AsyncOptionalArguments(int ssl) {
+    std::fprintf(stderr, "HTTP2 async optional arguments scenario\n");
+    Server server(Mode::Normal);
+    Client client(ssl);
+    client.Create(server.Url());
+    AsyncQueue queue(client.request);
+    int opaque = 0;
+    Http2AsyncResult reserved{};
+    reserved.reserved = &opaque;
+    Require(sceHttp2WaitAsync(client.request, nullptr, nullptr, nullptr) == static_cast<int>(0x817B1225), "async null result");
+    Require(sceHttp2WaitAsync(client.request, &reserved, nullptr, nullptr) == static_cast<int>(0x817B11FE), "async reserved result");
+    Http2AsyncResult clean{};
+    Require(sceHttp2WaitAsync(client.request, &clean, nullptr, &opaque) == static_cast<int>(0x817B11FE), "async reserved wait argument");
+    auto* unreadableResult = reinterpret_cast<Http2AsyncResult*>(GuestTestPages(false));
+    Require(sceHttp2WaitAsync(client.request, unreadableResult, nullptr, nullptr) == static_cast<int>(0x817B1225), "async unreadable result");
+    uint32_t zeroTimeout = 0;
+    Http2AsyncResult polled{};
+    polled.req_id = -1;
+    Require(sceHttp2WaitAsync(client.request, &polled, &zeroTimeout, nullptr) == static_cast<int>(0x817B1065), "unsent zero wait reports no completion");
+    Require(zeroTimeout == 0, "unsent zero wait leaves the timeout at zero");
+    Require(polled.req_id == -1, "unsent zero wait leaves the result untouched");
+    uint32_t unsentTimeout = 5000000;
+    const auto unsentStarted = std::chrono::steady_clock::now();
+    Require(sceHttp2WaitAsync(client.request, &polled, &unsentTimeout, nullptr) == static_cast<int>(0x817B1065), "unsent wait reports no completion");
+    Require(std::chrono::steady_clock::now() - unsentStarted < std::chrono::milliseconds(200), "unsent wait returned late");
+    Require(unsentTimeout == 5000000, "unsent wait leaves the timeout unchanged");
+    Require(polled.req_id == -1, "unsent wait leaves the result untouched");
+    Require(sceHttp2WaitAsync(client.request, &polled, nullptr, nullptr) == static_cast<int>(0x817B1065), "unsent null wait reports no completion");
+    Require(polled.req_id == -1, "unsent null wait leaves the result untouched");
+    Require(Throws([&] { sceHttp2SendRequestAsync(client.request, nullptr, 0, &queue.option, &opaque); }), "async send with a trailing option is not implemented");
+    Require(sceHttp2SendRequestAsync(client.request, nullptr, 0, &queue.option, nullptr) == 0, "async optional submission");
+    queue.ExpectEvent();
+    Http2AsyncResult result{};
+    auto* unreadableTimeout = reinterpret_cast<uint32_t*>(GuestTestPages(false));
+    Require(sceHttp2WaitAsync(client.request, &result, unreadableTimeout, nullptr) == static_cast<int>(0x817B11FE), "async unreadable timeout");
+    auto* readOnlyResult = reinterpret_cast<Http2AsyncResult*>(GuestTestPages(true));
+    Require(sceHttp2WaitAsync(client.request, readOnlyResult, nullptr, nullptr) == static_cast<int>(0x817B1225), "async read-only result");
+    uint32_t queuedTimeout = 5000000;
+    Require(sceHttp2WaitAsync(client.request, &result, &queuedTimeout, nullptr) == 0, "async optional completion after failed stores");
+    Require(queuedTimeout == 5000000, "queued completion leaves the timeout unchanged");
+    Require(result.req_id == client.request && result.result == 0 && result.event_type == 0, "async optional result");
+    std::array<char, 64> buffer{};
+    Require(Throws([&] { sceHttp2ReadDataAsync(client.request, buffer.data(), buffer.size(), nullptr, &opaque); }), "async read with a trailing option is not implemented");
+    Require(sceHttp2ReadDataAsync(client.request, buffer.data(), buffer.size(), nullptr, nullptr) == 0, "async null kqueue read submission");
+    queue.ExpectNoEvent();
+    Http2AsyncResult readResult{};
+    Require(sceHttp2WaitAsync(client.request, &readResult, nullptr, nullptr) == 0, "async null kqueue read completion");
+    Require(readResult.req_id == client.request && readResult.result == 13 && readResult.event_type == 1, "async null kqueue read result");
+    Require(std::string(buffer.data(), 13) == "response body", "async null kqueue read body");
+    server.Join();
+    Require(server.Negotiated(), "async optional h2 ALPN");
+}
+
+void AsyncBlockingWait(int ssl) {
+    std::fprintf(stderr, "HTTP2 async blocking wait scenario\n");
+    Server server(Mode::StallResponse);
+    Client client(ssl);
+    client.Create(server.Url());
+    AsyncQueue queue(client.request);
+    Require(sceHttp2SendRequestAsync(client.request, nullptr, 0, &queue.option, nullptr) == 0, "async blocking submission");
+    uint32_t zeroTimeout = 0;
+    Http2AsyncResult polled{};
+    polled.req_id = -1;
+    Require(sceHttp2WaitAsync(client.request, &polled, &zeroTimeout, nullptr) == static_cast<int>(0x817B1079), "zero wait reports the pending timeout");
+    Require(zeroTimeout == 0, "zero wait leaves the timeout at zero");
+    Require(polled.req_id == -1, "zero wait leaves the result untouched");
+    uint32_t shortTimeout = 1;
+    Http2AsyncResult early{};
+    const auto expired = std::chrono::steady_clock::now();
+    Require(sceHttp2WaitAsync(client.request, &early, &shortTimeout, nullptr) == static_cast<int>(0x817B1079), "expired wait reports the timeout");
+    Require(std::chrono::steady_clock::now() - expired < std::chrono::milliseconds(200), "expired wait returned late");
+    Require(shortTimeout == 0, "expired wait clears the timeout");
+    AsyncPhases phases(client.request);
+    std::thread release([&] {
+        phases.Wait(AsyncPhase::WaitPending);
+        server.Release();
+    });
+    Http2AsyncResult result{};
+    Require(sceHttp2WaitAsync(client.request, &result, nullptr, nullptr) == 0, "null timeout waits for the completion");
+    release.join();
+    Require(result.req_id == client.request && result.result == 0 && result.event_type == 0, "async blocking result");
+    zeroTimeout = 0;
+    polled = {};
+    polled.req_id = -1;
+    Require(sceHttp2WaitAsync(client.request, &polled, &zeroTimeout, nullptr) == static_cast<int>(0x817B1065), "drained zero wait reports no completion");
+    Require(zeroTimeout == 0, "drained zero wait leaves the timeout at zero");
+    Require(polled.req_id == -1, "drained zero wait leaves the result untouched");
+    queue.ExpectEvent();
+}
+
+void AsyncOverallDeadline(int ssl) {
+    std::fprintf(stderr, "HTTP2 async overall deadline scenario\n");
+    Server server(Mode::StallResponse);
+    Client client(ssl);
+    client.Create(server.Url());
+    Require(sceHttp2SetTimeOut(client.request, 500000) == 0, "async overall deadline option");
+    AsyncQueue queue(client.request);
+    Require(sceHttp2SendRequestAsync(client.request, nullptr, 0, &queue.option, nullptr) == 0, "async overall deadline submission");
+    server.WaitStage(2);
+    uint32_t timeout = 1000000;
+    Http2AsyncResult waited{};
+    waited.req_id = -1;
+    const auto started = std::chrono::steady_clock::now();
+    Require(sceHttp2WaitAsync(client.request, &waited, &timeout, nullptr) == static_cast<int>(0x817b1079), "async overall deadline publishes no completion");
+    Require(std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(800), "async overall deadline kept the waiter until its timeout");
+    Require(waited.req_id == -1, "async overall deadline leaves the result untouched");
+    server.Release();
+    Http2AsyncResult result{};
+    Require(sceHttp2WaitAsync(client.request, &result, nullptr, nullptr) == 0, "async overall deadline completion after the response");
+    Require(result.req_id == client.request && result.result == 0 && result.event_type == 0, "async overall deadline result");
+    queue.ExpectEvent();
+    Require(server.Negotiated(), "async overall deadline h2 ALPN");
+}
+
+void AsyncDelete(int ssl, bool waiter) {
+    std::fprintf(stderr, "HTTP2 async delete scenario waiter %d\n", waiter ? 1 : 0);
+    Server server(Mode::StallHeaders);
+    Client client(ssl);
+    client.Create(server.Url());
+    AsyncQueue queue(client.request);
+    Require(sceHttp2SendRequestAsync(client.request, nullptr, 0, &queue.option, nullptr) == 0, "async delete submission");
+    server.WaitStage(2);
+    int waitResult = -1;
+    Http2AsyncResult completed{};
+    AsyncPhases phases(client.request);
+    std::thread waiting;
+    if (waiter) {
+        waiting = std::thread([&] {
+            uint32_t timeout = 4000000;
+            waitResult = sceHttp2WaitAsync(client.request, &completed, &timeout, nullptr);
+            Require(timeout != 0, "delete completion keeps the remaining timeout");
+        });
+        phases.Wait(AsyncPhase::WaitPending);
+    }
+    Require(sceHttp2DeleteRequest(client.request) == 0, "delete in-flight async request");
+    if (waiter) {
+        waiting.join();
+        Require(waitResult == 0, "deleted async wait returns a completion");
+        Require(completed.event_type == 0 && completed.req_id == client.request && completed.result == static_cast<int>(0x817b1080), "deleted async send completion");
+    }
+    server.Release();
+    server.Join();
+    queue.ExpectNoEvent();
+    Http2AsyncResult result{};
+    Require(sceHttp2WaitAsync(client.request, &result, nullptr, nullptr) == static_cast<int>(0x817b1100), "deleted async request stays invalid");
+}
+
+void AsyncDeleteRead(int ssl) {
+    std::fprintf(stderr, "HTTP2 async delete read scenario\n");
+    Server server(Mode::StallBody);
+    Client client(ssl);
+    client.Create(server.Url());
+    AsyncQueue queue(client.request);
+    Require(sceHttp2SendRequestAsync(client.request, nullptr, 0, &queue.option, nullptr) == 0, "async read delete submission");
+    Http2AsyncResult sent{};
+    Require(sceHttp2WaitAsync(client.request, &sent, nullptr, nullptr) == 0 && sent.req_id == client.request && sent.result == 0, "async read delete send completion");
+    queue.ExpectEvent();
+    server.WaitStage(2);
+    std::array<char, 64> buffer{};
+    Require(sceHttp2ReadDataAsync(client.request, buffer.data(), buffer.size(), &queue.option, nullptr) == 0, "async read delete read submission");
+    AsyncPhases phases(client.request);
+    int waitResult = -1;
+    Http2AsyncResult completed{};
+    std::thread waiting([&] {
+        waitResult = sceHttp2WaitAsync(client.request, &completed, nullptr, nullptr);
+    });
+    phases.Wait(AsyncPhase::WaitPending);
+    Require(sceHttp2DeleteRequest(client.request) == 0, "delete in-flight async read");
+    waiting.join();
+    Require(waitResult == 0, "deleted async read wait returns a completion");
+    Require(completed.event_type == 1 && completed.req_id == client.request && completed.result == static_cast<int>(0x817b1080), "deleted async read completion");
+    Require(buffer == std::array<char, 64>{}, "deleted read leaves the buffer untouched");
+    server.Release();
+    server.Join();
+    Require(buffer == std::array<char, 64>{}, "deleted read leaves the buffer untouched after release");
+    queue.ExpectNoEvent();
+    Http2AsyncResult result{};
+    Require(sceHttp2WaitAsync(client.request, &result, nullptr, nullptr) == static_cast<int>(0x817b1100), "deleted read request stays invalid");
+}
+
+void AsyncReceiveDeadlineIgnoresOverall(int ssl) {
+    std::fprintf(stderr, "HTTP2 async receive deadline with an ignored overall timeout scenario\n");
+    Server server(Mode::StallResponse);
+    Client client(ssl);
+    client.Create(server.Url());
+    Require(sceHttp2SetTimeOut(client.request, 500000) == 0, "shortened overall timeout option");
+    Require(sceHttp2SetRecvTimeOut(client.request, 1000000) == 0, "receive timeout option");
+    AsyncQueue queue(client.request);
+    const auto started = std::chrono::steady_clock::now();
+    Require(sceHttp2SendRequestAsync(client.request, nullptr, 0, &queue.option, nullptr) == 0, "receive deadline submission");
+    server.WaitStage(2);
+    Http2AsyncResult result{};
+    Require(sceHttp2WaitAsync(client.request, &result, nullptr, nullptr) == 0, "receive deadline completion");
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+    Require(elapsed >= std::chrono::milliseconds(800), "receive deadline kept the receive timeout");
+    Require(result.req_id == client.request && result.result == static_cast<int>(0x817b1222) && result.event_type == 0, "receive deadline result");
+    queue.ExpectEvent();
+    server.Release();
+    server.Join();
+    Require(server.Negotiated(), "receive deadline h2 ALPN");
+}
+
+void AsyncTwoWaiters(int ssl) {
+    std::fprintf(stderr, "HTTP2 async two-waiter scenario\n");
+    Server server(Mode::StallResponse);
+    Client client(ssl);
+    client.Create(server.Url());
+    AsyncQueue queue(client.request);
+    Require(sceHttp2SendRequestAsync(client.request, nullptr, 0, &queue.option, nullptr) == 0, "two-waiter submission");
+    server.WaitStage(2);
+    std::atomic<int> successes{0};
+    AsyncPhases phases(client.request);
+    std::promise<void> consumed;
+    auto completion = consumed.get_future();
+    int codes[2] = {-1, -1};
+    const auto consume = [&](int index) {
+        Http2AsyncResult result{};
+        codes[index] = sceHttp2WaitAsync(client.request, &result, nullptr, nullptr);
+        if (codes[index] == 0) {
+            successes.fetch_add(1);
+            consumed.set_value();
+        }
+    };
+    std::thread first(consume, 0);
+    std::thread second(consume, 1);
+    phases.Wait(AsyncPhase::WaitPending, 2);
+    server.Release();
+    Require(completion.wait_for(std::chrono::seconds(5)) == std::future_status::ready, "two-waiter completion deadline");
+    completion.get();
+    Require(sceHttp2DeleteRequest(client.request) == 0, "delete after last completion");
+    first.join();
+    second.join();
+    Require(successes.load() == 1, "one waiter consumes the completion");
+    Require(codes[0] == static_cast<int>(0x817b1100) || codes[1] == static_cast<int>(0x817b1100), "the other waiter observes deletion");
+    server.Join();
+}
+
+void AsyncTeardown(int ssl) {
+    std::fprintf(stderr, "HTTP2 async teardown scenario\n");
+    Server server(Mode::StallHeaders);
+    Client client(ssl);
+    client.Create(server.Url());
+    AsyncQueue queue(client.request);
+    Require(sceHttp2SendRequestAsync(client.request, nullptr, 0, &queue.option, nullptr) == 0, "async teardown submission");
+    server.WaitStage(2);
+    Require(sceHttp2Term(client.context) == 0, "term context with in-flight async request");
+    client.context = 0;
+    server.Release();
+    server.Join();
+    queue.ExpectNoEvent();
+    Http2AsyncResult result{};
+    Require(sceHttp2WaitAsync(client.request, &result, nullptr, nullptr) == static_cast<int>(0x817b1100), "torn-down async request stays invalid");
+}
+
+void AsyncFailure(int ssl) {
+    std::fprintf(stderr, "HTTP2 async failure scenario\n");
+    Client client(ssl);
+    client.Create("https://localhost/", "POST", 0);
+    AsyncQueue queue(client.request);
+    const char body = 'x';
+    Require(sceHttp2SendRequestAsync(client.request, &body, 1, &queue.option, nullptr) == 0, "async failure submission");
+    queue.ExpectEvent();
+    Http2AsyncResult result{};
+    Require(Throws([&] { sceHttp2WaitAsync(client.request, &result, nullptr, nullptr); }), "async worker failure reaches waiter");
+}
+
+struct PublishGate {
+    std::atomic<bool> entered{false};
+    std::atomic<bool> release{false};
+};
+
+void AsyncDeletePublished(int ssl, bool parent) {
+    std::fprintf(stderr, "HTTP2 async delete published scenario parent %d\n", parent ? 1 : 0);
+    Client client(ssl);
+    client.Create("https://localhost/", "POST", 0);
+    const int request = client.request;
+    const int tmpl = client.tmpl;
+    AsyncQueue queue(request);
+    AsyncPhases phases(request);
+    PublishGate gate;
+    GuestSceHttp2Test::SetAsyncPublishHookForTests_nid_no_patch([](void* data) {
+        auto& gate = *static_cast<PublishGate*>(data);
+        gate.entered.store(true, std::memory_order_release);
+        while (!gate.release.load(std::memory_order_acquire)) std::this_thread::yield();
+    }, &gate);
+    const char body = 'x';
+    Require(sceHttp2SendRequestAsync(request, &body, 1, &queue.option, nullptr) == 0, "async published submission");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!gate.entered.load(std::memory_order_acquire)) {
+        Require(std::chrono::steady_clock::now() < deadline, "async publication entered");
+        std::this_thread::yield();
+    }
+    std::atomic<bool> deleted{false};
+    int deleteResult = -1;
+    std::thread deleter([&] {
+        deleteResult = parent ? sceHttp2DeleteTemplate(tmpl) : sceHttp2DeleteRequest(request);
+        deleted.store(true, std::memory_order_release);
+    });
+    phases.Wait(AsyncPhase::RetirementPending);
+    Require(!deleted.load(std::memory_order_acquire), "deletion waits for event delivery");
+    gate.release.store(true, std::memory_order_release);
+    deleter.join();
+    GuestSceHttp2Test::SetAsyncPublishHookForTests_nid_no_patch(nullptr, nullptr);
+    Require(deleteResult == 0, "deletion after publication");
+    queue.ExpectEvent();
+    queue.ExpectNoEvent();
+    Http2AsyncResult result{};
+    Require(sceHttp2WaitAsync(request, &result, nullptr, nullptr) == static_cast<int>(0x817b1100), "published completion retired");
+}
+
+std::string RefusedUrl() {
+    mbedtls_net_context listener;
+    mbedtls_net_init(&listener);
+    Require(mbedtls_net_bind(&listener, "127.0.0.1", "0", MBEDTLS_NET_PROTO_TCP) == 0, "refused bind");
+    sockaddr_in address{};
+    socklen_t size = sizeof(address);
+    Require(getsockname(listener.fd, reinterpret_cast<sockaddr*>(&address), &size) == 0, "refused port");
+    mbedtls_net_free(&listener);
+    return "https://127.0.0.1:" + std::to_string(ntohs(address.sin_port)) + "/";
+}
+
+void AsyncTransportErrors(int ssl) {
+    std::fprintf(stderr, "HTTP2 async transport error scenarios\n");
+    Client client(ssl);
+    for (const bool refused : {true, false}) {
+        client.Create(refused ? RefusedUrl() : "https://missing.example.invalid/");
+        AsyncQueue queue(client.request);
+        if (!refused) Http2SetLookupHook_nid_no_patch([](const char*) -> int { return EAI_NONAME; });
+        Require(sceHttp2SendRequestAsync(client.request, nullptr, 0, &queue.option, nullptr) == 0, "async failing submission");
+        queue.ExpectEvent();
+        Http2AsyncResult result{};
+        Require(sceHttp2WaitAsync(client.request, &result, nullptr, nullptr) == 0, "async failing completion");
+        if (!refused) Http2SetLookupHook_nid_no_patch(nullptr);
+        Require(result.req_id == client.request && result.event_type == 0 &&
+            result.result == static_cast<int>(refused ? 0x8041013d : 0x804101e6), "async transport error result");
+        Require(sceHttp2DeleteRequest(client.request) == 0, "delete failed async request");
+    }
+}
+
+void AsyncAbort(int ssl) {
+    std::fprintf(stderr, "HTTP2 async abort scenario\n");
+    Server server(Mode::StallResponse);
+    Client client(ssl);
+    client.Create(server.Url());
+    AsyncQueue queue(client.request);
+    Require(sceHttp2SendRequestAsync(client.request, nullptr, 0, &queue.option, nullptr) == 0, "async abort submission");
+    server.WaitStage(2);
+    Require(sceHttp2AbortRequest(client.request) == 0, "abort in-flight async request");
+    Http2AsyncResult result{};
+    Require(sceHttp2WaitAsync(client.request, &result, nullptr, nullptr) == 0, "async abort completion");
+    Require(result.req_id == client.request && result.event_type == 0 && result.result == static_cast<int>(0x817b1080), "async abort result");
+    queue.ExpectEvent();
+    server.Release();
+}
+
+void AsyncUpload(int ssl) {
+    std::fprintf(stderr, "HTTP2 async upload scenario\n");
+    Server server(Mode::Normal);
+    Client client(ssl);
+    const std::string upload(20000, 'u');
+    client.Create(server.Url(), "POST", upload.size());
+    AsyncQueue queue(client.request);
+    std::string source;
+    for (const std::size_t size : {std::size_t{0}, std::size_t{8192}, upload.size() - 8192}) {
+        source.assign(size, 'u');
+        Require(sceHttp2SendRequestAsync(client.request, size ? source.data() : nullptr, size, &queue.option, nullptr) == 0, "async upload submission");
+        source.assign(size, '?');
+        queue.ExpectEvent();
+        Http2AsyncResult result{};
+        Require(sceHttp2WaitAsync(client.request, &result, nullptr, nullptr) == 0, "async upload completion");
+        Require(result.req_id == client.request && result.event_type == 0 && result.result == 0, "async upload result");
+    }
+    Response(client, 200);
+    server.Join();
+    Require(server.Upload() == upload, "async upload body");
+}
+
 void Failure(int ssl, Mode mode) {
     std::fprintf(stderr, "HTTP2 failure scenario %d\n", static_cast<int>(mode));
     Server server(mode);
@@ -2154,14 +2858,7 @@ void HostNotFound(int ssl) {
 }
 
 void Refused(int ssl) {
-    mbedtls_net_context listener;
-    mbedtls_net_init(&listener);
-    Require(mbedtls_net_bind(&listener, "127.0.0.1", "0", MBEDTLS_NET_PROTO_TCP) == 0, "refused bind");
-    sockaddr_in address{};
-    socklen_t size = sizeof(address);
-    Require(getsockname(listener.fd, reinterpret_cast<sockaddr*>(&address), &size) == 0, "refused port");
-    const auto url = "https://127.0.0.1:" + std::to_string(ntohs(address.sin_port)) + "/";
-    mbedtls_net_free(&listener);
+    const auto url = RefusedUrl();
     Client client(ssl);
     client.Create(url);
     Require(sceHttp2SendRequest(client.request, nullptr, 0) == static_cast<int>(0x8041013d), "raw connection refused error");
@@ -2617,6 +3314,7 @@ int main(int argc, char** argv) {
     } else if (argc == 2 && std::string_view(argv[1]) == "--http1") {
         Http1GzipPolicy(ssl);
         Http1Transport(ssl);
+        StreamedUpload(ssl);
         Http1ChunkWhitespace(ssl);
         Http1Policies(ssl);
         Http1ContentLengthLists(ssl);
@@ -2644,6 +3342,32 @@ int main(int argc, char** argv) {
         RedirectRequestMethods(ssl);
         RelativeRedirects(ssl);
         RedirectFailures(ssl);
+    } else if (argc == 2 && std::string_view(argv[1]) == "--async") {
+        Async(ssl);
+        Async(ssl, true);
+        AsyncWithoutQueue(ssl);
+        AsyncUnregisteredEvent(ssl);
+        AsyncOptionalArguments(ssl);
+        AsyncBlockingWait(ssl);
+        AsyncOverallDeadline(ssl);
+        AsyncReceiveDeadlineIgnoresOverall(ssl);
+        AsyncTransportErrors(ssl);
+        AsyncUpload(ssl);
+        AsyncFailure(ssl);
+    } else if (argc == 2 && std::string_view(argv[1]) == "--async-teardown") {
+        AsyncAbort(ssl);
+        AsyncDelete(ssl, false);
+        AsyncDelete(ssl, true);
+        AsyncDeleteRead(ssl);
+        AsyncTwoWaiters(ssl);
+        AsyncTeardown(ssl);
+        AsyncDeletePublished(ssl, false);
+        AsyncDeletePublished(ssl, true);
+        AsyncDeletionPublicationRace(ssl);
+        AsyncDeletionPublicationRace(ssl, AsyncPhase::HandleRemoved);
+        for (const auto mode : {"send", "read", "offline"}) AsyncSubmissionDeletionRace(ssl, mode);
+        AsyncWorkerStartFailure(ssl, false);
+        AsyncWorkerStartFailure(ssl, true);
     } else {
         Require(argc == 1, "test arguments");
         for (const auto mode : {Mode::Normal, Mode::Large, Mode::NoLength, Mode::Head, Mode::NotFound, Mode::Redirect, Mode::Auth, Mode::Informational, Mode::Trailers}) Success(ssl, mode);

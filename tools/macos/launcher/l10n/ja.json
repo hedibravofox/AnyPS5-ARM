@@ -646,6 +646,8 @@
   "diagnosisMissingModule": "モジュールがありません: %@。ゲームをもう一度インストールすると問題が解決する可能性があります。",
   "diagnosisUnsupported": "ゲームはまだサポートされていないシステム機能を要求しました: %@",
   "diagnosisGpuLost": "GPU が応答を停止しました。",
+  "diagnosisLoopGuard": "ゲームのグラフィックプログラムの 1 つの実行に時間がかかりすぎたため、AnyPS5 がゲームを停止しました。",
+  "diagnosisGraphicsProgram": "AnyPS5 はこのゲームのグラフィックプログラムの 1 つをまだ実行できません。",
   "diagnosisOutOfMemory": "ゲームのメモリが不足しました。",
   "diagnosisEngineError": "エンジン エラー: %@",
   "diagnosisCrashed": "ゲームがクラッシュしました (%@)。",

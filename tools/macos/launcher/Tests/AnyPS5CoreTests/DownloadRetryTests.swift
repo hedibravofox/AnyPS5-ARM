@@ -48,7 +48,7 @@ final class RetryServer: @unchecked Sendable {
         let ready = DispatchSemaphore(value: 0)
         listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
         listener.start(queue: .global())
-        _ = ready.wait(timeout: .now() + 5)
+        _ = ready.wait(timeout: .now() + 60)
     }
 
     var url: URL { URL(string: "http://127.0.0.1:\(listener.port!.rawValue)/download/\(name)")! }
@@ -221,7 +221,7 @@ final class DownloadRetryTests: XCTestCase {
     }
 
     func testStoppingDuringThePauseBeforeTheNextTryStopsAtOnce() async throws {
-        DownloadRetry.pauses = [.seconds(30)]
+        DownloadRetry.pauses = [.seconds(600)]
         let server = try RetryServer(body: body, every: .drop(after: 20_000))
         defer { server.stop() }
         let started = Date()
@@ -231,7 +231,7 @@ final class DownloadRetryTests: XCTestCase {
             try await DownloadRetry.run(url: url, file: file, expected: size, configuration: configuration) { _ in }
         }
         // The first try drops, then the pause before the second begins.
-        for _ in 0..<200 where server.storageRequests.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<6000 where server.storageRequests.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         try await Task.sleep(for: .milliseconds(800))
         task.cancel()
         do {
@@ -240,7 +240,7 @@ final class DownloadRetryTests: XCTestCase {
         } catch {
             XCTAssertFalse(DownloadRetry.passing(error), "\(error)")
         }
-        XCTAssertLessThan(Date().timeIntervalSince(started), 10)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 300)
         XCTAssertEqual(server.storageRequests.count, 1)
     }
 

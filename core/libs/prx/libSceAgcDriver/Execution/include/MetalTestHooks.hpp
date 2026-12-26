@@ -82,6 +82,7 @@ struct TestHooks {
     bool (*lastSubmitted)(VkQueue queue, QueueSerial& serial) = nullptr;
     bool (*reachedSerial)(VkQueue queue, QueueSerial& serial) = nullptr;
     bool (*waitForSerial)(VkQueue queue, QueueSerial serial, std::uint64_t timeout, QueueWait& outcome) = nullptr;
+    bool (*watchSerial)(VkQueue queue, QueueSerial serial, std::uint64_t timeout, QueueWait& outcome) = nullptr;
     bool (*waitUntilIdle)(VkQueue queue, QueueWait& outcome) = nullptr;
     bool (*queueLost)(VkQueue queue, bool& lost) = nullptr;
     bool (*readMemoryUse)(VkDevice device, MemoryUse& use) = nullptr;

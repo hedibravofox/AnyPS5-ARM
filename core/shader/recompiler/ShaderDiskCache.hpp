@@ -17,7 +17,7 @@ struct NanSpeculationConfig;
 
 namespace ShaderRecompiler::ShaderDiskCache {
 
-inline constexpr std::uint32_t FormatVersion = 136;
+inline constexpr std::uint32_t FormatVersion = 137;
 
 enum class LoadStatus {
     Loaded,

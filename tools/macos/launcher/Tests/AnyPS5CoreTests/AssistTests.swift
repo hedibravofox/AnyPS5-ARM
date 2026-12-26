@@ -98,36 +98,34 @@ final class AssistRelayTests: XCTestCase {
         var hello = RemoteRelayTests.hello
         hello[9] = takesAssist ? 7 : 3
         game.send(hello, to: server.bridgePorts[0])
-        Thread.sleep(forTimeInterval: 0.05)
+        XCTAssertTrue(reached { server.padChannelOpen(bridge: 0) })
         return game
     }
 
     func testAHelpingPhonesPadIsMarked() throws {
         let game = game(takesAssist: true)
-        _ = game.receive()
+        _ = game.receive(within: 60_000)
         let sender = UDPPeer()
         let input = RemoteProtocolTests.input(session: session)
         sender.send(input, to: udpPort)
-        XCTAssertEqual(game.receive()?[13], 0, "a phone that does not help is a player of its own")
+        XCTAssertEqual(game.receive(within: 60_000)?[13], 0, "a phone that does not help is a player of its own")
         server.setAssist(devices: ["phone-1"], controllers: false)
-        Thread.sleep(forTimeInterval: 0.05)
         sender.send(input, to: udpPort)
-        XCTAssertEqual(game.receive()?[13], 1, "set to help, its pad is marked")
+        XCTAssertEqual(game.receive(within: 60_000)?[13], 1, "set to help, its pad is marked")
         server.setAssist(devices: [], controllers: false)
-        Thread.sleep(forTimeInterval: 0.05)
         sender.send(input, to: udpPort)
-        XCTAssertEqual(game.receive()?[13], 0)
+        XCTAssertEqual(game.receive(within: 60_000)?[13], 0)
     }
 
     func testTheEngineHearsWhetherControllersHelp() throws {
         let game = game(takesAssist: true)
-        XCTAssertEqual(game.receive().map { [UInt8]($0) }, [UInt8](RemotePacket.assist(controllers: false)), "each hello is answered with the assist flags")
+        XCTAssertEqual(game.receive(within: 60_000).map { [UInt8]($0) }, [UInt8](RemotePacket.assist(controllers: false)), "each hello is answered with the assist flags")
         server.setAssist(devices: [], controllers: true)
-        XCTAssertEqual(game.receive(), RemotePacket.assist(controllers: true), "a change is said at once")
+        XCTAssertEqual(game.receive(within: 60_000), RemotePacket.assist(controllers: true), "a change is said at once")
         var hello = RemoteRelayTests.hello
         hello[9] = 7
         game.send(hello, to: server.bridgePorts[0])
-        XCTAssertEqual(game.receive(), RemotePacket.assist(controllers: true))
+        XCTAssertEqual(game.receive(within: 60_000), RemotePacket.assist(controllers: true))
         let older = self.game(takesAssist: false)
         XCTAssertNil(older.receive(), "an engine that does not take assist is not told")
     }

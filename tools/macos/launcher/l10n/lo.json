@@ -646,6 +646,8 @@
   "diagnosisMissingModule": "ໂມດູນ (module) ທີ່ຂາດຫາຍໄປ: %@. ການຕິດຕັ້ງເກມອີກຄັ້ງອາດຈະແກ້ໄຂບັນຫານີ້ໄດ້.",
   "diagnosisUnsupported": "ເກມໄດ້ຮຽກໃຊ້ຟັງຊັນຂອງລະບົບທີ່ຍັງບໍ່ທັນຮອງຮັບ: %@",
   "diagnosisGpuLost": "GPU ຢຸດການຕອບສະໜອງ.",
+  "diagnosisLoopGuard": "ໂປຣແກຣມກຣາຟິກໜຶ່ງຂອງເກມເຮັດວຽກດົນເກີນໄປ, ສະນັ້ນ AnyPS5 ຈຶ່ງຢຸດເກມ.",
+  "diagnosisGraphicsProgram": "AnyPS5 ຍັງບໍ່ສາມາດເປີດໃຊ້ໂປຣແກຣມກຣາຟິກໜຶ່ງຂອງເກມໄດ້.",
   "diagnosisOutOfMemory": "ເກມໃຊ້ໜ່ວຍຄວາມຈຳໝົດແລ້ວ.",
   "diagnosisEngineError": "ເກີດຂໍ້ຜິດພາດໃນລະບົບຫຼັກ (Engine error): %@",
   "diagnosisCrashed": "ເກມເກີດການຂັດຂ້ອງ (%@).",

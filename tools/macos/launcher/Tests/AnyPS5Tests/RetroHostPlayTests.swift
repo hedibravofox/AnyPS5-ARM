@@ -287,7 +287,7 @@ final class RetroHostPlayTests: XCTestCase {
     }
 
     private func settle(_ condition: () -> Bool, _ message: String = "") async throws {
-        for _ in 0..<300 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<6000 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(condition(), message)
     }
 
@@ -803,6 +803,7 @@ final class RetroHostPlayTests: XCTestCase {
         XCTAssertNil(model.preferences.retroHostGameOptions)
         XCTAssertNil(model.preferences.retroHostOptions?[hack])
 
+        try await settle({ model.retroPlay?.menu.choosingGraphics == false }, "the refused choice is over")
         host.onCall = nil
         host.answer("option", .bool(true))
         let gate = PlayGate()

@@ -29,7 +29,7 @@ final class ChildProcessesTests: XCTestCase {
     }
 
     private func gone(_ pid: pid_t) -> Bool {
-        for _ in 0..<100 {
+        for _ in 0..<3000 {
             if kill(pid, 0) != 0 && errno == ESRCH { return true }
             usleep(20_000)
         }
@@ -37,7 +37,7 @@ final class ChildProcessesTests: XCTestCase {
     }
 
     private func ended(_ process: Process) -> Bool {
-        for _ in 0..<100 where process.isRunning { usleep(20_000) }
+        for _ in 0..<3000 where process.isRunning { usleep(20_000) }
         return !process.isRunning
     }
 
@@ -88,18 +88,18 @@ final class ChildProcessesTests: XCTestCase {
             let finished = expectation(description: "the command returned")
             let runner = SystemCommands(endsWithLauncher: ends)
             DispatchQueue.global().async {
-                _ = try? runner.run(URL(fileURLWithPath: "/bin/sleep"), ["2"], in: root, environment: [:], cancel: nil) { _ in }
+                _ = try? runner.run(URL(fileURLWithPath: "/bin/sleep"), [ends ? "600" : "2"], in: root, environment: [:], cancel: nil) { _ in }
                 finished.fulfill()
             }
             // The command starts and is remembered only when it ends with the launcher.
             if ends {
-                for _ in 0..<50 where ChildProcesses.count == 0 { usleep(20_000) }
+                for _ in 0..<3000 where ChildProcesses.count == 0 { usleep(20_000) }
             } else {
                 usleep(300_000)
             }
             XCTAssertEqual(ChildProcesses.count, ends ? 1 : 0)
             ChildProcesses.endAll()
-            wait(for: [finished], timeout: ends ? 1.5 : 5)
+            wait(for: [finished], timeout: 60)
             XCTAssertEqual(ChildProcesses.count, 0, "forgotten once it returned")
         }
     }

@@ -37,6 +37,17 @@
 - (void)finish:(NSError*)error;
 @end
 
+@interface FakeReport : NSObject <MTLBuffer>
+@end
+
+@implementation FakeReport {
+    std::array<std::uint32_t, 8> words;
+}
+- (void*)contents {
+    return words.data();
+}
+@end
+
 @interface FakeQueue : NSObject <MTLCommandQueue>
 @property(nonatomic, strong) NSMutableArray<FakeCommands*>* committed;
 - (FakeCommands*)at:(NSUInteger)index;
@@ -330,6 +341,42 @@ void HeldSubmissionsEndWithALostQueue() {
     Expect(SignalSemaphore(rig.handle, open, 1) == VK_SUCCESS && [rig.metal count] == 1, "a lost queue commits a held submission");
 }
 
+std::string LossMessage(VkQueue queue) {
+    try {
+        ThrowLost(queue, "waiting for a test");
+    } catch (const std::runtime_error& error) {
+        return error.what();
+    }
+}
+
+void OnlyAWaitAsksTheLoopGuard() {
+    Rig rig;
+    rig.device.loopGuard.rounds = 1;
+    rig.device.loopGuard.report = [FakeReport new];
+    const auto serial = rig.New(1);
+    rig.Encoded();
+    rig.Finish(0);
+    auto* words = static_cast<std::uint32_t*>(rig.device.loopGuard.report.contents);
+    words[4] = 1;
+    words[0] = 1;
+    Expect(WatchSerial(rig.queue, serial, WaitForever) == QueueWait::Reached && !rig.device.loopGuard.raised.load(), "a watcher asks the loop guard");
+    bool told = false;
+    try {
+        static_cast<void>(WaitForSerial(rig.queue, serial, WaitForever));
+    } catch (const std::runtime_error& error) {
+        told = std::string(error.what()).find("loop guard") != std::string::npos;
+    }
+    Expect(told, "the first wait after a stop does not report it");
+    Expect(WaitForSerial(rig.queue, serial, WaitForever) == QueueWait::Lost, "a later wait hides the stop");
+}
+
+void TheLoopGuardIsNamed() {
+    Rig rig;
+    Expect(QueueLossReason(rig.queue).empty(), "a working queue names a loss");
+    rig.device.loopGuard.raised.store(true);
+    Expect(LossMessage(rig.queue).find("loop guard") != std::string::npos, "a stop by the loop guard is not named");
+}
+
 void UnknownSerialsAreRefused() {
     Rig rig;
     bool refused = false;
@@ -420,6 +467,8 @@ int main() {
             WaitsEndWithTheHandler();
             ALostQueueEndsWaits();
             HeldSubmissionsEndWithALostQueue();
+            OnlyAWaitAsksTheLoopGuard();
+            TheLoopGuardIsNamed();
             UnknownSerialsAreRefused();
             OldFencesStillWork();
             AListIsSubmittedOnce();

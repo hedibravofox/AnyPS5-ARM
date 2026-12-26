@@ -3,6 +3,7 @@
 
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
+#include "prx/libSceAgcDriver/Execution/include/MetalSubmit.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/InternalCompute.hpp"
 #include <array>
@@ -118,11 +119,12 @@ private:
     std::uint32_t kept = 0;
     VkSampler sampler = VK_NULL_HANDLE;
     std::vector<Graphics::InternalCompute> passes;
-    VkCommandPool commandPool = VK_NULL_HANDLE;
     static constexpr std::size_t Ring = 3;
-    std::array<VkCommandBuffer, Ring> commandBuffers{};
-    std::array<VkFence, Ring> fences{};
-    std::array<bool, Ring> submitted{};
+    struct Submitted {
+        VkQueue queue = VK_NULL_HANDLE;
+        Metal::QueueSerial serial;
+    };
+    std::array<Submitted, Ring> submitted{};
     std::size_t cursor = 0;
 };
 

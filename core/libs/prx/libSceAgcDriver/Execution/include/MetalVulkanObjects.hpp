@@ -215,6 +215,7 @@ struct Queue {
     };
     std::mutex resolveMutex;
     std::mutex jobsMutex;
+    std::recursive_mutex inlineMutex;
     std::uint64_t enqueued = 0;
     std::uint64_t encoded = 0;
     std::condition_variable jobsWake;

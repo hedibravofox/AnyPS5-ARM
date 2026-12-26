@@ -880,6 +880,9 @@ const AgcDriver::Metal::TestHooks* MockBufferHooks() {
         .waitForSerial = +[](VkQueue queue, AgcDriver::Metal::QueueSerial serial, std::uint64_t timeout, AgcDriver::Metal::QueueWait& outcome) {
             return ObserveSubmit<&AgcDriver::Metal::TestHooks::waitForSerial>(queue, serial, timeout, outcome) || (!InObservedSubmit() && RoutedSubmitCalls<Proc, HostVisibleTypes>::Wait(queue, serial, timeout, outcome));
         },
+        .watchSerial = +[](VkQueue queue, AgcDriver::Metal::QueueSerial serial, std::uint64_t timeout, AgcDriver::Metal::QueueWait& outcome) {
+            return ObserveSubmit<&AgcDriver::Metal::TestHooks::watchSerial>(queue, serial, timeout, outcome);
+        },
         .waitUntilIdle = +[](VkQueue queue, AgcDriver::Metal::QueueWait& outcome) {
             return ObserveSubmit<&AgcDriver::Metal::TestHooks::waitUntilIdle>(queue, outcome) || (!InObservedSubmit() && RoutedSubmitCalls<Proc, HostVisibleTypes>::Idle(queue, outcome));
         },

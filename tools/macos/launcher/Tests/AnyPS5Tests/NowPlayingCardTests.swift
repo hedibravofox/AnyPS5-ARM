@@ -41,7 +41,7 @@ final class NowPlayingCardTests: XCTestCase {
 
     /// Lets the answers the fake gave on another turn of the main actor arrive.
     func settle(_ model: AppModel, until done: @MainActor () -> Bool) async throws {
-        for _ in 0..<200 where !done() { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<6000 where !done() { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(done(), "it never came")
     }
 

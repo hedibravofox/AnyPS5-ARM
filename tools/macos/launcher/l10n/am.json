@@ -646,6 +646,8 @@
   "diagnosisMissingModule": "የጎደለ ሞጁል (module)፦ %@። ጨዋታውን እንደገና መጫን ችግሩን ሊፈታው ይችላል።",
   "diagnosisUnsupported": "ጨዋታው እስካሁን ድጋፍ የማይደረግለት የስርዓት ተግባር (system function) ጠይቋል፦ %@",
   "diagnosisGpuLost": "ጂፒዩ (GPU) ምላሽ መስጠት አቁሟል።",
+  "diagnosisLoopGuard": "ከጨዋታው የግራፊክስ ፕሮግራሞች አንዱ በጣም ረጅም ጊዜ ስለሠራ AnyPS5 ጨዋታውን አቁሟል።",
+  "diagnosisGraphicsProgram": "AnyPS5 ከጨዋታው የግራፊክስ ፕሮግራሞች አንዱን ገና ማስኬድ አይችልም።",
   "diagnosisOutOfMemory": "የጨዋታው የማስታወሻ (memory) አቅም አልቋል።",
   "diagnosisEngineError": "የኤንጂን (Engine) ስህተት፦ %@",
   "diagnosisCrashed": "ጨዋታው ተቋርጧል/ተበላሽቷል (%@)።",

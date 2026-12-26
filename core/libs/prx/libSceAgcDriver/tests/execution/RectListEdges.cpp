@@ -34,7 +34,8 @@ constexpr std::uint32_t ProvokingVertexLast = 1u << 19u;
 constexpr std::uint32_t FlatShade = 0x400;
 constexpr std::uint8_t FlatOfFirstVertex = 0x40;
 constexpr std::uint8_t FlatOfLastVertex = 0xbf;
-constexpr std::uint32_t ExpandedDraws = 8;
+constexpr std::uint32_t WeightDraws = 7;
+constexpr std::uint32_t ExpandedDraws = 8 + WeightDraws;
 constexpr float FirstShift = -0.625f;
 constexpr float SecondShift = 0.375f;
 constexpr std::uint32_t FirstShiftLeft = 8;
@@ -84,6 +85,10 @@ alignas(256) constexpr std::array<std::uint32_t, 16> ParameterPixelCode{
     0xbefc0301u, 0xc8080000u, 0xc8090001u, 0xc80e0402u, 0x7e080280u, 0x7e0a02f2u, 0xf800180fu, 0x05040302u,
     0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u,
 };
+alignas(256) constexpr std::array<std::uint32_t, 16> WeightPixelCode{
+    0x100400ffu, 0x3e800000u, 0x060404f0u, 0x100602ffu, 0x3e800000u, 0x060606f0u, 0x7e080280u, 0x7e0a02f2u,
+    0xf800180fu, 0x05040302u, 0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u,
+};
 alignas(256) constexpr std::array<std::uint32_t, 8> PixelCode{0x7e000200u, 0x7e020280u, 0xf800180fu, 0x00010100u, 0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u};
 alignas(256) Target ZeroAreaMemory{};
 alignas(256) Target DiagonalMemory{};
@@ -92,6 +97,7 @@ alignas(256) Target InvalidMemory{};
 alignas(256) Target UserDataMemory{};
 alignas(256) Target FirstProvokingMemory{};
 alignas(256) Target LastProvokingMemory{};
+alignas(256) std::array<Target, WeightDraws> WeightMemory{};
 
 struct Header {
     Shader shader{};
@@ -107,6 +113,24 @@ alignas(8) Header ShiftedVertexHeader{};
 alignas(8) Header ParameterVertexHeader{};
 alignas(8) Header PixelHeader{};
 alignas(8) Header ParameterPixelHeader{};
+alignas(8) Header WeightPixelHeader{};
+
+struct WeightDraw {
+    std::string_view name;
+    std::uint32_t input;
+    bool lastVertex;
+    bool cornerFirst;
+};
+
+constexpr std::array<WeightDraw, WeightDraws> WeightCases{{
+    {"perspective center", 1u << 1u, false, false},
+    {"perspective center, last provoking vertex", 1u << 1u, true, false},
+    {"perspective center, right angle at vertex 0", 1u << 1u, false, true},
+    {"linear center", 1u << 5u, false, false},
+    {"linear center, right angle at vertex 0", 1u << 5u, false, true},
+    {"perspective centroid", 1u << 2u, false, false},
+    {"linear centroid", 1u << 6u, false, true},
+}};
 
 void Registered(Header& header, const std::uint32_t* code, std::size_t bytes, std::uint8_t type) {
     header.shader.file_header = 0x34333231u;
@@ -222,6 +246,23 @@ void ParameterDraws(std::vector<std::uint32_t>& commands) {
     PixelProgram(commands, PixelCode.data());
 }
 
+void BarycentricDraws(std::vector<std::uint32_t>& commands) {
+    PixelProgram(commands, WeightPixelCode.data());
+    for (std::size_t index = 0; index < WeightCases.size(); ++index) {
+        const auto& draw = WeightCases[index];
+        VertexProgram(commands, draw.cornerFirst ? CornerVertexCode.data() : ParameterVertexCode.data());
+        Context(commands, 0x1b3, draw.input);
+        Context(commands, 0x1b4, draw.input);
+        Context(commands, 0x205, RasterMode | (draw.lastVertex ? ProvokingVertexLast : 0u));
+        ColorTarget(commands, WeightMemory[index]);
+        DrawAuto(commands, 3);
+    }
+    Context(commands, 0x205, RasterMode);
+    Context(commands, 0x1b3, 0);
+    Context(commands, 0x1b4, 0);
+    PixelProgram(commands, PixelCode.data());
+}
+
 std::vector<std::uint32_t> EdgeDraws() {
     auto commands = Setup();
     ColorTarget(commands, ZeroAreaMemory);
@@ -251,6 +292,7 @@ std::vector<std::uint32_t> EdgeDraws() {
     DrawAuto(commands, 3);
     VertexUserData(commands, 0.0f);
     ParameterDraws(commands);
+    BarycentricDraws(commands);
     return commands;
 }
 
@@ -272,6 +314,7 @@ void RegisterPrograms() {
     Registered(ParameterVertexHeader, ParameterVertexCode.data(), sizeof(ParameterVertexCode), 2);
     Registered(PixelHeader, PixelCode.data(), sizeof(PixelCode), 1);
     Registered(ParameterPixelHeader, ParameterPixelCode.data(), sizeof(ParameterPixelCode), 1);
+    Registered(WeightPixelHeader, WeightPixelCode.data(), sizeof(WeightPixelCode), 1);
 }
 
 void Submit(std::vector<std::uint32_t>& commands) {
@@ -429,6 +472,25 @@ void ParametersReachEveryCorner(const Target& memory, std::uint8_t flat, const s
     Require(count == 0, "parameters, " + provoking + " provoking vertex: a rect list with its right angle at vertex 1, smooth values 0.375, 0.125 and 0.625 (0.875 at the fourth corner) in red and flat values 0.25, 0.5 and 0.75 in green has " + std::to_string(count) + " wrong pixel(s): " + listed + (count > 16 ? "; ..." : ""));
 }
 
+void WeightsReachEveryCorner(const Target& memory, const WeightDraw& draw) {
+    std::string listed;
+    std::size_t count = 0;
+    for (std::uint32_t y = 0; y < Height; ++y) {
+        for (std::uint32_t x = 0; x < Width; ++x) {
+            const auto across = (static_cast<float>(x) + 0.5f) / static_cast<float>(Width);
+            const auto up = 1.0f - (static_cast<float>(y) + 0.5f) / static_cast<float>(Height);
+            const auto red = (0.5f + 0.25f * (draw.cornerFirst ? across : 1.0f - across - up)) * 255.0f;
+            const auto green = (0.5f + 0.25f * (draw.cornerFirst ? up : across)) * 255.0f;
+            const auto actual = At(memory, x, y);
+            if (std::abs(static_cast<float>(actual[0]) - red) <= 1.0f && std::abs(static_cast<float>(actual[1]) - green) <= 1.0f && actual[2] == 0x00 && actual[3] == 0xff) continue;
+            if (++count > 16) continue;
+            if (!listed.empty()) listed += "; ";
+            listed += Name(x, y) + " is " + Hex(actual) + ", expected red " + std::to_string(red) + " and green " + std::to_string(green) + " within 1";
+        }
+    }
+    Require(count == 0, "barycentrics, " + std::string(draw.name) + ": a rect list whose pixel program writes 0.5 + 0.25 * I and 0.5 + 0.25 * J has " + std::to_string(count) + " wrong pixel(s): " + listed + (count > 16 ? "; ..." : ""));
+}
+
 int Edges() {
     if (!OpenVulkanTestDevice()) return VulkanTestSkipped;
     const auto expandedBefore = AgcDriver::Graphics::ExpandedRectListDraws();
@@ -438,6 +500,7 @@ int Edges() {
     UserDataMemory.fill(Kept);
     FirstProvokingMemory.fill(Kept);
     LastProvokingMemory.fill(Kept);
+    for (auto& memory : WeightMemory) memory.fill(Kept);
     RegisterPrograms();
     auto commands = EdgeDraws();
     Submit(commands);
@@ -452,6 +515,8 @@ int Edges() {
     ParametersReachEveryCorner(FirstProvokingMemory, FlatOfFirstVertex, "first");
     ParametersReachEveryCorner(LastProvokingMemory, FlatOfLastVertex, "last");
     std::puts("parameters: smooth values reached the fourth corner, and flat values came from the first or the last vertex as asked");
+    for (std::size_t index = 0; index < WeightCases.size(); ++index) WeightsReachEveryCorner(WeightMemory[index], WeightCases[index]);
+    std::puts("barycentrics: the weights of the three given corners ran on past the diagonal to the fourth corner");
     const auto expanded = AgcDriver::Graphics::ExpandedRectListDraws() - expandedBefore;
     Require(expanded == ExpandedDraws, std::to_string(expanded) + " of the " + std::to_string(ExpandedDraws) + " rect-list draws were drawn as two triangles per rectangle by the MSL vertex function, expected all of them");
     std::printf("route: %llu of %u rect-list draws drawn by the MSL vertex function\n", static_cast<unsigned long long>(expanded), ExpandedDraws);

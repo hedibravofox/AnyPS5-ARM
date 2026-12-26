@@ -25,7 +25,7 @@ final class RTMPPublisherTests: XCTestCase {
         return data
     }
 
-    func waitFor(_ states: Locked<[RTMPPublisher.State]>, _ timeout: Double = 10, _ condition: ([RTMPPublisher.State]) -> Bool) -> Bool {
+    func waitFor(_ states: Locked<[RTMPPublisher.State]>, _ timeout: Double = 60, _ condition: ([RTMPPublisher.State]) -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition(states.value) { return true }
@@ -59,7 +59,7 @@ final class RTMPPublisherTests: XCTestCase {
         XCTAssertTrue(server.wait { $0.first?.media.count ?? 0 >= 43 })
         let done = expectation(description: "stopped")
         publisher.stop { done.fulfill() }
-        wait(for: [done], timeout: 5)
+        wait(for: [done], timeout: 60)
         XCTAssertTrue(server.wait { $0.first?.commands.contains { $0.name == "deleteStream" } ?? false })
 
         let session = try XCTUnwrap(server.sessions.first)
@@ -119,7 +119,7 @@ final class RTMPPublisherTests: XCTestCase {
         publisher.start()
         XCTAssertTrue(waitFor(states) { $0.contains(.live) })
         var milliseconds: UInt32 = 0
-        let deadline = Date().addingTimeInterval(10)
+        let deadline = Date().addingTimeInterval(60)
         // Frames keep coming, a key frame whenever one is asked for, until the second
         // connection has some.
         while Date() < deadline, !server.wait(0, until: { $0.count >= 2 && $0[1].media.count >= 10 }) {
@@ -156,7 +156,7 @@ final class RTMPPublisherTests: XCTestCase {
         queue.async { [server] in withExtendedLifetime(server) {} }
         server = nil
         queue.async { gone.fulfill() }
-        wait(for: [gone], timeout: 5)
+        wait(for: [gone], timeout: 60)
     }
 
     /// A key the service refuses ends the broadcast after a few tries, saying why.

@@ -1834,6 +1834,8 @@ extension Diagnosis {
         case .missingModule(let name): return T.format(.diagnosisMissingModule, name)
         case .unsupported(let function): return T.format(.diagnosisUnsupported, function)
         case .gpuLost: return T.text(.diagnosisGpuLost)
+        case .loopGuard: return T.text(.diagnosisLoopGuard)
+        case .graphicsProgram: return T.text(.diagnosisGraphicsProgram)
         case .outOfMemory: return T.text(.diagnosisOutOfMemory)
         case .engineError(let message): return T.format(.diagnosisEngineError, message)
         case .crashed(let exception): return T.format(.diagnosisCrashed, exception)

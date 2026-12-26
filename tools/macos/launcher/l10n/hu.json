@@ -646,6 +646,8 @@
   "diagnosisMissingModule": "Hiányzó modul: %@. A probléma megoldódhat, ha újra telepíted a játékot.",
   "diagnosisUnsupported": "A játék olyan rendszerfunkciót igényelt, amely még nem támogatott: %@",
   "diagnosisGpuLost": "A(z) GPU nem válaszol.",
+  "diagnosisLoopGuard": "A játék egyik grafikus programja túl sokáig futott, ezért az AnyPS5 leállította a játékot.",
+  "diagnosisGraphicsProgram": "Az AnyPS5 még nem tudja futtatni a játék egyik grafikus programját.",
   "diagnosisOutOfMemory": "A játékból kifogyott a memória.",
   "diagnosisEngineError": "Motorhiba: %@",
   "diagnosisCrashed": "A játék összeomlott (%@).",

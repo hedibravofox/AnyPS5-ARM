@@ -648,6 +648,8 @@
   "diagnosisMissingModule": "Eksik modül: %@. Oyunu yeniden yüklemek çözebilir.",
   "diagnosisUnsupported": "Oyun henüz desteklenmeyen bir sistem fonksiyonu istedi: %@",
   "diagnosisGpuLost": "GPU ile bağlantı koptu.",
+  "diagnosisLoopGuard": "Oyunun grafik programlarından biri çok uzun sürdü, bu yüzden AnyPS5 oyunu durdurdu.",
+  "diagnosisGraphicsProgram": "AnyPS5 oyunun grafik programlarından birini henüz çalıştıramıyor.",
   "diagnosisOutOfMemory": "Bellek yetmedi.",
   "diagnosisEngineError": "Motor hatası: %@",
   "diagnosisCrashed": "Oyun çöktü (%@).",

@@ -1061,6 +1061,17 @@ using Command = std::variant<std::function<void(Encoding&)>, PipelineRecord, Set
 
 constexpr NSUInteger ChunkBytes = 65536;
 
+struct ScratchChunk {
+    id<MTLBuffer> buffer = nil;
+    std::byte* contents = nullptr;
+};
+
+struct ScratchSlice {
+    id<MTLBuffer> buffer = nil;
+    NSUInteger offset = 0;
+    std::byte* contents = nullptr;
+};
+
 struct CommandBuffer {
     CommandBuffer() = default;
     CommandBuffer(const CommandBuffer&) = delete;
@@ -1074,7 +1085,7 @@ struct CommandBuffer {
     std::shared_ptr<std::vector<Command>> commands = std::make_shared<std::vector<Command>>();
     std::vector<QueryPool*> pools;
     std::vector<id<MTLBuffer>> uploads;
-    std::vector<id<MTLBuffer>> chunks;
+    std::vector<ScratchChunk> chunks;
     std::size_t chunk = 0;
     NSUInteger chunkUsed = 0;
     bool oneTime = false;
@@ -1338,28 +1349,33 @@ void ResetBuffer(CommandBuffer& buffer) {
     buffer.activeQuery = nullptr;
 }
 
-std::pair<id<MTLBuffer>, NSUInteger> Scratch(CommandBuffer& buffer, NSUInteger bytes) {
+ScratchChunk MakeScratch(Device& device, NSUInteger bytes) {
+    const AutoreleaseScope released;
+    id<MTLBuffer> made = [device.metal newBufferWithLength:bytes options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+    if (made == nil) throw std::runtime_error("Metal backend: cannot allocate command scratch memory");
+    return {made, static_cast<std::byte*>(made.contents)};
+}
+
+ScratchSlice Scratch(CommandBuffer& buffer, NSUInteger bytes) {
     bytes = (bytes + 15u) & ~NSUInteger{15u};
     if (bytes > ChunkBytes) {
-        id<MTLBuffer> large = [buffer.device->metal newBufferWithLength:bytes options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
-        if (large == nil) throw std::runtime_error("Metal backend: cannot allocate command scratch memory");
-        buffer.uploads.push_back(large);
-        return {large, 0};
+        const auto large = MakeScratch(*buffer.device, bytes);
+        buffer.uploads.push_back(large.buffer);
+        return {large.buffer, 0, large.contents};
     }
     if (buffer.chunk < buffer.chunks.size() && buffer.chunkUsed + bytes > ChunkBytes) {
         ++buffer.chunk;
         buffer.chunkUsed = 0;
     }
     if (buffer.chunk == buffer.chunks.size()) {
-        id<MTLBuffer> created = [buffer.device->metal newBufferWithLength:ChunkBytes options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
-        if (created == nil) throw std::runtime_error("Metal backend: cannot allocate command scratch memory");
-        buffer.chunks.push_back(created);
+        buffer.chunks.push_back(MakeScratch(*buffer.device, ChunkBytes));
         if (buffer.scratch == nullptr) buffer.scratch = buffer.device->commandScratch;
         buffer.scratch->fetch_add(ChunkBytes, std::memory_order_relaxed);
     }
     const auto offset = buffer.chunkUsed;
     buffer.chunkUsed += bytes;
-    return {buffer.chunks[buffer.chunk], offset};
+    const auto& chunk = buffer.chunks[buffer.chunk];
+    return {chunk.buffer, offset, chunk.contents + offset};
 }
 
 void MatchBarePassSamples(VkCommandBuffer buffer) {
@@ -2246,18 +2262,30 @@ struct SubmitJob {
 
 struct Landing {
     std::shared_ptr<SubmitProgress> progress;
+    std::shared_ptr<Queue::Flight> flight;
     std::uint64_t serial = 0;
     std::atomic<std::size_t> left{0};
     std::atomic<bool> failed{false};
 };
 
-void TrackLanding(id<MTLCommandBuffer> commands, const std::shared_ptr<Landing> landing) {
+bool MarkLost(Queue::Flight& flight) {
+    bool first = false;
+    {
+        std::lock_guard lock(flight.mutex);
+        first = !flight.lost.exchange(true);
+    }
+    flight.landed.notify_all();
+    return first;
+}
+
+void TrackLanding(id<MTLCommandBuffer> commands, const std::shared_ptr<Landing> landing, bool split) {
     landing->left.fetch_add(1);
     [commands addCompletedHandler:^(id<MTLCommandBuffer> done) {
         if (done.status == MTLCommandBufferStatusError) {
             landing->failed.store(true);
             const char* description = done.error.localizedDescription.UTF8String;
             landing->progress->Fail(description != nullptr ? description : "a command buffer failed without a description");
+            if (split && MarkLost(*landing->flight)) ReportFailure(done, 0);
         }
         if (landing->left.fetch_sub(1) == 1 && !landing->failed.load()) landing->progress->Land(landing->serial);
     }];
@@ -2332,10 +2360,11 @@ void EncodeSubmission(Queue& owner, const std::vector<SubmitPart>& parts, Fence*
     }
     const auto landing = std::make_shared<Landing>();
     landing->progress = owner.progress;
+    landing->flight = owner.flight;
     landing->serial = serial;
     for (const auto& submission : pending) {
-        for (id<MTLCommandBuffer> part : submission.parts) TrackLanding(part, landing);
-        TrackLanding(submission.commands, landing);
+        for (id<MTLCommandBuffer> part : submission.parts) TrackLanding(part, landing, true);
+        TrackLanding(submission.commands, landing, false);
     }
     for (auto& submission : pending) {
         const auto parts = submission.parts.size();
@@ -2453,9 +2482,8 @@ void Queue::RunEncoder() {
                         failure = std::current_exception();
                     }
                     failed.store(true);
-                    flight->lost.store(true);
+                    MarkLost(*flight);
                     if (job.fence != nullptr) SignalFence(job.fence);
-                    flight->landed.notify_all();
                 }
             }
         }
@@ -2471,8 +2499,14 @@ void Queue::RunEncoder() {
 
 std::uint64_t Queue::Enqueue(Job job) {
     if (EncodesInline()) {
+        std::lock_guard lock(inlineMutex);
         if (job.serial != nullptr) *job.serial = progress->Take();
-        job.run();
+        try {
+            job.run();
+        } catch (...) {
+            MarkLost(*flight);
+            throw;
+        }
         return 0;
     }
     std::uint64_t order = 0;
@@ -2529,7 +2563,10 @@ VkResult Settle(Queue& queue) {
     queue.Drain();
     auto& flight = *queue.flight;
     std::unique_lock lock(flight.mutex);
-    flight.landed.wait(lock, [&] { return flight.count == 0 || (flight.lost.load() && flight.count == flight.held); });
+    const auto settled = [&] { return flight.count == 0 || (flight.lost.load() && flight.count == flight.held); };
+    for (int waited = 5; !flight.landed.wait_for(lock, std::chrono::seconds(5), settled); waited += 5) {
+        std::fprintf(stderr, "[metal] still waiting for the queue to become idle after %d s: %llu command buffers in flight, %llu of them held back%s\n", waited, static_cast<unsigned long long>(flight.count), static_cast<unsigned long long>(flight.held), flight.lost.load() ? ", the device is lost" : "");
+    }
     return flight.lost.load() ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
 }
 
@@ -2836,10 +2873,10 @@ void PushDescriptorSet(VkCommandBuffer commands, VkPipelineBindPoint point, VkPi
     for (const auto& write : writes) WriteDescriptors(setLayout, slots.data(), setLayout.buffers ? sizes.data() : nullptr, write);
     id<MTLBuffer> sizeBuffer = nil;
     if (setLayout.buffers) {
-        const auto [scratch, offset] = Scratch(*As<CommandBuffer>(commands), sizes.size() * sizeof(std::uint32_t));
-        std::memcpy(static_cast<std::byte*>(scratch.contents) + offset, sizes.data(), sizes.size() * sizeof(std::uint32_t));
-        slots[setLayout.sizesSlot] = scratch.gpuAddress + offset;
-        sizeBuffer = scratch;
+        const auto scratch = Scratch(*As<CommandBuffer>(commands), sizes.size() * sizeof(std::uint32_t));
+        std::memcpy(scratch.contents, sizes.data(), sizes.size() * sizeof(std::uint32_t));
+        slots[setLayout.sizesSlot] = scratch.buffer.gpuAddress + scratch.offset;
+        sizeBuffer = scratch.buffer;
     }
     Record(commands, [point, set, slots = std::move(slots), sizeBuffer](Encoding& encoding) {
         auto& bindings = BindingsOf(encoding, point);

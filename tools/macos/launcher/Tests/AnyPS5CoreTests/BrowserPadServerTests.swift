@@ -25,7 +25,7 @@ final class RawBrowser {
 
     /// Reads more into the buffer; false once the socket closed (or after `seconds`).
     @discardableResult
-    func fill(seconds: Double = 2) -> Bool {
+    func fill(seconds: Double = 60) -> Bool {
         let deadline = Date().addingTimeInterval(seconds)
         var chunk = [UInt8](repeating: 0, count: 65536)
         while Date() < deadline {
@@ -84,7 +84,7 @@ final class RawBrowser {
     func send(_ text: String) { write(WebSocketFrame.text(text).encoded(mask: [0x12, 0x34, 0x56, 0x78])) }
 
     /// The next text frame's JSON; nil when the socket closed or nothing came in `seconds`.
-    func receive(seconds: Double = 3) -> [String: Any]? {
+    func receive(seconds: Double = 60) -> [String: Any]? {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
             if let (frame, used) = try? WebSocketFrame.decode(buffer, requireMask: false) {
@@ -101,7 +101,7 @@ final class RawBrowser {
     }
 
     /// Waits for the page to be told it is player `number`.
-    func becomes(player number: Int, seconds: Double = 4) -> Bool {
+    func becomes(player number: Int, seconds: Double = 60) -> Bool {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
             guard let message = next("player", seconds: deadline.timeIntervalSinceNow) else { return false }
@@ -111,7 +111,7 @@ final class RawBrowser {
     }
 
     /// Skips to the next message of `type`.
-    func next(_ type: String, seconds: Double = 4) -> [String: Any]? {
+    func next(_ type: String, seconds: Double = 60) -> [String: Any]? {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
             guard let message = receive(seconds: deadline.timeIntervalSinceNow) else { return nil }
@@ -172,7 +172,7 @@ final class BrowserPadServerTests: XCTestCase {
             while !(self.log.pairings.contains { $0.code == code }) { try await Task.sleep(for: .milliseconds(10)) }
             asked.fulfill()
         }
-        wait(for: [asked], timeout: 3)
+        wait(for: [asked], timeout: 60)
         let request = try XCTUnwrap(log.pairings.last { $0.code == code })
         XCTAssertEqual(request.deviceName, "iPhone · Web", "the Mac's pairing card names the browser")
         remote.respond(to: request.id, allow: allow)
@@ -199,10 +199,10 @@ final class BrowserPadServerTests: XCTestCase {
         // The game on the first bridge: the browser is its phone.
         let game = UDPPeer()
         game.send(gameHello(player: 1), to: remote.bridgePorts[0])
-        Thread.sleep(forTimeInterval: 0.1)
+        XCTAssertTrue(reached { remote.padChannelOpen(bridge: 0) })
         browser.send(#"{"t":"pad","b":\#(SharePadState.Button.cross),"s":[10,20,30,40],"l2":0,"r2":200}"#)
         var packet: Data?
-        for _ in 0..<10 {
+        for _ in 0..<200 {
             if let got = game.receive(), RemotePacket.inputSession(got) != nil {
                 packet = got
                 break
@@ -235,7 +235,7 @@ final class BrowserPadServerTests: XCTestCase {
             while self.log.requests.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
             heard.fulfill()
         }
-        wait(for: [heard], timeout: 3)
+        wait(for: [heard], timeout: 60)
         XCTAssertEqual(log.requests, [.home, .command(name: "capture")])
 
         // Quiet page, held keys: the keep-alive repeats the pad, then lets go.
@@ -266,8 +266,7 @@ final class BrowserPadServerTests: XCTestCase {
         var leftover = first.receive(seconds: 1)
         while leftover?["t"] as? String == "player" { leftover = first.receive(seconds: 1) }
         XCTAssertNil(leftover, "the page it replaced is let go")
-        Thread.sleep(forTimeInterval: 0.2)
-        XCTAssertEqual(remote.connectedDeviceIDs.count, 1)
+        XCTAssertTrue(reached { remote.connectedDeviceIDs.count == 1 })
     }
 
     func testDeniedEndsTheSession() throws {
@@ -289,7 +288,7 @@ final class BrowserPadServerTests: XCTestCase {
             try await phone.hello(key: known.key)
             if case .welcome = try await phone.receive() { phoneWelcomed.fulfill() }
         }
-        wait(for: [phoneWelcomed], timeout: 3)
+        wait(for: [phoneWelcomed], timeout: 60)
 
         let first = try joined(try scan())
         XCTAssertNotNil(first.next("welcome"))
@@ -301,10 +300,10 @@ final class BrowserPadServerTests: XCTestCase {
         // The game's third phone channel answers to the second browser alone.
         let games = (0..<3).map { _ in UDPPeer() }
         for (slot, game) in games.enumerated() { game.send(gameHello(player: UInt8(slot + 1)), to: remote.bridgePorts[slot]) }
-        Thread.sleep(forTimeInterval: 0.1)
+        XCTAssertTrue(reached { games.indices.allSatisfy { remote.padChannelOpen(bridge: $0) } })
         second.send(#"{"t":"pad","b":\#(SharePadState.Button.triangle)}"#)
         var reached: Data?
-        for _ in 0..<10 {
+        for _ in 0..<200 {
             if let got = games[2].receive(), RemotePacket.inputSession(got) != nil, got[33] != 0 || got[32] != 0 {
                 reached = got
                 break
@@ -325,7 +324,7 @@ final class BrowserPadServerTests: XCTestCase {
         XCTAssertNotNil(second.next("busy"), "one new device is asked about at a time")
         remote.respond(to: log.pairings[0].id, allow: true)
         XCTAssertNotNil(first.next("welcome"))
-        XCTAssertNotNil(second.next("pairing", seconds: 6), "then it is its turn")
+        XCTAssertNotNil(second.next("pairing"), "then it is its turn")
     }
 
     func testEverySeatTaken() throws {

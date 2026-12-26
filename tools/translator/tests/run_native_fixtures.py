@@ -121,8 +121,21 @@ def module_unwind(directory):
         add_unmapped_segment(directory / f"{name}.elf")
 
 
+PROGRAM_EXPORTS = {"caller": "MODULE"}
+
+
+def program_exports(directory):
+    source = str(HERE / "program_exports_smoke.c")
+    for name, flags in (("caller", ["-DMODULE"]), ("main", [])):
+        guesttools.compile(source, str(directory / f"{name}.o"), pic=name != "main", extra=["-x", "c", *flags])
+        guesttools.nidify(str(directory / f"{name}.o"), str(directory / f"{name}.nid.o"))
+    guesttools.stub_library(["exit"], str(directory / "libc.prx"), "libc.prx")
+    guesttools.link_module([str(directory / "caller.nid.o")], [], str(directory / "caller.elf"), "caller.prx")
+    guesttools.link_executable([str(directory / "main.nid.o")], [str(directory / "caller.elf"), str(directory / "libc.prx")], str(directory / "eboot.elf"))
+
+
 LINKED_MODULES = {"module-start": MODULE_START, "module-unwind": MODULE_UNWIND, "reserved-window": {}}
-PACKAGED = {"module-start-packaged": MODULE_START}
+PACKAGED = {"module-start-packaged": MODULE_START, "program-exports-packaged": PROGRAM_EXPORTS}
 
 
 def package(build, directory, table):
@@ -186,7 +199,7 @@ EXPECTED_ERRORS = {
     "unwind-reject-2": "libunwind: getFloatRegister - no x86_64 float registers", "unwind-reject-3": "libunwind: setFloatRegister - no x86_64 float registers"}
 EXTRA_LIBRARIES = {**{name: ["libkernel.prx"] for name in ("unwind", "exception-pointer")}, "thread-suspend": ["libkernel.prx", "libkernel_sys.prx"], "libpng": ["libkernel.prx", "libpng16.prx"], "exception-virtuals": ["libkernel.prx", "libSceLibcInternal.prx"],
                    **{name: ["libkernel.prx", "libSceLibcInternal.prx"] for name in ("signals", *(f"signals-reject-{kind}" for kind in range(5)))}, **{name: ["libkernel.prx", "libkernel_sys.prx", "libSceLibcInternal.prx"] for name in ("user-context", "user-context-exit")}, "routine-table": ["libkernel.prx"], "module-unwind": ["libkernel.prx"], "raise-exception-reject": ["libkernel.prx", "libSceLibcInternal.prx"], **{name: ["libkernel.prx", "libSceLibcInternal.prx"] for name in SIGNAL_FIXTURES}, "fiber": ["libkernel.prx", "libSceFiber.prx"], "contexts": ["libkernel.prx", "libkernel_sys.prx", "libSceLibcInternal.prx"],
-                   "thread-stack": ["libkernel.prx", "libkernel_sys.prx"], "module-start": ["libkernel.prx"], "reserved-window": ["libkernel.prx"], "module-start-packaged": ["libkernel.prx"], "fenv": ["libkernel.prx"], "mmx": ["libkernel.prx"], **{f"fenv-reject-{which}": ["libkernel.prx"] for which in range(1, 5)}}
+                   "thread-stack": ["libkernel.prx", "libkernel_sys.prx"], "module-start": ["libkernel.prx"], "reserved-window": ["libkernel.prx"], "module-start-packaged": ["libkernel.prx"], "program-exports-packaged": ["libkernel.prx"], "fenv": ["libkernel.prx"], "mmx": ["libkernel.prx"], **{f"fenv-reject-{which}": ["libkernel.prx"] for which in range(1, 5)}}
 
 
 def translate_and_run(build, libraries, directory, expected_exit, expected_output, table, host=None, extra=()):
@@ -270,6 +283,7 @@ def main():
     cases.append(("thread-stack", compiled("thread_stack_smoke.c"), 0, ""))
     cases.append(("module-start", module_start, 0, ""))
     cases.append(("module-start-packaged", module_start, 0, ""))
+    cases.append(("program-exports-packaged", program_exports, 0, ""))
     cases.extend((name, compiled(f"{name.replace('-', '_')}_smoke.cpp"), 0, "") for name in SIGNAL_FIXTURES)
     cases.append(("raise-exception-reject", compiled("raise_exception_posix_smoke.cpp", ["-DREJECT"]), -6, ""))
     cases.append(("unwind", compiled("unwind_smoke.cpp"), 0, ""))

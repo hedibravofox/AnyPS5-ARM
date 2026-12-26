@@ -3,20 +3,31 @@
 #include "SceTypes.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <fcntl.h>
 #include <initializer_list>
+#include <libproc.h>
+#include <source_location>
+#include <string>
 #include <sys/mman.h>
+#include <sys/param.h>
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
 
-static void Require(bool value) { if (!value) std::abort(); }
+static void Require(bool value, std::source_location where = std::source_location::current()) {
+    if (value) return;
+    const int hostError = errno;
+    std::fprintf(stderr, "%s, line %u: check failed (host errno %d, guest errno %d)\n", where.function_name(), static_cast<unsigned>(where.line()), hostError, *__error_nid_postfix());
+    std::abort();
+}
 
 constexpr int Unix = 1;
 constexpr int Stream = 1;
@@ -79,14 +90,14 @@ static Received ReceiveWith(int socket, std::size_t controlCapacity, int flags =
     return result;
 }
 
-static void RequireRecord(const Received& received, std::size_t count) {
+static void RequireRecord(const Received& received, std::size_t count, std::source_location where = std::source_location::current()) {
     std::uint32_t length = 0;
     int level = 0;
     int type = 0;
     std::memcpy(&length, received.control.data(), sizeof(length));
     std::memcpy(&level, received.control.data() + 4, sizeof(level));
     std::memcpy(&type, received.control.data() + 8, sizeof(type));
-    Require(length == Header + count * sizeof(int) && level == SocketLevel && type == Rights);
+    Require(length == Header + count * sizeof(int) && level == SocketLevel && type == Rights, where);
 }
 
 static int ReceivedDescriptor(const Received& received, std::size_t index) {
@@ -171,12 +182,39 @@ static void CheckPassedFreshStream(const int (&pair)[2]) {
     Require(close_nid_postfix(stream) == 0);
 }
 
-static std::size_t OpenHostDescriptors() {
-    std::size_t open = 0;
+static std::vector<int> OpenHostDescriptors() {
+    std::vector<int> open;
     for (int descriptor = 0; descriptor < 4096; ++descriptor) {
-        if (::fcntl(descriptor, F_GETFD) != -1) ++open;
+        if (::fcntl(descriptor, F_GETFD) != -1) open.push_back(descriptor);
     }
     return open;
+}
+
+static std::string Description(int descriptor) {
+    char path[MAXPATHLEN] = {};
+    if (::fcntl(descriptor, F_GETPATH, path) == 0) return path;
+    std::array<proc_fdinfo, 4096> open{};
+    const int bytes = ::proc_pidinfo(::getpid(), PROC_PIDLISTFDS, 0, open.data(), static_cast<int>(sizeof(open)));
+    for (std::size_t index = 0; bytes > 0 && index < static_cast<std::size_t>(bytes) / sizeof(proc_fdinfo); ++index) {
+        if (open[index].proc_fd != descriptor) continue;
+        switch (open[index].proc_fdtype) {
+        case PROX_FDTYPE_SOCKET: return "socket";
+        case PROX_FDTYPE_PIPE: return "pipe";
+        case PROX_FDTYPE_KQUEUE: return "kqueue";
+        default: return "type " + std::to_string(open[index].proc_fdtype);
+        }
+    }
+    return "closed";
+}
+
+static void RequireSameCount(const std::vector<int>& before, std::source_location where = std::source_location::current()) {
+    const auto after = OpenHostDescriptors();
+    if (after.size() == before.size()) return;
+    std::fprintf(stderr, "%zu descriptors open before, %zu after\nbefore:", before.size(), after.size());
+    for (const int descriptor : before) std::fprintf(stderr, " %d", descriptor);
+    std::fprintf(stderr, "\nafter:\n");
+    for (const int descriptor : after) std::fprintf(stderr, "  %d %s\n", descriptor, Description(descriptor).c_str());
+    Require(false, where);
 }
 
 static void CheckTruncatedControl(const int (&pair)[2]) {
@@ -188,13 +226,13 @@ static void CheckTruncatedControl(const int (&pair)[2]) {
     Require(SendWith(pair[0], "cut", control.data(), length) == 3);
     const auto received = ReceiveWith(pair[1], Header);
     Require(received.bytes == 3 && (received.flags & ControlTruncated) != 0 && received.controlLength == 0);
-    Require(OpenHostDescriptors() == before);
+    RequireSameCount(before);
     std::size_t twoLength = 0;
     auto two = RightsControl({spare[0], spare[1]}, twoLength);
     Require(SendWith(pair[0], "two", two.data(), twoLength) == 3);
     const auto oneRoom = ReceiveWith(pair[1], Header + sizeof(int));
     Require(oneRoom.bytes == 3 && (oneRoom.flags & ControlTruncated) != 0 && oneRoom.controlLength == 0);
-    Require(OpenHostDescriptors() == before);
+    RequireSameCount(before);
     Require(SendWith(pair[0], "none", control.data(), length) == 4);
     const auto plain = ReceiveWith(pair[1], 0);
     Require(plain.bytes == 4 && plain.flags == 0 && plain.controlLength == 0);
@@ -218,7 +256,7 @@ static void CheckFaultedReceive(const int (&pair)[2]) {
     message.control = received.data();
     message.controlLength = static_cast<std::uint32_t>(received.size());
     Require(recvmsg_nid_postfix(pair[1], &message, 0) == -1 && *__error_nid_postfix() == 14);
-    Require(OpenHostDescriptors() == before);
+    RequireSameCount(before);
     Require(::munmap(page, 4096) == 0);
     Require(close_nid_postfix(spare[0]) == 0 && close_nid_postfix(spare[1]) == 0);
 }
@@ -245,12 +283,13 @@ static void CheckFaultedHeader(const int (&pair)[2]) {
     Require(SendWith(pair[0], "hdr", control.data(), length) == 3);
     Require(recvmsg_nid_postfix(pair[1], message, 0) == -1 && *__error_nid_postfix() == 14);
     Require(std::memcmp(data.data(), "hdr", 3) == 0);
-    Require(OpenHostDescriptors() == before);
+    RequireSameCount(before);
     Require(::munmap(page, 4096) == 0);
     Require(close_nid_postfix(spare[0]) == 0 && close_nid_postfix(spare[1]) == 0);
 }
 
 static void CheckFailedInstallation(const int (&pair)[2], bool routeFirst) {
+    std::fprintf(stderr, "passing a route socket %s\n", routeFirst ? "first" : "second");
     int local[2] = {-1, -1};
     Require(socketpair_nid_postfix(Unix, Stream, 0, local) == 0);
     const int route = ::socket(AF_ROUTE, SOCK_RAW, 0);
@@ -267,7 +306,7 @@ static void CheckFailedInstallation(const int (&pair)[2], bool routeFirst) {
     if (result.bytes == 3 && result.controlLength == Space(2 * sizeof(int))) {
         Require(close_nid_postfix(ReceivedDescriptor(result, 0)) == 0 && close_nid_postfix(ReceivedDescriptor(result, 1)) == 0);
     }
-    Require(OpenHostDescriptors() == before);
+    RequireSameCount(before);
     Require(::close(route) == 0);
     Require(close_nid_postfix(local[0]) == 0 && close_nid_postfix(local[1]) == 0);
 }

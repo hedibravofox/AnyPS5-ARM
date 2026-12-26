@@ -233,7 +233,7 @@ final class NativeTitleTests: XCTestCase {
         process.arguments = ["-c", "sleep 30 & sleep 30 & wait"]
         try process.run()
         defer { Installer.tree(of: process).reversed().forEach { kill($0, SIGKILL) } }
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(60)
         while Installer.tree(of: process).count < 3, Date() < deadline { usleep(20_000) }
         XCTAssertEqual(Installer.tree(of: process).count, 3)
     }

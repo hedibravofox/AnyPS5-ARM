@@ -646,6 +646,8 @@
   "diagnosisMissingModule": "غائب ماڈیول: %@۔ گیم کو دوبارہ انسٹال کرنے سے یہ ٹھیک ہو سکتا ہے۔",
   "diagnosisUnsupported": "گیم نے سسٹم فنکشن کے لیے کہا جو ابھی تک تعاون یافتہ نہیں ہے: %@",
   "diagnosisGpuLost": "GPU نے جواب دینا بند کر دیا۔",
+  "diagnosisLoopGuard": "گیم کا ایک گرافکس پروگرام بہت دیر تک چلتا رہا، اس لیے AnyPS5 نے گیم روک دی۔",
+  "diagnosisGraphicsProgram": "AnyPS5 ابھی گیم کا ایک گرافکس پروگرام نہیں چلا سکتا۔",
   "diagnosisOutOfMemory": "کھیل کی یادداشت ختم ہوگئی۔",
   "diagnosisEngineError": "انجن کی خرابی: %@",
   "diagnosisCrashed": "گیم کریش ہو گیا (%@)۔",

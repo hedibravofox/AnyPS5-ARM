@@ -1,0 +1,11 @@
+[
+  {"modules": ["sce_module/libc.prx", "libgame.prx", "Media/Plugins/PSN.prx"], "copies": {}},
+  {"modules": ["decrypted/sce_module/libc.prx", "sce_module/libc.prx"], "copies": {"decrypted/sce_module/libc.prx": "sce_module/libc.prx"}},
+  {"modules": ["another/sce_module/libc.prx", "sce_module/libc.prx"], "copies": {"another/sce_module/libc.prx": "sce_module/libc.prx"}},
+  {"modules": ["libfmod.prx", "sce_module/libfmod.prx"], "copies": {"libfmod.prx": "sce_module/libfmod.prx"}},
+  {"modules": ["prx/libfmod.prx", "sce_modules/libfmod.prx", "SCE_MODULE/libfmod.prx"], "copies": {"prx/libfmod.prx": "SCE_MODULE/libfmod.prx", "sce_modules/libfmod.prx": "SCE_MODULE/libfmod.prx"}},
+  {"modules": ["Media/Plugins/PSN.prx", "PSN.prx"], "copies": {"Media/Plugins/PSN.prx": "PSN.prx"}},
+  {"modules": ["Media/Plugins/PSN.prx", "copy/Media/Plugins/PSN.prx"], "copies": {"copy/Media/Plugins/PSN.prx": "Media/Plugins/PSN.prx"}},
+  {"modules": ["b/Game.prx", "a/Game.prx", "c/Game.prx"], "copies": {"b/Game.prx": "a/Game.prx", "c/Game.prx": "a/Game.prx"}},
+  {"modules": ["a/Game.prx", "b/game.prx"], "copies": {}}
+]

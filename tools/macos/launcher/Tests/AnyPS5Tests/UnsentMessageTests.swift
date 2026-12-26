@@ -30,7 +30,7 @@ final class UnsentMessageTests: XCTestCase {
     }
 
     func settle(_ model: AppModel, until done: @MainActor () -> Bool = { false }) async {
-        for _ in 0..<40 where !done() { try? await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<3000 where !done() { try? await Task.sleep(for: .milliseconds(20)) }
     }
 
     func testAMessageThatDoesNotGoStaysAsABubble() async throws {

@@ -646,6 +646,8 @@
   "diagnosisMissingModule": "បាត់ម៉ូឌុល (module)៖ %@។ ការដំឡើងហ្គេមម្ដងទៀតអាចដោះស្រាយបញ្ហានេះបាន។",
   "diagnosisUnsupported": "ហ្គេមបានស្នើសុំមុខងារប្រព័ន្ធមួយដែលមិនទាន់ត្រូវបានគាំទ្រ៖ %@",
   "diagnosisGpuLost": "GPU បានឈប់ឆ្លើយតប។",
+  "diagnosisLoopGuard": "កម្មវិធីក្រាហ្វិកមួយរបស់ហ្គេមបានដំណើរការយូរពេក ដូច្នេះ AnyPS5 បានបញ្ឈប់ហ្គេម។",
+  "diagnosisGraphicsProgram": "AnyPS5 មិនទាន់អាចដំណើរការកម្មវិធីក្រាហ្វិកមួយរបស់ហ្គេមបានទេ។",
   "diagnosisOutOfMemory": "ហ្គេមអស់អង្គចងចាំ (Memory)។",
   "diagnosisEngineError": "កំហុសម៉ាស៊ីនហ្គេម (Engine error)៖ %@",
   "diagnosisCrashed": "ហ្គេមបានគាំង (%@)។",

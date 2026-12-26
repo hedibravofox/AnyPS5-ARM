@@ -646,6 +646,8 @@
   "diagnosisMissingModule": "الوحدة المفقودة: %@. قد يؤدي تثبيت اللعبة مرة أخرى إلى إصلاحها.",
   "diagnosisUnsupported": "طلبت اللعبة وظيفة نظام غير مدعومة بعد: %@",
   "diagnosisGpuLost": "توقف GPU عن الاستجابة.",
+  "diagnosisLoopGuard": "استغرق أحد برامج الرسومات في اللعبة وقتًا طويلًا جدًا، لذلك أوقف AnyPS5 اللعبة.",
+  "diagnosisGraphicsProgram": "لا يستطيع AnyPS5 تشغيل أحد برامج الرسومات في اللعبة بعد.",
   "diagnosisOutOfMemory": "نفدت الذاكرة في اللعبة.",
   "diagnosisEngineError": "خطأ في المحرك: %@",
   "diagnosisCrashed": "تعطلت اللعبة (%@).",

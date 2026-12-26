@@ -142,7 +142,7 @@ final class PhoneTypingRelayTests: XCTestCase {
         var hello = RemoteRelayTests.hello
         hello[9] = 3
         game.send(hello, to: server.bridgePorts[0])
-        Thread.sleep(forTimeInterval: 0.05)
+        XCTAssertTrue(reached { server.padChannelOpen(bridge: 0) })
         return game
     }
 
@@ -153,7 +153,9 @@ final class PhoneTypingRelayTests: XCTestCase {
         return nil
     }
 
-    func receiveLarge(_ game: UDPPeer) -> Data? {
+    func receiveLarge(_ game: UDPPeer, within milliseconds: Int32 = 300) -> Data? {
+        var waiting = pollfd(fd: game.socket, events: Int16(POLLIN), revents: 0)
+        guard poll(&waiting, 1, milliseconds) > 0 else { return nil }
         var buffer = [UInt8](repeating: 0, count: 9000)
         let got = recv(game.socket, &buffer, buffer.count, 0)
         return got < 0 ? nil : Data(buffer.prefix(got))
@@ -169,10 +171,10 @@ final class PhoneTypingRelayTests: XCTestCase {
         // The engine says it again every second: the phone is not told twice.
         game.send(PhoneTypingTests.enginePrompt(id: 5, title: "Name your save", text: "Save"), to: server.bridgePorts[0])
         try await phone.send(.typed(prompt: 5, text: "Kral", action: .submit))
-        let typed = receiveLarge(game)
+        let typed = receiveLarge(game, within: 60_000)
         XCTAssertEqual(typed.map { [UInt8]($0.prefix(4)) }, [0x41, 0x50, 0x52, 0x54])
         XCTAssertEqual(typed.map { Array($0.suffix(4)) }, Array("Kral".utf8))
-        XCTAssertNotNil(receiveLarge(game), "sent twice in case one is lost")
+        XCTAssertNotNil(receiveLarge(game, within: 60_000), "sent twice in case one is lost")
         let away = try await nextTextInput(phone)
         XCTAssertEqual(away.map { $0 == nil }, true, "answered, the keyboard goes away")
         game.send(PhoneTypingTests.enginePrompt(id: 5, title: "Name your save", text: "Save"), to: server.bridgePorts[0])

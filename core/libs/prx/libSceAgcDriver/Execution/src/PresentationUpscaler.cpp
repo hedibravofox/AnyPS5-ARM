@@ -1,12 +1,10 @@
 #include "prx/libSceAgcDriver/Graphics/include/ImageHandles.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PresentationUpscaler.hpp"
 #include "prx/libSceAgcDriver/Execution/include/AspectFit.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PresentationPass.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
-#include "prx/libSceAgcDriver/Execution/include/MetalCompute.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RenderCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/shaders/FsrEasuFrag_msl.h"
@@ -33,8 +31,7 @@ struct RcasParameters {
     float sharpness;
 };
 
-constexpr std::uint32_t ParameterBytes = sizeof(RcasParameters);
-static_assert(sizeof(EasuParameters) <= ParameterBytes);
+constexpr std::array BindingKinds{Graphics::InternalBindingKind::SampledImageWithSampler};
 
 }
 
@@ -50,39 +47,6 @@ PresentationUpscaler::PresentationUpscaler(const Graphics::Context& context, std
         samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         sampler = Graphics::MakeSampler(context, samplerInfo, "vkCreateSampler presentation upscaler");
-        const VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, &sampler};
-        VkDescriptorSetLayoutCreateInfo descriptorInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        descriptorInfo.bindingCount = 1;
-        descriptorInfo.pBindings = &binding;
-        Graphics::Check(context.Function<PFN_vkCreateDescriptorSetLayout>("vkCreateDescriptorSetLayout")(context.device, &descriptorInfo, nullptr, &descriptorLayout), "vkCreateDescriptorSetLayout presentation upscaler");
-        const VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, ParameterBytes};
-        VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        layoutInfo.setLayoutCount = 1;
-        layoutInfo.pSetLayouts = &descriptorLayout;
-        layoutInfo.pushConstantRangeCount = 1;
-        layoutInfo.pPushConstantRanges = &push;
-        Graphics::Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &pipelineLayout), "vkCreatePipelineLayout presentation upscaler");
-        const auto sets = static_cast<std::uint32_t>(slotCount * 2);
-        const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, sets};
-        VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        poolInfo.maxSets = sets;
-        poolInfo.poolSizeCount = 1;
-        poolInfo.pPoolSizes = &size;
-        Graphics::Check(context.Function<PFN_vkCreateDescriptorPool>("vkCreateDescriptorPool")(context.device, &poolInfo, nullptr, &descriptorPool), "vkCreateDescriptorPool presentation upscaler");
-        for (auto& slot : slots) {
-            const std::array<VkDescriptorSetLayout, 2> layouts{descriptorLayout, descriptorLayout};
-            std::array<VkDescriptorSet, 2> allocated{};
-            VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-            allocation.descriptorPool = descriptorPool;
-            allocation.descriptorSetCount = static_cast<std::uint32_t>(layouts.size());
-            allocation.pSetLayouts = layouts.data();
-            Graphics::Check(context.Function<PFN_vkAllocateDescriptorSets>("vkAllocateDescriptorSets")(context.device, &allocation, allocated.data()), "vkAllocateDescriptorSets presentation upscaler");
-            slot.easuSet = allocated[0];
-            slot.rcasSet = allocated[1];
-        }
-        vertex = Graphics::CreateInternalShader(context, PRESENTATION_PASS_VERT_MSL, {1, 1, 1}, "vkCreateShaderModule presentation upscaler vertex", false);
-        easu = Graphics::CreateInternalShader(context, FSR_EASU_FRAG_MSL, {1, 1, 1}, "vkCreateShaderModule FSR EASU", false);
-        rcas = Graphics::CreateInternalShader(context, FSR_RCAS_FRAG_MSL, {1, 1, 1}, "vkCreateShaderModule FSR RCAS", false);
     } catch (...) {
         release();
         throw;
@@ -99,19 +63,8 @@ void PresentationUpscaler::release() noexcept {
         releaseSurface(slots[i].stage);
         releaseSurface(slots[i].upscaled);
     }
-    for (const auto& [key, entry] : pipelines) context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, entry, nullptr);
     pipelines.clear();
-    for (auto* module : {&rcas, &easu, &vertex}) {
-        if (*module) context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, *module, nullptr);
-        *module = VK_NULL_HANDLE;
-    }
-    if (descriptorPool) context.Function<PFN_vkDestroyDescriptorPool>("vkDestroyDescriptorPool")(context.device, descriptorPool, nullptr);
-    if (pipelineLayout) context.Function<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout")(context.device, pipelineLayout, nullptr);
-    if (descriptorLayout) context.Function<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout")(context.device, descriptorLayout, nullptr);
     Graphics::DestroySampler(context, sampler);
-    descriptorPool = VK_NULL_HANDLE;
-    pipelineLayout = VK_NULL_HANDLE;
-    descriptorLayout = VK_NULL_HANDLE;
     sampler = VK_NULL_HANDLE;
 }
 
@@ -224,59 +177,22 @@ void PresentationUpscaler::RecordStageWritten(VkCommandBuffer commands, std::siz
     PipelineBarrierFunction(context)(commands, stage, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
 }
 
-VkPipeline PresentationUpscaler::pipeline(VkFormat format, Filter filter) {
+const Graphics::InternalDraw& PresentationUpscaler::pipeline(VkFormat format, Filter filter) {
     const auto key = std::pair{format, filter};
     if (const auto found = pipelines.find(key); found != pipelines.end()) return found->second;
     VkFormatProperties properties{};
     context.formatProperties(context.physical, format, &properties);
     Graphics::Require((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != 0, "presentation upscaler format is not renderable");
-    VkPipelineShaderStageCreateInfo stages[2]{{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}, {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
-    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    stages[0].module = vertex;
-    stages[0].pName = "main";
-    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    stages[1].module = filter == Filter::Easu ? easu : rcas;
-    stages[1].pName = "main";
-    VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-    VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-    assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-    viewport.viewportCount = 1;
-    viewport.scissorCount = 1;
-    VkPipelineRasterizationStateCreateInfo rasterization{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-    rasterization.polygonMode = VK_POLYGON_MODE_FILL;
-    rasterization.cullMode = VK_CULL_MODE_NONE;
-    rasterization.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-    rasterization.lineWidth = 1.0f;
-    VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-    multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-    VkPipelineColorBlendAttachmentState blendAttachment{};
-    blendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-    VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-    blend.attachmentCount = 1;
-    blend.pAttachments = &blendAttachment;
-    const VkDynamicState dynamicStates[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-    VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-    dynamic.dynamicStateCount = 2;
-    dynamic.pDynamicStates = dynamicStates;
-    VkGraphicsPipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-    pipelineInfo.stageCount = 2;
-    pipelineInfo.pStages = stages;
-    pipelineInfo.pVertexInputState = &vertexInput;
-    pipelineInfo.pInputAssemblyState = &assembly;
-    pipelineInfo.pViewportState = &viewport;
-    pipelineInfo.pRasterizationState = &rasterization;
-    pipelineInfo.pMultisampleState = &multisample;
-    pipelineInfo.pColorBlendState = &blend;
-    pipelineInfo.pDynamicState = &dynamic;
-    pipelineInfo.layout = pipelineLayout;
-    VkPipelineRenderingCreateInfoKHR rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR};
-    rendering.colorAttachmentCount = 1;
-    rendering.pColorAttachmentFormats = &format;
-    pipelineInfo.pNext = &rendering;
-    VkPipeline created = VK_NULL_HANDLE;
-    Graphics::Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &created), "vkCreateGraphicsPipelines presentation upscaler");
-    return pipelines.emplace(key, created).first->second;
+    const bool easu = filter == Filter::Easu;
+    const Graphics::InternalDrawProgram program{
+        .name = easu ? "presentation upscaler EASU" : "presentation upscaler RCAS",
+        .vertex = PRESENTATION_PASS_VERT_MSL,
+        .fragment = easu ? FSR_EASU_FRAG_MSL : FSR_RCAS_FRAG_MSL,
+        .bindings = BindingKinds,
+        .pushBytes = static_cast<std::uint32_t>(easu ? sizeof(EasuParameters) : sizeof(RcasParameters)),
+        .color = format,
+    };
+    return pipelines.try_emplace(key, context, program).first->second;
 }
 
 VkImageView PresentationUpscaler::transientView(Slot& slot, VkImage image, VkFormat format, VkImageLayout finalLayout) {
@@ -285,31 +201,19 @@ VkImageView PresentationUpscaler::transientView(Slot& slot, VkImage image, VkFor
     return view;
 }
 
-void PresentationUpscaler::bindSource(VkDescriptorSet set, VkImageView view) const {
-    const VkDescriptorImageInfo imageInfo{sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    write.dstSet = set;
-    write.dstBinding = 0;
-    write.descriptorCount = 1;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    write.pImageInfo = &imageInfo;
-    context.Function<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets")(context.device, 1, &write, 0, nullptr);
-}
-
-void PresentationUpscaler::draw(VkCommandBuffer commands, VkPipeline drawing, VkImageView destination, VkFormat format, VkExtent2D extent, VkDescriptorSet set, const void* parameters, std::uint32_t size) const {
+void PresentationUpscaler::draw(VkCommandBuffer commands, const Graphics::InternalDraw& drawing, VkImageView destination, VkFormat format, VkExtent2D extent, VkImageView source, std::span<const std::byte> parameters) const {
     const Metal::PassTarget color{destination, format, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE};
     Graphics::RecordBeginPass(context, commands, {.width = extent.width, .height = extent.height, .colors = std::span(&color, 1)});
     // Not tracked across passes: suppress = false makes the state emit every command, as before.
     Graphics::CommandState recording;
     recording.Begin(commands, false);
-    const VkDynamicState dynamicStates[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-    recording.BindPipeline(context, drawing, Graphics::CommandState::DynamicSlots(dynamicStates));
+    drawing.BindPipeline(context, recording);
     const VkViewport viewport{0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f};
     const VkRect2D scissor{{0, 0}, extent};
     recording.SetViewport(context, viewport);
     recording.SetScissor(context, scissor);
-    Metal::BindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, 0, std::span(&set, 1));
-    Metal::PushConstants(commands, 0, std::span(static_cast<const std::byte*>(parameters), size));
+    drawing.BindResources(commands, std::array{Graphics::InternalBinding::SampledWith(source, sampler)});
+    drawing.Push(commands, parameters);
     Metal::Draw(commands, 3, 1, 0, 0);
     Graphics::RecordEndRenderPass(context, commands);
 }
@@ -318,11 +222,10 @@ void PresentationUpscaler::RecordUpscale(VkCommandBuffer commands, std::size_t i
     Graphics::Require(index < slots.size() && slots[index].stage.image != VK_NULL_HANDLE, "presentation upscaler slot has no stage");
     Graphics::Require(destination != VK_NULL_HANDLE && extent.width != 0 && extent.height != 0, "presentation upscaler destination is unavailable");
     auto& slot = slots[index];
-    const auto drawing = pipeline(slot.stage.format, Filter::Easu);
+    const auto& drawing = pipeline(slot.stage.format, Filter::Easu);
     const auto view = transientView(slot, destination, slot.stage.format, finalLayout);
-    bindSource(slot.easuSet, slot.stage.sampled);
     const EasuParameters parameters{static_cast<float>(slot.stage.extent.width), static_cast<float>(slot.stage.extent.height), static_cast<float>(extent.width), static_cast<float>(extent.height)};
-    draw(commands, drawing, view, slot.stage.format, extent, slot.easuSet, &parameters, sizeof(parameters));
+    draw(commands, drawing, view, slot.stage.format, extent, slot.stage.sampled, std::as_bytes(std::span(&parameters, 1)));
 }
 
 void PresentationUpscaler::RecordPresent(VkCommandBuffer commands, std::size_t index, std::uint32_t width, std::uint32_t height, VkImage destination, VkExtent2D extent, VkImageLayout finalLayout) {
@@ -339,11 +242,10 @@ void PresentationUpscaler::RecordPresent(VkCommandBuffer commands, std::size_t i
         RecordUpscale(commands, index, slot.upscaled.image, upscaled, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         sharpened = slot.upscaled.sampled;
     }
-    const auto drawing = pipeline(slot.stage.format, Filter::Rcas);
+    const auto& drawing = pipeline(slot.stage.format, Filter::Rcas);
     const auto view = transientView(slot, destination, slot.stage.format, finalLayout);
-    bindSource(slot.rcasSet, sharpened);
     const RcasParameters parameters{rect.x, rect.y, static_cast<std::int32_t>(rect.width), static_cast<std::int32_t>(rect.height), sharpness};
-    draw(commands, drawing, view, slot.stage.format, extent, slot.rcasSet, &parameters, sizeof(parameters));
+    draw(commands, drawing, view, slot.stage.format, extent, sharpened, std::as_bytes(std::span(&parameters, 1)));
 }
 
 }

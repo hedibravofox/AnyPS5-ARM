@@ -217,22 +217,41 @@ bool RewritesLastVertex(const State& state, std::span<const CompiledShader> shad
     return ReadsProvokingVertex(shaders);
 }
 
-std::optional<ShaderRecompiler::RecompileResult> LastVertexFirstPixel(const State& state, const ShaderRecompiler::RecompileResult& pixel) {
-    if (pixel.msl.empty() || !ShaderRecompiler::MslModuleReadsBarycentrics(pixel.msl.Words())) return std::nullopt;
-    Require(state.topology != VK_PRIMITIVE_TOPOLOGY_LINE_LIST && state.topology != VK_PRIMITIVE_TOPOLOGY_LINE_STRIP, "last provoking vertex is unsupported for lines whose pixel shader reads barycentrics");
+namespace {
+
+bool ReadsBarycentrics(const ShaderRecompiler::RecompileResult& pixel) {
+    return !pixel.msl.empty() && ShaderRecompiler::MslModuleReadsBarycentrics(pixel.msl.Words());
+}
+
+ShaderRecompiler::RecompileResult PixelDefining(const ShaderRecompiler::RecompileResult& pixel, const std::string& name) {
+    using Key = std::tuple<std::uint64_t, std::uint64_t, std::string>;
     static auto& mutex = *new std::mutex;
-    static auto& built = *new std::map<std::pair<std::uint64_t, std::uint64_t>, ShaderRecompiler::SharedSpirv>;
+    static auto& built = *new std::map<Key, ShaderRecompiler::SharedSpirv>;
     const auto hash = pixel.msl.ContentHash();
+    const Key key{hash.low, hash.high, name};
     auto result = pixel;
     std::lock_guard lock(mutex);
-    auto found = built.find({hash.low, hash.high});
+    auto found = built.find(key);
     if (found == built.end()) {
         auto program = ShaderRecompiler::UnpackMslModuleWords(pixel.msl.Words());
-        program.source.insert(0, "#define APS5_MSL_LAST_VERTEX_FIRST 1\n");
-        found = built.emplace(std::pair{hash.low, hash.high}, ShaderRecompiler::SharedSpirv(ShaderRecompiler::PackMslModuleWords(program))).first;
+        program.source.insert(0, "#define " + name + " 1\n");
+        found = built.emplace(key, ShaderRecompiler::SharedSpirv(ShaderRecompiler::PackMslModuleWords(program))).first;
     }
     result.msl = found->second;
     return result;
+}
+
+}
+
+std::optional<ShaderRecompiler::RecompileResult> LastVertexFirstPixel(const State& state, const ShaderRecompiler::RecompileResult& pixel) {
+    if (!ReadsBarycentrics(pixel)) return std::nullopt;
+    Require(state.topology != VK_PRIMITIVE_TOPOLOGY_LINE_LIST && state.topology != VK_PRIMITIVE_TOPOLOGY_LINE_STRIP, "last provoking vertex is unsupported for lines whose pixel shader reads barycentrics");
+    return PixelDefining(pixel, "APS5_MSL_LAST_VERTEX_FIRST");
+}
+
+std::optional<ShaderRecompiler::RecompileResult> RectListPixel(const ShaderRecompiler::RecompileResult& pixel) {
+    if (!ReadsBarycentrics(pixel)) return std::nullopt;
+    return PixelDefining(pixel, "APS5_MSL_RECT_BARYCENTRIC");
 }
 
 namespace {
@@ -241,7 +260,8 @@ std::string_view RectListProgramRefusal(const State& state, const ShaderRecompil
     if (state.stages.tessellation) return "tessellated";
     if (vertex.msl.empty()) return "its vertex program has no Metal text";
     if (pixel.msl.empty()) return "its pixel program has no Metal text";
-    if (pixel.barycentricEmulation.active || ShaderRecompiler::MslModuleReadsBarycentrics(pixel.msl.Words())) return "its pixel program reads barycentrics";
+    if (pixel.barycentricEmulation.active) return "its pixel program reads emulated barycentrics";
+    if (ReadsBarycentrics(pixel) && pixel.facts.perSampleShading) return "its pixel program runs per sample and reads barycentrics";
     if (std::any_of(pixel.fragmentParameters.begin(), pixel.fragmentParameters.end(), [](const ShaderRecompiler::FragmentParameter& input) { return input.perVertex; })) return "its pixel program reads per-vertex inputs";
     if (std::any_of(pixel.fragmentParameters.begin(), pixel.fragmentParameters.end(), [](const ShaderRecompiler::FragmentParameter& input) { return input.sourceLocation >= 32u; })) return "its pixel program reads a parameter at 32 or above";
     return ShaderRecompiler::MslModuleRectListRefusal(vertex.msl.Words());
@@ -274,11 +294,12 @@ ShaderRecompiler::RecompileResult RectListVertex(const ShaderRecompiler::Recompi
     }
     const std::uint32_t flatVertex = lastVertex && flat != 0u ? 2u : 0u;
     const bool pulls = !vertex.vertexAttributes.empty();
-    using Key = std::tuple<std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, bool>;
+    const bool weights = ReadsBarycentrics(pixel);
+    using Key = std::tuple<std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, bool, bool>;
     static auto& mutex = *new std::mutex;
     static auto& built = *new std::map<Key, ShaderRecompiler::SharedSpirv>;
     const auto hash = vertex.msl.ContentHash();
-    const Key key{hash.low, hash.high, flat, flatVertex, pulls};
+    const Key key{hash.low, hash.high, flat, flatVertex, pulls, weights};
     ShaderRecompiler::RecompileResult result = vertex;
     {
         std::lock_guard lock(mutex);
@@ -286,7 +307,7 @@ ShaderRecompiler::RecompileResult RectListVertex(const ShaderRecompiler::Recompi
         if (found == built.end()) {
             auto program = ShaderRecompiler::UnpackMslModuleWords(vertex.msl.Words());
             Require(program.expandsRectLists, "a vertex program that cannot expand rect lists was chosen to expand one");
-            program.source.insert(0, "#define APS5_MSL_RECT_LIST 1\n#define APS5_MSL_RECT_FLAT " + std::to_string(flat) + "u\n#define APS5_MSL_RECT_FLAT_VERTEX " + std::to_string(flatVertex) + "u\n");
+            program.source.insert(0, "#define APS5_MSL_RECT_LIST 1\n#define APS5_MSL_RECT_FLAT " + std::to_string(flat) + "u\n#define APS5_MSL_RECT_FLAT_VERTEX " + std::to_string(flatVertex) + "u\n" + (weights ? "#define APS5_MSL_RECT_BARYCENTRIC 1\n" : ""));
             program.storesMemory = true;
             program.pullsVertexAttributes = pulls;
             program.drawsRectLists = true;

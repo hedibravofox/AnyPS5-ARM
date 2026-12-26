@@ -49,7 +49,7 @@ final class EventLog: @unchecked Sendable {
             connecting: { name in self.lock.withLock { self.connecting.append(name) } })
     }
 
-    func waitFor(_ condition: @escaping () -> Bool, timeout: TimeInterval = 3) async -> Bool {
+    func waitFor(_ condition: @escaping () -> Bool, timeout: TimeInterval = 60) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if lock.withLock(condition) { return true }

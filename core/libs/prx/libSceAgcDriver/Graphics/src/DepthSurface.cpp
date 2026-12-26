@@ -1,5 +1,4 @@
 #include "prx/libSceAgcDriver/Graphics/include/RenderCommands.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/ComputeCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ImageHandles.hpp"
@@ -7,7 +6,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/BufferCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DepthSurface.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/InternalCompute.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/InternalDraw.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ThreadScratch.hpp"
 #include "prx/libc/include/HostThreadSlot.hpp"
@@ -182,121 +181,35 @@ DepthToStoragePass& depthToStoragePassFor(const Context& context) {
     return *list.back();
 }
 
-constexpr std::array<VkDynamicState, 3> htileClearDynamicStates{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_STENCIL_REFERENCE};
-
 class HtileClearPass {
 public:
     struct Pass {
-        VkPipeline depth = VK_NULL_HANDLE;
-        VkPipeline stencil = VK_NULL_HANDLE;
+        InternalDraw depth;
+        std::optional<InternalDraw> stencil;
     };
 
     explicit HtileClearPass(const Context& context) : context(context) {
         this->context.bufferPool.reset();
-        const VkPushConstantRange depth{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float)};
-        VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        layoutInfo.pushConstantRangeCount = 1;
-        layoutInfo.pPushConstantRanges = &depth;
-        Check(NativeFunction<PFN_vkCreatePipelineLayout>(context, "vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &layout), "vkCreatePipelineLayout HTILE clear");
     }
-    ~HtileClearPass() { release(); }
     HtileClearPass(const HtileClearPass&) = delete;
     HtileClearPass& operator=(const HtileClearPass&) = delete;
 
     VkDevice Device() const { return context.device; }
-    VkPipelineLayout Layout() const { return layout; }
 
     const Pass& For(VkFormat format, std::uint32_t samples) {
         const auto key = std::pair{format, samples};
         if (const auto found = passes.find(key); found != passes.end()) return found->second;
-        const bool stencil = HasStencil(format);
-        Pass pass;
-        try {
-            pass.depth = create(format, samples, true);
-            if (stencil) pass.stencil = create(format, samples, false);
-        } catch (...) {
-            destroy(pass);
-            throw;
-        }
-        return passes.emplace(key, pass).first->second;
+        Pass pass{create(format, samples, InternalDepthWrite::Depth), std::nullopt};
+        if (HasStencil(format)) pass.stencil.emplace(create(format, samples, InternalDepthWrite::Stencil));
+        return passes.emplace(key, std::move(pass)).first->second;
     }
 
 private:
-    VkPipeline create(VkFormat format, std::uint32_t samples, bool depth) {
-        const auto vertex = CreateInternalShader(context, PRESENTATION_PASS_VERT_MSL, {1, 1, 1}, "vkCreateShaderModule HTILE clear vertex", false);
-        const auto fragment = CreateInternalShader(context, HTILE_CLEAR_APPLY_MSL, {1, 1, 1}, "vkCreateShaderModule HTILE clear fragment", false);
-        std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
-        stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vertex, "main", nullptr};
-        stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fragment, "main", nullptr};
-        VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-        VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-        assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-        VkPipelineViewportStateCreateInfo viewports{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-        viewports.viewportCount = 1;
-        viewports.scissorCount = 1;
-        VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-        raster.polygonMode = VK_POLYGON_MODE_FILL;
-        raster.cullMode = VK_CULL_MODE_NONE;
-        raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-        raster.lineWidth = 1.0f;
-        VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-        multisample.rasterizationSamples = static_cast<VkSampleCountFlagBits>(samples);
-        VkStencilOpState replace{};
-        replace.failOp = VK_STENCIL_OP_REPLACE;
-        replace.passOp = VK_STENCIL_OP_REPLACE;
-        replace.depthFailOp = VK_STENCIL_OP_REPLACE;
-        replace.compareOp = VK_COMPARE_OP_ALWAYS;
-        replace.compareMask = 0xffu;
-        replace.writeMask = 0xffu;
-        VkPipelineDepthStencilStateCreateInfo depthStencil{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-        depthStencil.depthTestEnable = depth ? VK_TRUE : VK_FALSE;
-        depthStencil.depthWriteEnable = depth ? VK_TRUE : VK_FALSE;
-        depthStencil.depthCompareOp = VK_COMPARE_OP_ALWAYS;
-        depthStencil.stencilTestEnable = depth ? VK_FALSE : VK_TRUE;
-        depthStencil.front = replace;
-        depthStencil.back = replace;
-        VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-        dynamic.dynamicStateCount = static_cast<std::uint32_t>(htileClearDynamicStates.size());
-        dynamic.pDynamicStates = htileClearDynamicStates.data();
-        VkPipelineRenderingCreateInfoKHR targets{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR};
-        targets.depthAttachmentFormat = format;
-        if (HasStencil(format)) targets.stencilAttachmentFormat = format;
-        VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-        info.pNext = &targets;
-        info.stageCount = static_cast<std::uint32_t>(stages.size());
-        info.pStages = stages.data();
-        info.pVertexInputState = &input;
-        info.pInputAssemblyState = &assembly;
-        info.pViewportState = &viewports;
-        info.pRasterizationState = &raster;
-        info.pMultisampleState = &multisample;
-        info.pDepthStencilState = &depthStencil;
-        info.pDynamicState = &dynamic;
-        info.layout = layout;
-        VkPipeline pipeline = VK_NULL_HANDLE;
-        VkResult created;
-        created = NativeFunction<PFN_vkCreateGraphicsPipelines>(context, "vkCreateGraphicsPipelines")(context.device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
-        NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, fragment, nullptr);
-        NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, vertex, nullptr);
-        Check(created, "vkCreateGraphicsPipelines HTILE clear");
-        return pipeline;
-    }
-
-    void destroy(Pass& pass) noexcept {
-        if (pass.depth) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, pass.depth, nullptr);
-        if (pass.stencil) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, pass.stencil, nullptr);
-        pass = {};
-    }
-
-    void release() noexcept {
-        for (auto& [key, pass] : passes) destroy(pass);
-        passes.clear();
-        if (layout) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, layout, nullptr);
-        layout = VK_NULL_HANDLE;
+    InternalDraw create(VkFormat format, std::uint32_t samples, InternalDepthWrite write) const {
+        return {context, {.name = "HTILE clear", .vertex = PRESENTATION_PASS_VERT_MSL, .fragment = HTILE_CLEAR_APPLY_MSL, .pushBytes = sizeof(float), .depth = format, .depthWrite = write, .samples = samples}};
     }
 
     Context context;
-    VkPipelineLayout layout = VK_NULL_HANDLE;
     std::map<std::pair<VkFormat, std::uint32_t>, Pass> passes;
 };
 
@@ -1291,8 +1204,7 @@ public:
     void ApplyHtileCheck(const std::shared_ptr<Buffer>& check, bool htileStencil) {
         auto* recorder = RecorderFor(context);
         Require(recorder != nullptr, "an HTILE clear checked on the GPU needs a recorder");
-        auto& clearPass = htileClearPassFor(context);
-        const auto& pass = clearPass.For(hostFormat, target.samples);
+        const auto& pass = htileClearPassFor(context).For(hostFormat, target.samples);
         const auto commands = recorder->Commands();
         recorder->Keep(check);
         constexpr VkAccessFlags attachment = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
@@ -1305,16 +1217,15 @@ public:
         const VkRect2D scissor{{0, 0}, target.extent};
         recording.SetViewport(context, viewport);
         recording.SetScissor(context, scissor);
-        const auto slots = CommandState::DynamicSlots(htileClearDynamicStates);
-        recording.BindPipeline(context, pass.depth, slots);
+        pass.depth.BindPipeline(context, recording);
         recording.SetStencilReference(context, VK_STENCIL_FACE_FRONT_AND_BACK, clearStencil);
         const float depth = quantizeDepth(target.format, hostFormat, clearDepth);
-        RecordPushConstants(context, commands, clearPass.Layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(depth), &depth);
+        pass.depth.Push(commands, std::as_bytes(std::span(&depth, 1)));
         RecordDrawIndirect(context, commands, check->Handle(), TextureDetiler::HtileCheckDepthDraw, 1, 16);
-        if (pass.stencil != VK_NULL_HANDLE && htileStencil) {
-            recording.BindPipeline(context, pass.stencil, slots);
+        if (pass.stencil && htileStencil) {
+            pass.stencil->BindPipeline(context, recording);
             recording.SetStencilReference(context, VK_STENCIL_FACE_FRONT_AND_BACK, clearStencil);
-            RecordPushConstants(context, commands, clearPass.Layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(depth), &depth);
+            pass.stencil->Push(commands, std::as_bytes(std::span(&depth, 1)));
             RecordDrawIndirect(context, commands, check->Handle(), TextureDetiler::HtileCheckStencilDraw, 1, 16);
         }
         RecordEndRenderPass(context, commands);
@@ -1397,7 +1308,7 @@ public:
         const bool d16 = target.format == VK_FORMAT_D16_UNORM || target.format == VK_FORMAT_D16_UNORM_S8_UINT;
         const auto format = d16 ? VK_FORMAT_R16_UNORM : VK_FORMAT_R32_SFLOAT;
         if (firstSample == nullptr) firstSample = std::make_shared<FirstSampleTextures>(context, format, target.extent);
-        firstSample->copy.Record(*recorder, source.View(), source.Layout());
+        firstSample->copy.Record(*recorder, source.View());
         const std::array<std::uint32_t, 4> key{static_cast<std::uint32_t>(components.r), static_cast<std::uint32_t>(components.g), static_cast<std::uint32_t>(components.b), static_cast<std::uint32_t>(components.a)};
         auto& texture = firstSample->textures[key];
         if (texture == nullptr) {

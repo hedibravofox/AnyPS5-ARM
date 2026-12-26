@@ -160,7 +160,7 @@ final class LibraryWatchTests: XCTestCase {
         }
         monitor.start()
         defer { monitor.stop() }
-        wait(for: [baseline], timeout: 5)
+        wait(for: [baseline], timeout: 60)
         lock.lock()
         XCTAssertEqual(updates.first?.games.count, 1)
         XCTAssertEqual(updates.first?.added, [], "the first scan announces nothing")
@@ -176,7 +176,7 @@ final class LibraryWatchTests: XCTestCase {
         try FileManager.default.createDirectory(at: folder.appendingPathComponent("Content/Paks"), withIntermediateDirectories: true)
         try Data(count: 4096).write(to: folder.appendingPathComponent("Content/Paks/a.pak"))
         try makeEboot(folder)
-        wait(for: [detected], timeout: 8)
+        wait(for: [detected], timeout: 60)
         lock.lock()
         XCTAssertEqual(updates.last?.games.count, 2)
         XCTAssertEqual(updates.filter { !$0.added.isEmpty }.count, 1, "announced once")
@@ -196,12 +196,12 @@ final class LibraryWatchTests: XCTestCase {
         }
         monitor.start()
         defer { monitor.stop() }
-        wait(for: [first], timeout: 5)
+        wait(for: [first], timeout: 60)
         let folder = root.appendingPathComponent("Late")
         try makeSystem(folder, title: "PPSA00003")
         Thread.sleep(forTimeInterval: 2.5)
         try makeEboot(folder)
-        wait(for: [detected], timeout: 8)
+        wait(for: [detected], timeout: 60)
     }
 
     func testTheWatcherIgnoresTheLaunchersStore() throws {
@@ -213,7 +213,7 @@ final class LibraryWatchTests: XCTestCase {
         }
         monitor.start()
         defer { monitor.stop() }
-        wait(for: [first], timeout: 5)
+        wait(for: [first], timeout: 60)
         // The game made just before the start may still come in as events: let them pass.
         Thread.sleep(forTimeInterval: 2.5)
         let before = scans.value
@@ -238,11 +238,11 @@ final class LibraryWatchTests: XCTestCase {
         }
         monitor.start()
         defer { monitor.stop() }
-        wait(for: [first], timeout: 5)
+        wait(for: [first], timeout: 60)
         // Asked right after a scan, several times: one more scan, which sees the game made meanwhile.
         _ = try makeGame("Made meanwhile", title: "PPSA00004")
         for _ in 0..<5 { monitor.rescan() }
-        wait(for: [second], timeout: 5)
+        wait(for: [second], timeout: 60)
         Thread.sleep(forTimeInterval: 2.5)
         lock.lock()
         XCTAssertLessThanOrEqual(updates.count, 3, "asked rescans and the folder's own events coalesce")

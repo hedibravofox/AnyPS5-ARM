@@ -241,9 +241,8 @@ void presentWithPlane(const AgcDriver::PresentationWindow& window) {
         std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
         Require(device.PresentDisplayBuffer(main, &plane), "FSR with an overlay plane: the present was not submitted");
         device.FinishPresent();
-        if (!device.PresentsOnOwnQueue()) device.QueuePresent();
+        device.QueuePresent();
     }
-    if (device.PresentsOnOwnQueue()) device.QueuePresent();
     Require(VulkanDevice::UpscaledPresents() - upscaled == 1u, "FSR with an overlay plane: a 960x540 display buffer in a 1084x610 window was not upscaled");
     Require(VulkanDevice::PresentCounts().planes - planes == 1u, "FSR with an overlay plane: the plane was not composited over the upscaled output");
 }

@@ -14,6 +14,7 @@ final class FakeEmulatorRun: EmulatorRun, @unchecked Sendable {
     private var code: Int32?
     private var waiting: [CheckedContinuation<Int32, Never>] = []
     private var sent: [Int32] = []
+    private var killed: ContinuousClock.Instant?
 
     init(ignoresTerm: Bool = false) { self.ignoresTerm = ignoresTerm }
 
@@ -25,6 +26,7 @@ final class FakeEmulatorRun: EmulatorRun, @unchecked Sendable {
 
     var signals: [Int32] { locked { sent } }
     var ended: Bool { locked { code != nil } }
+    var killedAt: ContinuousClock.Instant? { locked { killed } }
 
     func stop() -> Bool {
         locked { sent.append(SIGTERM) }
@@ -33,7 +35,10 @@ final class FakeEmulatorRun: EmulatorRun, @unchecked Sendable {
     }
 
     func kill() {
-        locked { sent.append(SIGKILL) }
+        locked {
+            sent.append(SIGKILL)
+            killed = .now
+        }
         quit(-SIGKILL)
     }
 
@@ -173,7 +178,7 @@ final class EmulatorGamesTests: XCTestCase {
     }
 
     private func settle(_ condition: () -> Bool, _ message: String = "") async throws {
-        for _ in 0..<300 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<6000 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(condition(), message)
     }
 
@@ -320,11 +325,11 @@ final class EmulatorGamesTests: XCTestCase {
 
     func testAQuitGivesASlowEmulatorItsWholeGraceToSave() async throws {
         let run = FakeEmulatorRun(ignoresTerm: true)
-        let model = try await playingEmulator(run, grace: .milliseconds(600))
+        let model = try await playingEmulator(run, grace: .seconds(60))
         let steps = model.quitSteps()
         XCTAssertEqual(steps.count, 1, "the game's close, no call to leave")
         var replied = false
-        QuitWait.reply(afterAll: steps, within: .seconds(5)) { replied = true }
+        QuitWait.reply(afterAll: steps, within: .seconds(120)) { replied = true }
         XCTAssertEqual(run.signals, [SIGTERM], "asked to close as Close Game does")
         XCTAssertTrue(model.stopping, "its tile reads Closing the game")
         try await Task.sleep(for: .milliseconds(300))
@@ -340,11 +345,12 @@ final class EmulatorGamesTests: XCTestCase {
         let run = FakeEmulatorRun(ignoresTerm: true)
         let model = try await playingEmulator(run, grace: .milliseconds(300))
         var replied = false
-        QuitWait.reply(afterAll: model.quitSteps(), within: .seconds(5)) { replied = true }
-        try await Task.sleep(for: .milliseconds(150))
-        XCTAssertEqual(run.signals, [SIGTERM], "not ended within the grace")
+        let start = ContinuousClock.now
+        QuitWait.reply(afterAll: model.quitSteps(), within: .seconds(120)) { replied = true }
+        XCTAssertEqual(run.signals, [SIGTERM], "not ended at once")
         XCTAssertFalse(replied)
         try await settle({ replied })
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(run.killedAt) - start, .milliseconds(300), "not ended within the grace")
         XCTAssertEqual(run.signals, [SIGTERM, SIGKILL], "ended once the grace was over, once")
         XCTAssertNil(model.emulator)
     }

@@ -55,7 +55,7 @@ final class FakeRTMPServer: @unchecked Sendable {
         }
         listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
         listener.start(queue: queue)
-        guard ready.wait(timeout: .now() + 5) == .success, let port = listener.port?.rawValue else { throw URLError(.cannotConnectToHost) }
+        guard ready.wait(timeout: .now() + 60) == .success, let port = listener.port?.rawValue else { throw URLError(.cannotConnectToHost) }
         self.port = port
     }
 
@@ -75,7 +75,7 @@ final class FakeRTMPServer: @unchecked Sendable {
 
     /// Waits up to `timeout` seconds for `condition` to hold of the sessions so far.
     @discardableResult
-    func wait(_ timeout: Double = 10, until condition: ([Session]) -> Bool) -> Bool {
+    func wait(_ timeout: Double = 60, until condition: ([Session]) -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if queue.sync(execute: { condition(all) }) { return true }

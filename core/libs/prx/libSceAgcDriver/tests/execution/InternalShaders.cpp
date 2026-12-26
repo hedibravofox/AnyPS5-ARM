@@ -1186,7 +1186,7 @@ void internalComputeRefusals(const Context& context) {
     refuses("too many resources", "another number of resources", [&] { pass.Bind(VK_NULL_HANDLE, std::array{sampled, storage, storage}); });
     refuses("resources in the wrong order", "another kind of resource at 0", [&] { pass.Bind(VK_NULL_HANDLE, std::array{storage, sampled}); });
     refuses("too many push bytes", "pushes more bytes", [&] { pass.Dispatch(VK_NULL_HANDLE, std::array<std::byte, 20>{}, 1, 1, 1); });
-    refuses("no bindings", "has no bindings", [&] { const InternalCompute none(context, {"empty", DEPTH_TO_STORAGE_MSL, {8, 8, 1}, {}, 16, {}}); });
+    refuses("neither bindings nor push data", "has neither bindings nor push data", [&] { const InternalCompute none(context, {"empty", DEPTH_TO_STORAGE_MSL, {8, 8, 1}, {}, 0, {}}); });
     refuses("a push size of 18 bytes", "not whole words", [&] { const InternalCompute odd(context, {"odd", DEPTH_TO_STORAGE_MSL, {8, 8, 1}, kinds, 18, {}}); });
 }
 
@@ -1569,7 +1569,7 @@ void splitSelect(const Context& context) {
         bool unknown;
     };
     constexpr std::array<Case, 6> cases{{{64, 5, 200, 0, 12800, false}, {32, 40, 150, 10, 4800, false}, {64, 64, 130, 100, 8000, false}, {64, 5, 200, 0, 12800, true}, {8, 1, 64, 0, 512, false}, {1, 33, 300, 7, 300, false}}};
-    const std::vector<std::vector<VkDescriptorType>> bindings{{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}};
+    const std::vector<std::vector<VkDescriptorType>> bindings{{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}};
     const PushProgram program(context, SPLIT_SELECT_MSL, 32, {64, 1, 1}, bindings);
     Random random(0x5be0cd19u);
     for (std::size_t index = 0; index < cases.size(); ++index) {
@@ -1622,7 +1622,7 @@ void splitSelect(const Context& context) {
         Buffer state(context, stateWords * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
         Buffer selected(context, SelectWords * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
         program.Bind(0, 0, state);
-        program.Bind(1, 0, selected);
+        program.Bind(0, 1, selected);
         const auto run = [&](const Words& from, std::uint32_t mode, std::uint32_t groups) {
             std::memcpy(state.Bytes().data(), from.data(), stateWords * 4u);
             std::memcpy(selected.Bytes().data(), from.data() + stateWords, SelectWords * 4u);
@@ -1734,7 +1734,7 @@ void multisampleCopies(const Context& context) {
                 detiler.BeginBatch();
                 const auto upload = RecordMultisampleColorUpload(context, commands, image.Handle(), test.element, Extent, samples, test.bytes, input, 4096, nullptr);
                 detiler.DispatchMultisampleReadback(commands, test.element, output.Handle(), 0, words * 4u, all.Handle(), Extent.width, Extent.height, 1, samples, 0, elements);
-                const auto kept = copy.RecordInto(commands, nullptr, from.Handle(), VK_IMAGE_LAYOUT_GENERAL, to.Handle());
+                copy.RecordInto(commands, nullptr, from.Handle(), to.Handle());
                 transition(context, commands, single.Handle(), VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
                 copyImage(context, commands, resolved, single, Extent, false);
                 submit(context, batch);

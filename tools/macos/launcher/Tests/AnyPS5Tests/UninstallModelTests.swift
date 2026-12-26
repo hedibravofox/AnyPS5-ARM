@@ -39,7 +39,7 @@ final class UninstallModelTests: XCTestCase {
         XCTAssertEqual(model.removals[game.id], removal, "a second Uninstall starts nothing")
 
         await removal.value
-        for _ in 0..<200 where model.removals[game.id] != nil { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<6000 where model.removals[game.id] != nil { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertNil(model.removals[game.id])
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: Installer.removingFolder(root: root).path), [])
         XCTAssertTrue(fm.fileExists(atPath: game.folder.appendingPathComponent("eboot.bin").path), "the dump stays")

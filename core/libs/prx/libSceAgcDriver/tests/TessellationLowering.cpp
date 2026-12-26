@@ -874,6 +874,40 @@ ModelResult CompareWithConsole(const QuadWalk& console, const IrProgram& lowered
     return result;
 }
 
+struct PatchConstantDomain {
+    static constexpr std::uint32_t RingBytes = 0x8000u;
+    static constexpr std::uint32_t RecordBytes = 128u;
+    Hull domain;
+
+    PatchConstantDomain() {
+        domain.program.Resources().stage = IrShaderStage::TessellationEvaluation;
+    }
+
+    IrValue& record(std::uint32_t field) {
+        auto& used = domain.builder.IMul(domain.builder.IAdd(domain.relativePatch(), domain.builder.Constant(1u)), domain.builder.Constant(RecordBytes));
+        return domain.builder.IAdd(domain.builder.Emit(IrOpcode::ISub32, IrType::U32, {&domain.builder.Constant(RingBytes), &used}), domain.builder.Constant(field));
+    }
+
+    void read(IrValue& offset) {
+        domain.readRing(offset, domain.builder.ConstantBool(true));
+    }
+
+    Outcome lower(std::uint32_t patches) {
+        auto tessellation = RingTessellation;
+        tessellation.patchesPerGroup = patches;
+        return Lower(domain.program, tessellation);
+    }
+
+    bool readsPatchField(std::uint32_t field) {
+        for (IrBlock* block : domain.program.BlockOrder()) {
+            for (IrValue* inst : block->Instructions()) {
+                if (inst->Opcode() == IrOpcode::GetTessellationAttribute && IsKind(inst->Argument(0), TessellationAttribute::PatchInput) && inst->Argument(1)->Resolve()->ImmediateU32() == field) return true;
+            }
+        }
+        return false;
+    }
+};
+
 bool run(const char* name, const std::function<bool()>& body) {
     bool passed = false;
     try {
@@ -1467,6 +1501,34 @@ int main() {
         const Outcome outcome = Lower(program);
         if (outcome.lowered) return false;
         return outcome.reason.find("the primitive VGPR is used other than as the passthrough primitive export") != std::string::npos;
+    });
+
+    passed &= run("a domain shader that reads only patch constants names the largest control point stride they leave room for", [] {
+        PatchConstantDomain reads;
+        reads.read(reads.record(0u));
+        reads.read(reads.record(112u));
+        const Outcome outcome = reads.lower(4u);
+        if (!outcome.lowered) std::fprintf(stderr, "refused: %s\n", outcome.reason.c_str());
+        const auto& metadata = reads.domain.program.Metadata();
+        constexpr auto lowest = PatchConstantDomain::RingBytes - 4u * PatchConstantDomain::RecordBytes;
+        return outcome.lowered && metadata.tessellationControlStride == 0u && metadata.tessellationControlStrideLimit == lowest / (4u * OutputControlPoints) && metadata.tessellationPatchStride == PatchConstantDomain::RecordBytes && reads.readsPatchField(0u) && reads.readsPatchField(112u);
+    });
+
+    passed &= run("a domain shader that reads control points and patch constants names their stride and no limit", [] {
+        PatchConstantDomain reads;
+        reads.read(reads.domain.controlPoint(1u, 0u));
+        reads.read(reads.record(16u));
+        const Outcome outcome = reads.lower(4u);
+        if (!outcome.lowered) std::fprintf(stderr, "refused: %s\n", outcome.reason.c_str());
+        const auto& metadata = reads.domain.program.Metadata();
+        return outcome.lowered && metadata.tessellationControlStride == ControlStride && metadata.tessellationControlStrideLimit == 0u && reads.readsPatchField(16u);
+    });
+
+    passed &= run("a domain shader whose patch constants start where control points start stays refused", [] {
+        PatchConstantDomain reads;
+        reads.read(reads.record(0u));
+        const Outcome outcome = reads.lower(PatchConstantDomain::RingBytes / PatchConstantDomain::RecordBytes);
+        return !outcome.lowered && outcome.reason.find("the domain shader reads patch constants where its patches' control points start") != std::string::npos;
     });
 
     return passed ? 0 : 1;

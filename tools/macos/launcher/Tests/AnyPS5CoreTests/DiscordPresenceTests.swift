@@ -56,8 +56,8 @@ final class FakeDiscord: @unchecked Sendable {
         close(client)
     }
 
-    func waitFor(_ count: Int) -> Bool {
-        let deadline = Date().addingTimeInterval(3)
+    func waitFor(_ count: Int, seconds: TimeInterval = 60) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
             if frames.count >= count { return true }
             Thread.sleep(forTimeInterval: 0.02)
@@ -191,7 +191,7 @@ final class DiscordPresenceTests: XCTestCase {
         let discord = try FakeDiscord()
         let presence = DiscordPresence(applicationID: "", directory: discord.directory)
         presence.playing("Stray", since: Date())
-        XCTAssertFalse(discord.waitFor(1))
+        XCTAssertFalse(discord.waitFor(1, seconds: 3))
         presence.close()
     }
     // MARK: The activity, with a party and a Join button

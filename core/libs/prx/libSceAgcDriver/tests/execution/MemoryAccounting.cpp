@@ -1,6 +1,7 @@
 #include "DeviceFeature.hpp"
 #include "VulkanTestDevice.hpp"
 #include "EmitterSupport/ProgramRequirements.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PresentationPass.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PqToSdr.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
@@ -259,7 +260,11 @@ int main() {
         }
         drain(context);
         Require(MemoryAccounting::Read(context.device).allocations.size() == baseline, "first-sample image destruction left an allocation counted");
+        const auto before = AgcDriver::Metal::ReadMemoryUse(context.device);
+        Require(before.recommended != 0 && before.recommended == context.memory.memoryHeaps[0].size, "Metal's recommended memory size is not the size of the heap");
         auto first = makeImage(context, "accounting first image");
+        Require(AgcDriver::Metal::ReadMemoryUse(context.device).allocated > before.allocated, "Metal's memory in use did not grow with an image");
+        TraceMetalMemory(context);
         const auto memory = first->memory;
         const auto bytes = first->bytes;
         const auto heap = context.memory.memoryTypes[first->type].heapIndex;

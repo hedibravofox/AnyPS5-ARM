@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <span>
+#include <stdexcept>
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -20,135 +22,103 @@ namespace {
 using namespace AgcDriver::Graphics;
 using AgcDriver::Tests::SetAllocationFailureCountdown;
 
-enum class Fault { None, Timing, End, Submit, Stall };
+enum class Fault { None, Timing, List, Submit, Stall, Lost };
 
 constexpr unsigned StallTimeouts = 2;
 
+namespace Metal = AgcDriver::Metal;
+
 struct Probe {
-    PFN_vkGetDeviceProcAddr real = nullptr;
+    bool native = false;
     Fault fault = Fault::None;
-    VkFence fence = VK_NULL_HANDLE;
+    Metal::QueueSerial serial;
     bool pending = false;
+    unsigned made = 0;
     unsigned submitted = 0;
     unsigned queries = 0;
     unsigned idleWaits = 0;
-    unsigned fenceWaits = 0;
+    unsigned serialWaits = 0;
     unsigned timeouts = 0;
     unsigned premature = 0;
-    unsigned safetyWaits = 0;
-    unsigned nativePending = 0;
     unsigned freed = 0;
-    unsigned destroyed = 0;
 };
 
 Probe probe;
-VkDevice activeDevice = VK_NULL_HANDLE;
-VkQueue activeQueue = VK_NULL_HANDLE;
 
-void GuardRelease(VkDevice device, VkQueue queue) {
-    if (!probe.pending) return;
-    ++probe.premature;
-    ++probe.safetyWaits;
-    if (probe.real != nullptr) {
-        const auto status = reinterpret_cast<PFN_vkGetFenceStatus>(probe.real(device, "vkGetFenceStatus"))(device, probe.fence);
-        if (status == VK_NOT_READY) ++probe.nativePending;
-        else if (status != VK_SUCCESS) std::terminate();
-        const auto wait = reinterpret_cast<PFN_vkQueueWaitIdle>(probe.real(device, "vkQueueWaitIdle"));
-        if (wait(queue) != VK_SUCCESS) std::terminate();
-    }
-    probe.pending = false;
+bool MakeList(VkDevice device, VkCommandBuffer& commands) {
+    if (probe.fault == Fault::List) throw std::runtime_error("injected list failure");
+    const ObservedSubmitGuard real;
+    commands = probe.native ? Metal::MakeCommandList(device) : reinterpret_cast<VkCommandBuffer>(std::uintptr_t{4});
+    ++probe.made;
+    return true;
 }
 
-VKAPI_ATTR VkResult VKAPI_CALL AllocateCommands(VkDevice, const VkCommandBufferAllocateInfo*, VkCommandBuffer* commands) {
-    *commands = reinterpret_cast<VkCommandBuffer>(std::uintptr_t{4});
-    return VK_SUCCESS;
+bool DestroyList(VkCommandBuffer commands) {
+    const ObservedSubmitGuard real;
+    if (probe.pending) ++probe.premature;
+    ++probe.freed;
+    if (probe.native) Metal::DestroyCommandList(commands);
+    return true;
 }
 
-VKAPI_ATTR VkResult VKAPI_CALL CreateFence(VkDevice, const VkFenceCreateInfo*, const VkAllocationCallbacks*, VkFence* fence) {
-    *fence = reinterpret_cast<VkFence>(std::uintptr_t{5});
-    return VK_SUCCESS;
+bool SubmitList(VkQueue queue, std::span<const VkCommandBuffer> lists, std::span<const Metal::SubmitPoint> waits, std::span<const Metal::SubmitPoint> signals, Metal::QueueSerial& serial) {
+    if (probe.fault == Fault::Submit) throw std::runtime_error("injected submit failure");
+    const ObservedSubmitGuard real;
+    serial = probe.native ? Metal::SubmitLists(queue, lists, waits, signals) : Metal::QueueSerial{41u + probe.submitted};
+    ++probe.submitted;
+    probe.serial = serial;
+    probe.pending = true;
+    if (probe.fault == Fault::Timing) SetAllocationFailureCountdown(0);
+    return true;
 }
 
-VKAPI_ATTR VkResult VKAPI_CALL BeginCommands(VkCommandBuffer, const VkCommandBufferBeginInfo*) { return VK_SUCCESS; }
-
-VKAPI_ATTR VkResult VKAPI_CALL EndCommands(VkCommandBuffer commands) {
-    if (probe.fault == Fault::End) return VK_ERROR_OUT_OF_HOST_MEMORY;
-    if (probe.real == nullptr) return VK_SUCCESS;
-    return reinterpret_cast<PFN_vkEndCommandBuffer>(probe.real(activeDevice, "vkEndCommandBuffer"))(commands);
-}
-
-VKAPI_ATTR VkResult VKAPI_CALL Submit(VkQueue queue, std::uint32_t count, const VkSubmitInfo* submissions, VkFence fence) {
-    if (probe.fault == Fault::Submit) return VK_ERROR_OUT_OF_HOST_MEMORY;
-    const auto result = probe.real != nullptr ? reinterpret_cast<PFN_vkQueueSubmit>(probe.real(activeDevice, "vkQueueSubmit"))(queue, count, submissions, fence) : VK_SUCCESS;
-    if (result == VK_SUCCESS) {
-        ++probe.submitted;
-        probe.pending = true;
-        probe.fence = fence;
-        if (probe.fault == Fault::Timing) SetAllocationFailureCountdown(0);
-    }
-    return result;
-}
-
-VKAPI_ATTR VkResult VKAPI_CALL FenceStatus(VkDevice device, VkFence fence) {
+bool Reached(VkQueue queue, Metal::QueueSerial& serial) {
+    const ObservedSubmitGuard real;
     ++probe.queries;
-    const auto result = probe.real != nullptr ? reinterpret_cast<PFN_vkGetFenceStatus>(probe.real(device, "vkGetFenceStatus"))(device, fence) : VK_NOT_READY;
-    if (result == VK_SUCCESS) probe.pending = false;
-    return result;
+    serial = probe.native ? Metal::ReachedSerial(queue) : Metal::QueueSerial{probe.serial.value - (probe.pending ? 1u : 0u)};
+    if (serial >= probe.serial) probe.pending = false;
+    return true;
 }
 
-VKAPI_ATTR VkResult VKAPI_CALL QueueIdle(VkQueue queue) {
-    ++probe.idleWaits;
-    const auto result = probe.real != nullptr ? reinterpret_cast<PFN_vkQueueWaitIdle>(probe.real(activeDevice, "vkQueueWaitIdle"))(queue) : VK_SUCCESS;
-    if (result == VK_SUCCESS) probe.pending = false;
-    return result;
-}
-
-VKAPI_ATTR VkResult VKAPI_CALL WaitFences(VkDevice device, std::uint32_t count, const VkFence* fences, VkBool32 all, std::uint64_t timeout) {
-    ++probe.fenceWaits;
+bool WaitSerial(VkQueue queue, Metal::QueueSerial serial, std::uint64_t timeout, Metal::QueueWait& outcome) {
+    const ObservedSubmitGuard real;
+    ++probe.serialWaits;
+    if (serial != probe.serial) throw std::logic_error("the batch waited for a serial it did not get");
     if (probe.fault == Fault::Stall && probe.timeouts < StallTimeouts) {
         ++probe.timeouts;
-        return VK_TIMEOUT;
+        outcome = Metal::QueueWait::TimedOut;
+        return true;
     }
-    const auto result = probe.real != nullptr ? reinterpret_cast<PFN_vkWaitForFences>(probe.real(device, "vkWaitForFences"))(device, count, fences, all, timeout) : VK_SUCCESS;
-    if (result == VK_SUCCESS) probe.pending = false;
-    return result;
+    outcome = probe.native ? Metal::WaitForSerial(queue, serial, timeout) : probe.fault == Fault::Lost ? Metal::QueueWait::Lost : Metal::QueueWait::Reached;
+    if (outcome != Metal::QueueWait::TimedOut) probe.pending = false;
+    return true;
 }
 
-VKAPI_ATTR void VKAPI_CALL FreeCommands(VkDevice device, VkCommandPool pool, std::uint32_t count, const VkCommandBuffer* commands) {
-    GuardRelease(device, activeQueue);
-    probe.freed += count;
-    if (probe.real != nullptr) reinterpret_cast<PFN_vkFreeCommandBuffers>(probe.real(device, "vkFreeCommandBuffers"))(device, pool, count, commands);
+bool WaitIdle(VkQueue queue, Metal::QueueWait& outcome) {
+    const ObservedSubmitGuard real;
+    ++probe.idleWaits;
+    outcome = probe.native ? Metal::WaitUntilIdle(queue) : Metal::QueueWait::Reached;
+    probe.pending = false;
+    return true;
 }
 
-VKAPI_ATTR void VKAPI_CALL DestroyFence(VkDevice device, VkFence fence, const VkAllocationCallbacks* allocator) {
-    GuardRelease(device, activeQueue);
-    ++probe.destroyed;
-    if (probe.real != nullptr) reinterpret_cast<PFN_vkDestroyFence>(probe.real(device, "vkDestroyFence"))(device, fence, allocator);
-}
-
-VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL DeviceProc(VkDevice device, const char* name) {
-    if (std::strcmp(name, "vkEndCommandBuffer") == 0) return reinterpret_cast<PFN_vkVoidFunction>(EndCommands);
-    if (std::strcmp(name, "vkQueueSubmit") == 0) return reinterpret_cast<PFN_vkVoidFunction>(Submit);
-    if (std::strcmp(name, "vkGetFenceStatus") == 0) return reinterpret_cast<PFN_vkVoidFunction>(FenceStatus);
-    if (std::strcmp(name, "vkQueueWaitIdle") == 0) return reinterpret_cast<PFN_vkVoidFunction>(QueueIdle);
-    if (std::strcmp(name, "vkWaitForFences") == 0) return reinterpret_cast<PFN_vkVoidFunction>(WaitFences);
-    if (std::strcmp(name, "vkFreeCommandBuffers") == 0) return reinterpret_cast<PFN_vkVoidFunction>(FreeCommands);
-    if (std::strcmp(name, "vkDestroyFence") == 0) return reinterpret_cast<PFN_vkVoidFunction>(DestroyFence);
-    if (probe.real != nullptr) return probe.real(device, name);
-    if (std::strcmp(name, "vkAllocateCommandBuffers") == 0) return reinterpret_cast<PFN_vkVoidFunction>(AllocateCommands);
-    if (std::strcmp(name, "vkCreateFence") == 0) return reinterpret_cast<PFN_vkVoidFunction>(CreateFence);
-    if (std::strcmp(name, "vkBeginCommandBuffer") == 0) return reinterpret_cast<PFN_vkVoidFunction>(BeginCommands);
-    return nullptr;
+const Metal::TestHooks& Observer() {
+    static const Metal::TestHooks hooks{
+        .makeCommandList = &MakeList,
+        .destroyCommandList = &DestroyList,
+        .submitLists = &SubmitList,
+        .reachedSerial = &Reached,
+        .waitForSerial = &WaitSerial,
+        .waitUntilIdle = &WaitIdle,
+    };
+    return hooks;
 }
 
 bool RunCase(const Context& original, Fault fault, bool wait, bool native) {
     probe = {};
-    probe.real = native ? original.deviceProc : nullptr;
+    probe.native = native;
     probe.fault = fault;
-    activeDevice = original.device;
-    activeQueue = original.queue;
-    auto context = original;
-    context.deviceProc = DeviceProc;
+    const auto& context = original;
     std::unique_ptr<Buffer> output;
     constexpr std::size_t bytes = 256;
     constexpr std::uint32_t pattern = 0x5a3c71e9u;
@@ -166,7 +136,7 @@ bool RunCase(const Context& original, Fault fault, bool wait, bool native) {
         try {
             CommandBatch batch(context);
             if (output) {
-                context.Function<PFN_vkCmdFillBuffer>("vkCmdFillBuffer")(batch.Handle(), output->Handle(), 0, bytes, pattern);
+                Metal::FillBuffer(batch.Handle(), output->Handle(), 0, bytes, pattern);
                 RecordMemoryBarrier(context, batch.Handle(), VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
             }
             try {
@@ -186,7 +156,7 @@ bool RunCase(const Context& original, Fault fault, bool wait, bool native) {
         } catch (const std::bad_alloc&) {
             allocationFailed = true;
         } catch (const std::runtime_error& error) {
-            apiFailed = std::string(error.what()).find(fault == Fault::End ? "vkEndCommandBuffer" : "vkQueueSubmit graphics") != std::string::npos;
+            apiFailed = std::string(error.what()).find(fault == Fault::List ? "injected list failure" : "injected submit failure") != std::string::npos;
         }
         SetAllocationFailureCountdown(-1);
     }
@@ -196,15 +166,15 @@ bool RunCase(const Context& original, Fault fault, bool wait, bool native) {
         const auto* words = reinterpret_cast<const std::uint32_t*>(output->Bytes().data());
         pixels = std::all_of(words, words + bytes / sizeof(*words), [](auto word) { return word == pattern; });
     }
-    const bool rejected = fault == Fault::End || fault == Fault::Submit;
+    const bool rejected = fault == Fault::List || fault == Fault::Submit;
     const bool stall = fault == Fault::Stall;
     const auto stallsAfter = CommandBatchWaitStalls();
     const auto stalledWaits = stallsAfter.waits - stallsBefore.waits;
     const auto stalledSlices = stallsAfter.slices - stallsBefore.slices;
     const bool counted = stall ? stalledWaits == 1 && stalledSlices == StallTimeouts : stalledWaits == 0 && stalledSlices == 0;
-    const bool complete = rejected ? probe.queries == 0 && probe.idleWaits == 0 && probe.fenceWaits == 0 : wait ? probe.fenceWaits == (stall ? StallTimeouts + 1 : 1u) : probe.queries == 1;
-    const bool passed = allocationFailed == (fault == Fault::Timing) && apiFailed == rejected && !waitFailed && !probe.pending && probe.submitted == (rejected ? 0u : 1u) && probe.premature == 0 && probe.freed == 1 && probe.destroyed == 1 && complete && counted && pixels;
-    std::printf("command batch fault=%u wait=%u allocation failed=%u submitted=%u premature=%u safety waits=%u queries=%u idle waits=%u fence waits=%u readbacks=%u correct=%u wait failed=%u native pending=%u stalled waits=%llu stalled slices=%llu\n", static_cast<unsigned>(fault), wait, allocationFailed, probe.submitted, probe.premature, probe.safetyWaits, probe.queries, probe.idleWaits, probe.fenceWaits, output && probe.submitted != 0 ? 1u : 0u, pixels, waitFailed, probe.nativePending, static_cast<unsigned long long>(stalledWaits), static_cast<unsigned long long>(stalledSlices));
+    const bool complete = rejected ? probe.queries == 0 && probe.idleWaits == 0 && probe.serialWaits == 0 : wait ? probe.serialWaits == (stall ? StallTimeouts + 1 : 1u) : probe.queries == 1;
+    const bool passed = allocationFailed == (fault == Fault::Timing) && apiFailed == rejected && waitFailed == (fault == Fault::Lost) && !probe.pending && probe.submitted == (rejected ? 0u : 1u) && probe.premature == 0 && probe.made == (fault == Fault::List ? 0u : 1u) && probe.freed == probe.made && complete && counted && pixels;
+    std::printf("command batch fault=%u wait=%u allocation failed=%u submitted=%u premature=%u queries=%u idle waits=%u serial waits=%u readbacks=%u correct=%u wait failed=%u stalled waits=%llu stalled slices=%llu\n", static_cast<unsigned>(fault), wait, allocationFailed, probe.submitted, probe.premature, probe.queries, probe.idleWaits, probe.serialWaits, output && probe.submitted != 0 ? 1u : 0u, pixels, waitFailed, static_cast<unsigned long long>(stalledWaits), static_cast<unsigned long long>(stalledSlices));
     return passed;
 }
 
@@ -221,12 +191,8 @@ bool RunMarkCases(const Context& original) {
     const auto start = [&](Fault fault) {
         probe = {};
         probe.fault = fault;
-        activeDevice = original.device;
-        activeQueue = original.queue;
-        auto context = original;
-        context.deviceProc = DeviceProc;
         while (Mark::Count() != 0) Mark::Forget(handle);
-        return context;
+        return original;
     };
     {
         const auto context = start(Fault::None);
@@ -273,14 +239,15 @@ bool RunMarkCases(const Context& original) {
 }
 
 void AgcDriver::Tests::RunCommandBatchFailureTests(const AgcDriver::Graphics::Context& context, bool native) {
-    const MockNativeProcScope natives(DeviceProc);
+    const SubmitObserverScope observed(Observer());
     unsigned failures = 0;
     std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
     for (const auto fault : {Fault::Timing, Fault::None}) {
         for (const auto wait : {false, true}) if (!RunCase(context, fault, wait, native)) ++failures;
     }
-    for (const auto fault : {Fault::End, Fault::Submit}) if (!RunCase(context, fault, false, native)) ++failures;
+    for (const auto fault : {Fault::List, Fault::Submit}) if (!RunCase(context, fault, false, native)) ++failures;
     if (!RunCase(context, Fault::Stall, true, native)) ++failures;
+    if (!native && !RunCase(context, Fault::Lost, true, native)) ++failures;
     if (!native && !RunMarkCases(context)) ++failures;
     Require(failures == 0, "command batch failure handling released pending work or lost its submission state");
 }

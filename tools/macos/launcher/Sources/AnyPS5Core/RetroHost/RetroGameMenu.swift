@@ -156,7 +156,7 @@ public final class RetroGameMenu {
     /// the game's console the host lists (`RetroGraphicsChoice.of`).
     public var graphics: [RetroGraphicsChoice] { RetroGraphics.settings.compactMap { RetroGraphicsChoice.of(game.status, $0) } }
 
-    private var choosingGraphics = false
+    private(set) var choosingGraphics = false
 
     /// Chooses the value at `index` of `setting`'s row: the options it sets that differ from the
     /// host's are sent, in order. One choice at a time: another made while one is sent is not

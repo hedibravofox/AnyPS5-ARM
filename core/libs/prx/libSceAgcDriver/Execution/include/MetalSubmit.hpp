@@ -1,0 +1,38 @@
+#ifndef CORE_LIBS_PRX_LIBSCEAGCDRIVER_EXECUTION_INCLUDE_METALSUBMIT_HPP
+#define CORE_LIBS_PRX_LIBSCEAGCDRIVER_EXECUTION_INCLUDE_METALSUBMIT_HPP
+
+#define VK_NO_PROTOTYPES
+#include <vulkan/vulkan.h>
+#include <compare>
+#include <cstdint>
+#include <span>
+#include <string>
+
+namespace AgcDriver::Metal {
+
+struct QueueSerial {
+    std::uint64_t value = 0;
+    auto operator<=>(const QueueSerial&) const = default;
+};
+
+struct SubmitPoint {
+    VkSemaphore semaphore = VK_NULL_HANDLE;
+    std::uint64_t value = 0;
+};
+
+enum class QueueWait { Reached, TimedOut, Lost };
+
+VkCommandBuffer MakeCommandList(VkDevice device);
+void DestroyCommandList(VkCommandBuffer commands);
+
+QueueSerial SubmitLists(VkQueue queue, std::span<const VkCommandBuffer> lists, std::span<const SubmitPoint> waits = {}, std::span<const SubmitPoint> signals = {});
+QueueSerial LastSubmitted(VkQueue queue);
+QueueSerial ReachedSerial(VkQueue queue);
+QueueWait WaitForSerial(VkQueue queue, QueueSerial serial, std::uint64_t timeout);
+QueueWait WaitUntilIdle(VkQueue queue);
+bool QueueLost(VkQueue queue);
+std::string QueueLossReason(VkQueue queue);
+
+}
+
+#endif

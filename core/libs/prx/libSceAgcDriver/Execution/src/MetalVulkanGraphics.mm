@@ -142,8 +142,6 @@ std::uint32_t DynamicBitOf(VkDynamicState state) {
     case VK_DYNAMIC_STATE_SCISSOR: return DynamicScissor;
     case VK_DYNAMIC_STATE_STENCIL_REFERENCE: return DynamicStencilReference;
     case VK_DYNAMIC_STATE_DEPTH_BIAS: return DynamicDepthBias;
-    case VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK: return DynamicStencilCompareMask;
-    case VK_DYNAMIC_STATE_STENCIL_WRITE_MASK: return DynamicStencilWriteMask;
     case VK_DYNAMIC_STATE_DEPTH_BOUNDS: return DynamicDepthBounds;
     case VK_DYNAMIC_STATE_BLEND_CONSTANTS: return DynamicBlendConstants;
     default:

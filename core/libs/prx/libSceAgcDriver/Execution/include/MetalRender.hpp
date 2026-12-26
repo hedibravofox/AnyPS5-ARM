@@ -39,8 +39,6 @@ void DrawIndexedIndirect(VkCommandBuffer commands, VkBuffer arguments, std::uint
 void SetViewports(VkCommandBuffer commands, std::uint32_t first, std::span<const VkViewport> viewports);
 void SetScissors(VkCommandBuffer commands, std::uint32_t first, std::span<const VkRect2D> scissors);
 void SetStencilReference(VkCommandBuffer commands, VkStencilFaceFlags faces, std::uint32_t reference);
-void SetStencilCompareMask(VkCommandBuffer commands, VkStencilFaceFlags faces, std::uint32_t mask);
-void SetStencilWriteMask(VkCommandBuffer commands, VkStencilFaceFlags faces, std::uint32_t mask);
 void SetDepthBias(VkCommandBuffer commands, float constant, float clamp, float slope);
 void SetDepthBounds(VkCommandBuffer commands, float minimum, float maximum);
 void ClearAttachments(VkCommandBuffer commands, std::span<const VkClearAttachment> attachments, std::span<const VkClearRect> rects);
@@ -48,15 +46,6 @@ void DrawMeshTasks(VkCommandBuffer commands, std::uint32_t x, std::uint32_t y, s
 void DrawMeshTasksIndirect(VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset, std::uint32_t count, std::uint32_t stride);
 void DrawIndirectCount(VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset, VkBuffer counts, std::uint64_t countOffset, std::uint32_t maximum, std::uint32_t stride);
 void DrawIndexedIndirectCount(VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset, VkBuffer counts, std::uint64_t countOffset, std::uint32_t maximum, std::uint32_t stride);
-void SetCullMode(VkCommandBuffer commands, VkCullModeFlags mode);
-void SetFrontFace(VkCommandBuffer commands, VkFrontFace face);
-void SetDepthTestEnable(VkCommandBuffer commands, VkBool32 enable);
-void SetDepthBiasEnable(VkCommandBuffer commands, VkBool32 enable);
-void SetDepthWriteEnable(VkCommandBuffer commands, VkBool32 enable);
-void SetDepthCompareOp(VkCommandBuffer commands, VkCompareOp compare);
-void SetDepthBoundsTestEnable(VkCommandBuffer commands, VkBool32 enable);
-void SetStencilTestEnable(VkCommandBuffer commands, VkBool32 enable);
-void SetStencilOp(VkCommandBuffer commands, VkStencilFaceFlags faces, VkStencilOp failOp, VkStencilOp passOp, VkStencilOp depthFailOp, VkCompareOp compareOp);
 
 }
 

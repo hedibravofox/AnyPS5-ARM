@@ -128,19 +128,6 @@ std::string ComputePipelineBuildDetails(std::uint64_t program, ComputeBuildOrigi
     return text;
 }
 
-DeviceQueuePlan PlanDeviceQueues(std::span<const VkQueueFamilyProperties> families, std::uint32_t family, bool presents) {
-    DeviceQueuePlan plan;
-    const auto count = static_cast<std::uint32_t>(families.size());
-    if (presents && family < count) {
-        if (const auto index = SelectPresentQueue(families[family].queueCount, plan.mainCount)) {
-            plan.present = true;
-            plan.presentIndex = *index;
-            plan.mainCount = *index + 1;
-        }
-    }
-    return plan;
-}
-
 APS5_RUN_REPORT_COMPONENT("libSceAgcDriver")
 
 namespace {
@@ -577,8 +564,6 @@ struct VulkanDevice::State {
     bool hostPointerImport = false;
     bool earlyLabelReapOwed = false;
     std::uint32_t queueFamily = 0;
-    VkQueue presentQueue = VK_NULL_HANDLE;
-    std::mutex presentQueueMutex;
     bool memoryBudget = false;
     bool depthRangeUnrestricted = false;
     bool samplerAnisotropy = false;
@@ -1746,7 +1731,6 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window) : state(std::make_u
     queueInfo.queueFamilyIndex = family;
     queueInfo.queueCount = 1;
     queueInfo.pQueuePriorities = &priority;
-    const float priorities[2]{1.0f, 1.0f};
     std::vector<VkQueueFamilyProperties> queues;
     {
         std::uint32_t families = 0;
@@ -1792,9 +1776,6 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window) : state(std::make_u
     // Guest shaders routinely read past descriptor ranges; robust access turns that into zeros
     // instead of a GPU fault that loses the device.
     enabled.robustBufferAccess = available.robustBufferAccess;
-    const auto plan = PlanDeviceQueues(queues, family, window != nullptr);
-    queueInfo.queueCount = plan.mainCount;
-    queueInfo.pQueuePriorities = plan.mainCount > 1 ? priorities : &priority;
     deviceInfo.queueCreateInfoCount = 1;
     deviceInfo.pQueueCreateInfos = &queueInfo;
     // Indirect draw records with a non-zero first instance, and several records per call.
@@ -2106,10 +2087,6 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window) : state(std::make_u
     }
     state->DeviceFunction<PFN_vkGetDeviceQueue>("vkGetDeviceQueue")(state->device, family, 0, &state->queue);
     state->queueFamily = family;
-    if (plan.present && std::getenv("APS5_NO_PRESENT_QUEUE") == nullptr) {
-        state->DeviceFunction<PFN_vkGetDeviceQueue>("vkGetDeviceQueue")(state->device, family, plan.presentIndex, &state->presentQueue);
-        APS5_LOG_OUT("Presentation queue family=%u index=%u", family, plan.presentIndex);
-    }
     APS5_LOG_OUT("Vulkan device ready device=%p queue=%p family=%u", reinterpret_cast<void*>(state->device), reinterpret_cast<void*>(state->queue), family);
     Graphics::MetadataFillHook() = [this](std::uint64_t address, std::size_t bytes, std::uint32_t value) {
         const std::array<std::uint32_t, 4> pattern{value, value, value, value};
@@ -2544,8 +2521,6 @@ void VulkanDevice::WaitIdle() {
         state->recorder->Sync();
         Graphics::Recorder::AwaitReleases();
     }
-    std::unique_lock presentQueueLock(state->presentQueueMutex, std::defer_lock);
-    if (state->presentQueue != VK_NULL_HANDLE) presentQueueLock.lock();
     check(state->DeviceFunction<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(state->device), "vkDeviceWaitIdle");
     Graphics::CheckPixelFunctionLds(graphicsContext());
     APS5_LOG_CHARS_OUT_DEBUG("VulkanDevice::WaitIdle complete");
@@ -4453,19 +4428,13 @@ void VulkanDevice::QueuePresent() {
     present.swapchainCount = 1;
     present.pSwapchains = &state->swapchain;
     present.pImageIndices = &index;
-    std::unique_lock presentQueueLock(state->presentQueueMutex, std::defer_lock);
-    if (state->presentQueue != VK_NULL_HANDLE) presentQueueLock.lock();
-    const auto presented = state->DeviceFunction<PFN_vkQueuePresentKHR>("vkQueuePresentKHR")(state->presentQueue != VK_NULL_HANDLE ? state->presentQueue : state->queue, &present);
+    const auto presented = state->DeviceFunction<PFN_vkQueuePresentKHR>("vkQueuePresentKHR")(state->queue, &present);
     if (presented == VK_ERROR_OUT_OF_DATE_KHR) state->extent = {0, 0};
     else if (presented != VK_SUBOPTIMAL_KHR) check(presented, "vkQueuePresentKHR");
     if (state->queueGuestFrame && (presented == VK_SUCCESS || presented == VK_SUBOPTIMAL_KHR)) LibcRunReportFramePresented_nid_no_patch();
     state->queueGuestFrame = false;
     timing.Mark("queue_present");
     APS5_LOG_OUT_DEBUG("vkQueuePresentKHR queued imageIndex=%u", index);
-}
-
-bool VulkanDevice::PresentsOnOwnQueue() const {
-    return state->presentQueue != VK_NULL_HANDLE;
 }
 
 ShaderRecompiler::SpirvTarget VulkanDevice::ComputeTarget(std::uint32_t waveSize) const {

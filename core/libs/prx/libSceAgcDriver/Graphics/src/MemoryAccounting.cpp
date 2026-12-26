@@ -213,17 +213,28 @@ void MemoryAccounting::Report(const Context& context, const VkPhysicalDeviceMemo
     }
 }
 
-void MemoryAccounting::ReportMetal(const Context& context, const CacheUse& caches) noexcept {
+void MemoryAccounting::ReportMetal(const Context& context, CacheUse (*readCaches)(const Context&)) noexcept {
     if (!Enabled()) return;
     try {
         if (!reportDue(context.device)) return;
         const auto use = Metal::ReadMemoryUse(context.device);
+        const auto caches = readCaches(context);
         VkPhysicalDeviceMemoryBudgetPropertiesEXT reported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
         reported.heapBudget[0] = use.recommended;
         reported.heapUsage[0] = use.allocated;
         const auto snapshot = reportHeaps(context, reported);
         std::fprintf(stderr, "[gpu-memory] caches sampled_live=%llu storage_cached=%llu limit_each=%llu\n", static_cast<unsigned long long>(caches.sampledBytes),
             static_cast<unsigned long long>(caches.storageBytes), static_cast<unsigned long long>(caches.limitEach));
+        if (caches.entriesRead) {
+            std::fprintf(stderr, "[gpu-memory] sampled-cache entries=%llu host_copies=%llu spare_copies=%llu page_digests=%llu\n", static_cast<unsigned long long>(caches.entries), static_cast<unsigned long long>(caches.copyBytes),
+                static_cast<unsigned long long>(caches.spareBytes), static_cast<unsigned long long>(caches.digestBytes));
+        } else {
+            std::fprintf(stderr, "[gpu-memory] sampled-cache not read, in use\n");
+        }
+        std::fprintf(stderr, "[gpu-memory] metal-layer argument_buffers=%llu command_scratch=%llu pipelines=%llu libraries=%llu library_sources=%llu\n", static_cast<unsigned long long>(use.argumentBuffers), static_cast<unsigned long long>(use.commandScratch),
+            static_cast<unsigned long long>(use.pipelines), static_cast<unsigned long long>(use.libraries), static_cast<unsigned long long>(use.librarySources));
+        std::fprintf(stderr, "[gpu-memory] process footprint=%llu compressed=%llu heap_in_use=%llu heap_reserved=%llu\n", static_cast<unsigned long long>(use.footprint), static_cast<unsigned long long>(use.compressed),
+            static_cast<unsigned long long>(use.heapInUse), static_cast<unsigned long long>(use.heapReserved));
         const auto deferred = DeferredObjectList(context.device);
         VkDeviceSize bytes = 0;
         std::size_t untracked = 0;

@@ -337,7 +337,7 @@ std::vector<VkDevice> memoryUseReads;
 
 bool readMemoryUse(VkDevice device, AgcDriver::Metal::MemoryUse& use) {
     memoryUseReads.push_back(device);
-    use = {40u << 20u, 96u << 20u};
+    use = {40u << 20u, 96u << 20u, 11, 12, 13, 14, 19, 15, 16, 17, 18};
     return true;
 }
 
@@ -366,8 +366,9 @@ void MetalMemoryReport() {
     for (const auto sampler : {0x4b, 0x4c, 0x4d, 0x4e}) Expect(DeferSamplerDestruction(device, Handle<VkSampler>(sampler)), "a sampler was not deferred");
     const auto list = DeferredObjectList(device);
     Expect(list.buffers == 1 && list.images == 2 && list.views == 3 && list.samplers == 4 && list.memory == std::vector<VkDeviceMemory>{second, buffer, Handle<VkDeviceMemory>(0x44)}, "the late-free list lost an object");
-    MemoryAccounting::ReportMetal(context, {5, 6, 7});
-    MemoryAccounting::ReportMetal(context, {5, 6, 7});
+    const auto caches = [](const Context&) { return MemoryAccounting::CacheUse{5, 6, 7, true, 21, 22, 23, 24}; };
+    MemoryAccounting::ReportMetal(context, caches);
+    MemoryAccounting::ReportMetal(context, caches);
     Expect(memoryUseReads == std::vector<VkDevice>{device}, "the report did not ask Metal once in ten seconds");
     Expect(DeferredObjects(device) == 13 && MemoryAccounting::Read(device).allocations.size() == 3, "the report changed the late-free list or the ledger");
     DestroyDeferredObjects(device);

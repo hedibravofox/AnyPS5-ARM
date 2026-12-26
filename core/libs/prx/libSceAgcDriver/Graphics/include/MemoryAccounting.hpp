@@ -27,6 +27,11 @@ public:
         std::uint64_t sampledBytes = 0;
         std::uint64_t storageBytes = 0;
         std::uint64_t limitEach = 0;
+        bool entriesRead = false;
+        std::uint64_t entries = 0;
+        std::uint64_t copyBytes = 0;
+        std::uint64_t spareBytes = 0;
+        std::uint64_t digestBytes = 0;
     };
 
     static bool Enabled();
@@ -41,7 +46,7 @@ public:
     static void ForgetDevice(VkDevice device) noexcept;
     static Snapshot Read(VkDevice device);
     static void Report(const Context& context, const VkPhysicalDeviceMemoryBudgetPropertiesEXT& reported, const StorageTextureBudgetSnapshot& storage) noexcept;
-    static void ReportMetal(const Context& context, const CacheUse& caches) noexcept;
+    static void ReportMetal(const Context& context, CacheUse (*readCaches)(const Context&)) noexcept;
 };
 
 }

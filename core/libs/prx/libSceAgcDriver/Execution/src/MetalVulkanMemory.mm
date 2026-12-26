@@ -2,6 +2,8 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalTestHooks.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
 
+#include <mach/mach.h>
+#include <malloc/malloc.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -394,8 +396,29 @@ void FreeMemory(VkDevice device, VkDeviceMemory memory) {
 
 MemoryUse ReadMemoryUse(VkDevice device) {
     if (MemoryUse use; Hooked<&TestHooks::readMemoryUse>(device, use)) return use;
-    id<MTLDevice> metal = As<Device>(device)->metal;
-    return {metal.currentAllocatedSize, metal.recommendedMaxWorkingSetSize};
+    auto& owner = *As<Device>(device);
+    MemoryUse use;
+    use.allocated = owner.metal.currentAllocatedSize;
+    use.recommended = owner.metal.recommendedMaxWorkingSetSize;
+    {
+        std::lock_guard lock(owner.arguments->mutex);
+        use.argumentBuffers = owner.arguments->bytes;
+    }
+    use.libraries = owner.sourceLibraries.load(std::memory_order_relaxed);
+    use.librarySources = owner.librarySourceBytes.load(std::memory_order_relaxed);
+    use.commandScratch = owner.commandScratch->load(std::memory_order_relaxed);
+    use.pipelines = owner.livePipelines->load(std::memory_order_relaxed);
+    task_vm_info_data_t task{};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&task), &count) == KERN_SUCCESS) {
+        use.footprint = task.phys_footprint;
+        use.compressed = task.compressed;
+    }
+    malloc_statistics_t heap{};
+    malloc_zone_statistics(nullptr, &heap);
+    use.heapInUse = heap.size_in_use;
+    use.heapReserved = heap.size_allocated;
+    return use;
 }
 
 VkResult CreateFence(VkDevice device, bool signaled, VkFence& fence) {

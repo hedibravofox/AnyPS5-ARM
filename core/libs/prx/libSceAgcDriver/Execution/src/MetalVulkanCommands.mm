@@ -1058,8 +1058,17 @@ struct ScissorRecord {
 
 using Command = std::variant<std::function<void(Encoding&)>, PipelineRecord, SetsRecord, VertexBuffersRecord, IndexBufferRecord, PushRecord, LargePushRecord, DrawRecord, DrawIndexedRecord, PassBeginRecord, PassEndRecord, BarrierRecord, ClearRecord, QueryResetRecord, QueryBeginRecord, QueryEndRecord, StencilRecord, BlendConstantsRecord, DepthBoundsRecord, DepthBiasRecord, ViewportRecord, ScissorRecord>;
 
+constexpr NSUInteger ChunkBytes = 65536;
+
 struct CommandBuffer {
+    CommandBuffer() = default;
+    CommandBuffer(const CommandBuffer&) = delete;
+    CommandBuffer& operator=(const CommandBuffer&) = delete;
+    ~CommandBuffer() {
+        if (scratch != nullptr) scratch->fetch_sub(chunks.size() * ChunkBytes, std::memory_order_relaxed);
+    }
     Device* device = nullptr;
+    std::shared_ptr<std::atomic<std::uint64_t>> scratch;
     CommandPool* pool = nullptr;
     std::shared_ptr<std::vector<Command>> commands = std::make_shared<std::vector<Command>>();
     std::vector<QueryPool*> pools;
@@ -1327,7 +1336,6 @@ void ResetBuffer(CommandBuffer& buffer) {
 }
 
 std::pair<id<MTLBuffer>, NSUInteger> Scratch(CommandBuffer& buffer, NSUInteger bytes) {
-    constexpr NSUInteger ChunkBytes = 65536;
     bytes = (bytes + 15u) & ~NSUInteger{15u};
     if (bytes > ChunkBytes) {
         id<MTLBuffer> large = [buffer.device->metal newBufferWithLength:bytes options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
@@ -1343,6 +1351,8 @@ std::pair<id<MTLBuffer>, NSUInteger> Scratch(CommandBuffer& buffer, NSUInteger b
         id<MTLBuffer> created = [buffer.device->metal newBufferWithLength:ChunkBytes options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
         if (created == nil) throw std::runtime_error("Metal backend: cannot allocate command scratch memory");
         buffer.chunks.push_back(created);
+        if (buffer.scratch == nullptr) buffer.scratch = buffer.device->commandScratch;
+        buffer.scratch->fetch_add(ChunkBytes, std::memory_order_relaxed);
     }
     const auto offset = buffer.chunkUsed;
     buffer.chunkUsed += bytes;

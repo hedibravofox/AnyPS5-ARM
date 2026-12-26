@@ -2060,8 +2060,20 @@ std::uint64_t StorageTextureCacheBudget(const Context& context) {
 
 void TraceMetalMemory(const Context& context) noexcept {
     if (!MemoryAccounting::Enabled() || context.memoryProperties2 != nullptr) return;
-    const auto forced = forcedCacheBudget();
-    MemoryAccounting::ReportMetal(context, {SampledTextureMemory(), storageCacheBytes(), forced != 0 ? forced : TextureCacheBudget(context.BudgetMemory())});
+    MemoryAccounting::ReportMetal(context, [](const Context& reported) {
+        const auto forced = forcedCacheBudget();
+        MemoryAccounting::CacheUse use{SampledTextureMemory(), storageCacheBytes(), forced != 0 ? forced : TextureCacheBudget(reported.BudgetMemory())};
+        auto& sampled = Textures();
+        const std::unique_lock lock(sampled.mutex, std::try_to_lock);
+        if (!lock.owns_lock()) return use;
+        const auto held = snapshotsHeld(sampled);
+        use.entriesRead = true;
+        use.entries = sampled.entries.size();
+        use.copyBytes = held.copyBytes;
+        use.spareBytes = sampled.spareBytes;
+        use.digestBytes = held.digestBytes;
+        return use;
+    });
 }
 
 void SampledFromStorageForTest(bool enabled) {

@@ -63,6 +63,7 @@ struct ArgumentArena {
     static constexpr NSUInteger ChunkBytes = 4u << 20u;
     std::mutex mutex;
     std::vector<id<MTLBuffer>> free;
+    std::uint64_t bytes = 0;
     std::shared_ptr<ArgumentChunk> current;
 };
 
@@ -99,6 +100,10 @@ struct LoopGuard {
 };
 
 struct Device {
+    std::shared_ptr<std::atomic<std::uint64_t>> commandScratch = std::make_shared<std::atomic<std::uint64_t>>(0);
+    std::shared_ptr<std::atomic<std::uint64_t>> livePipelines = std::make_shared<std::atomic<std::uint64_t>>(0);
+    std::atomic<std::uint64_t> sourceLibraries{0};
+    std::atomic<std::uint64_t> librarySourceBytes{0};
     PhysicalDevice* physical = nullptr;
     id<MTLDevice> metal = nil;
     id<MTLCommandQueue> commands = nil;
@@ -325,6 +330,17 @@ constexpr std::uint32_t MaxVertexBindings = 21;
 constexpr std::uint32_t TessellatedVertexBindings = 14;
 
 struct Pipeline {
+    std::shared_ptr<std::atomic<std::uint64_t>> live;
+    Pipeline() = default;
+    Pipeline(const Pipeline&) = delete;
+    Pipeline& operator=(const Pipeline&) = delete;
+    ~Pipeline() {
+        if (live != nullptr) live->fetch_sub(1, std::memory_order_relaxed);
+    }
+    void CountIn(const std::shared_ptr<std::atomic<std::uint64_t>>& counter) {
+        counter->fetch_add(1, std::memory_order_relaxed);
+        live = counter;
+    }
     VkPipelineBindPoint bindPoint = VK_PIPELINE_BIND_POINT_COMPUTE;
     id<MTLComputePipelineState> compute = nil;
     MTLSize workgroup{1, 1, 1};

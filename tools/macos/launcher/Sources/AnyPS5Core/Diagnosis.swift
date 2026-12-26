@@ -54,12 +54,12 @@ public enum Diagnosis: Equatable, Sendable {
     }
 
     static func stopReason(_ session: String) -> Diagnosis? {
-        if let message = firstMatch(#"((?:Metal loop guard: a shader loop passed|loop guard: the loop exit at)[^\n]* was given up[^\n]*)"#, in: session) { return .loopGuard(shortened(message)) }
+        if let message = firstMatch(#"((?:Metal loop guard: a shader loop passed|loop guard: the loop exit at)[^\n]* was given up[^\n]*|the Metal loop guard gave up a shader loop[^\n]*)"#, in: session) { return .loopGuard(shortened(message)) }
         return lostDevice(session) ? .gpuLost : nil
     }
 
     static func lostDevice(_ text: String) -> Bool {
-        text.contains("VK_ERROR_DEVICE_LOST") || firstMatch(#"(Vulkan result -4(?!\d)|Metal backend: the device is lost|^\[metal\] [^\n]* failed and the device is lost)"#, in: text) != nil
+        text.contains("VK_ERROR_DEVICE_LOST") || firstMatch(#"(Vulkan result -4(?!\d)|: the device is lost|^\[metal\] [^\n]* failed and the device is lost)"#, in: text) != nil
     }
 
     static func shortened(_ message: String) -> String {

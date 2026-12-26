@@ -94,6 +94,8 @@ final class CrashReportTests: XCTestCase {
         let lines = ["[gpu] driver failure: AGC graphics: vkQueueSubmit graphics: Vulkan result -4",
                      "vkQueueSubmit: Vulkan result -4: queue",
                      "Metal backend: the device is lost",
+                     "Metal submit queue: the device is lost: a command buffer outside the numbered submissions failed",
+                     "waiting for a presentation: the device is lost: no reason was reported",
                      "[metal] a command buffer failed and the device is lost: Caused GPU Hang Error; semaphore waits 1, started on the GPU; encoders not reported",
                      "[metal] encoding a submission failed and the device is lost: Metal backend: a submission that waits for a semaphore value a later submission signals is not implemented"]
         for line in lines {
@@ -113,6 +115,11 @@ final class CrashReportTests: XCTestCase {
                 guard case .loopGuard(let found) = Diagnosis.read(session: session) else { return XCTFail(session) }
                 XCTAssertTrue(message.hasPrefix(found.dropLast()))
             }
+        }
+        let earlier = "the Metal loop guard gave up a shader loop earlier"
+        for during in ["Metal submit queue", "waiting for a presentation"] {
+            XCTAssertEqual(Diagnosis.read(session: terminated(during + ": the device is lost: " + earlier)), .loopGuard(earlier))
+            guard case .loopGuard = Diagnosis.read(session: terminated(during + ": the device is lost: " + metal)) else { return XCTFail(during) }
         }
         XCTAssertNil(Diagnosis.read(session: "[loop-guard] a thread used at least 20000 of the 65536 rounds allowed\n"))
     }

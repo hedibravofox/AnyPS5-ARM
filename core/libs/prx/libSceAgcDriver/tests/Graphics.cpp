@@ -1660,6 +1660,12 @@ std::vector<LocatedInput> metalInputs(const ShaderRecompiler::RecompileResult& p
     std::getline(lines, line);
     constexpr std::string_view attribute = " [[user(locn";
     while (std::getline(lines, line)) {
+        if (line == "#ifdef APS5_MSL_RECT_BARYCENTRIC") {
+            std::string weight;
+            std::string end;
+            Require(std::getline(lines, weight) && weight == "    float2 rect_weight [[user(aps5_rect_weight), center_no_perspective]];" && std::getline(lines, end) && end == "#endif" && !std::getline(lines, line), "the weights of a rect list are not the last pixel input in the Metal text: " + weight);
+            break;
+        }
         const auto at = line.find(attribute);
         const auto close = line.find("), ", at);
         Require(line.starts_with("    float4 p") && at != std::string::npos && close != std::string::npos && line.ends_with("]];"), "unexpected pixel input in the Metal text: " + line);
@@ -10212,7 +10218,29 @@ void refusedWithoutTextTests() {
     untranslated.mslRefusal = "opcode ShaderClock";
     const auto rectList = [&](const RecompileResult& vertex, const RecompileResult& pixel) { return errorOf([&] { RequireRectListText(state, vertex, pixel, 0x1000u, 0x2000u); }); };
     refused(rectList(layered, plain), "vertex", layered, "in a rect-list pipeline: its vertex function writes the layer", " at 0x1000");
-    refused(rectList(layered, barycentric), "pixel", barycentric, "in a rect-list pipeline: its pixel program reads barycentrics", " at 0x2000");
+    refused(rectList(layered, barycentric), "vertex", layered, "in a rect-list pipeline: its vertex function writes the layer", " at 0x1000");
+    ShaderRecompiler::MslProgram expandingProgram;
+    expandingProgram.source = "expanding";
+    expandingProgram.entryPoint = "expanding";
+    expandingProgram.storesMemory = false;
+    expandingProgram.expandsRectLists = true;
+    RecompileResult expanding;
+    expanding.msl = ShaderRecompiler::PackMslModuleWords(expandingProgram);
+    Require(rectList(expanding, plain).empty() && rectList(expanding, barycentric).empty() && ExpandsRectList(state, expanding, barycentric), "a rect list whose pixel program reads barycentrics is refused");
+    auto perSample = barycentric;
+    perSample.facts.perSampleShading = true;
+    refused(rectList(expanding, perSample), "pixel", perSample, "in a rect-list pipeline: its pixel program runs per sample and reads barycentrics", " at 0x2000");
+    auto emulated = barycentric;
+    emulated.barycentricEmulation.active = true;
+    refused(rectList(expanding, emulated), "pixel", emulated, "in a rect-list pipeline: its pixel program reads emulated barycentrics", " at 0x2000");
+    const auto sourceOf = [](const RecompileResult& program) { return ShaderRecompiler::UnpackMslModuleWords(program.msl.Words()).source; };
+    const std::string weights = "#define APS5_MSL_RECT_BARYCENTRIC 1\n";
+    Require(!RectListPixel(plain), "a pixel program that reads no barycentrics was rewritten for a rect list");
+    const auto weighted = RectListPixel(barycentric);
+    Require(weighted && sourceOf(*weighted) == weights + "barycentric" && ShaderRecompiler::MslModuleReadsBarycentrics(weighted->msl.Words()), "the pixel program of a rect list does not take its weights from the vertex function");
+    Require(sourceOf(RectListVertex(expanding, barycentric, false)).find(weights) != std::string::npos && sourceOf(RectListVertex(expanding, plain, false)).find(weights) == std::string::npos, "the vertex function of a rect list hands on weights exactly when its pixel program reads them");
+    const auto turned = LastVertexFirstPixel(state, barycentric);
+    Require(turned && sourceOf(*turned) == "#define APS5_MSL_LAST_VERTEX_FIRST 1\nbarycentric", "the two rewrites of a pixel program that reads barycentrics share their result");
     refused(rectList(untranslated, plain), "vertex", untranslated, "opcode ShaderClock", " at 0x1000");
     refused(rectList(layered, untranslated), "pixel", untranslated, "opcode ShaderClock", " at 0x2000");
     const auto patches = [&](const RecompileResult& vertex, const RecompileResult& pixel) { return errorOf([&] { RequireBarycentricText(vertex, pixel, 0x1000u, 0x2000u); }); };

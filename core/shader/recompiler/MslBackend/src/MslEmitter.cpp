@@ -1561,7 +1561,7 @@ public:
         result.appends = AppendOutputs();
         result.storesMemory = StoresMemory();
         if (target.argumentTable) result.argumentTable = ArgumentTableLayoutFor(program.Metadata().bindings, program.Resources().stage);
-        result.readsBarycentrics = usesBarycentric || usesLinearBarycentric;
+        result.readsBarycentrics = ReadsBarycentrics();
         result.facts = Facts();
         result.source.reserve(Prelude.size() + body.size() + 2048);
         result.source += Prelude;
@@ -1611,11 +1611,13 @@ public:
             result.source += "#if APS5_EARLY_TESTS\n[[early_fragment_tests]]\n#endif\n";
             result.source += "fragment aps5_pixel_out main0(";
             result.source += Parameters();
+            if (ReadsBarycentrics() && pixelInputs.empty()) result.source += "\n#ifdef APS5_MSL_RECT_BARYCENTRIC\n, aps5_pixel_in aps5_in [[stage_in]]\n#endif\n";
             if (!usesPosition) result.source += std::string("\n#if APS5_MSL_DEPTH16\n") + (Parameters().empty() ? "" : ", ") + "float4 aps5_position [[position]]\n#endif\n";
             result.source += ")\n{\n    aps5_pixel_out aps5_out = {};\n";
             if (!mergeTextures.empty()) result.source += "    constant aps5_set0_slots& aps5_set0 = reinterpret_cast<constant aps5_set0_slots&>(aps5_merges);\n" + MslMergeDeclarations(*inputInfo.pixel);
             if (usesBarycentric) result.source += "#ifdef APS5_MSL_LAST_VERTEX_FIRST\n    aps5_barycentric = aps5_barycentric.yzx;\n#endif\n";
             if (usesLinearBarycentric) result.source += "#ifdef APS5_MSL_LAST_VERTEX_FIRST\n    aps5_linear_barycentric = aps5_linear_barycentric.yzx;\n#endif\n";
+            if (ReadsBarycentrics()) result.source += RectListWeights();
             result.source += SampleInputs();
             if (!writesDepth) result.source += "#if APS5_MSL_DEPTH16\n    aps5_out.depth = aps5_position.z;\n#endif\n";
             if (readsHelper || writesFromPixels) result.source += "    const bool aps5_helper = simd_is_helper_thread();\n";
@@ -8476,6 +8478,15 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     bool IteratesSamples() const { return inputInfo.pixel->psIteratesSamples; }
 
+    bool ReadsBarycentrics() const { return usesBarycentric || usesLinearBarycentric; }
+
+    std::string RectListWeights() const {
+        std::string text = "#ifdef APS5_MSL_RECT_BARYCENTRIC\n    const float3 aps5_rect_weights = float3(1.0f - aps5_in.rect_weight.x - aps5_in.rect_weight.y, aps5_in.rect_weight);\n";
+        if (usesBarycentric) text += "    aps5_barycentric = aps5_rect_weights;\n";
+        if (usesLinearBarycentric) text += "    aps5_linear_barycentric = aps5_rect_weights;\n";
+        return text + "#endif\n";
+    }
+
     bool ReordersSamples() const { return inputInfo.pixel->ReordersSamples() && (readsCoverage || writesCoverage || readsSampleId); }
 
     std::string GuestCoverage() const {
@@ -8625,9 +8636,10 @@ static inline float aps5_quantize(float texel, uint4 words) {
             for (std::size_t i = 0; i < masks.size(); ++i) text += (i == 0u ? "" : ", ") + Hex(masks[i]);
             text += "};\n";
         }
-        if (!pixelInputs.empty()) {
+        if (!pixelInputs.empty() || ReadsBarycentrics()) {
             text += "struct aps5_pixel_in {\n";
             for (const auto& [slot, qualifier] : pixelInputs) text += "    float4 p" + Decimal(slot) + " [[user(locn" + Decimal(slot) + "), " + qualifier + "]];\n";
+            if (ReadsBarycentrics()) text += "#ifdef APS5_MSL_RECT_BARYCENTRIC\n    float2 rect_weight [[user(aps5_rect_weight), center_no_perspective]];\n#endif\n";
             text += "};\n";
         }
         const auto dual = Spec(PipelineSpecialization::DualSourceBlend);
@@ -8752,6 +8764,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         std::set<std::uint32_t> locations;
         for (const auto& [index, location] : parameterOutputs) locations.insert(location);
         for (const auto location : locations) text += "    float4 p" + Decimal(location) + " [[user(locn" + Decimal(location) + ")]];\n";
+        if (ExpandsRectLists()) text += "#ifdef APS5_MSL_RECT_BARYCENTRIC\n    float2 rect_weight [[user(aps5_rect_weight)]];\n#endif\n";
         text += "};\n";
         text += "static inline aps5_vertex_out aps5_vertex_finish(aps5_vertex_out out) {\n#if APS5_MSL_CLIP_NEGATIVE_ONE_TO_ONE\n    out.position.z = (out.position.z + out.position.w) * 0.5f;\n#endif\n    out.position.y = -(out.position.y);\n    return out;\n}\n";
         text += "#ifndef APS5_MSL_RECT_LIST\n#define APS5_MSL_RECT_LIST 0\n#endif\n";
@@ -8877,6 +8890,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         text += "    const uint aps5_corner = aps5_rect_corners[aps5_host % 6u];\n";
         text += "    aps5_vertex_out aps5_out = aps5_v[(aps5_r.corner + aps5_corner) % 3u];\n";
         text += "    if (aps5_corner == 3u) {\n        aps5_out.position = aps5_r.fourth;\n" + fourth + "    }\n" + flat;
+        text += "#ifdef APS5_MSL_RECT_BARYCENTRIC\n    const uint aps5_from = (aps5_r.corner + aps5_corner) % 3u;\n    aps5_out.rect_weight = aps5_corner == 3u ? aps5_r.weight.yz : float2(aps5_from == 1u ? 1.0f : 0.0f, aps5_from == 2u ? 1.0f : 0.0f);\n#endif\n";
         text += "    if (aps5_r.empty || !aps5_r.valid) aps5_out.position = float4(2.0f, 2.0f, 0.0f, 1.0f);\n";
         text += "    return aps5_vertex_finish(aps5_out);\n#endif\n}\n#endif\n";
         return text;

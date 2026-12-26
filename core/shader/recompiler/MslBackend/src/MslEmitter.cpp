@@ -6875,6 +6875,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
     }
 
     void UseScratch() {
+        if (program.Metadata().splitState) throw MslNotYet("scratch in a part of a split shader, the other parts would not see it");
         constexpr std::uint64_t ScratchBytesPerInvocation = 65536u;
         const auto bytes = static_cast<std::uint64_t>(halves) * program.Info().scratchDwords * 4u;
         if (bytes > ScratchBytesPerInvocation) throw MslNotYet("scratch of " + std::to_string(bytes) + " bytes per invocation, the limit is " + std::to_string(ScratchBytesPerInvocation));

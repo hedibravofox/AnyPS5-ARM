@@ -9,6 +9,8 @@
 #include <llvm/CodeGen/Passes.h>
 #include <llvm/CodeGen/TargetPassConfig.h>
 #include <llvm/Target/RegisterTargetPassConfigCallback.h>
+#include <llvm/IR/Constants.h>
+#include <llvm/IR/GlobalVariable.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/LegacyPassManager.h>
 #include <llvm/IR/Module.h>
@@ -37,6 +39,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -194,6 +197,35 @@ void Optimize(llvm::Module& module, llvm::TargetMachine& machine, PassTimer* tim
     pipeline.run(module, modules);
 }
 
+class DetachedInitializers {
+public:
+    explicit DetachedInitializers(llvm::Module& module) {
+        std::vector<llvm::GlobalVariable*> variables;
+        for (auto& variable : module.globals()) {
+            if (variable.hasInitializer() && !variable.isConstant() && variable.hasExternalLinkage()) variables.push_back(&variable);
+        }
+        for (auto* variable : variables) {
+            auto* contents = llvm::ConstantStruct::getAnon({variable->getInitializer(), variable});
+            auto* holder = new llvm::GlobalVariable(module, contents->getType(), false, llvm::GlobalValue::ExternalLinkage, contents, variable->getName() + "_contents");
+            variable->setInitializer(nullptr);
+            detached.emplace_back(variable, holder);
+        }
+    }
+
+    ~DetachedInitializers() {
+        for (const auto& [variable, holder] : detached) {
+            variable->setInitializer(llvm::cast<llvm::Constant>(holder->getInitializer()->getOperand(0)));
+            holder->eraseFromParent();
+        }
+    }
+
+    DetachedInitializers(const DetachedInitializers&) = delete;
+    DetachedInitializers& operator=(const DetachedInitializers&) = delete;
+
+private:
+    std::vector<std::pair<llvm::GlobalVariable*, llvm::GlobalVariable*>> detached;
+};
+
 void PrintUnmatchedTables(const Translator::Statistics& stats) {
     std::fprintf(stderr, "jump tables no jump was matched to: %zu\n", stats.unmatchedTables.size());
     for (const auto& [function, table] : stats.unmatchedTables) std::fprintf(stderr, "unmatched jump table 0x%llx in function 0x%llx\n", static_cast<unsigned long long>(table), static_cast<unsigned long long>(function));
@@ -296,7 +328,10 @@ int Translate(int argc, char** argv) {
         PassTimer timer;
         CodegenTimer codegenTimer;
         const auto optimizing = std::chrono::steady_clock::now();
-        Optimize(*module, *machine, timing ? &timer : nullptr);
+        {
+            const DetachedInitializers detached(*module);
+            Optimize(*module, *machine, timing ? &timer : nullptr);
+        }
         const auto optimized = std::chrono::steady_clock::now();
 
         std::error_code code;

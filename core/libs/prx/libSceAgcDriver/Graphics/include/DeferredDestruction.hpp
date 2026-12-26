@@ -1,9 +1,11 @@
 #ifndef CORE_LIBS_PRX_LIBSCEAGCDRIVER_GRAPHICS_INCLUDE_DEFERREDDESTRUCTION_HPP
 #define CORE_LIBS_PRX_LIBSCEAGCDRIVER_GRAPHICS_INCLUDE_DEFERREDDESTRUCTION_HPP
 
+#include "prx/libSceAgcDriver/Execution/include/MetalSubmit.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
 #include <chrono>
 #include <cstddef>
+#include <span>
 
 namespace AgcDriver::Graphics {
 
@@ -19,7 +21,9 @@ bool DeferImageViewDestruction(VkDevice device, VkImageView view);
 bool DeferSamplerDestruction(VkDevice device, VkSampler sampler);
 PFN_vkFreeMemory DeferringNativeFreeMemory();
 PFN_vkQueueSubmit TrackedNativeQueueSubmit();
+Metal::QueueSerial SubmitTracked(VkQueue queue, std::span<const VkCommandBuffer> lists);
 void ForgetSubmittedFence(VkFence fence);
+void ForgetQueue(VkQueue queue) noexcept;
 std::size_t DeferredObjects(VkDevice device);
 
 }

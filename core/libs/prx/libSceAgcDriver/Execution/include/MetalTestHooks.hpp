@@ -4,6 +4,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalCompute.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalImages.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalRender.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalSubmit.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalSync.hpp"
 #include <utility>
 
@@ -93,6 +94,14 @@ struct TestHooks {
     bool (*endQuery)(VkCommandBuffer commands, VkQueryPool pool, std::uint32_t query) = nullptr;
     bool (*writeTimestamp)(VkCommandBuffer commands, VkQueryPool pool, std::uint32_t query) = nullptr;
     bool (*copyQueryPoolResults)(VkCommandBuffer commands, VkQueryPool pool, std::uint32_t first, std::uint32_t count, VkBuffer destination, std::uint64_t offset, std::uint64_t stride, VkQueryResultFlags flags) = nullptr;
+    bool (*makeCommandList)(VkDevice device, VkCommandBuffer& commands) = nullptr;
+    bool (*destroyCommandList)(VkCommandBuffer commands) = nullptr;
+    bool (*submitLists)(VkQueue queue, std::span<const VkCommandBuffer> lists, std::span<const SubmitPoint> waits, std::span<const SubmitPoint> signals, QueueSerial& serial) = nullptr;
+    bool (*lastSubmitted)(VkQueue queue, QueueSerial& serial) = nullptr;
+    bool (*reachedSerial)(VkQueue queue, QueueSerial& serial) = nullptr;
+    bool (*waitForSerial)(VkQueue queue, QueueSerial serial, std::uint64_t timeout, QueueWait& outcome) = nullptr;
+    bool (*waitUntilIdle)(VkQueue queue, QueueWait& outcome) = nullptr;
+    bool (*queueLost)(VkQueue queue, bool& lost) = nullptr;
 };
 
 inline constexpr const char* TestHooksSymbol = "aps5_metal_test_hooks";

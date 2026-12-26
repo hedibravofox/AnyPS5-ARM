@@ -1164,6 +1164,7 @@ struct VulkanDevice::State {
                 destroyPool(device, pool, nullptr);
             }
             Graphics::DestroyDeferredObjects(device);
+            Graphics::ForgetQueue(queue);
             destroyDevice(device, nullptr);
             Graphics::MemoryAccounting::ForgetDevice(device);
         }

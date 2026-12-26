@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <span>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -225,6 +227,71 @@ void ImagesOutliveTheSubmissionsThatUseThem() {
     fenceResult = VK_NOT_READY;
 }
 
+AgcDriver::Metal::QueueSerial reachedSerial;
+std::vector<VkQueue> askedQueues;
+bool refuseSubmit = false;
+
+void DestroyedOnceTheSerialIsReached() {
+    events.clear();
+    const AgcDriver::Metal::TestHooks hooks{
+        .submitLists = +[](VkQueue, std::span<const VkCommandBuffer>, std::span<const AgcDriver::Metal::SubmitPoint>, std::span<const AgcDriver::Metal::SubmitPoint>, AgcDriver::Metal::QueueSerial& serial) {
+            if (refuseSubmit) throw std::runtime_error("refused");
+            serial = {7};
+            return true;
+        },
+        .reachedSerial = +[](VkQueue queue, AgcDriver::Metal::QueueSerial& serial) {
+            askedQueues.push_back(queue);
+            serial = reachedSerial;
+            return true;
+        },
+    };
+    const SubmitObserverScope observed(hooks);
+    const auto device = Handle<VkDevice>(0x140);
+    const auto context = ContextFor(device, DeferDestructionToIdle(device, mockProc));
+    fenceResult = VK_NOT_READY;
+    reachedSerial = {6};
+    const auto list = Handle<VkCommandBuffer>(0x800);
+    Expect(SubmitTracked(context.queue, std::span(&list, 1)) == AgcDriver::Metal::QueueSerial{7}, "a tracked submission lost its serial");
+    Expect(DeferBufferDestruction(device, Handle<VkBuffer>(0x71)), "a buffer was not deferred");
+    DestroyDeferredAtIdle(context);
+    Expect(events.empty() && DeferredObjects(device) == 1, "a buffer was destroyed before the last serial was reached");
+    reachedSerial = {7};
+    DestroyDeferredAtIdle(context);
+    Expect(events == std::vector<std::string>{"buffer 113 on 320"} && DeferredObjects(device) == 0, "a buffer was not destroyed without a queue wait once the last serial was reached");
+    events.clear();
+    SubmitBusy(context);
+    Expect(DeferBufferDestruction(device, Handle<VkBuffer>(0x72)), "a second buffer was not deferred");
+    DestroyDeferredAtIdle(context);
+    Expect(events.empty() && DeferredObjects(device) == 1, "an old serial was trusted after a later submission with a fence");
+    refuseSubmit = true;
+    bool threw = false;
+    try {
+        SubmitTracked(context.queue, std::span(&list, 1));
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    refuseSubmit = false;
+    fenceResult = VK_SUCCESS;
+    DestroyDeferredAtIdle(context);
+    Expect(threw && events.empty() && DeferredObjects(device) == 1, "a refused submission did not throw, or left the queue counted as idle");
+    SubmitTracked(context.queue, std::span(&list, 1));
+    DestroyDeferredObjects(device);
+    ForgetQueue(context.queue);
+    const auto later = Handle<VkDevice>(0x141);
+    auto laterContext = ContextFor(later, DeferDestructionToIdle(later, mockProc));
+    laterContext.queue = Handle<VkQueue>(0x901);
+    SubmitTracked(laterContext.queue, std::span(&list, 1));
+    Expect(DeferBufferDestruction(later, Handle<VkBuffer>(0x73)), "a later device's buffer was not deferred");
+    events.clear();
+    askedQueues.clear();
+    DestroyDeferredAtIdle(laterContext);
+    Expect(askedQueues == std::vector<VkQueue>{laterContext.queue}, "the queue of a closed device was asked for its serial");
+    Expect(events == std::vector<std::string>{"buffer 115 on 321"}, "a later device's buffer was not destroyed once its own queue was idle");
+    DestroyDeferredObjects(later);
+    ForgetQueue(laterContext.queue);
+    fenceResult = VK_NOT_READY;
+}
+
 PFN_vkGetDeviceProcAddr TrySetUp(VkDevice device, PFN_vkGetDeviceProcAddr resolver) {
     try {
         return DeferDestructionToIdle(device, resolver);
@@ -349,6 +416,7 @@ int main(int argc, char** argv) {
         DeferredUntilTheQueueIsIdle();
         DestroyedOnceTheSubmissionsFinished();
         ImagesOutliveTheSubmissionsThatUseThem();
+        DestroyedOnceTheSerialIsReached();
         OtherDevicesDestroyAtOnce();
         ALaterDeviceUsesItsOwnResolver();
     } catch (const std::exception& error) {

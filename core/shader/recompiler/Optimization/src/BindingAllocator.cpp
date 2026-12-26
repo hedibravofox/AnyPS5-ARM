@@ -68,6 +68,23 @@ bool usesGds(const IrProgram& program) {
 
 }
 
+ArgumentTableAbi::Layout ArgumentTableLayoutFor(const IrBindingLayout& layout, IrShaderStage stage) {
+    ArgumentTableAbi::Layout result;
+    const auto place = [&](auto selected, std::uint32_t stride) {
+        for (const auto& descriptor : layout.descriptors) {
+            if (!selected(descriptor.kind)) continue;
+            const auto count = static_cast<std::uint32_t>(descriptor.resources.size());
+            result.kinds.push_back({NativeBinding(stage, descriptor.kind), result.bytes, count});
+            result.bytes += count * stride;
+        }
+    };
+    place([](DescriptorBindingKind kind) { return kind == DescriptorBindingKind::Buffers; }, ArgumentTableAbi::AddressBytes);
+    place([](DescriptorBindingKind kind) { return ImageBindingResourceClass(kind) != ImageResourceClass::None; }, ArgumentTableAbi::HandleBytes);
+    place([](DescriptorBindingKind kind) { return kind == DescriptorBindingKind::Samplers; }, ArgumentTableAbi::HandleBytes);
+    if (result.bytes > ArgumentTableAbi::MaxBytes) fail("shader argument table exceeds its capacity");
+    return result;
+}
+
 BindingAllocationResult BindingAllocator::Allocate(IrProgram& program, const BindingLayout& layout) const {
     IrProgramMetadata& metadata = program.Metadata();
     if (!metadata.shaderInfoComplete || metadata.bindingLayoutComplete) {

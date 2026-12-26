@@ -144,7 +144,7 @@ final class DesktopRowParityTests: XCTestCase {
         model.previewFailure(game, "first line\nsecond line\nout of space")
         model.overlay = .gameSettings
         let row = try XCTUnwrap(model.panelCategories().flatMap(\.rows).first { $0.id == "unlockError" })
-        XCTAssertEqual(row.title, "Unlock error")
+        XCTAssertEqual(row.title, "Installation error")
         XCTAssertEqual(row.detail, "second line · out of space · Select to copy the whole error.")
         guard case .action = row.kind else { return XCTFail("an action row") }
         XCTAssertEqual(model.panelCategories().flatMap(\.rows).first?.id, "unlockError", "the first row")

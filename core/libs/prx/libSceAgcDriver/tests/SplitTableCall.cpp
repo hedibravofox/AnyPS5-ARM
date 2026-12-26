@@ -69,17 +69,19 @@ SpirvTarget SplitTarget() {
     return target;
 }
 
-RecompileResult RecompileSplit(const SplitTableCallProgram& part, std::span<const std::uint32_t> userData, std::uint64_t address, std::uint32_t waveSize = 32u, bool spanned = false) {
+RecompileResult RecompileSplit(const SplitTableCallProgram& part, std::span<const std::uint32_t> userData, std::uint64_t address, std::uint32_t waveSize = 32u, bool spanned = false, bool argumentTable = false, std::uint32_t scratchDwords = 0u) {
     const std::span<const std::uint32_t> words(part.code);
     RecompileRequest request{};
     request.shader = {ShaderStage::Compute, address, words, 0, {}};
     request.target = SplitTarget();
     request.target.spannedWaves = spanned;
     request.target.spannedAnySubgroup = spanned;
+    request.target.argumentTable = argumentTable;
     request.layout = {0, 0, 0, 128};
     request.context.waveSize = waveSize;
     request.context.userData = userData;
     request.context.compute = ShaderComputeStageInfo{{64u, 1u, 1u}, 0u, {true, false, false}, false, 1u};
+    request.context.compute->scratchDwords = scratchDwords;
     request.context.splitState = part.plan;
     request.useCache = false;
     return Recompile(request);
@@ -111,6 +113,9 @@ void CheckSplitPrograms() {
     Check(split.has_value(), "the waterfall caller cannot split: " + refusal);
     const auto programs = BuildSplitTableCallPrograms(program, calls[0], callees, *split, 4u);
     const std::array<std::uint32_t, 16> userData{};
+    const auto tabled = MslSource(RecompileSplit(programs.entry, userData, 0x710000u, 32u, false, true), "entry with an argument table");
+    const auto entry = "device uint* const aps5_split = aps5_set0.slot[" + std::to_string(ArgumentTableAbi::HeadOffset(ArgumentTableAbi::Head::SplitState) / ArgumentTableAbi::SlotBytes) + "u];";
+    Check(CountText(tabled, entry) == 1u && CountText(tabled, "aps5_set3") == 0u && CountText(tabled, "constant aps5_set0_slots& aps5_set0 [[buffer(0)]]") == 1u, "entry with an argument table: the split state is not read through its entry of the table's head");
     CheckSplitModule(RecompileSplit(programs.entry, userData, 0x710000u), "entry");
     for (std::size_t callee = 0; callee < programs.callees.size(); ++callee) CheckSplitModule(RecompileSplit(programs.callees[callee], userData, 0x720000u + callee * 0x1000u), "callee " + std::to_string(callee));
     CheckSplitModule(RecompileSplit(programs.resume, userData, 0x730000u), "resume", false);
@@ -124,6 +129,26 @@ void CheckSplitPrograms() {
         CheckSplitModule(spanned, name, part != "resume", 64u);
         Check(!spanned.fullSubgroups && spanned.hostSubgroupSize == 32u, name + ": spans two host subgroups, so its state lanes differ from those of a part that cannot");
         Check(MslSource(spanned, name) == MslSource(RecompileSplit(*code, userData, 0x770000u, 64u), name), name + ": the Metal text depends on whether waves span");
+    }
+}
+
+void CheckScratchIsRefused() {
+    const auto caller = WaterfallCaller();
+    const auto program = RdnaInstructionDecoder{}.Decode(caller);
+    const auto calls = FindTableCalls(program, SwappcInfo{false, 0u, 16u});
+    Check(calls.size() == 1u, "scratch: the waterfall caller holds no table call");
+    const std::vector<TableCallee> callees{{0x1000u, {0x7e020280u, 0xdc704000u, 0x007d0001u, 0xbe80200eu}}, {0x2000u, {0x4a0202c0u, 0xbe80200eu}}};
+    std::string refusal;
+    const auto split = SplitTableCall(program, calls[0], callees, 32u, refusal);
+    Check(split.has_value(), "scratch: the waterfall caller cannot split: " + refusal);
+    const auto programs = BuildSplitTableCallPrograms(program, calls[0], callees, *split, 4u);
+    const std::array<std::uint32_t, 16> userData{};
+    for (const std::uint32_t waveSize : {32u, 64u}) {
+        const auto name = "wave" + std::to_string(waveSize);
+        const auto stores = RecompileSplit(programs.callees[0], userData, 0x780000u, waveSize, false, false, 4u);
+        Check(stores.msl.empty(), name + " callee that stores to scratch was written as Metal text");
+        Check(stores.mslRefusal == "scratch in a part of a split shader, the other parts would not see it", name + " callee that stores to scratch is refused for another reason: " + stores.mslRefusal);
+        CheckSplitModule(RecompileSplit(programs.callees[1], userData, 0x790000u, waveSize, false, false, 4u), name + " callee without a scratch access", true, waveSize);
     }
 }
 
@@ -213,6 +238,7 @@ int main() {
     try {
         CheckBufferLdsLoadAfterCallReadsM0();
         CheckSplitPrograms();
+        CheckScratchIsRefused();
         CheckInterpolationAfterCallReadsM0();
         CheckLazyContinuationMatches();
     } catch (const std::exception& error) {

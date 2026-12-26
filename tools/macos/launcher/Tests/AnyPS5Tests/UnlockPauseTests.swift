@@ -224,9 +224,9 @@ final class UnlockPauseTests: XCTestCase {
         T.language = .english
         XCTAssertEqual(TUnlock.text(.unlockPause), "Pause")
         XCTAssertEqual(TUnlock.text(.unlockResume), "Resume")
-        XCTAssertEqual(TUnlock.format(.cancelUnlockAskTitle, "Orbit Runner"), "Cancel the unlock of Orbit Runner?")
+        XCTAssertEqual(TUnlock.format(.cancelUnlockAskTitle, "Orbit Runner"), "Cancel the installation of Orbit Runner?")
         T.language = .turkish
         XCTAssertEqual(TUnlock.text(.unlockPause), "Duraklat")
-        XCTAssertEqual(TUnlock.format(.cancelUnlockAskTitle, "Orbit Runner"), "Orbit Runner için kilit açma iptal edilsin mi?")
+        XCTAssertEqual(TUnlock.format(.cancelUnlockAskTitle, "Orbit Runner"), "Orbit Runner yüklemesi iptal edilsin mi?")
     }
 }

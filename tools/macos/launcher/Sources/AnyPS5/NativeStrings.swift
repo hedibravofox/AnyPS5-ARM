@@ -8,12 +8,10 @@ enum TNative {
     }
 
     enum Key: String, CaseIterable {
-        case makeNative = "nativeMake", makeNativeDetail = "nativeMakeDetail"
+        case installDetail = "nativeInstallDetail"
+        case playOlder = "nativePlayOlder", playOlderDetail = "nativePlayOlderDetail"
         case savesStay = "nativeSavesStay", savesStayDetail = "nativeSavesStayDetail"
         case closeFirst = "nativeCloseFirst", toolsMissing = "nativeToolsMissing"
-        case olderEngine = "nativeOlderEngine"
-        case useNative = "nativeUseEngine", useNativeDetail = "nativeUseEngineDetail"
-        case usesNative = "nativeEngineUsed"
         case noGitEngine = "nativeNoGitEngine", noGitEngineDetail = "nativeNoGitEngineDetail"
     }
 }

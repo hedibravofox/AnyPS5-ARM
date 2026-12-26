@@ -1,7 +1,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/SyncObjects.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/ImageHandles.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferCommands.hpp"
 #include "prx/libSceAgcDriver/Execution/include/FrameGeneration.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
@@ -16,6 +16,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace AgcDriver {
 
@@ -31,6 +32,15 @@ constexpr std::int32_t FineBlock = 8;
 constexpr std::int32_t FineRadius = 2;
 // Neighbouring blocks this many pixels of motion apart count as the same object when steadied.
 constexpr float SmoothWithin = 6.0f;
+
+struct PassConstants {
+    std::array<std::int32_t, 8> integers;
+    std::array<float, 4> floats;
+};
+static_assert(sizeof(PassConstants) == 48);
+
+constexpr std::array<Graphics::InternalBindingKind, 4> Bindings{Graphics::InternalBindingKind::SampledImageWithSampler, Graphics::InternalBindingKind::SampledImageWithSampler,
+                                                                Graphics::InternalBindingKind::SampledImageWithSampler, Graphics::InternalBindingKind::StorageImage};
 
 std::uint32_t divideUp(std::uint32_t value, std::uint32_t by) {
     return (value + by - 1) / by;
@@ -145,75 +155,13 @@ FrameGenerator::FrameGenerator(const Graphics::Context& context, VkFormat format
         samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
         samplerInfo.addressModeU = samplerInfo.addressModeV = samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         samplerInfo.maxLod = 0.0f;
-        check(NativeFunction<PFN_vkCreateSampler>(context, "vkCreateSampler")(context.device, &samplerInfo, nullptr, &sampler), "vkCreateSampler");
+        sampler = Graphics::MakeSampler(context, samplerInfo, "vkCreateSampler frame generation");
 
-        std::array<VkDescriptorSetLayoutBinding, 4> bindings{};
-        for (std::uint32_t binding = 0; binding < bindings.size(); ++binding) {
-            bindings[binding] = {binding, binding < 3 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
-        }
-        VkDescriptorSetLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        layoutInfo.bindingCount = static_cast<std::uint32_t>(bindings.size());
-        layoutInfo.pBindings = bindings.data();
-        check(context.Function<PFN_vkCreateDescriptorSetLayout>("vkCreateDescriptorSetLayout")(context.device, &layoutInfo, nullptr, &setLayout), "vkCreateDescriptorSetLayout");
-        const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, 48};
-        VkPipelineLayoutCreateInfo pipelineLayoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        pipelineLayoutInfo.setLayoutCount = 1;
-        pipelineLayoutInfo.pSetLayouts = &setLayout;
-        pipelineLayoutInfo.pushConstantRangeCount = 1;
-        pipelineLayoutInfo.pPushConstantRanges = &push;
-        check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &pipelineLayoutInfo, nullptr, &pipelineLayout), "vkCreatePipelineLayout");
-
-        const std::array<std::string_view, PassCount> code{FRAME_GEN_LUMA_MSL, FRAME_GEN_COARSE_MSL, FRAME_GEN_FINE_MSL, FRAME_GEN_SMOOTH_MSL, FRAME_GEN_INTERPOLATE_MSL};
-        for (std::size_t pass = 0; pass < PassCount; ++pass) {
-            modules[pass] = Graphics::CreateInternalShader(context, code[pass], {8, 8, 1}, "vkCreateShaderModule frame generation");
-            VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-            pipelineInfo.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-            pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-            pipelineInfo.stage.module = modules[pass];
-            pipelineInfo.stage.pName = "main";
-            pipelineInfo.layout = pipelineLayout;
-            check(context.Function<PFN_vkCreateComputePipelines>("vkCreateComputePipelines")(context.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipelines[pass]), "vkCreateComputePipelines");
-        }
-
-        const std::array<VkDescriptorPoolSize, 2> sizes{{{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 * 2 * SetCount}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 * SetCount}}};
-        VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        poolInfo.maxSets = 2 * SetCount;
-        poolInfo.poolSizeCount = static_cast<std::uint32_t>(sizes.size());
-        poolInfo.pPoolSizes = sizes.data();
-        check(context.Function<PFN_vkCreateDescriptorPool>("vkCreateDescriptorPool")(context.device, &poolInfo, nullptr, &pool), "vkCreateDescriptorPool");
-        for (std::uint32_t parity = 0; parity < 2; ++parity) {
-            std::array<VkDescriptorSetLayout, SetCount> layouts{};
-            layouts.fill(setLayout);
-            VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-            allocate.descriptorPool = pool;
-            allocate.descriptorSetCount = SetCount;
-            allocate.pSetLayouts = layouts.data();
-            check(context.Function<PFN_vkAllocateDescriptorSets>("vkAllocateDescriptorSets")(context.device, &allocate, sets[parity].data()), "vkAllocateDescriptorSets");
-            const Image& previous = history[parity ^ 1];
-            const Image& current = history[parity];
-            struct Wiring {
-                const Image* inputs[3];
-                const Image* out;
-            };
-            const std::array<Wiring, SetCount> wiring{{
-                {{&previous, &previous, &previous}, &previousL1}, {{&current, &current, &current}, &currentL1},
-                {{&previousL1, &previousL1, &previousL1}, &previousL2}, {{&currentL1, &currentL1, &currentL1}, &currentL2},
-                {{&previousL2, &currentL2, &currentL2}, &coarse}, {{&previousL1, &currentL1, &coarse}, &fine},
-                {{&fine, &fine, &fine}, &smooth}, {{&previous, &current, &smooth}, &output}}};
-            std::array<VkDescriptorImageInfo, SetCount * 4> infos{};
-            std::array<VkWriteDescriptorSet, SetCount * 4> writes{};
-            for (std::size_t set = 0; set < SetCount; ++set) {
-                for (std::size_t binding = 0; binding < 4; ++binding) {
-                    const Image* image = binding < 3 ? wiring[set].inputs[binding] : wiring[set].out;
-                    const bool frame = image == &history[0] || image == &history[1];
-                    auto& info = infos[set * 4 + binding];
-                    info = {binding < 3 ? sampler : VK_NULL_HANDLE, image->view, frame ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
-                    writes[set * 4 + binding] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sets[parity][set], static_cast<std::uint32_t>(binding), 0, 1,
-                                                 binding < 3 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &info, nullptr, nullptr};
-                }
-            }
-            context.Function<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets")(context.device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
-        }
+        const std::array<std::pair<std::string_view, std::string_view>, 5> programs{{
+            {"frame generation luma", FRAME_GEN_LUMA_MSL}, {"frame generation coarse", FRAME_GEN_COARSE_MSL}, {"frame generation fine", FRAME_GEN_FINE_MSL},
+            {"frame generation smooth", FRAME_GEN_SMOOTH_MSL}, {"frame generation interpolate", FRAME_GEN_INTERPOLATE_MSL}}};
+        passes.reserve(programs.size());
+        for (const auto& [name, msl] : programs) passes.emplace_back(context, Graphics::InternalComputeProgram{name, msl, {8, 8, 1}, Bindings, sizeof(PassConstants), {}});
 
         VkCommandPoolCreateInfo commandPoolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         commandPoolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -251,22 +199,21 @@ FrameGenerator::Image FrameGenerator::makeImage(VkFormat imageFormat, VkExtent2D
     info.usage = usage;
     info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    check(NativeFunction<PFN_vkCreateImage>(context, "vkCreateImage")(context.device, &info, nullptr, &made.image), "vkCreateImage");
+    made.image = Graphics::MakeImage(context, info, "vkCreateImage frame generation");
     try {
-        VkMemoryRequirements requirements{};
-        NativeFunction<PFN_vkGetImageMemoryRequirements>(context, "vkGetImageMemoryRequirements")(context.device, made.image, &requirements);
+        const auto requirements = Graphics::ImageRequirements(context, made.image);
         VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         allocation.allocationSize = requirements.size;
         allocation.memoryTypeIndex = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         made.memory = Graphics::AllocateImageMemory(context, allocation, requirements.memoryTypeBits, "vkAllocateMemory frame generation", &made.memoryType);
         made.bytes = allocation.allocationSize;
-        check(NativeFunction<PFN_vkBindImageMemory>(context, "vkBindImageMemory")(context.device, made.image, made.memory, 0), "vkBindImageMemory");
+        Graphics::BindImage(context, made.image, made.memory, 0, "vkBindImageMemory frame generation");
         VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         viewInfo.image = made.image;
         viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
         viewInfo.format = imageFormat;
         viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &made.view), "vkCreateImageView");
+        made.view = Graphics::MakeImageView(context, viewInfo, "vkCreateImageView frame generation");
     } catch (...) {
         destroy(made);
         throw;
@@ -275,8 +222,8 @@ FrameGenerator::Image FrameGenerator::makeImage(VkFormat imageFormat, VkExtent2D
 }
 
 void FrameGenerator::destroy(Image& image) noexcept {
-    if (image.view != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, image.view, nullptr);
-    if (image.image != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, image.image, nullptr);
+    Graphics::DestroyImageView(context, image.view);
+    Graphics::DestroyImage(context, image.image);
     Graphics::ReleaseImageMemory(context, image.memory, image.bytes, image.memoryType);
     image = Image{};
 }
@@ -293,21 +240,8 @@ void FrameGenerator::release() noexcept {
     if (commandPool != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyCommandPool>(context, "vkDestroyCommandPool")(context.device, commandPool, nullptr);
     commandPool = VK_NULL_HANDLE;
     commandBuffers = {};
-    for (auto& pipeline : pipelines) {
-        if (pipeline != VK_NULL_HANDLE) context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, pipeline, nullptr);
-        pipeline = VK_NULL_HANDLE;
-    }
-    for (auto& module : modules) {
-        if (module != VK_NULL_HANDLE) context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, module, nullptr);
-        module = VK_NULL_HANDLE;
-    }
-    if (pool != VK_NULL_HANDLE) context.Function<PFN_vkDestroyDescriptorPool>("vkDestroyDescriptorPool")(context.device, pool, nullptr);
-    pool = VK_NULL_HANDLE;
-    if (pipelineLayout != VK_NULL_HANDLE) context.Function<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout")(context.device, pipelineLayout, nullptr);
-    pipelineLayout = VK_NULL_HANDLE;
-    if (setLayout != VK_NULL_HANDLE) context.Function<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout")(context.device, setLayout, nullptr);
-    setLayout = VK_NULL_HANDLE;
-    if (sampler != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroySampler>(context, "vkDestroySampler")(context.device, sampler, nullptr);
+    passes.clear();
+    Graphics::DestroySampler(context, sampler);
     sampler = VK_NULL_HANDLE;
     for (auto& frame : history) destroy(frame);
     for (Image* image : {&previousL1, &currentL1, &previousL2, &currentL2, &coarse, &fine, &smooth, &output}) destroy(*image);
@@ -334,16 +268,11 @@ void FrameGenerator::computeBarrier(VkCommandBuffer commands) {
     PipelineBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, std::span<const VkMemoryBarrier>(&barrier, 1), {}, true);
 }
 
-void FrameGenerator::dispatch(VkCommandBuffer commands, Pass pass, VkDescriptorSet set, VkExtent2D threads, const std::array<std::int32_t, 8>& integers, float t) {
-    struct Push {
-        std::array<std::int32_t, 8> integers;
-        std::array<float, 4> floats;
-    } push{integers, {t, 0.0f, 0.0f, 0.0f}};
-    static_assert(sizeof(Push) == 48);
-    context.BindComputePipeline(commands, pipelines[pass]);
-    context.Function<PFN_vkCmdBindDescriptorSets>("vkCmdBindDescriptorSets")(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 0, 1, &set, 0, nullptr);
-    context.Function<PFN_vkCmdPushConstants>("vkCmdPushConstants")(commands, pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-    context.Function<PFN_vkCmdDispatch>("vkCmdDispatch")(commands, divideUp(threads.width, 8), divideUp(threads.height, 8), 1);
+void FrameGenerator::dispatch(VkCommandBuffer commands, Pass pass, const std::array<VkImageView, 3>& inputs, const Image& target, const std::array<std::int32_t, 8>& integers, float t) const {
+    const PassConstants constants{integers, {t, 0.0f, 0.0f, 0.0f}};
+    passes[pass].Bind(commands, std::array{Graphics::InternalBinding::SampledWith(inputs[0], sampler), Graphics::InternalBinding::SampledWith(inputs[1], sampler),
+                                           Graphics::InternalBinding::SampledWith(inputs[2], sampler), Graphics::InternalBinding::StorageTexture(target.view)});
+    passes[pass].Dispatch(commands, std::as_bytes(std::span(&constants, 1)), divideUp(target.extent.width, 8), divideUp(target.extent.height, 8), 1);
 }
 
 void FrameGenerator::RecordCapture(VkCommandBuffer commands, VkImage image) {
@@ -392,26 +321,26 @@ void FrameGenerator::RecordBetween(VkCommandBuffer commands, VkImage target) {
     start.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     start.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     PipelineBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, std::span<const VkMemoryBarrier>(&start, 1), {}, true);
-    const auto& set = sets[newest];
+    const auto previous = history[newest ^ 1u].view, current = history[newest].view;
     const auto w = static_cast<std::int32_t>(extent.width), h = static_cast<std::int32_t>(extent.height);
     const auto w1 = static_cast<std::int32_t>(level1.width), h1 = static_cast<std::int32_t>(level1.height);
     const auto w2 = static_cast<std::int32_t>(level2.width), h2 = static_cast<std::int32_t>(level2.height);
     const auto factor = static_cast<std::int32_t>(LevelFactor);
-    dispatch(commands, Luma, set[PreviousL1], level1, {w1, h1, w, h, factor, 0, 0, 0}, 0.0f);
-    dispatch(commands, Luma, set[CurrentL1], level1, {w1, h1, w, h, factor, 0, 0, 0}, 0.0f);
+    dispatch(commands, Luma, {previous, previous, previous}, previousL1, {w1, h1, w, h, factor, 0, 0, 0}, 0.0f);
+    dispatch(commands, Luma, {current, current, current}, currentL1, {w1, h1, w, h, factor, 0, 0, 0}, 0.0f);
     computeBarrier(commands);
-    dispatch(commands, Luma, set[PreviousL2], level2, {w2, h2, w1, h1, factor, 0, 0, 0}, 0.0f);
-    dispatch(commands, Luma, set[CurrentL2], level2, {w2, h2, w1, h1, factor, 0, 0, 0}, 0.0f);
+    dispatch(commands, Luma, {previousL1.view, previousL1.view, previousL1.view}, previousL2, {w2, h2, w1, h1, factor, 0, 0, 0}, 0.0f);
+    dispatch(commands, Luma, {currentL1.view, currentL1.view, currentL1.view}, currentL2, {w2, h2, w1, h1, factor, 0, 0, 0}, 0.0f);
     computeBarrier(commands);
-    dispatch(commands, Coarse, set[CoarseSet], coarseBlocks, {static_cast<std::int32_t>(coarseBlocks.width), static_cast<std::int32_t>(coarseBlocks.height), w2, h2, CoarseBlock, CoarseRadius, 0, 0}, 0.0f);
+    dispatch(commands, Coarse, {previousL2.view, currentL2.view, currentL2.view}, coarse, {static_cast<std::int32_t>(coarseBlocks.width), static_cast<std::int32_t>(coarseBlocks.height), w2, h2, CoarseBlock, CoarseRadius, 0, 0}, 0.0f);
     computeBarrier(commands);
     // A fine block covers FineBlock / LevelFactor coarse texels; CoarseBlock of those make a coarse block.
     const std::int32_t perCoarse = CoarseBlock * factor / FineBlock;
-    dispatch(commands, Fine, set[FineSet], fineBlocks, {static_cast<std::int32_t>(fineBlocks.width), static_cast<std::int32_t>(fineBlocks.height), w1, h1, FineBlock, FineRadius, factor, perCoarse}, static_cast<float>(LevelFactor));
+    dispatch(commands, Fine, {previousL1.view, currentL1.view, coarse.view}, fine, {static_cast<std::int32_t>(fineBlocks.width), static_cast<std::int32_t>(fineBlocks.height), w1, h1, FineBlock, FineRadius, factor, perCoarse}, static_cast<float>(LevelFactor));
     computeBarrier(commands);
-    dispatch(commands, Smooth, set[SmoothSet], fineBlocks, {static_cast<std::int32_t>(fineBlocks.width), static_cast<std::int32_t>(fineBlocks.height), 0, 0, 0, 0, 0, 0}, SmoothWithin);
+    dispatch(commands, Smooth, {fine.view, fine.view, fine.view}, smooth, {static_cast<std::int32_t>(fineBlocks.width), static_cast<std::int32_t>(fineBlocks.height), 0, 0, 0, 0, 0, 0}, SmoothWithin);
     computeBarrier(commands);
-    dispatch(commands, Interpolate, set[InterpolateSet], extent, {w, h, FineBlock * factor, 0, 0, 0, 0, 0}, 0.5f);
+    dispatch(commands, Interpolate, {previous, current, smooth.view}, output, {w, h, FineBlock * factor, 0, 0, 0, 0, 0}, 0.5f);
     transition(commands, output, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
     Image swapchain{target, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED, extent, 0, 0};
     transition(commands, swapchain, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);

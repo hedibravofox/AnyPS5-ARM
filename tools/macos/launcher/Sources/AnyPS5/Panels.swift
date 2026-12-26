@@ -505,11 +505,11 @@ extension AppModel {
                 self?.stopRunningGame()
             }), at: 0)
         }
-        if case .installed = state, canMakeNative(game) {
-            rows.insert(PanelRow(id: "makeNative", title: TNative.text(.makeNative), detail: TNative.text(.makeNativeDetail), symbol: "cpu", kind: .action(destructive: false) { [weak self] in
+        if canPlayOlder(game, state) {
+            rows.append(PanelRow(id: "playOlder", title: TNative.text(.playOlder), detail: TNative.text(.playOlderDetail), symbol: "play.circle", kind: .action(destructive: false) { [weak self] in
                 self?.closeOverlay()
-                self?.makeNative(game)
-            }, wraps: true), at: 0)
+                self?.playAsItIs(game)
+            }, wraps: true))
         } else if case .installed = state {
             rows.append(PanelRow(id: "reinstall", title: T.text(.reinstall), symbol: "arrow.triangle.2.circlepath", kind: .action(destructive: false) { [weak self] in
                 self?.closeOverlay()

@@ -214,7 +214,7 @@ struct ConsoleButton: View {
         Button(action: action) {
             let label = HStack(spacing: 10 * scale) {
                 if let symbol { Image(systemName: symbol).font(.system(size: 17 * scale, weight: .semibold)) }
-                if !title.isEmpty { Text(title).font(.display(19 * scale, .semibold)) }
+                if !title.isEmpty { Text(title).font(.display(19 * scale, .semibold)).lineLimit(1).minimumScaleFactor(0.6) }
             }
             .padding(.horizontal, (title.isEmpty ? 18 : 30) * scale)
             .frame(minWidth: minWidth * scale, minHeight: 54 * scale)

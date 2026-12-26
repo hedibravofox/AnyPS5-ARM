@@ -10,10 +10,14 @@ extension AppModel {
     // MARK: Choosing
 
     func engineChoice(for game: Game) -> EngineChoice {
-        EngineChoice.resolve(game: settings(for: game).engine, default: preferences.engine)
+        let own = settings(for: game).engine
+        let choice = EngineChoice.resolve(game: own, default: preferences.engine)
+        return own == nil && choseOlderEngine(choice) ? .builtIn : choice
     }
 
-    var defaultEngine: EngineChoice { EngineChoice(stored: preferences.engine) }
+    var storedDefaultEngine: EngineChoice { EngineChoice(stored: preferences.engine) }
+
+    var defaultEngine: EngineChoice { choseOlderEngine(storedDefaultEngine) ? .builtIn : storedDefaultEngine }
 
     /// The toolkit that unlocks the game now.
     func toolkit(for game: Game) -> Toolkit? {
@@ -50,7 +54,7 @@ extension AppModel {
     /// The downloaded versions chosen somewhere: as the default or by a game.
     var enginesInUse: Set<String> {
         var used = Set<String>()
-        if case .downloaded(let version) = defaultEngine { used.insert(version) }
+        if case .downloaded(let version) = storedDefaultEngine { used.insert(version) }
         for settings in preferences.games.values {
             if case .downloaded(let version) = EngineChoice(stored: settings.engine), settings.engine != nil { used.insert(version) }
         }
@@ -58,25 +62,21 @@ extension AppModel {
     }
 
     func choseOlderEngine(_ choice: EngineChoice) -> Bool {
-        Toolkit.isOlder(choice.toolkit(builtIn: builtInToolkit, custom: customToolkit, installed: installedToolkits), than: builtInToolkit)
+        choice != .builtIn && Toolkit.isOlder(choice.toolkit(builtIn: builtInToolkit, custom: customToolkit, installed: installedToolkits), than: builtInToolkit)
     }
 
     func canMakeNative(_ game: Game) -> Bool { copyKind(of: game) == .rosetta && (olderKind(game) || choseOlderEngine(engineChoice(for: game))) }
 
+    func canPlayOlder(_ game: Game, _ state: GameState) -> Bool {
+        switch state {
+        case .installed, .failed: return canMakeNative(game)
+        default: return false
+        }
+    }
+
     func makeNative(_ game: Game) {
         if choseOlderEngine(engineChoice(for: game)) { update(game) { $0.engine = EngineChoice.builtIn.gameStored } }
         unlock(game)
-    }
-
-    func useNativeEngine() {
-        preferences.engine = EngineChoice.builtIn.stored
-        show(TNative.text(.usesNative), symbol: "cpu")
-    }
-
-    func tellOlderEngine() {
-        guard choseOlderEngine(defaultEngine), let version = engineVersion(of: defaultEngine), preferences.olderEngineTold != version else { return }
-        preferences.olderEngineTold = version
-        show(TNative.text(.olderEngine), symbol: "cpu")
     }
 
     // MARK: Loading and downloading
@@ -89,7 +89,6 @@ extension AppModel {
             engineChecked = cached.checked
         }
         loadCustomToolkit()
-        tellOlderEngine()
     }
 
     /// A folder without version.txt is named by hashing it, so it is read off the main thread.
@@ -101,7 +100,6 @@ extension AppModel {
             await MainActor.run {
                 guard self.preferences.customToolkit == path else { return }
                 self.customToolkit = toolkit
-                self.tellOlderEngine()
             }
         }
     }
@@ -204,7 +202,7 @@ extension AppModel {
 
     /// Settings → Engine.
     func engineRows() -> [PanelRow] {
-        let options = engineOptions
+        let options = engineOptions.filter { !choseOlderEngine($0) }
         let current = options.firstIndex(of: defaultEngine) ?? 0
         var rows: [PanelRow] = [
             PanelRow(id: "engineDefault", title: TE.text(.engineDefault), detail: TE.text(.engineDefaultDetail), symbol: "gearshape.2",
@@ -214,10 +212,6 @@ extension AppModel {
             // Windows and Linux offer upstream's own engine: here it is said why the Mac does not.
             PanelRow(id: "engineUpstreamNotOnMac", title: TE.text(.engineUpstreamNotOnMac), detail: TE.text(.engineUpstreamNotOnMacDetail), symbol: "info.circle", kind: .info("")),
         ]
-        if choseOlderEngine(defaultEngine) {
-            rows.insert(PanelRow(id: "engineUseNative", title: TNative.text(.useNative), detail: TNative.text(.useNativeDetail), symbol: "cpu",
-                                 kind: .action(destructive: false) { [weak self] in self?.useNativeEngine() }, wraps: true), at: 0)
-        }
         let used = enginesInUse
         let notes = Dictionary(engineCatalogue.map { ($0.release, $0) }, uniquingKeysWith: { first, _ in first })
         if !installedToolkits.isEmpty {

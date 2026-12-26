@@ -623,6 +623,7 @@ DescriptorBindingPlan DescriptorBindingBuilder::Prepare(const IrBindingLayout& l
         plan.specialization.push_back({PipelineSpecialization::MipCountBase + index, last - first + 1u});
     }
     plan.bindings.reserve(layout.descriptors.size());
+    const auto table = ArgumentTableLayoutFor(layout, stage);
     for (const auto& logical : layout.descriptors) {
         const bool imageHeap = ImageBindingResourceClass(logical.kind) != ImageResourceClass::None;
         const bool samplerHeap = logical.kind == DescriptorBindingKind::Samplers;
@@ -661,6 +662,18 @@ DescriptorBindingPlan DescriptorBindingBuilder::Prepare(const IrBindingLayout& l
         physical.count = compact.resources.empty() ? 1u : static_cast<std::uint32_t>(compact.resources.size());
         physical.kind = PhysicalKindFor(compact.kind);
         physical.role = RoleFor(compact.kind);
+        if (const auto head = ArgumentTableAbi::HeadOf(compact.kind)) {
+            physical.tableOffset = ArgumentTableAbi::HeadOffset(*head);
+            physical.tableStride = ArgumentTableAbi::AddressBytes;
+        } else {
+            const auto range = std::ranges::find(table.kinds, physical.binding, &ArgumentTableAbi::KindRange::binding);
+            if (range == table.kinds.end()) fail("a descriptor kind has no place in the argument table");
+            physical.tableOffset = range->offset;
+            physical.tableStride = physical.role == DescriptorRole::GuestBuffers ? ArgumentTableAbi::AddressBytes : ArgumentTableAbi::HandleBytes;
+            if (physical.role != DescriptorRole::GuestBuffers) {
+                for (const auto element : originals) physical.tableElements |= std::uint64_t{1} << element;
+            }
+        }
         if (physical.role == DescriptorRole::GuestBuffers) {
             for (const auto resource : compact.resources) {
                 const auto& buffer = info.buffers.at(resource);

@@ -205,6 +205,7 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
+        const std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
         ShaderRecompiler::SetGcnGuestShaders(true);
         const LowBlock block;
         if (!block.Usable()) {

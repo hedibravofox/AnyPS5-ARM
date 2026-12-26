@@ -415,6 +415,7 @@ struct SpirvTarget {
     bool spannedShuffleThroughMemory = false;
     bool spannedUnreachableStays = false;
     bool spannedUnreachableVerify = false;
+    bool argumentTable = false;
 };
 
 struct BindingLayout {
@@ -757,6 +758,9 @@ struct DescriptorBinding {
     ElementFlags bufferRead;
     std::vector<std::uint32_t> bufferExtent;
     std::vector<ImageOverwrite> imageOverwrites;
+    std::uint32_t tableOffset = 0;
+    std::uint32_t tableStride = 0;
+    std::uint64_t tableElements = 0;
 };
 
 struct ImageTableEntryPoison {

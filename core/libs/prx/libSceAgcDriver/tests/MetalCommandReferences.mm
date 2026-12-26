@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalArguments.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalCompute.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
@@ -145,6 +146,46 @@ void AReusableListStays(const Bench& bench) {
     Expect(watched.ReleasedSoon(), "a reused command buffer still holds the old pipeline or argument chunk");
 }
 
+void FreedCommandBuffersLeaveNoScratch(const Bench& bench, std::uint32_t descriptors, std::uint32_t rounds) {
+    const VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, descriptors, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    setInfo.bindingCount = 1;
+    setInfo.pBindings = &binding;
+    VkDescriptorSetLayout set = VK_NULL_HANDLE;
+    Expect(ENTRY(vkCreateDescriptorSetLayout)(bench.device, &setInfo, nullptr, &set) == VK_SUCCESS, "vkCreateDescriptorSetLayout failed");
+    VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    layoutInfo.setLayoutCount = 1;
+    layoutInfo.pSetLayouts = &set;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    Expect(ENTRY(vkCreatePipelineLayout)(bench.device, &layoutInfo, nullptr, &layout) == VK_SUCCESS, "vkCreatePipelineLayout failed");
+    VkCommandBufferAllocateInfo commandInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    commandInfo.commandPool = bench.pool;
+    commandInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    commandInfo.commandBufferCount = 1;
+    std::uint64_t grown = 0;
+    std::exception_ptr failure;
+    std::thread recorder([&] {
+        try {
+            const auto before = ReadMemoryUse(bench.device).allocated;
+            for (std::uint32_t round = 0; round < rounds; ++round) {
+                VkCommandBuffer commands = VK_NULL_HANDLE;
+                Expect(ENTRY(vkAllocateCommandBuffers)(bench.device, &commandInfo, &commands) == VK_SUCCESS, "vkAllocateCommandBuffers failed");
+                PushDescriptorSet(commands, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, {});
+                ENTRY(vkFreeCommandBuffers)(bench.device, bench.pool, 1, &commands);
+            }
+            const auto after = ReadMemoryUse(bench.device).allocated;
+            grown = after > before ? after - before : 0;
+        } catch (...) {
+            failure = std::current_exception();
+        }
+    });
+    recorder.join();
+    ENTRY(vkDestroyPipelineLayout)(bench.device, layout, nullptr);
+    ENTRY(vkDestroyDescriptorSetLayout)(bench.device, set, nullptr);
+    if (failure) std::rethrow_exception(failure);
+    Expect(grown < 1u << 20u, std::to_string(rounds) + " freed command buffers that pushed " + std::to_string(descriptors) + " buffers left " + std::to_string(grown) + " bytes of Metal memory on their thread");
+}
+
 }
 
 int main() {
@@ -153,6 +194,8 @@ int main() {
         ARecordHoldsWhatItBinds(bench);
         AOneTimeListLeavesItsCommandBuffer(bench);
         AReusableListStays(bench);
+        FreedCommandBuffersLeaveNoScratch(bench, 1, 256);
+        FreedCommandBuffersLeaveNoScratch(bench, 20000, 64);
         std::puts("metal command references: passed");
         return 0;
     } catch (const std::exception& error) {

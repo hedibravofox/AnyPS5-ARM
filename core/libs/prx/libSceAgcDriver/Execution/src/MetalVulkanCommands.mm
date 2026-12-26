@@ -1061,6 +1061,17 @@ using Command = std::variant<std::function<void(Encoding&)>, PipelineRecord, Set
 
 constexpr NSUInteger ChunkBytes = 65536;
 
+struct ScratchChunk {
+    id<MTLBuffer> buffer = nil;
+    std::byte* contents = nullptr;
+};
+
+struct ScratchSlice {
+    id<MTLBuffer> buffer = nil;
+    NSUInteger offset = 0;
+    std::byte* contents = nullptr;
+};
+
 struct CommandBuffer {
     CommandBuffer() = default;
     CommandBuffer(const CommandBuffer&) = delete;
@@ -1074,7 +1085,7 @@ struct CommandBuffer {
     std::shared_ptr<std::vector<Command>> commands = std::make_shared<std::vector<Command>>();
     std::vector<QueryPool*> pools;
     std::vector<id<MTLBuffer>> uploads;
-    std::vector<id<MTLBuffer>> chunks;
+    std::vector<ScratchChunk> chunks;
     std::size_t chunk = 0;
     NSUInteger chunkUsed = 0;
     bool oneTime = false;
@@ -1338,28 +1349,33 @@ void ResetBuffer(CommandBuffer& buffer) {
     buffer.activeQuery = nullptr;
 }
 
-std::pair<id<MTLBuffer>, NSUInteger> Scratch(CommandBuffer& buffer, NSUInteger bytes) {
+ScratchChunk MakeScratch(Device& device, NSUInteger bytes) {
+    const AutoreleaseScope released;
+    id<MTLBuffer> made = [device.metal newBufferWithLength:bytes options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+    if (made == nil) throw std::runtime_error("Metal backend: cannot allocate command scratch memory");
+    return {made, static_cast<std::byte*>(made.contents)};
+}
+
+ScratchSlice Scratch(CommandBuffer& buffer, NSUInteger bytes) {
     bytes = (bytes + 15u) & ~NSUInteger{15u};
     if (bytes > ChunkBytes) {
-        id<MTLBuffer> large = [buffer.device->metal newBufferWithLength:bytes options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
-        if (large == nil) throw std::runtime_error("Metal backend: cannot allocate command scratch memory");
-        buffer.uploads.push_back(large);
-        return {large, 0};
+        const auto large = MakeScratch(*buffer.device, bytes);
+        buffer.uploads.push_back(large.buffer);
+        return {large.buffer, 0, large.contents};
     }
     if (buffer.chunk < buffer.chunks.size() && buffer.chunkUsed + bytes > ChunkBytes) {
         ++buffer.chunk;
         buffer.chunkUsed = 0;
     }
     if (buffer.chunk == buffer.chunks.size()) {
-        id<MTLBuffer> created = [buffer.device->metal newBufferWithLength:ChunkBytes options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
-        if (created == nil) throw std::runtime_error("Metal backend: cannot allocate command scratch memory");
-        buffer.chunks.push_back(created);
+        buffer.chunks.push_back(MakeScratch(*buffer.device, ChunkBytes));
         if (buffer.scratch == nullptr) buffer.scratch = buffer.device->commandScratch;
         buffer.scratch->fetch_add(ChunkBytes, std::memory_order_relaxed);
     }
     const auto offset = buffer.chunkUsed;
     buffer.chunkUsed += bytes;
-    return {buffer.chunks[buffer.chunk], offset};
+    const auto& chunk = buffer.chunks[buffer.chunk];
+    return {chunk.buffer, offset, chunk.contents + offset};
 }
 
 void MatchBarePassSamples(VkCommandBuffer buffer) {
@@ -2846,10 +2862,10 @@ void PushDescriptorSet(VkCommandBuffer commands, VkPipelineBindPoint point, VkPi
     for (const auto& write : writes) WriteDescriptors(setLayout, slots.data(), setLayout.buffers ? sizes.data() : nullptr, write);
     id<MTLBuffer> sizeBuffer = nil;
     if (setLayout.buffers) {
-        const auto [scratch, offset] = Scratch(*As<CommandBuffer>(commands), sizes.size() * sizeof(std::uint32_t));
-        std::memcpy(static_cast<std::byte*>(scratch.contents) + offset, sizes.data(), sizes.size() * sizeof(std::uint32_t));
-        slots[setLayout.sizesSlot] = scratch.gpuAddress + offset;
-        sizeBuffer = scratch;
+        const auto scratch = Scratch(*As<CommandBuffer>(commands), sizes.size() * sizeof(std::uint32_t));
+        std::memcpy(scratch.contents, sizes.data(), sizes.size() * sizeof(std::uint32_t));
+        slots[setLayout.sizesSlot] = scratch.buffer.gpuAddress + scratch.offset;
+        sizeBuffer = scratch.buffer;
     }
     Record(commands, [point, set, slots = std::move(slots), sizeBuffer](Encoding& encoding) {
         auto& bindings = BindingsOf(encoding, point);

@@ -646,6 +646,8 @@
   "diagnosisMissingModule": "Modul hilang: %@. Menginstal permainan lagi dapat memperbaikinya.",
   "diagnosisUnsupported": "Permainan meminta fungsi sistem yang belum didukung: %@",
   "diagnosisGpuLost": "GPU berhenti merespons.",
+  "diagnosisLoopGuard": "Salah satu program grafis game berjalan terlalu lama, jadi AnyPS5 menghentikan game.",
+  "diagnosisGraphicsProgram": "AnyPS5 belum dapat menjalankan salah satu program grafis game ini.",
   "diagnosisOutOfMemory": "Permainan kehabisan memori.",
   "diagnosisEngineError": "Kesalahan mesin: %@",
   "diagnosisCrashed": "Permainan mogok (%@).",

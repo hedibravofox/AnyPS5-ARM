@@ -648,6 +648,8 @@
   "diagnosisMissingModule": "Missing module: %@. Installing the game again may fix it.",
   "diagnosisUnsupported": "The game asked for a system function that is not supported yet: %@",
   "diagnosisGpuLost": "The GPU stopped responding.",
+  "diagnosisLoopGuard": "One of the game’s graphics programs ran too long, so AnyPS5 stopped the game.",
+  "diagnosisGraphicsProgram": "AnyPS5 cannot run one of the game’s graphics programs yet.",
   "diagnosisOutOfMemory": "The game ran out of memory.",
   "diagnosisEngineError": "Engine error: %@",
   "diagnosisCrashed": "The game crashed (%@).",

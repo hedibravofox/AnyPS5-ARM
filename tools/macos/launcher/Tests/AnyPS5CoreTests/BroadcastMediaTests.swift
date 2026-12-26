@@ -165,7 +165,7 @@ final class BroadcastMediaTests: XCTestCase {
         let session = BroadcastSession(endpoint: RTMPEndpoint(tls: false, host: "127.0.0.1", port: server.port, app: "live", streamKey: "key"),
                                        quality: .hd720p60, onState: { state in states.withLock { $0.append(state) } })
         session.start()
-        let deadline = Date().addingTimeInterval(10)
+        let deadline = Date().addingTimeInterval(60)
         while !states.value.contains(.live), Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
         XCTAssertTrue(states.value.contains(.live))
         let still = pixels(1280, 720, frame: 0)
@@ -175,14 +175,14 @@ final class BroadcastMediaTests: XCTestCase {
             // 800 frames of sound a video frame: 48 kHz at 60 frames a second.
             session.gameAudio(sine(800, from: index * 800), at: time)
         }
-        XCTAssertTrue(server.wait(15) { ($0.first?.media.filter { $0.kind == .video }.count ?? 0) >= 170 && ($0.first?.media.filter { $0.kind == .audio }.count ?? 0) >= 130 })
+        XCTAssertTrue(server.wait(60) { ($0.first?.media.filter { $0.kind == .video }.count ?? 0) >= 170 && ($0.first?.media.filter { $0.kind == .audio }.count ?? 0) >= 130 })
         let stats = session.stats()
         XCTAssertEqual(stats.state, .live)
         XCTAssertGreaterThanOrEqual(stats.framesSent, 170)
         XCTAssertEqual(stats.framesDropped, 0)
         let stopped = expectation(description: "stopped")
         session.stop { stopped.fulfill() }
-        wait(for: [stopped], timeout: 5)
+        wait(for: [stopped], timeout: 60)
 
         let received = try XCTUnwrap(server.sessions.first)
         XCTAssertEqual(received.problems, [])

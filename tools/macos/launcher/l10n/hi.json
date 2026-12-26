@@ -646,6 +646,8 @@
   "diagnosisMissingModule": "गुम मॉड्यूल: %@। गेम को दोबारा इंस्टॉल करने से यह ठीक हो सकता है।",
   "diagnosisUnsupported": "गेम ने एक सिस्टम फ़ंक्शन मांगा जो अभी तक समर्थित नहीं है: %@",
   "diagnosisGpuLost": "GPU ने प्रत्युत्तर देना बंद कर दिया।?",
+  "diagnosisLoopGuard": "गेम का एक ग्राफ़िक्स प्रोग्राम बहुत देर तक चला, इसलिए AnyPS5 ने गेम रोक दिया।",
+  "diagnosisGraphicsProgram": "AnyPS5 अभी गेम का एक ग्राफ़िक्स प्रोग्राम नहीं चला सकता।",
   "diagnosisOutOfMemory": "खेल की स्मृति ख़त्म हो गई.",
   "diagnosisEngineError": "इंजन त्रुटि: %@",
   "diagnosisCrashed": "गेम क्रैश हो गया (%@)।?",

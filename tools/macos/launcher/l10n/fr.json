@@ -646,6 +646,8 @@
   "diagnosisMissingModule": "Module manquant : %@. Installer à nouveau le jeu pourrait résoudre le problème.",
   "diagnosisUnsupported": "Le jeu a demandé une fonction système qui n’est pas encore prise en charge : %@",
   "diagnosisGpuLost": "Le GPU ne répond plus.",
+  "diagnosisLoopGuard": "Un des programmes graphiques du jeu a tourné trop longtemps, AnyPS5 a donc arrêté le jeu.",
+  "diagnosisGraphicsProgram": "AnyPS5 ne peut pas encore exécuter un des programmes graphiques du jeu.",
   "diagnosisOutOfMemory": "Le jeu a manqué de mémoire.",
   "diagnosisEngineError": "Erreur du moteur : %@",
   "diagnosisCrashed": "Le jeu a planté (%@).",

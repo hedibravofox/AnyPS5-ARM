@@ -151,7 +151,7 @@ def package(build, directory, table):
 
     steps = io.StringIO()
     with mock.patch.object(package_native_title, "MODULE_SHARD_CODE", 64), contextlib.redirect_stdout(steps):
-        if package_native_title.translate(argparse.Namespace(work=work, translator=build, jobs=2, shards=2, min_free_gb=1)) != 0:
+        if package_native_title.translate(argparse.Namespace(work=work, translator=build, jobs=2, shards=2, min_free_gb=1, memory_gb=None)) != 0:
             return f"translation failed: {steps.getvalue()[-300:]}"
         if not any((work / "objects").glob("*-shard1.o")):
             return "no module was translated in parts"

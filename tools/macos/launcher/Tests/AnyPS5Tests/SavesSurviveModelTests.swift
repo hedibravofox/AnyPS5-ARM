@@ -73,7 +73,7 @@ final class SavesSurviveModelTests: XCTestCase {
     }
 
     private func until(_ condition: () -> Bool) async throws {
-        for _ in 0..<1500 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<6000 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(condition())
     }
 

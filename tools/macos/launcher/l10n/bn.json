@@ -646,6 +646,8 @@
   "diagnosisMissingModule": "অনুপস্থিত মডিউল: %@। গেমটি আবার ইনস্টল করলে এটি ঠিক হয়ে যেতে পারে।",
   "diagnosisUnsupported": "গেমটি এমন একটি সিস্টেম ফাংশন চেয়েছে যা এখনও সমর্থিত নয়: %@",
   "diagnosisGpuLost": "GPU সাড়া দেওয়া বন্ধ করেছে।",
+  "diagnosisLoopGuard": "গেমের একটি গ্রাফিক্স প্রোগ্রাম খুব বেশি সময় ধরে চলেছে, তাই AnyPS5 গেমটি থামিয়ে দিয়েছে।",
+  "diagnosisGraphicsProgram": "AnyPS5 এখনও গেমের একটি গ্রাফিক্স প্রোগ্রাম চালাতে পারে না।",
   "diagnosisOutOfMemory": "খেলার স্মৃতি ফুরিয়ে গেল।",
   "diagnosisEngineError": "ইঞ্জিন ত্রুটি: %@",
   "diagnosisCrashed": "গেমটি ক্র্যাশ হয়েছে (%@)।",

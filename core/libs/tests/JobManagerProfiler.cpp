@@ -1,4 +1,7 @@
+#include "prx/libSceJobManager/Export.cpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver.hpp"
+#include "prx/libSceAgcDriver/Execution/include/Driver/Queues/SubmissionRing.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceJobManager/libSceJobManager.hpp"
 #include "prx/libSceAgcDriver/libSceAgcDriver.hpp"
 #include "prx/libSceAgc/libSceAgc.hpp"
@@ -12,12 +15,195 @@
 #include <cstdlib>
 #include <cstring>
 #include <arm_acle.h>
+#include <condition_variable>
+#include <cxxabi.h>
+#include <dlfcn.h>
+#include <mach/mach.h>
 #include <mutex>
+#include <pthread.h>
+#include <string>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 
 namespace {
+
+template <typename Tag, auto Member>
+struct Reveal {
+    friend constexpr auto Access(Tag) { return Member; }
+};
+
+struct Outstanding { friend constexpr auto Access(Outstanding); };
+struct Pending { friend constexpr auto Access(Pending); };
+struct Active { friend constexpr auto Access(Active); };
+struct Available { friend constexpr auto Access(Available); };
+struct SequenceError { friend constexpr auto Access(SequenceError); };
+struct Cursor { friend constexpr auto Access(Cursor); };
+struct CompletionLabel { friend constexpr auto Access(CompletionLabel); };
+template struct Reveal<Outstanding, &Sequence::outstanding>;
+template struct Reveal<Pending, &Sequence::pendingCompute>;
+template struct Reveal<Active, &Sequence::activeCompute>;
+template struct Reveal<Available, &Sequence::availableCompute>;
+template struct Reveal<SequenceError, &Sequence::error>;
+template struct Reveal<Cursor, &Sequence::cursor>;
+template struct Reveal<CompletionLabel, &Sequence::label>;
+
+std::atomic<const char*> currentCase{"none"};
+std::atomic<const char*> currentStep{"none"};
+std::atomic<Manager*> currentManager{nullptr};
+std::atomic<const std::uint32_t*> currentGate{nullptr};
+
+void Step(const char* step) {
+    currentStep.store(step);
+}
+
+std::string FrameText(std::uintptr_t address) {
+    Dl_info info{};
+    char text[64];
+    if (dladdr(reinterpret_cast<void*>(address), &info) == 0 || info.dli_fname == nullptr) {
+        std::snprintf(text, sizeof(text), "0x%llx", static_cast<unsigned long long>(address));
+        return text;
+    }
+    const char* file = std::strrchr(info.dli_fname, '/');
+    std::snprintf(text, sizeof(text), "+0x%llx ", static_cast<unsigned long long>(address - reinterpret_cast<std::uintptr_t>(info.dli_fbase)));
+    std::string result = std::string(file != nullptr ? file + 1 : info.dli_fname) + text;
+    if (info.dli_sname == nullptr) return result;
+    int status = 0;
+    char* readable = abi::__cxa_demangle(info.dli_sname, nullptr, nullptr, &status);
+    result += std::string(readable != nullptr ? readable : info.dli_sname).substr(0, 160);
+    std::free(readable);
+    return result;
+}
+
+std::vector<std::uintptr_t> ThreadFrames(thread_act_t thread) {
+    constexpr std::size_t maximum = 48;
+    std::vector<std::uintptr_t> frames;
+    frames.reserve(maximum);
+    if (thread_suspend(thread) != KERN_SUCCESS) return frames;
+    arm_thread_state64_t state{};
+    mach_msg_type_number_t size = ARM_THREAD_STATE64_COUNT;
+    if (thread_get_state(thread, ARM_THREAD_STATE64, reinterpret_cast<thread_state_t>(&state), &size) == KERN_SUCCESS) {
+        frames.push_back(arm_thread_state64_get_pc(state));
+        std::uintptr_t frame = arm_thread_state64_get_fp(state);
+        while (frames.size() < maximum && frame != 0 && (frame & 7) == 0) {
+            std::array<std::uintptr_t, 2> link{};
+            vm_size_t copied = 0;
+            if (vm_read_overwrite(mach_task_self(), frame, sizeof(link), reinterpret_cast<vm_address_t>(link.data()), &copied) != KERN_SUCCESS) break;
+            if (link[1] == 0) break;
+            frames.push_back(link[1] & 0x7fffffffffffull);
+            if (link[0] <= frame) break;
+            frame = link[0];
+        }
+    }
+    thread_resume(thread);
+    return frames;
+}
+
+void ReportThreads() {
+    thread_act_array_t threads = nullptr;
+    mach_msg_type_number_t count = 0;
+    if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) {
+        std::fprintf(stderr, "[hang] the threads cannot be listed\n");
+        return;
+    }
+    for (mach_msg_type_number_t index = 0; index < count; ++index) {
+        const pthread_t handle = pthread_from_mach_thread_np(threads[index]);
+        if (handle != nullptr && pthread_equal(handle, pthread_self()) != 0) continue;
+        char name[64] = "";
+        if (handle != nullptr) pthread_getname_np(handle, name, sizeof(name));
+        const auto frames = ThreadFrames(threads[index]);
+        std::fprintf(stderr, "[hang] thread %u \"%s\"\n", index, name);
+        for (const auto address : frames) std::fprintf(stderr, "[hang]   %s\n", FrameText(address).c_str());
+    }
+}
+
+void ReportJobManager() {
+    if (const auto* gate = currentGate.load(); gate != nullptr) std::fprintf(stderr, "[hang] gate %u\n", std::atomic_ref(*const_cast<std::uint32_t*>(gate)).load());
+    Manager* manager = currentManager.load();
+    if (manager == nullptr) {
+        std::fprintf(stderr, "[hang] no job manager\n");
+        return;
+    }
+    std::unique_lock guard(manager->lock, std::try_to_lock);
+    std::fprintf(stderr, "[hang] job manager: lock %s, running %d, blocked waiters %u, sleeping workers %u of %u, wake tokens %u, pending invocations %llu\n", guard.owns_lock() ? "free" : "held", manager->running ? 1 : 0,
+                 manager->blockedWaiters, manager->sleepingWorkers, manager->workerCount, manager->wakeTokens, static_cast<unsigned long long>(manager->pendingInvocations));
+    for (const auto& slots : {manager->sequences, manager->computeSequences}) {
+        for (SequenceSlot& slot : slots) {
+            Sequence& sequence = slot.value;
+            if (!sequence.open) continue;
+            const Item* cursor = sequence.*Access(Cursor{});
+            Label* label = sequence.*Access(CompletionLabel{});
+            std::fprintf(stderr, "[hang] %s sequence on queue 0x%x: outstanding %u, pending %u, active %u, available %u, error 0x%x, at item type %d, label %p value 0x%llx\n", sequence.compute ? "compute" : "CPU", sequence.queue,
+                         sequence.*Access(Outstanding{}), sequence.*Access(Pending{}), sequence.*Access(Active{}), sequence.*Access(Available{}), static_cast<unsigned>(sequence.*Access(SequenceError{})),
+                         cursor != nullptr ? static_cast<int>(cursor->type) : -1, static_cast<void*>(label), label != nullptr ? static_cast<unsigned long long>(label->value) : 0ull);
+        }
+    }
+}
+
+void ReportDriver() {
+    std::fprintf(stderr, "[hang] recorder: %llu completion labels pending, label waiting in the open batch %d\n", static_cast<unsigned long long>(AgcDriver::Graphics::Recorder::PendingCompletionLabels()),
+                 AgcDriver::Graphics::Recorder::PendingLabelSince().has_value() ? 1 : 0);
+    std::array<AgcDriver::AwaitedWait, 16> waits;
+    const auto count = std::min(AgcDriverAwaitedWaits_nid_postfix(waits.data(), waits.size()), waits.size());
+    for (std::size_t index = 0; index < count; ++index) {
+        std::fprintf(stderr, "[hang] a queue waits at 0x%llx for 0x%llx, mask 0x%llx, function %u\n", static_cast<unsigned long long>(waits[index].address), static_cast<unsigned long long>(waits[index].reference),
+                     static_cast<unsigned long long>(waits[index].mask), waits[index].function);
+    }
+    AgcDriver::DriverDetail::DumpSubmissionRings("job manager profiler test hangs");
+    std::uint64_t accepted = 0;
+    std::uint64_t completed = 0;
+    AgcDriverSerialProgress_nid_postfix(&accepted, &completed);
+    std::fprintf(stderr, "[hang] submissions: %llu accepted, finished up to %llu\n", static_cast<unsigned long long>(accepted), static_cast<unsigned long long>(completed));
+    std::unique_lock guard(AgcDriver::GuestMemory::GpuMutex(), std::try_to_lock);
+    if (!guard.owns_lock()) {
+        std::fprintf(stderr, "[hang] the GPU mutex is held\n");
+        return;
+    }
+    const auto* recorder = AgcDriver::Graphics::Recorder::Active();
+    std::fprintf(stderr, "[hang] the GPU mutex is free, submitted GPU work still running: %s\n", recorder == nullptr ? "no recorder" : recorder->SubmittedWorkRunning() ? "yes" : "no");
+}
+
+class HangReport {
+public:
+    explicit HangReport(std::chrono::milliseconds limit) : thread([this, limit] { Watch(limit); }) {}
+    ~HangReport() {
+        {
+            const std::lock_guard guard(mutex);
+            finished = true;
+        }
+        changed.notify_all();
+        thread.join();
+    }
+    HangReport(const HangReport&) = delete;
+    HangReport& operator=(const HangReport&) = delete;
+
+private:
+    void Watch(std::chrono::milliseconds limit) {
+        {
+            std::unique_lock guard(mutex);
+            if (changed.wait_for(guard, limit, [this] { return finished; })) return;
+        }
+        std::thread([] {
+            std::this_thread::sleep_for(std::chrono::seconds(3));
+            static constexpr char text[] = "[hang] the report itself did not finish\n";
+            static_cast<void>(::write(STDERR_FILENO, text, sizeof(text) - 1));
+            ::_exit(1);
+        }).detach();
+        std::fprintf(stderr, "[hang] not finished after %lld ms: case \"%s\", step \"%s\"\n", static_cast<long long>(limit.count()), currentCase.load(), currentStep.load());
+        ReportThreads();
+        ReportJobManager();
+        ReportDriver();
+        std::fprintf(stderr, "[hang] end of the report\n");
+        std::fflush(stderr);
+        ::_exit(1);
+    }
+
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool finished = false;
+    std::thread thread;
+};
 
 enum class Kind { Sequence, Job, Dispatch, Body };
 
@@ -261,8 +447,11 @@ void ConcurrentCase() {
     reader.Done();
 }
 
-void GpuBarrierCase(bool mixed, bool cpuAfter) {
+void GpuBarrierCase(const char* name, bool mixed, bool cpuAfter) {
+    currentCase.store(name);
+    Step("start the job manager");
     Fixture fixture;
+    currentManager.store(Implementation(fixture.object.data()));
     ISequence* sequence = fixture.Create(nullptr, true);
     alignas(256) static const std::array<std::uint32_t, 1> code{0xbf810000u};
     const auto address = reinterpret_cast<std::uint64_t>(code.data());
@@ -275,10 +464,12 @@ void GpuBarrierCase(bool mixed, bool cpuAfter) {
     std::memcpy(shader.data() + 0x28, &specialPointer, sizeof(specialPointer));
     shader[0x5c] = static_cast<std::uint8_t>(registers.size());
     alignas(64) std::uint32_t gate = 0;
+    currentGate.store(&gate);
     alignas(256) std::array<std::uint32_t, 32> commands{};
     CommandBuffer buffer{commands.data(), commands.data() + commands.size(), commands.data(), commands.data() + commands.size(), nullptr, nullptr, 0};
     Require(sceAgcAcbWaitRegMem(&buffer, 0, 3, 3, &gate, 1, 0xffffffffu, 0x190) != nullptr);
     const Packet packet{commands.data(), static_cast<std::uint32_t>(buffer.cursor_up - commands.data()), 0, {}};
+    Step("submit the gate");
     Require(sceAgcDriverSubmitAcb(0x21, &packet) == 0);
     Context context;
     if (mixed) {
@@ -286,6 +477,7 @@ void GpuBarrierCase(bool mixed, bool cpuAfter) {
         Require(sequence->Dispatch(Job, &context, 1, nullptr) == 0);
         Await(context.entered);
     }
+    Step("dispatch compute");
     Require(sequence->DispatchCompute(shader.data(), nullptr, 1, 1, 1, nullptr) == 0);
     Require(sequence->SyncPoint() == 0);
     if (cpuAfter) {
@@ -295,9 +487,15 @@ void GpuBarrierCase(bool mixed, bool cpuAfter) {
     Require(sequence->DispatchCompute(shader.data(), nullptr, 1, 1, 1, nullptr) == 0);
     context.released.store(true);
     std::atomic_ref<std::uint32_t>(gate).store(1);
+    Step("wait for the sequence");
     Require(sequence->Wait() == 0);
+    Step("destroy the sequence");
     Require(fixture.factory->DestroyCompute(sequence) == 0);
+    currentGate.store(nullptr);
+    currentManager.store(nullptr);
+    Step("stop the job manager");
     fixture.Stop();
+    Step("check the events");
     Reader reader(fixture.id);
     reader.Sequence(nullptr, 0, 1);
     reader.Sequence(nullptr, 2, 3);
@@ -313,6 +511,20 @@ void GpuBarrierCase(bool mixed, bool cpuAfter) {
     reader.Sequence(nullptr, 2, 4);
     reader.Sequence(nullptr, 0, 2);
     reader.Done();
+}
+
+int ReportCase() {
+    HangReport report(std::chrono::milliseconds(500));
+    currentCase.store("a job that never ends");
+    Fixture fixture;
+    currentManager.store(Implementation(fixture.object.data()));
+    ISequence* sequence = fixture.Create(nullptr);
+    Context context;
+    context.released.store(false);
+    Require(sequence->Dispatch(Job, &context, 1, nullptr) == 0);
+    Step("wait for the sequence");
+    Require(sequence->Wait() == 0);
+    return 0;
 }
 
 void ShutdownCase(bool queued) {
@@ -371,16 +583,21 @@ int APS5_VABI sceRazorCpuJobManagerDispatch(const char* name, std::uint16_t mana
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "gpu") == 0) {
+        HangReport report(std::chrono::seconds(15));
+        Step("open the device");
         auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         device.reset();
-        GpuBarrierCase(false, false);
-        GpuBarrierCase(false, true);
-        GpuBarrierCase(true, false);
+        GpuBarrierCase("compute only", false, false);
+        GpuBarrierCase("CPU job after compute", false, true);
+        GpuBarrierCase("CPU job before compute", true, false);
+        currentCase.store("none");
+        Step("shut the driver down");
         AgcDriverShutdown_nid_postfix();
         std::puts("job manager GPU profiler tests passed");
         return 0;
     }
+    if (argc == 2 && std::strcmp(argv[1], "report") == 0) return ReportCase();
     if (argc != 1) return 2;
     EmptyAndIdentityCase();
     BatchCase(false, false);

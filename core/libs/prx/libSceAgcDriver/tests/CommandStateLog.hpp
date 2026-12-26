@@ -17,22 +17,12 @@ namespace CommandStateLog {
 
 using namespace AgcDriver::Graphics;
 
-inline constexpr std::array<VkDynamicState, 15> trackedDynamicStates{
+inline constexpr std::array<VkDynamicState, 5> trackedDynamicStates{
     VK_DYNAMIC_STATE_VIEWPORT,
     VK_DYNAMIC_STATE_SCISSOR,
     VK_DYNAMIC_STATE_DEPTH_BIAS,
     VK_DYNAMIC_STATE_DEPTH_BOUNDS,
-    VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
-    VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
     VK_DYNAMIC_STATE_STENCIL_REFERENCE,
-    VK_DYNAMIC_STATE_CULL_MODE_EXT,
-    VK_DYNAMIC_STATE_FRONT_FACE_EXT,
-    VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE_EXT,
-    VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE_EXT,
-    VK_DYNAMIC_STATE_DEPTH_COMPARE_OP_EXT,
-    VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE_EXT,
-    VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE_EXT,
-    VK_DYNAMIC_STATE_STENCIL_OP_EXT,
 };
 
 inline std::vector<std::string> stateLog;
@@ -67,17 +57,6 @@ inline VKAPI_ATTR void VKAPI_CALL stateViewport(VkCommandBuffer, std::uint32_t, 
 inline VKAPI_ATTR void VKAPI_CALL stateScissor(VkCommandBuffer, std::uint32_t, std::uint32_t, const VkRect2D* scissor) { stateNote("scissor", scissor->offset.x, scissor->offset.y, scissor->extent.width, scissor->extent.height); }
 inline VKAPI_ATTR void VKAPI_CALL stateDepthBounds(VkCommandBuffer, float minimum, float maximum) { stateNote("bounds", minimum, maximum); }
 inline VKAPI_ATTR void VKAPI_CALL stateDepthBias(VkCommandBuffer, float constant, float clamp, float slope) { stateNote("bias", constant, clamp, slope); }
-inline VKAPI_ATTR void VKAPI_CALL stateCullMode(VkCommandBuffer, VkCullModeFlags mode) { stateNote("cull", static_cast<std::uint32_t>(mode)); }
-inline VKAPI_ATTR void VKAPI_CALL stateFrontFace(VkCommandBuffer, VkFrontFace face) { stateNote("front", static_cast<std::uint32_t>(face)); }
-inline VKAPI_ATTR void VKAPI_CALL stateDepthTest(VkCommandBuffer, VkBool32 enable) { stateNote("depthtest", static_cast<std::uint32_t>(enable)); }
-inline VKAPI_ATTR void VKAPI_CALL stateDepthWrite(VkCommandBuffer, VkBool32 enable) { stateNote("depthwrite", static_cast<std::uint32_t>(enable)); }
-inline VKAPI_ATTR void VKAPI_CALL stateDepthCompare(VkCommandBuffer, VkCompareOp compare) { stateNote("depthcompare", static_cast<std::uint32_t>(compare)); }
-inline VKAPI_ATTR void VKAPI_CALL stateBoundsTest(VkCommandBuffer, VkBool32 enable) { stateNote("boundstest", static_cast<std::uint32_t>(enable)); }
-inline VKAPI_ATTR void VKAPI_CALL stateDepthBiasEnable(VkCommandBuffer, VkBool32 enable) { stateNote("biasenable", static_cast<std::uint32_t>(enable)); }
-inline VKAPI_ATTR void VKAPI_CALL stateStencilTest(VkCommandBuffer, VkBool32 enable) { stateNote("stenciltest", static_cast<std::uint32_t>(enable)); }
-inline VKAPI_ATTR void VKAPI_CALL stateStencilOp(VkCommandBuffer, VkStencilFaceFlags faces, VkStencilOp failOp, VkStencilOp passOp, VkStencilOp depthFailOp, VkCompareOp compareOp) { stateNote("stencilop", static_cast<std::uint32_t>(faces), static_cast<std::uint32_t>(failOp), static_cast<std::uint32_t>(passOp), static_cast<std::uint32_t>(depthFailOp), static_cast<std::uint32_t>(compareOp)); }
-inline VKAPI_ATTR void VKAPI_CALL stateCompareMask(VkCommandBuffer, VkStencilFaceFlags faces, std::uint32_t mask) { stateNote("comparemask", static_cast<std::uint32_t>(faces), mask); }
-inline VKAPI_ATTR void VKAPI_CALL stateWriteMask(VkCommandBuffer, VkStencilFaceFlags faces, std::uint32_t mask) { stateNote("writemask", static_cast<std::uint32_t>(faces), mask); }
 inline VKAPI_ATTR void VKAPI_CALL stateReference(VkCommandBuffer, VkStencilFaceFlags faces, std::uint32_t reference) { stateNote("reference", static_cast<std::uint32_t>(faces), reference); }
 
 inline void expectStateLog(const std::vector<std::string>& expected, const std::string& what) {
@@ -104,18 +83,7 @@ inline ObservedCommands stateFunctions() {
     functions.cmdSetScissor = stateScissor;
     functions.cmdSetDepthBounds = stateDepthBounds;
     functions.cmdSetDepthBias = stateDepthBias;
-    functions.cmdSetCullMode = stateCullMode;
-    functions.cmdSetFrontFace = stateFrontFace;
-    functions.cmdSetDepthTestEnable = stateDepthTest;
-    functions.cmdSetDepthWriteEnable = stateDepthWrite;
-    functions.cmdSetDepthCompareOp = stateDepthCompare;
-    functions.cmdSetDepthBoundsTestEnable = stateBoundsTest;
-    functions.cmdSetStencilTestEnable = stateStencilTest;
-    functions.cmdSetStencilOp = stateStencilOp;
-    functions.cmdSetStencilCompareMask = stateCompareMask;
-    functions.cmdSetStencilWriteMask = stateWriteMask;
     functions.cmdSetStencilReference = stateReference;
-    functions.cmdSetDepthBiasEnable = stateDepthBiasEnable;
     return functions;
 }
 
@@ -125,17 +93,7 @@ inline void stateTrackedDraw(CommandState& recording, const Context& context, Vk
     recording.SetScissor(context, VkRect2D{{1, 2}, {30, 20}});
     recording.SetDepthBias(context, 2.0f, 0.0f, 1.0f);
     recording.SetDepthBounds(context, 0.25f, 0.75f);
-    recording.SetCullMode(context, VK_CULL_MODE_BACK_BIT);
-    recording.SetFrontFace(context, VK_FRONT_FACE_CLOCKWISE);
-    recording.SetDepthTestEnable(context, VK_TRUE);
-    recording.SetDepthWriteEnable(context, VK_TRUE);
-    recording.SetDepthCompareOp(context, VK_COMPARE_OP_LESS);
-    recording.SetDepthBoundsTestEnable(context, VK_TRUE);
-    recording.SetStencilTestEnable(context, VK_TRUE);
     for (const VkStencilFaceFlags face : {VK_STENCIL_FACE_FRONT_BIT, VK_STENCIL_FACE_BACK_BIT}) {
-        recording.SetStencilOp(context, face, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_REPLACE, VK_STENCIL_OP_KEEP, VK_COMPARE_OP_ALWAYS);
-        recording.SetStencilCompareMask(context, face, 0xffu);
-        recording.SetStencilWriteMask(context, face, 0x0fu);
         recording.SetStencilReference(context, face, 3u);
     }
 }
@@ -146,19 +104,9 @@ inline std::vector<std::string> stateTrackedDrawLines(VkPipeline pipeline) {
         stateLine("viewport", 0.0f, 0.0f, 64.0f, 32.0f, 0.0f, 1.0f),
         stateLine("scissor", 1, 2, 30u, 20u),
         stateLine("bias", 2.0f, 0.0f, 1.0f),
-        stateLine("bounds", 0.25f, 0.75f),
-        stateLine("cull", static_cast<std::uint32_t>(VK_CULL_MODE_BACK_BIT)),
-        stateLine("front", static_cast<std::uint32_t>(VK_FRONT_FACE_CLOCKWISE)),
-        stateLine("depthtest", 1u),
-        stateLine("depthwrite", 1u),
-        stateLine("depthcompare", static_cast<std::uint32_t>(VK_COMPARE_OP_LESS)),
-        stateLine("boundstest", 1u),
-        stateLine("stenciltest", 1u)};
+        stateLine("bounds", 0.25f, 0.75f)};
     for (const VkStencilFaceFlags face : {VK_STENCIL_FACE_FRONT_BIT, VK_STENCIL_FACE_BACK_BIT}) {
         const auto bits = static_cast<std::uint32_t>(face);
-        lines.push_back(stateLine("stencilop", bits, static_cast<std::uint32_t>(VK_STENCIL_OP_KEEP), static_cast<std::uint32_t>(VK_STENCIL_OP_REPLACE), static_cast<std::uint32_t>(VK_STENCIL_OP_KEEP), static_cast<std::uint32_t>(VK_COMPARE_OP_ALWAYS)));
-        lines.push_back(stateLine("comparemask", bits, 0xffu));
-        lines.push_back(stateLine("writemask", bits, 0x0fu));
         lines.push_back(stateLine("reference", bits, 3u));
     }
     return lines;

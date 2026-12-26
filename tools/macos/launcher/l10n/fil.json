@@ -646,6 +646,8 @@
   "diagnosisMissingModule": "Nawawalang module: %@. Maaaring maayos ito kung i-install muli ang laro.",
   "diagnosisUnsupported": "Hiniling ng laro ang isang function ng system na hindi pa sinusuportahan: %@",
   "diagnosisGpuLost": "Tumigil sa pagtugon ang GPU.",
+  "diagnosisLoopGuard": "Masyadong matagal tumakbo ang isa sa mga graphics program ng laro, kaya itinigil ng AnyPS5 ang laro.",
+  "diagnosisGraphicsProgram": "Hindi pa kayang patakbuhin ng AnyPS5 ang isa sa mga graphics program ng laro.",
   "diagnosisOutOfMemory": "Naubusan ng memorya ang laro.",
   "diagnosisEngineError": "Error sa makina: %@",
   "diagnosisCrashed": "Nag-crash ang laro (%@).",

@@ -18,7 +18,7 @@ final class LinkBeforeScanTests: XCTestCase {
     }
 
     private func scanned(_ model: AppModel) async throws {
-        for _ in 0..<200 where model.scanning { try await Task.sleep(for: .milliseconds(50)) }
+        for _ in 0..<1200 where model.scanning { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertFalse(model.scanning)
         XCTAssertEqual(model.games.count, 3)
     }

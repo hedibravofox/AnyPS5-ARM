@@ -646,6 +646,8 @@
   "diagnosisMissingModule": "Fehlendes Modul: %@. Das erneute Installieren des Spiels könnte das Problem beheben.",
   "diagnosisUnsupported": "Das Spiel hat eine Systemfunktion angefordert, die noch nicht unterstützt wird: %@",
   "diagnosisGpuLost": "Die GPU reagiert nicht mehr.",
+  "diagnosisLoopGuard": "Eines der Grafikprogramme des Spiels lief zu lange, deshalb hat AnyPS5 das Spiel beendet.",
+  "diagnosisGraphicsProgram": "AnyPS5 kann eines der Grafikprogramme des Spiels noch nicht ausführen.",
   "diagnosisOutOfMemory": "Dem Spiel ist der Speicher ausgegangen.",
   "diagnosisEngineError": "Engine-Fehler: %@",
   "diagnosisCrashed": "Das Spiel ist abgestürzt (%@).",

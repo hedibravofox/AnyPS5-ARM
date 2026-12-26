@@ -86,6 +86,17 @@ final class RelinkInputsTests: XCTestCase {
         Installer.duplicateModules(modules.map { URL(fileURLWithPath: $0) })
     }
 
+    func testTheCopiesLeftOutAreThoseThePackagerLeavesOut() throws {
+        struct Case: Decodable { let modules: [String]; let copies: [String: String] }
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/module-copies.json")
+        let cases = try JSONDecoder().decode([Case].self, from: Data(contentsOf: file))
+        XCTAssertFalse(cases.isEmpty)
+        for entry in cases {
+            XCTAssertEqual(duplicates(entry.modules), entry.copies, "\(entry.modules)")
+            XCTAssertEqual(duplicates(entry.modules.reversed()), entry.copies, "\(entry.modules) reversed")
+        }
+    }
+
     func installer(_ game: Game, _ toolkit: Toolkit, lines: Locked<[String]>? = nil) -> Installer {
         Installer(game: game, toolkit: toolkit, progress: { _, _ in }, log: { line in lines?.withLock { $0.append(line) } })
     }

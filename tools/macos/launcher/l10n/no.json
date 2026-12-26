@@ -646,6 +646,8 @@
   "diagnosisMissingModule": "Manglende modul: %@. Å installere spillet på nytt kan løse problemet.",
   "diagnosisUnsupported": "Spillet ba om en systemfunksjon som ennå ikke støttes: %@",
   "diagnosisGpuLost": "GPU sluttet å svare.",
+  "diagnosisLoopGuard": "Et av spillets grafikkprogrammer kjørte for lenge, så AnyPS5 stoppet spillet.",
+  "diagnosisGraphicsProgram": "AnyPS5 kan ikke kjøre et av spillets grafikkprogrammer ennå.",
   "diagnosisOutOfMemory": "Spillet gikk tom for minne.",
   "diagnosisEngineError": "Motorfeil: %@",
   "diagnosisCrashed": "Spillet krasjet (%@).",

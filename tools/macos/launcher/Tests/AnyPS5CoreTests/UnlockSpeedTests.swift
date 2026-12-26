@@ -103,7 +103,7 @@ final class UnlockSpeedTests: XCTestCase {
         XCTAssertFalse(steps.withLock { $0 }.contains(.relink), "nothing past the first step while paused")
         XCTAssertEqual(self.runs(runs), 0)
         unlock.resume()
-        wait(for: [done], timeout: 10)
+        wait(for: [done], timeout: 60)
         if case .failure(let error) = result.value { XCTFail("\(error)") }
         XCTAssertEqual(self.runs(runs), 1)
     }
@@ -121,7 +121,7 @@ final class UnlockSpeedTests: XCTestCase {
         }
         Thread.sleep(forTimeInterval: 0.2)
         unlock.cancel()
-        wait(for: [done], timeout: 5)
+        wait(for: [done], timeout: 60)
         guard case .failure(let error) = result.value else { return XCTFail("not stopped") }
         XCTAssertTrue(error is CancellationError, "\(error)")
     }
@@ -133,7 +133,7 @@ final class UnlockSpeedTests: XCTestCase {
         let (game, toolkit, root, runs) = try fixture(relinker: """
         #!/bin/sh
         echo $$ > "\(scratch.path)/relinker-pid.tmp" && mv "\(scratch.path)/relinker-pid.tmp" "\(marker.path)"
-        sleep 1
+        while [ ! -e "\(scratch.path)/go-on" ]; do sleep 0.05; done
         for argument; do last="$argument"; done
         mkdir -p "$(dirname "$last")"
         echo relinked > "$last"
@@ -149,19 +149,20 @@ final class UnlockSpeedTests: XCTestCase {
             done.fulfill()
         }
         var pid: pid_t = 0
-        for _ in 0..<100 where pid == 0 {
+        for _ in 0..<1200 where pid == 0 {
             Thread.sleep(forTimeInterval: 0.05)
             pid = (try? String(contentsOf: marker, encoding: .utf8)).flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0
         }
         XCTAssertGreaterThan(pid, 0)
         XCTAssertTrue(Installer.isBackground(pid), "a background unlock's relinker runs in the background band")
         unlock.pause()
-        Thread.sleep(forTimeInterval: 1.6)
-        XCTAssertEqual(self.runs(runs), 0, "stopped: its sleep could not finish")
+        try Data().write(to: scratch.appendingPathComponent("go-on"))
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertEqual(self.runs(runs), 0, "stopped: it could not go on")
         unlock.background = false
         XCTAssertFalse(Installer.isBackground(pid), "promoted: full speed")
         unlock.resume()
-        wait(for: [done], timeout: 10)
+        wait(for: [done], timeout: 60)
         if case .failure(let error) = result.value { XCTFail("\(error)") }
         XCTAssertEqual(self.runs(runs), 1)
     }

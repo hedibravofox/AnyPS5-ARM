@@ -19,7 +19,9 @@ is only read.
 translate runs aps5-translator: one discovery of the eboot, then the eboot in --shards shards, at most
 --jobs at once, into <work>/objects. A module becomes one object, or, since a job's memory grows by about
 1 GB with each MiB of code, one shard for each 2 MiB of code after a discovery of its own. A job that ended
-keeps its object, so the step continues where an earlier run stopped.
+keeps its object, so the step continues where an earlier run stopped. The discoveries start first, then
+the jobs with the largest functions, which take the longest. A job waits while it and the running ones may
+need more than --memory-gb together, counting one short peak for a large function; one job always runs.
 
 link binds every object into one arm64 program, <work>/link/eboot. A module's exports win over the
 engine libraries'; a name several modules export stays with the module whose library an importer names,
@@ -43,6 +45,8 @@ package manager's libraries does not stop it. translate, link and bundle take th
 import argparse
 import collections
 import json
+import math
+import mmap
 import os
 import plistlib
 import re
@@ -70,6 +74,13 @@ NID = re.compile(r"_[A-Za-z0-9+-]{11}")
 NID_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-"
 SYSTEM_PREFIXES = ("/usr/lib/", "/System/")
 MODULE_SHARD_CODE = 2 << 20
+DISCOVERY_MAGIC = 0x3353494435535041
+MEMORY_PER_CODE_BYTE = 896
+MEMORY_PER_DISCOVERED_BYTE = 16
+MEMORY_PER_LARGEST_INSTRUCTION = 80 << 10
+LARGEST_FUNCTION_MEMORY = 10 << 30
+CODE_BYTES_PER_INSTRUCTION = 4
+LARGE_FUNCTION = 2800
 TRANSLATOR_ARGUMENTS = "-enable-machine-outliner=never"
 GUEST_WINDOW = (0x7000000000, 0x8C00000000)
 IMPORT_LIBRARY = 0x61000049
@@ -297,10 +308,86 @@ def prepare(arguments):
     return 1 if any(state.startswith("skipped") for _, state in results) else 0
 
 
+def code_bytes(data):
+    return sum(size for kind, flags, _, _, _, size, _, _ in program_headers(data) if kind == 1 and flags & 1)
+
+
 def module_shards(data):
     """How many shards a module is translated in, from the bytes of code it loads."""
-    code = sum(size for kind, flags, _, _, _, size, _, _ in program_headers(data) if kind == 1 and flags & 1)
-    return max(1, -(-code // MODULE_SHARD_CODE))
+    return max(1, -(-code_bytes(data) // MODULE_SHARD_CODE))
+
+
+def shard_functions(discovery, shards):
+    """The instruction count of every function in each shard, from a discovery file, split as Lifter::Owns does."""
+    with discovery.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        magic, *_, functions, instructions = struct.unpack_from("<9Q", data)
+        if magic != DISCOVERY_MAGIC:
+            raise Failure(f"{discovery} is not a discovery file of this version")
+        sizes, before, place = [[] for _ in range(shards)], 0, 72
+        for _ in range(functions):
+            count, = struct.unpack_from("<Q", data, place + 8)
+            sizes[before * shards // instructions if instructions else 0].append(count)
+            before += count
+            place += 16 + 8 * count
+    return sizes
+
+
+class Load(collections.namedtuple("Load", "cost memory peak")):
+    """What a translation job takes: its cost in instructions, a large function counting for more than its
+    size, the bytes of memory it needs, and those it may need for a short time on top for its largest function."""
+
+    @classmethod
+    def of_functions(cls, sizes, code):
+        return cls(sum(count + count * count / LARGE_FUNCTION for count in sizes), code * MEMORY_PER_CODE_BYTE,
+                   min(max(sizes, default=0) * MEMORY_PER_LARGEST_INSTRUCTION, LARGEST_FUNCTION_MEMORY))
+
+    @classmethod
+    def of_code(cls, code):
+        return cls(code / CODE_BYTES_PER_INSTRUCTION, code * MEMORY_PER_CODE_BYTE, 0)
+
+    @classmethod
+    def of_discovery(cls, code):
+        return cls(math.inf, code * MEMORY_PER_DISCOVERED_BYTE, 0)
+
+
+class Loads:
+    """The load of each job. A shard has none before its discovery has ended."""
+
+    def __init__(self, jobs):
+        self.jobs, self.code, self.shards = jobs, {}, {}
+
+    def of(self, name):
+        command, environment = self.jobs[name]
+        if command[0] not in self.code:
+            self.code[command[0]] = code_bytes(Path(command[0]).read_bytes())
+        code = self.code[command[0]]
+        if "--discover" in command:
+            return Load.of_discovery(code)
+        if "APS5_TRANSLATOR_SHARD" not in environment:
+            return Load.of_code(code)
+        discovery = Path(environment["APS5_TRANSLATOR_DISCOVERY"])
+        if not discovery.exists():
+            return None
+        index, shards = map(int, environment["APS5_TRANSLATOR_SHARD"].split("/"))
+        if discovery not in self.shards:
+            self.shards[discovery] = [Load.of_functions(sizes, code / shards) for sizes in shard_functions(discovery, shards)]
+        return self.shards[discovery][index]
+
+
+def next_job(names, running, loads, memory):
+    """The costliest job that can start now and fits beside the running ones, or None."""
+    ready = sorted(((load, name) for name in names if (load := loads.of(name)) is not None), key=lambda entry: -entry[0].cost)
+    others = [loads.of(name) for name in running]
+
+    def fits(load):
+        together = [*others, load]
+        return sum(each.memory for each in together) + max(each.peak for each in together) <= memory
+
+    return next((name for load, name in ready if not running or fits(load)), None)
+
+
+def installed_memory():
+    return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
 
 
 def planned_split(work, shards):
@@ -360,6 +447,8 @@ def translate(arguments):
     jobs = translation_jobs(work, split)
     names = pending_jobs(jobs, objects)
     translator = arguments.translator.resolve() / "aps5-translator"
+    loads = Loads(jobs)
+    memory = installed_memory() if arguments.memory_gb is None else arguments.memory_gb << 30
     running = {}
 
     def note(text):
@@ -402,7 +491,7 @@ def translate(arguments):
                 note(f"stopped: {free:.0f} GB free, fewer than {arguments.min_free_gb}")
                 good = False
                 break
-            name = next((name for name in names if Path(jobs[name][1].get("APS5_TRANSLATOR_DISCOVERY", work)).exists()), None)
+            name = next_job(names, [running_name for _, running_name, _ in running.values()], loads, memory)
             if name is None:
                 break
             names.remove(name)
@@ -855,6 +944,7 @@ def main():
     step.add_argument("--translator", required=True, type=Path)
     step.add_argument("--jobs", type=int, default=4)
     step.add_argument("--shards", type=int, default=24)
+    step.add_argument("--memory-gb", type=int, help="memory the jobs may need together, by default what the Mac has")
     step.add_argument("--min-free-gb", type=int, default=30, help="start no further job when the work folder's disk has less free")
     step.set_defaults(action=translate)
     step = steps.add_parser("link")

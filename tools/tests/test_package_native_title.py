@@ -242,6 +242,77 @@ class Work(unittest.TestCase):
         self.assertEqual(tool.shard_state(self.work)[1], ["shard1", "shard3"])
 
 
+class JobOrder(unittest.TestCase):
+    CODE = 8 << 20
+    PART = CODE // 2 * tool.MEMORY_PER_CODE_BYTE
+
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.work = Path(self.scratch.name)
+        for folder in ("objects", "inputs"):
+            (self.work / folder).mkdir()
+        (self.work / "title.json").write_text(json.dumps({"titleId": "X", "modules": [{"name": "eboot", "elf": "eboot.elf"}, {"name": "libc", "elf": "libc.elf"}]}))
+        self.program("eboot.elf", self.CODE)
+        self.program("libc.elf", 4096)
+        self.jobs = tool.translation_jobs(self.work, {"shards": 2, "modules": {"libc": 1}})
+        self.loads = tool.Loads(self.jobs)
+
+    def tearDown(self):
+        self.scratch.cleanup()
+
+    def program(self, name, code):
+        header = bytearray(64)
+        header[:4] = b"\x7fELF"
+        struct.pack_into("<Q", header, 32, 64)
+        struct.pack_into("<H", header, 56, 1)
+        (self.work / "inputs" / name).write_bytes(bytes(header) + struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, code, code, 0x4000))
+
+    def discover(self, *sizes):
+        data = struct.pack("<9Q", tool.DISCOVERY_MAGIC, 0, 0, 0, 0, 0, 0, len(sizes), sum(sizes))
+        for entry, count in enumerate(sizes):
+            data += struct.pack(f"<{count + 2}Q", entry, count, *range(count))
+        (self.work / "objects" / "discovery.bin").write_bytes(data)
+
+    def next(self, *running, memory=1 << 40):
+        return tool.next_job([name for name in self.jobs if name not in running], running, self.loads, memory)
+
+    def test_a_shard_waits_for_its_discovery(self):
+        self.assertEqual(self.next(), "discovery")
+        self.assertEqual(self.next("discovery"), "libc")
+        self.assertIsNone(self.next("discovery", "libc"))
+
+    def test_functions_belong_to_the_shard_the_translator_gives_them(self):
+        self.discover(3, 3, 3, 3)
+        self.assertEqual(tool.shard_functions(self.work / "objects" / "discovery.bin", 2), [[3, 3], [3, 3]])
+        self.discover(1, 9, 2)
+        self.assertEqual(tool.shard_functions(self.work / "objects" / "discovery.bin", 2), [[1, 9], [2]])
+        self.discover()
+        self.assertEqual(tool.shard_functions(self.work / "objects" / "discovery.bin", 2), [[], []])
+
+    def test_the_shard_with_the_largest_function_starts_first(self):
+        self.discover(*[10] * 1000, 10000)
+        self.assertEqual(self.next("discovery"), "shard1")
+        self.assertEqual(self.next("discovery", "shard1"), "shard0")
+
+    def test_a_job_waits_for_memory_but_one_always_runs(self):
+        self.discover(*[10] * 1000, 10000)
+        peak = 10000 * tool.MEMORY_PER_LARGEST_INSTRUCTION
+        self.jobs.pop("discovery")
+        self.assertEqual(self.next(memory=1), "shard1")
+        self.assertEqual(self.next("shard1", memory=2 * self.PART + peak), "shard0")
+        self.assertEqual(self.next("shard1", memory=2 * self.PART + peak - 1), "libc")
+        self.assertIsNone(self.next("shard1", memory=self.PART + peak))
+
+    def test_the_format_is_the_translators(self):
+        source = (tool.TOOLS / "translator" / "src" / "Lifter.cpp").read_text()
+        self.assertIn(f"DiscoveryMagic = {tool.DISCOVERY_MAGIC:#x}ull", source)
+
+    def test_a_file_that_is_no_discovery_is_refused(self):
+        (self.work / "objects" / "discovery.bin").write_bytes(bytes(72))
+        with self.assertRaises(tool.Failure):
+            self.next()
+
+
 class ModuleShards(unittest.TestCase):
     def program(self, *segments):
         header = bytearray(64)

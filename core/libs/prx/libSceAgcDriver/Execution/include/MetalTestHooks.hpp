@@ -20,6 +20,14 @@ struct TestHooks {
     bool (*bufferAddress)(VkDevice device, VkBuffer buffer, VkDeviceAddress& address) = nullptr;
     bool (*destroyBuffer)(VkDevice device, VkBuffer buffer) = nullptr;
     bool (*freeMemory)(VkDevice device, VkDeviceMemory memory) = nullptr;
+    bool (*makeImage)(VkDevice device, const VkImageCreateInfo& info, VkImage& image, VkResult& result) = nullptr;
+    bool (*imageRequirements)(VkDevice device, VkImage image, VkMemoryRequirements& requirements) = nullptr;
+    bool (*bindImage)(VkDevice device, VkImage image, VkDeviceMemory memory, std::uint64_t offset, VkResult& result) = nullptr;
+    bool (*makeImageView)(VkDevice device, const VkImageViewCreateInfo& info, VkImageView& view, VkResult& result) = nullptr;
+    bool (*makeSampler)(VkDevice device, const VkSamplerCreateInfo& info, VkSampler& sampler, VkResult& result) = nullptr;
+    bool (*destroyImage)(VkDevice device, VkImage image) = nullptr;
+    bool (*destroyImageView)(VkDevice device, VkImageView view) = nullptr;
+    bool (*destroySampler)(VkDevice device, VkSampler sampler) = nullptr;
     bool (*memoryBarrier)(VkCommandBuffer commands, VkPipelineStageFlags sourceStages, VkPipelineStageFlags destinationStages, VkAccessFlags sourceAccess, VkAccessFlags destinationAccess) = nullptr;
     bool (*copyBuffer)(VkCommandBuffer commands, VkBuffer source, VkBuffer destination, std::span<const VkBufferCopy> copies) = nullptr;
     bool (*fillBuffer)(VkCommandBuffer commands, VkBuffer destination, std::uint64_t offset, std::uint64_t bytes, std::uint32_t word) = nullptr;

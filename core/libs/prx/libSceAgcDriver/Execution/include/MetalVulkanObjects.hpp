@@ -251,6 +251,9 @@ struct ImageView {
     Image* image = nullptr;
     VkFormat format = VK_FORMAT_UNDEFINED;
     VkImageSubresourceRange range{};
+    VkImageType type = VK_IMAGE_TYPE_2D;
+    VkExtent3D extent{};
+    std::uint32_t samples = 1;
 };
 
 struct Sampler {
@@ -426,6 +429,7 @@ Struct* FindOut(void* chain, VkStructureType type) {
 }
 
 MTLPixelFormat PixelFormatOf(VkFormat format);
+VkFormatFeatureFlags ImageFeaturesOf(const PhysicalDevice& physical, VkFormat format);
 void RegisterImageFunctions(const Register& use);
 void RegisterGraphicsFunctions(const Register& use);
 void RegisterPresentFunctions(const Register& use);
